@@ -12,7 +12,8 @@
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use store_io_core::IoClass;
@@ -484,4 +485,107 @@ fn bisection_on_one_lane(so: ScanOptions) {
         assert!(got[..bad1.0 as usize] == data[..bad1.0 as usize]);
         assert!(got[bad1.1 as usize..] == data[bad1.1 as usize..]);
     });
+}
+
+/// A store with 32 chunks of patterned data in an append region, made
+/// durable, and a submit probe counting every submit from here.
+fn window_setup(seed: u64) -> (SimPlatform, Store<SimPlatform>, Vec<u8>, Arc<AtomicU64>) {
+    let p = SimPlatform::new(SimConfig::volatile(seed));
+    let s = Store::create(p.clone(), Path::new(DIR), opts()).unwrap();
+    let wal = s.provision_append_region("wal", 32 * CHUNK as u64).unwrap();
+    let data = record(16, 32 * CHUNK);
+    for c in data.chunks(CHUNK) {
+        wal.append_durable(c).unwrap();
+    }
+    let submits = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&submits);
+    p.with_world(|w| {
+        w.set_submit_probe(Some(Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        })));
+    });
+    (p, s, data, submits)
+}
+
+/// A `Read` scan of the region, every byte checked in order; at each data
+/// item, the reads it had submitted and not yet delivered (its reads ahead).
+/// `at` runs in the visitor before each item, with how many came before.
+fn reads_ahead(
+    s: &Store<SimPlatform>,
+    data: &[u8],
+    submits: &AtomicU64,
+    mut at: impl FnMut(u64),
+) -> Vec<u64> {
+    let wal = s.append_region("wal").unwrap();
+    let base = submits.load(Ordering::Relaxed);
+    let mut ahead = Vec::new();
+    let (got, bad, sum) = collect(
+        |v| {
+            wal.scan_with(0, ScanOptions::default().class(IoClass::Read), |item| {
+                at(ahead.len() as u64);
+                let n = submits.load(Ordering::Relaxed) - base;
+                ahead.push(n - ahead.len() as u64 - 1);
+                v(item)
+            })
+            .unwrap()
+        },
+        0,
+    );
+    assert!(bad.is_empty());
+    assert_eq!(sum.end, data.len() as u64);
+    assert!(got == data, "the scan's bytes");
+    ahead
+}
+
+/// Reads that complete by the first reap after their submit (the
+/// simulator's, as a memory-backed device's): the scan starts at its depth,
+/// and once its depth of reads did so it reads one at a time, every byte
+/// still in order (D-179).
+#[test]
+fn test_a_scan_whose_reads_complete_inline_reads_one_at_a_time() {
+    let (_p, s, data, submits) = window_setup(81);
+    let ahead = reads_ahead(&s, &data, &submits, |_| {});
+    assert_eq!(ahead.len(), 32);
+    let depth = ahead[0] + 1;
+    assert!(depth > 1, "{ahead:?}");
+    assert!(
+        ahead[2 * depth as usize..].iter().all(|&n| n == 0),
+        "one at a time once it learned: {ahead:?}"
+    );
+}
+
+/// Reads that do not complete by the reap after their submit (every reap
+/// held back, the waits collecting them, as a real device's): the scan
+/// keeps its whole depth in flight to the end.
+#[test]
+fn test_a_scan_whose_reads_do_not_complete_inline_keeps_its_depth() {
+    let (p, s, data, submits) = window_setup(82);
+    p.with_world(|w| w.hold_reaps(1 << 40));
+    let ahead = reads_ahead(&s, &data, &submits, |_| {});
+    p.with_world(|w| w.hold_reaps(0));
+    let depth = ahead[0] + 1;
+    assert!(depth > 1, "{ahead:?}");
+    let late = &ahead[2 * depth as usize..ahead.len() - depth as usize];
+    assert!(late.iter().any(|&n| n > 1), "kept its depth: {ahead:?}");
+}
+
+/// One read that does not complete inline, after many that did: the scan
+/// has its whole depth again from its next round.
+#[test]
+fn test_a_scan_read_that_does_not_complete_inline_restores_the_depth() {
+    let (p, s, data, submits) = window_setup(83);
+    // The reap after the next round's submit held back, once the scan
+    // reads one at a time.
+    let ahead = reads_ahead(&s, &data, &submits, |before| {
+        if before == 20 {
+            p.with_world(|w| w.hold_reaps(1));
+        }
+    });
+    p.with_world(|w| w.hold_reaps(0));
+    let depth = ahead[0] + 1;
+    assert!(ahead[16..=20].iter().all(|&n| n == 0), "{ahead:?}");
+    assert!(
+        ahead[21..].iter().any(|&n| n == depth - 1),
+        "its whole depth again: {ahead:?}"
+    );
 }

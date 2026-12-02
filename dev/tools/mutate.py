@@ -2153,6 +2153,11 @@ M = [
  (STREAM_SRC, '        if self.inline >= depth {', '        if false {', STREAM_UNIT_T),
  (STREAM_SRC, '                self.inline = 0;\n                self.window = depth;', '                self.inline = 0;', STREAM_UNIT_T),
  (STREAM_SRC, '        let window = self.window.clamp(1, self.depth()) as u64;', '        let window = self.depth() as u64;', STREAM_UNIT_T),
+ # D-179: a scan reads one at a time when its reads complete inline.
+ (SCAN_SRC, '        if self.inline >= self.depth {', '        if false {', SCAN_TEST),
+ (SCAN_SRC, '                self.inline = 0;\n                self.now = self.depth;', '                self.inline = 0;', SCAN_TEST),
+ (SCAN_SRC, '        self.now.clamp(1, self.depth) as u64', '        self.depth as u64', SCAN_TEST),
+ (SCAN_SRC, '                    let _arrived = l.reap();\n', '', SCAN_TEST),
 ]
 
 def kill_stuck_tests():

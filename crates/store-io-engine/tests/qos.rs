@@ -1318,13 +1318,16 @@ fn test_a_commit_class_scan_is_refused_before_any_io() {
 
 /// A scan keeps every buffer a refusal hands back: one that starts while
 /// commits are active (one piece at a time) runs at its depth again once
-/// they go quiet, here after 12 of its 16 pieces.
+/// they go quiet, here after 12 of its 16 pieces. Its reads do not complete
+/// inline (the reap after each submit held back, as a real device's: a scan
+/// whose reads complete inline reads one at a time, D-179).
 #[test]
 fn test_a_paced_scan_keeps_its_depth_for_when_commits_go_quiet() {
     let p = two_devices(58, DeviceKind::VolatileCache);
     let (s, log) = scan_source(&p);
     let mut hold = Some(s.commit_hold());
     let seen = sample_in_flight(&p, &s);
+    p.with_world(|w| w.hold_reaps(1 << 40));
     let (mut items, mut quiet_from) = (0, None);
     let sum = log
         .scan(0, |item| {
@@ -1339,7 +1342,10 @@ fn test_a_paced_scan_keeps_its_depth_for_when_commits_go_quiet() {
             ControlFlow::Continue(())
         })
         .unwrap();
-    p.with_world(|w| w.set_submit_probe(None));
+    p.with_world(|w| {
+        w.set_submit_probe(None);
+        w.hold_reaps(0);
+    });
     assert_eq!(sum.unreadable, 0);
     assert!(!s.qos().active);
     let seen = seen.lock().unwrap().clone();

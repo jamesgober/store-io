@@ -92,14 +92,16 @@ fn expect_blocks(bs: usize, first: usize, out: &[u8]) {
     }
 }
 
-/// A large read whose wait fails, leaving reads in flight on the queue.
+/// A large read whose wait fails, leaving reads in flight on the queue (the
+/// reap after their submit held back, as a real device's, so the read waits
+/// on them, D-179).
 fn abandon_a_large_read(p: &SimPlatform, pages: &PageRegion<SimPlatform>) {
     fail_next_wait(p);
+    p.with_world(|w| w.hold_reaps(1 << 40));
     let mut out = vec![0u8; 3 * MIB];
-    assert!(matches!(
-        pages.read(pages.pos(0).unwrap(), &mut out),
-        Err(Error::Io { .. })
-    ));
+    let r = pages.read(pages.pos(0).unwrap(), &mut out);
+    p.with_world(|w| w.hold_reaps(0));
+    assert!(matches!(r, Err(Error::Io { .. })), "{r:?}");
 }
 
 /// A single read whose wait failed reports `Io` (not a media error), and the

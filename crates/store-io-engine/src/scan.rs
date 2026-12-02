@@ -40,6 +40,16 @@
 //! handed a drain hook: it collects every read of the scan in flight, so a
 //! visitor that must block (a copy's reader on its full feed) blocks
 //! holding none of the call's pieces.
+//!
+//! **Its window** (D-179, as a read stream's, D-177). A scan keeps up to
+//! `DEPTH` reads ahead (submitted, not yet delivered), but reads one at a
+//! time once each of its last `DEPTH` reads completed by the first reap
+//! after its own submit: a read that completes inside its submit (a
+//! memory-backed device, a page-cache hit) gains nothing from depth, and
+//! one read at a time reuses one buffer, hot in cache, where depth spreads
+//! the copies over every buffer. The first read that does not complete so
+//! (any real device's) gives the scan its whole depth again from its next
+//! round.
 
 use std::ops::ControlFlow;
 
@@ -212,6 +222,49 @@ impl<F: FnMut(ScanItem<'_>, &mut dyn FnMut() -> bool) -> ControlFlow<()>> Emitte
     }
 }
 
+/// Reads ahead (submitted, not yet delivered) at most now: 1 to the depth
+/// (the module's "Its window").
+struct Window {
+    depth: usize,
+    now: usize,
+    /// Reads in a row that completed by the first reap after their submit.
+    inline: usize,
+}
+
+impl Window {
+    fn new(depth: usize) -> Self {
+        Self {
+            depth,
+            now: depth,
+            inline: 0,
+        }
+    }
+
+    /// Reads ahead allowed now.
+    fn room(&self) -> u64 {
+        self.now.clamp(1, self.depth) as u64
+    }
+
+    /// Learns from the reads `before..submitted` (reaped once since their
+    /// submit) whether this device completes reads inline: one that did
+    /// counts toward reading one at a time, one that did not gives the scan
+    /// its whole depth again.
+    fn learn(&mut self, ring: &[Option<Pending>], before: u64, submitted: u64) {
+        for tag in before..submitted {
+            let slot = (tag % self.depth as u64) as usize;
+            if ring[slot].as_ref().is_some_and(|p| p.done.is_some()) {
+                self.inline += 1;
+            } else {
+                self.inline = 0;
+                self.now = self.depth;
+            }
+        }
+        if self.inline >= self.depth {
+            self.now = 1;
+        }
+    }
+}
+
 /// A read in flight, and its completion once it arrives.
 struct Pending {
     start: u64,
@@ -336,6 +389,7 @@ where
         }
         let depth = free.len();
         let mut ring: Vec<Option<Pending>> = (0..depth).map(|_| None).collect();
+        let mut window = Window::new(depth);
         // Several reads in flight: a parallel lane (D-096). A range of one
         // buffer in one run, or a pipeline of one, is a single read: the
         // caller's lane.
@@ -365,7 +419,12 @@ where
         loop {
             let progress = (submitted, delivered);
             // Keep the pipeline full.
-            while failure.is_none() && !out.sum.stopped && next < to && !free.is_empty() {
+            while failure.is_none()
+                && !out.sum.stopped
+                && next < to
+                && !free.is_empty()
+                && submitted - delivered < window.room()
+            {
                 if lane.is_none() {
                     match take() {
                         Ok(l) => {
@@ -434,6 +493,15 @@ where
                         }
                     }
                 }
+            }
+            // This round's reads, reaped once without waiting: whether they
+            // completed inside their submit (the module's "Its window").
+            if submitted > progress.0 {
+                if let Some(l) = &mut lane {
+                    let _arrived = l.reap();
+                    file_done(l, &mut ring, depth, &mut in_flight);
+                }
+                window.learn(&ring, progress.0, submitted);
             }
             if deferred {
                 if let Some(l) = &mut lane {
@@ -684,6 +752,17 @@ fn collect_one<Q: Queue>(
     in_flight: &mut usize,
 ) -> Result<(), OsError> {
     let _added = lane.wait(1)?;
+    file_done(lane, ring, depth, in_flight);
+    Ok(())
+}
+
+/// Files every completion the lane has collected under its read.
+fn file_done<Q: Queue>(
+    lane: &mut Lane<Q>,
+    ring: &mut [Option<Pending>],
+    depth: usize,
+    in_flight: &mut usize,
+) {
     for comp in lane.done.drain() {
         *in_flight = in_flight.saturating_sub(1);
         if let Some(p) = ring[(comp.tag % depth as u64) as usize].as_mut() {
@@ -692,7 +771,6 @@ fn collect_one<Q: Queue>(
             p.charge = None;
         }
     }
-    Ok(())
 }
 
 /// The drain hook a visitor is handed: collects every read of the scan in

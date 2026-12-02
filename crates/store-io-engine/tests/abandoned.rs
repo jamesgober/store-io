@@ -93,10 +93,14 @@ fn test_a_failed_clear_fails_the_batch_before_any_write() {
     let (p, s) = store(603);
     let pages = s.provision_page_region("pages", 8 * MIB as u64).unwrap();
     let bs = pages.block_size() as usize;
-    // Abandon a large read (reads in flight on the parallel queue).
+    // Abandon a large read (reads in flight on the parallel queue: the reap
+    // after their submit held back, as a real device's, so the read waits
+    // on them, D-179).
     fail_next_wait(&p);
+    p.with_world(|w| w.hold_reaps(1 << 40));
     let mut out = vec![0u8; 3 * MIB];
     assert!(pages.read(pages.pos(0).unwrap(), &mut out).is_err());
+    p.with_world(|w| w.hold_reaps(0));
     let writes = p.with_world(|w| w.writes());
     let fill = |i: usize| vec![0x40 | i as u8; bs];
     let stage = || {

@@ -1,0 +1,74 @@
+name: exp-g7-window
+
+# Experiment only (branch exp/g7-window, never merged): G7's measurement
+# with the scan's window (D-179) and without it (SIO_EXP_SCAN_NO_WINDOW),
+# alternated three times each on one runner, on eight runners.
+
+on:
+  push:
+    branches: [exp/g7-window]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  g7w:
+    name: g7 window (${{ matrix.n }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: harness
+      - name: CPU
+        run: lscpu | grep -E "Model name|L2|L3" || true
+      - name: Build the harness
+        run: cargo build --release --manifest-path harness/Cargo.toml
+      - name: The gates' memory-backed device
+        run: |
+          set -eux
+          bash dev/tools/apt-install.sh --update fio
+          if sudo modprobe null_blk nr_devices=1 gb=6 bs=4096 memory_backed=1 cache_size=1024 queue_mode=2 irqmode=0 completion_nsec=0; then
+            DEV=/dev/nullb0
+          else
+            sudo truncate -s 6G /dev/shm/gates.img
+            DEV=$(sudo losetup --show -f -b 4096 /dev/shm/gates.img)
+          fi
+          sudo mkfs.ext4 -q -m 0 -b 4096 -E lazy_itable_init=0,lazy_journal_init=0 "$DEV"
+          sudo mkdir -p /mnt/gates
+          sudo mount "$DEV" /mnt/gates
+          sudo chown "$(id -u):$(id -g)" /mnt/gates
+      - name: G7, window and depth only, alternated
+        run: |
+          set -eu
+          one() {
+            out="$RUNNER_TEMP/g7w-$1-$2"
+            mkdir -p "$out"
+            if [ "$1" = depth ]; then
+              SIO_EXP_SCAN_NO_WINDOW=1 harness/target/release/store-io-harness g7-window \
+                --secs 3 --tier uring --settle 0 --dir /mnt/gates --out "$out" >/dev/null
+            else
+              harness/target/release/store-io-harness g7-window \
+                --secs 3 --tier uring --settle 0 --dir /mnt/gates --out "$out" >/dev/null
+            fi
+            f=$(ls "$out"/*.md)
+            sed -n '/^| variant |/,/^$/p' "$f" | grep -v '^| variant\|^|--\|^$' | sed "s/^/rep $2 /"
+          }
+          lscpu | grep -m1 "Model name"
+          for rep in 1 2 3; do
+            if [ $((rep % 2)) = 1 ]; then one window $rep; one depth $rep
+            else one depth $rep; one window $rep; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g7w-${{ matrix.n }}
+          path: ${{ runner.temp }}/g7w-*/
+          if-no-files-found: ignore

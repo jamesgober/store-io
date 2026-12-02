@@ -229,6 +229,8 @@ struct Window {
     now: usize,
     /// Reads in a row that completed by the first reap after their submit.
     inline: usize,
+    /// exp/g7-window only: the window off (the measurement's control).
+    frozen: bool,
 }
 
 impl Window {
@@ -237,6 +239,7 @@ impl Window {
             depth,
             now: depth,
             inline: 0,
+            frozen: std::env::var_os("SIO_EXP_SCAN_NO_WINDOW").is_some(),
         }
     }
 
@@ -250,6 +253,9 @@ impl Window {
     /// counts toward reading one at a time, one that did not gives the scan
     /// its whole depth again.
     fn learn(&mut self, ring: &[Option<Pending>], before: u64, submitted: u64) {
+        if self.frozen {
+            return;
+        }
         for tag in before..submitted {
             let slot = (tag % self.depth as u64) as usize;
             if ring[slot].as_ref().is_some_and(|p| p.done.is_some()) {

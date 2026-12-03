@@ -937,6 +937,24 @@ pub trait Platform: Send + Sync + 'static {
     /// The raw error.
     fn flush_all(&self, file: &Self::File) -> RawResult<()>;
 
+    /// Probe only: a write performed now on the calling thread; `None`
+    /// where the platform has none.
+    fn write_now(
+        &self,
+        _file: &Self::File,
+        _offset: u64,
+        _data: &[u8],
+        _dsync: bool,
+    ) -> Option<RawResult<usize>> {
+        None
+    }
+
+    /// Probe only: a data flush performed now; `None` where the platform
+    /// has none.
+    fn flush_now(&self, _file: &Self::File) -> Option<RawResult<()>> {
+        None
+    }
+
     /// Gathers raw evidence about the file's filesystem, stack and device.
     ///
     /// # Errors

@@ -422,6 +422,21 @@ where
         dst[data.len()..padded].fill(0);
         // `padded <= chunk <= capacity`: the length always fits.
         let _fits = buf.set_len(padded);
+        if store_io_core::g3_probe::has(store_io_core::g3_probe::NOLANE) {
+            let at = r.map.locate(offset, padded as u64);
+            if let Some(result) = self.inner.platform.write_now(
+                &self.inner.file,
+                at,
+                buf.as_slice(),
+                self.inner.policy.dsync,
+            ) {
+                drop(before_issue()?);
+                return Ok(match result {
+                    Ok(n) if n == padded => Pumped::All,
+                    result => Pumped::Failed(result.err()),
+                });
+            }
+        }
         let mut lane = self.lane(r, Op::Write)?;
         drop(before_issue()?);
         // A power-safe commit: the `dsync` write is its whole cost, timed
@@ -780,6 +795,11 @@ where
                     0 => &inner.file,
                     s => &inner.flush_files[s - 1],
                 };
+                if store_io_core::g3_probe::has(store_io_core::g3_probe::NOLANE) {
+                    if let Some(r) = inner.platform.flush_now(file) {
+                        return r.map_err(Some);
+                    }
+                }
                 match inner.queues.flush_lane(slot) {
                     Some(mut lane) => flush_data(&mut lane, file),
                     None => flush_data(&mut inner.queues.get(0), file),

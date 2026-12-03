@@ -595,6 +595,27 @@ mod platform {
             sys::fsync(file.raw())
         }
 
+        fn write_now(
+            &self,
+            file: &PosixFile,
+            offset: u64,
+            data: &[u8],
+            dsync: bool,
+        ) -> Option<RawResult<usize>> {
+            Some(sys::write_data(
+                file.raw(),
+                data.as_ptr(),
+                data.len(),
+                offset as libc::off_t,
+                dsync,
+                file.traits(),
+            ))
+        }
+
+        fn flush_now(&self, file: &PosixFile) -> Option<RawResult<()>> {
+            Some(sys::flush_data(file.raw(), file.traits()))
+        }
+
         fn probe(&self, dir: &PosixDir, file: &PosixFile) -> RawResult<Evidence> {
             let mut ev = probe::probe(dir, file)?;
             // A raw block device has no file system: its `st_dev` is

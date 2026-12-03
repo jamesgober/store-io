@@ -14,6 +14,8 @@
 #![forbid(unsafe_code)]
 
 pub mod align;
+#[doc(hidden)]
+pub mod g3_probe;
 pub mod class;
 pub mod decide;
 pub mod errno;

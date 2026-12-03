@@ -549,15 +549,28 @@ impl Domain {
     /// Returns the clock it read (`None`: it read none), the entry of
     /// auto-tuning's sample.
     pub(crate) fn note_commit(&self) -> Option<u64> {
+        if store_io_core::g3_probe::has(store_io_core::g3_probe::NOTUNE) {
+            return None;
+        }
         let a = self.activity.as_ref().filter(|a| a.pace.is_none())?;
         let now = (a.clock)();
         a.qos.commit(now);
         Some(now)
     }
 
+    /// Probe only: [`Self::note_commit`] at a time already read.
+    fn note_commit_at(&self, at: u64) -> Option<u64> {
+        let a = self.activity.as_ref().filter(|a| a.pace.is_none())?;
+        a.qos.commit(at);
+        Some(at)
+    }
+
     /// Whether auto-tuning samples this store's commits: its device
     /// group's auto-tuning is on, and the store is no background call's.
     fn tuned(&self) -> bool {
+        if store_io_core::g3_probe::has(store_io_core::g3_probe::NOTUNE) {
+            return false;
+        }
         self.activity
             .as_ref()
             .is_some_and(|a| a.pace.is_none() && a.qos.tuned())
@@ -764,7 +777,12 @@ impl Domain {
         // a background one's never does. Its clock read is auto-tuning's
         // entry (or the flush thread's batch's, `from`).
         let entry = if class.is_commit() {
-            self.note_commit().map(|now| from.unwrap_or(now))
+            match from {
+                Some(at) if store_io_core::g3_probe::has(store_io_core::g3_probe::CLK) => {
+                    self.note_commit_at(at)
+                }
+                _ => self.note_commit().map(|now| from.unwrap_or(now)),
+            }
         } else {
             None
         };

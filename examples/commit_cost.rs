@@ -133,7 +133,6 @@ fn main() {
 
     let mut src = vec![0u8; K4];
     const N: usize = 6;
-    let zsrc: &'static mut [u8] = aligned(K4).0;
     let mut bufs: [&'static mut [u8]; N] = [
         aligned(K4).0,
         aligned(K4).0,
@@ -148,7 +147,7 @@ fn main() {
     let names = [
         "S store",
         "R raw file",
-        "Z store, direct, no copy",
+        "N store, direct write + barrier",
         "F store, RWF_DSYNC via lane",
         "L store, direct from pool",
         "D raw RWF_DSYNC",
@@ -171,10 +170,10 @@ fn main() {
                     // The prototype paths: F (3) today's write with RWF_DSYNC,
                     // no barrier; L (4) a direct write from a pool buffer;
                     // Z (2) a direct write from the caller's (aligned) memory.
-                    let mode = [0, 0, 3, 1, 2][which];
+                    let mode = [0, 0, 4, 1, 2][which];
                     let i = i_x[which];
                     let slot = i % half;
-                    let from: &mut [u8] = if which == 2 { &mut *zsrc } else { &mut src[..] };
+                    let from: &mut [u8] = &mut src[..];
                     from[..8].copy_from_slice(&i.to_le_bytes());
                     g3_probe::set_fast(mode);
                     let _ = pages
@@ -324,16 +323,16 @@ fn main() {
         med(&d)
     };
     println!(
-        "paired medians: S-R {:.3} us, D-R {:.3} us, F-D {:.3} us, L-D {:.3} us, Z-D {:.3} us; rates S/R {:.3}, D/F {:.3}, D/L {:.3}, D/Z {:.3}",
+        "paired medians: S-R {:.3} us, N-R {:.3} us, D-R {:.3} us, F-D {:.3} us, L-D {:.3} us; rates S/R {:.3}, R/N {:.3}, D/F {:.3}, D/L {:.3}",
         pd(0, 1),
+        pd(2, 1),
         pd(5, 1),
         pd(3, 5),
         pd(4, 5),
-        pd(2, 5),
         ms[1] / ms[0],
+        ms[1] / ms[2],
         ms[5] / ms[3],
-        ms[5] / ms[4],
-        ms[5] / ms[2]
+        ms[5] / ms[4]
     );
     drop(pages);
     drop(store);

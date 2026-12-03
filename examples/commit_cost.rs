@@ -6,7 +6,8 @@
 //!    descriptor), at the region's second-half pages (found by a marker);
 //! M: R's loop, its buffer in an anonymous mmap marked MADV_DONTFORK (as the
 //!    pool's arena is);
-//! P: R's loop, its buffer in a plain anonymous mmap.
+//! P: R's loop, its buffer in a plain anonymous mmap;
+//! D: one `pwritev2(RWF_DSYNC)` on the raw file, no `fdatasync`.
 //! Per side: mean latency per op (median over rounds) and the thread's user
 //! and system CPU per op (from /proc/thread-self/stat over all rounds).
 //! Usage: commit_cost DIR ROUNDS BURST_MS
@@ -34,6 +35,7 @@ const O_DIRECT: i32 = 0o40000;
 unsafe extern "C" {
     fn mmap(a: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     fn madvise(a: *mut u8, len: usize, advice: i32) -> i32;
+    fn pwritev2(fd: i32, iov: *const [usize; 2], n: i32, off: i64, flags: i32) -> isize;
 }
 
 /// A 4 KiB slice at the start of a fresh 1 MiB anonymous private mapping.
@@ -148,13 +150,14 @@ fn main() {
     rf.sync_all().unwrap();
 
     let mut src = vec![0u8; K4];
-    const N: usize = 5;
+    const N: usize = 6;
     let mut bufs: [&'static mut [u8]; N] = [
         aligned(K4).0,
         aligned(K4).0,
         aligned(K4).0,
         mapped(true),
         mapped(false),
+        aligned(K4).0,
     ];
     let mut i_s = 0u64;
     let mut i_x = [0u64; N];
@@ -165,6 +168,7 @@ fn main() {
         "C raw on container",
         "M raw, mmap+DONTFORK",
         "P raw, plain mmap",
+        "D raw RWF_DSYNC",
     ];
     let mut run = |which: usize, until: Instant| -> (u64, Duration, [f64; 5]) {
         let mut n = 0u64;
@@ -194,10 +198,20 @@ fn main() {
                     let buf = &mut *bufs[which];
                     buf.copy_from_slice(&src);
                     let m0 = Instant::now();
-                    f.write_at(buf, off).unwrap();
+                    if which == 5 {
+                        use std::os::fd::AsRawFd;
+                        let iov = [buf.as_ptr() as usize, K4];
+                        // SAFETY: one live iovec over `buf`; RWF_DSYNC is 2.
+                        let n = unsafe { pwritev2(f.as_raw_fd(), &iov, 1, off as i64, 2) };
+                        assert_eq!(n, K4 as isize, "pwritev2");
+                    } else {
+                        f.write_at(buf, off).unwrap();
+                    }
                     let m1 = Instant::now();
                     let m2 = Instant::now();
-                    f.sync_data().unwrap();
+                    if which != 5 {
+                        f.sync_data().unwrap();
+                    }
                     let m3 = Instant::now();
                     i_x[which] += 1;
                     [m0, m1, m2, m3]
@@ -290,6 +304,24 @@ fn main() {
         .zip(&sides[1].means)
         .map(|(a, b)| a - b)
         .collect();
+    let d_dr: Vec<f64> = sides[5]
+        .means
+        .iter()
+        .zip(&sides[1].means)
+        .map(|(a, b)| a - b)
+        .collect();
+    let d_sd: Vec<f64> = sides[0]
+        .means
+        .iter()
+        .zip(&sides[5].means)
+        .map(|(a, b)| a - b)
+        .collect();
+    println!(
+        "paired medians: D-R {:.3} us, S-D {:.3} us; rate D/R {:.3}",
+        med(&d_dr),
+        med(&d_sd),
+        ms[1] / ms[5]
+    );
     let d_sm: Vec<f64> = sides[0]
         .means
         .iter()

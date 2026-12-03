@@ -937,12 +937,44 @@ where
         Ok(s.receipt(&self.state, ticket.start, ticket.end, need, false, synced))
     }
 
+    /// Probe only: the lean path, one direct `RWF_DSYNC` write.
+    fn write_durable_now(
+        &self,
+        pos: RegionPos,
+        data: &[u8],
+        zero_copy: bool,
+    ) -> Result<DurableReceipt, Error> {
+        let s = &self.store;
+        let _pass = self.pass()?;
+        s.ready_for(&self.state)?;
+        let end = self.check(&pos, data.len())?;
+        let len = data.len();
+        let off = self.state.map.locate(pos.offset, len as u64);
+        let file = &s.inner.file;
+        let r = if zero_copy {
+            s.inner.platform.write_now(file, off, data, true)
+        } else {
+            let mut buf = s.take(len, ctx(&self.state))?;
+            buf.as_mut_capacity()[..len].copy_from_slice(data);
+            let _fits = buf.set_len(len);
+            s.inner.platform.write_now(file, off, buf.as_slice(), true)
+        };
+        match r {
+            Some(Ok(n)) if n == len => Ok(s.receipt(&self.state, pos.offset, end, 0, false, false)),
+            _ => panic!("probe: write_now failed"),
+        }
+    }
+
     /// Writes whole blocks at `pos` and makes them durable before returning.
     ///
     /// # Errors
     ///
     /// As [`Self::write`] and [`Self::sync_through`].
     pub fn write_durable(&self, pos: RegionPos, data: &[u8]) -> Result<DurableReceipt, Error> {
+        let mode = store_io_core::g3_probe::mode();
+        if mode >= 2 {
+            return self.write_durable_now(pos, data, mode == 3);
+        }
         store_io_core::g3_probe::mark(0);
         // Timed for auto-tuning from before the write (D-160).
         let entry = self.store.write_entry(&self.state);

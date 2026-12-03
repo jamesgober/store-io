@@ -2,12 +2,10 @@
 //! raw primitive goes. Alternates, in rounds, three sides:
 //! S: `PageRegion::write_durable` (pages in the region's first half);
 //! R: memcpy + pwrite + fdatasync on a raw O_DIRECT file of its own;
-//! C: the same raw loop on the store's container file (a second O_DIRECT
-//!    descriptor), at the region's second-half pages (found by a marker);
-//! B: R's loop, its buffer taken from the store's pool for each write and
-//!    returned after it (as the store does);
-//! K: R's loop from one pool buffer held throughout;
-//! D: one `pwritev2(RWF_DSYNC)` on the raw file, no `fdatasync`.
+//! D: one `pwritev2(RWF_DSYNC)` on the raw file, no `fdatasync`;
+//! F: the store's write path with `RWF_DSYNC`, no barrier (a prototype);
+//! L: a direct `RWF_DSYNC` write from a pool buffer, no lane (a prototype);
+//! Z: as L, from the caller's own (aligned) memory, no copy (a prototype).
 //! Per side: mean latency per op (median over rounds) and the thread's user
 //! and system CPU per op (from /proc/thread-self/stat over all rounds).
 //! Usage: commit_cost DIR ROUNDS BURST_MS
@@ -135,17 +133,13 @@ fn main() {
 
     let mut src = vec![0u8; K4];
     const N: usize = 6;
-    let sub = store
-        .submitter(store_io::submit::SubmitterConfig::default())
-        .unwrap();
-    let held: &'static mut store_io::submit::IoBuf = Box::leak(Box::new(sub.take_buf(K4).unwrap()));
-    assert_eq!(held.as_mut_slice().len(), K4);
+    let zsrc: &'static mut [u8] = aligned(K4).0;
     let mut bufs: [&'static mut [u8]; N] = [
         aligned(K4).0,
         aligned(K4).0,
         aligned(K4).0,
         aligned(K4).0,
-        held.as_mut_slice(),
+        aligned(K4).0,
         aligned(K4).0,
     ];
     let mut i_s = 0u64;
@@ -154,9 +148,9 @@ fn main() {
     let names = [
         "S store",
         "R raw file",
-        "C raw on container",
-        "F store, RWF_DSYNC proto",
-        "K raw, held pool buf",
+        "Z store, direct, no copy",
+        "F store, RWF_DSYNC via lane",
+        "L store, direct from pool",
         "D raw RWF_DSYNC",
     ];
     use store_io_core::g3_probe;
@@ -173,19 +167,23 @@ fn main() {
         while Instant::now() < until {
             let a = Instant::now();
             let m = match which {
-                3 => {
-                    // F: the prototype fast path (one RWF_DSYNC write, no barrier).
-                    let slot = i_x[3] % half;
-                    src[..8].copy_from_slice(&i_x[3].to_le_bytes());
-                    g3_probe::clear();
-                    g3_probe::set_fast(true);
+                2..=4 => {
+                    // The prototype paths: F (3) today's write with RWF_DSYNC,
+                    // no barrier; L (4) a direct write from a pool buffer;
+                    // Z (2) a direct write from the caller's (aligned) memory.
+                    let mode = [0, 0, 3, 1, 2][which];
+                    let i = i_x[which];
+                    let slot = i % half;
+                    let from: &mut [u8] = if which == 2 { &mut *zsrc } else { &mut src[..] };
+                    from[..8].copy_from_slice(&i.to_le_bytes());
+                    g3_probe::set_fast(mode);
                     let _ = pages
-                        .write_durable(pages.pos(slot * K4 as u64).unwrap(), &src)
+                        .write_durable(pages.pos(slot * K4 as u64).unwrap(), from)
                         .unwrap();
-                    g3_probe::set_fast(false);
-                    i_x[3] += 1;
-                    let m = g3_probe::marks();
-                    [m[8].unwrap(), m[9].unwrap(), m[9].unwrap(), m[9].unwrap()]
+                    g3_probe::set_fast(0);
+                    i_x[which] += 1;
+                    let now = Instant::now();
+                    [now; 4]
                 }
                 0 => {
                     let slot = i_s % half;
@@ -209,17 +207,9 @@ fn main() {
                 }
                 _ => {
                     let i = i_x[which];
-                    let (f, off) = if which == 2 {
-                        (&cf, base + (half + 1 + i % (half - 1)) * K4 as u64)
-                    } else {
-                        (&rf, (i % slots) * K4 as u64)
-                    };
+                    let (f, off) = (&rf, (i % slots) * K4 as u64);
                     src[..8].copy_from_slice(&i.to_le_bytes());
-                    let mut tb = (which == 99).then(|| sub.take_buf(K4).unwrap());
-                    let buf: &mut [u8] = match tb.as_mut() {
-                        Some(b) => b.as_mut_slice(),
-                        None => &mut *bufs[which],
-                    };
+                    let buf: &mut [u8] = &mut *bufs[which];
                     buf.copy_from_slice(&src);
                     let m0 = Instant::now();
                     if which == 5 {
@@ -232,7 +222,6 @@ fn main() {
                         f.write_at(buf, off).unwrap();
                     }
                     let m1 = Instant::now();
-                    drop(tb);
                     let m2 = Instant::now();
                     if which != 5 {
                         f.sync_data().unwrap();
@@ -325,77 +314,26 @@ fn main() {
         );
     }
     // Per-round paired differences.
-    let d_sr: Vec<f64> = sides[0]
-        .means
-        .iter()
-        .zip(&sides[1].means)
-        .map(|(a, b)| a - b)
-        .collect();
-    let d_sc: Vec<f64> = sides[0]
-        .means
-        .iter()
-        .zip(&sides[2].means)
-        .map(|(a, b)| a - b)
-        .collect();
-    let d_cr: Vec<f64> = sides[2]
-        .means
-        .iter()
-        .zip(&sides[1].means)
-        .map(|(a, b)| a - b)
-        .collect();
-    let d_mr: Vec<f64> = sides[3]
-        .means
-        .iter()
-        .zip(&sides[1].means)
-        .map(|(a, b)| a - b)
-        .collect();
-    let d_pr: Vec<f64> = sides[4]
-        .means
-        .iter()
-        .zip(&sides[1].means)
-        .map(|(a, b)| a - b)
-        .collect();
-    let d_dr: Vec<f64> = sides[5]
-        .means
-        .iter()
-        .zip(&sides[1].means)
-        .map(|(a, b)| a - b)
-        .collect();
-    let d_fd: Vec<f64> = sides[3]
-        .means
-        .iter()
-        .zip(&sides[5].means)
-        .map(|(a, b)| a - b)
-        .collect();
-    let d_sd: Vec<f64> = sides[0]
-        .means
-        .iter()
-        .zip(&sides[5].means)
-        .map(|(a, b)| a - b)
-        .collect();
+    let pd = |a: usize, b: usize| -> f64 {
+        let d: Vec<f64> = sides[a]
+            .means
+            .iter()
+            .zip(&sides[b].means)
+            .map(|(x, y)| x - y)
+            .collect();
+        med(&d)
+    };
     println!(
-        "paired medians: D-R {:.3} us, S-D {:.3} us, F-D {:.3} us; rate D/R {:.3}, F/D {:.3}",
-        med(&d_dr),
-        med(&d_sd),
-        med(&d_fd),
-        ms[1] / ms[5],
-        ms[5] / ms[3]
-    );
-    let d_sm: Vec<f64> = sides[0]
-        .means
-        .iter()
-        .zip(&sides[3].means)
-        .map(|(a, b)| a - b)
-        .collect();
-    println!(
-        "paired medians: S-R {:.3} us, S-C {:.3} us, C-R {:.3} us, B-R {:.3} us, K-R {:.3} us, S-B {:.3} us; rate S/R {:.3}",
-        med(&d_sr),
-        med(&d_sc),
-        med(&d_cr),
-        med(&d_mr),
-        med(&d_pr),
-        med(&d_sm),
-        ms[1] / ms[0]
+        "paired medians: S-R {:.3} us, D-R {:.3} us, F-D {:.3} us, L-D {:.3} us, Z-D {:.3} us; rates S/R {:.3}, D/F {:.3}, D/L {:.3}, D/Z {:.3}",
+        pd(0, 1),
+        pd(5, 1),
+        pd(3, 5),
+        pd(4, 5),
+        pd(2, 5),
+        ms[1] / ms[0],
+        ms[5] / ms[3],
+        ms[5] / ms[4],
+        ms[5] / ms[2]
     );
     drop(pages);
     drop(store);

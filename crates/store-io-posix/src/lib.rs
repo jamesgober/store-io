@@ -107,7 +107,6 @@ mod uring;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 /// Probe only (exp/g3-probe, never merged): the times this thread last
 /// began and ended a data write and a data flush.
-
 pub use dir::PosixDir;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use file::PosixFile;
@@ -438,6 +437,24 @@ mod platform {
 
         fn open_dir(&self, path: &Path, create: bool) -> RawResult<PosixDir> {
             PosixDir::open(self, path, create)
+        }
+
+        fn write_now(
+            &self,
+            file: &PosixFile,
+            offset: u64,
+            data: &[u8],
+            dsync: bool,
+        ) -> Option<RawResult<usize>> {
+            use std::os::fd::AsRawFd;
+            Some(sys::write_data(
+                file.as_raw_fd(),
+                data.as_ptr(),
+                data.len(),
+                offset as libc::off_t,
+                dsync,
+                file.traits(),
+            ))
         }
 
         fn create_file(&self, dir: &PosixDir, name: &FileName) -> RawResult<PosixFile> {

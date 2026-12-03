@@ -686,6 +686,19 @@ pub trait Platform: Send + Sync + 'static {
         file: &Self::File,
     ) -> RawResult<()>;
 
+    /// Probe only: a write of `data` at `offset` performed now on the
+    /// calling thread, durable at completion when `dsync`; `None` where the
+    /// platform has none.
+    fn write_now(
+        &self,
+        _file: &Self::File,
+        _offset: u64,
+        _data: &[u8],
+        _dsync: bool,
+    ) -> Option<RawResult<usize>> {
+        None
+    }
+
     /// Removes a file.
     ///
     /// # Errors

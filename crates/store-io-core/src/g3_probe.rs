@@ -15,18 +15,26 @@ thread_local! {
 }
 
 thread_local! {
-    static FAST: Cell<bool> = const { Cell::new(false) };
+    static FAST: Cell<u8> = const { Cell::new(0) };
 }
 
-/// Sets this thread's prototype fast path on or off.
-pub fn set_fast(on: bool) {
-    FAST.with(|f| f.set(on));
+/// Sets this thread's prototype path: 0 today's, 1 today's write with
+/// `RWF_DSYNC` and no barrier, 2 a direct write from a pool buffer, 3 a
+/// direct write from the caller's memory. Marks are taken only in 0.
+pub fn set_fast(mode: u8) {
+    FAST.with(|f| f.set(mode));
 }
 
-/// Whether this thread's prototype fast path is on.
+/// This thread's prototype path.
+#[must_use]
+pub fn mode() -> u8 {
+    FAST.with(Cell::get)
+}
+
+/// Whether this thread's prototype path is 1.
 #[must_use]
 pub fn fast() -> bool {
-    FAST.with(Cell::get)
+    mode() == 1
 }
 
 /// Notes a value (a buffer's address).
@@ -54,5 +62,8 @@ pub fn clear() {
 /// Marks point `k` now.
 #[inline]
 pub fn mark(k: usize) {
+    if mode() != 0 {
+        return;
+    }
     MARKS.with(|m| m[k].set(Some(Instant::now())));
 }

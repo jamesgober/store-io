@@ -6,6 +6,7 @@ use core::ptr::NonNull;
 use std::sync::Arc;
 
 use crate::arena::{Arena, ArenaError, Protection};
+use crate::slots::Slots;
 use crate::stack::IndexStack;
 use crate::sync::{AtomicU32, Ordering};
 use crate::wipe::wipe;
@@ -145,6 +146,7 @@ impl Holdings {
 struct Inner {
     arena: Arena,
     offset: usize,
+    align: usize,
     classes: Box<[Class]>,
     sensitive: bool,
     protection: Protection,
@@ -248,6 +250,7 @@ impl BufPool {
             inner: Arc::new(Inner {
                 arena,
                 offset,
+                align: cfg.align,
                 classes: classes.into_boxed_slice(),
                 sensitive: cfg.sensitive,
                 protection,
@@ -402,6 +405,17 @@ impl BufPool {
                 (c.size, n, c.count)
             })
             .collect()
+    }
+
+    /// `count` claimable buffers of `size` bytes (a power of two at least
+    /// the pool's alignment) with this pool's alignment and sensitivity, in
+    /// an arena of their own: none of the pool's buffers ([`Slots`]).
+    ///
+    /// # Errors
+    ///
+    /// [`PoolError`] for no slot, a bad size, or a failed mapping.
+    pub fn slots(&self, count: usize, size: usize) -> Result<Slots, PoolError> {
+        Slots::new(count, size, self.inner.align, self.inner.sensitive)
     }
 
     /// Protections applied to a sensitive pool.

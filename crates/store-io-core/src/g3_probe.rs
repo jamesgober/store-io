@@ -1,0 +1,23 @@
+//! Probe only (exp/g3-probe5, never merged): this thread's prototype
+//! switches for the durable commit's cost.
+
+use std::cell::Cell;
+
+thread_local! {
+    static MODE: Cell<u8> = const { Cell::new(0) };
+}
+
+/// The one-piece direct write from a pool buffer, not the slot's (V6h).
+pub const NOSLOT: u8 = 64;
+
+/// Sets this thread's switches.
+pub fn set(m: u8) {
+    MODE.with(|c| c.set(m));
+}
+
+/// Whether `bit` is set on this thread.
+#[inline]
+#[must_use]
+pub fn has(bit: u8) -> bool {
+    MODE.with(|c| c.get() & bit != 0)
+}

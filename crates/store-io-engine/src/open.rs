@@ -398,6 +398,16 @@ where
         };
         let flush_files = flush_handles(&platform, &file, lanes);
         queues.keep_flush_lanes(1 + flush_files.len());
+        // A platform that performs inline writes a piece that fits from a
+        // direct write slot's own buffer (D-184, V6i): 16 KiB, or the
+        // pool's smallest buffer if that is larger. Slots that could not be
+        // mapped leave every write to the lanes, as on any other platform.
+        if queues.is_direct() && !read_only {
+            let size = WRITE_SLOT.max(pool.min_len());
+            if let Ok(slots) = pool.slots(queues.write_slots(), size) {
+                queues.lend_slots(slots);
+            }
+        }
         let mut report = report;
         report.flushes_in_flight = 1 + flush_files.len() as u8;
         let mut meta = meta;
@@ -718,3 +728,7 @@ fn header_verifies(b: &[u8]) -> bool {
     h[8..12].fill(0);
     store_io_format::crc32c::crc32c(&h) == stored
 }
+
+/// A direct write slot's buffer (V6i): pieces up to a 16 KiB page, the
+/// common database page and log block sizes, need no pool buffer.
+const WRITE_SLOT: usize = 16 << 10;

@@ -1,0 +1,39 @@
+name: G3 probe
+
+on:
+  push:
+    branches: [exp/g3-probe5]
+
+jobs:
+  probe:
+    name: Commit cost probe ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --release --example g3_cost
+      - name: A memory-backed device with a write-back cache
+        run: |
+          set -eux
+          if sudo modprobe null_blk nr_devices=1 gb=6 bs=4096 memory_backed=1 cache_size=1024 queue_mode=2 irqmode=0 completion_nsec=0; then
+            DEV=/dev/nullb0
+          else
+            sudo truncate -s 6G /dev/shm/gates.img
+            DEV=$(sudo losetup --show -f -b 4096 /dev/shm/gates.img)
+          fi
+          grep -qx "write back" /sys/block/$(basename "$DEV")/queue/write_cache
+          sudo mkfs.ext4 -q -m 0 -b 4096 -E lazy_itable_init=0,lazy_journal_init=0 "$DEV"
+          sudo mkdir -p /mnt/gates
+          sudo mount "$DEV" /mnt/gates
+          sudo chown "$(id -u):$(id -g)" /mnt/gates
+      - name: Probe
+        run: |
+          set -eu
+          lscpu | grep -E "Model name" || true
+          for i in 1 2 3; do target/release/examples/g3_cost /mnt/gates 30 250; done

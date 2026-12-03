@@ -8,6 +8,10 @@
 //! blocking. An [`IoBuf`] owns its slot exclusively, moves into an I/O and
 //! back out in the completion, and returns to its class when dropped.
 //!
+//! [`BufPool::slots`] makes a fixed set of buffers, each claimed with its
+//! own busy mark ([`Slots`]): for a caller that claims a mark for the
+//! operation anyway, the buffer comes with the claim.
+//!
 //! A pool configured as sensitive wipes every buffer on return ([`wipe`]),
 //! and locks its arena in RAM and out of core dumps where the OS allows it.
 
@@ -18,6 +22,7 @@ pub mod arena;
 mod pad;
 pub mod pool;
 mod queue;
+pub mod slots;
 mod stack;
 mod sync;
 mod wait;
@@ -26,6 +31,7 @@ mod wipe;
 pub use pad::CachePadded;
 pub use pool::{BufPool, ClassSpec, Exhausted, IoBuf, PoolConfig, PoolError};
 pub use queue::IndexQueue;
+pub use slots::{Slot, Slots};
 pub use stack::IndexStack;
 pub use wait::WaitWord;
 pub use wipe::wipe;

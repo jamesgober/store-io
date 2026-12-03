@@ -360,7 +360,11 @@ pub(crate) fn write_data(
 ) -> RawResult<usize> {
     let bdev = traits.bdev;
     let flags: c_int = if dsync && !bdev { libc::RWF_DSYNC } else { 0 };
-    let mut result = pwritev2(fd, ptr, len, offset, flags);
+    let mut result = if flags == 0 && !store_io_core::g3_probe::has(store_io_core::g3_probe::PWV2) {
+        pwrite(fd, ptr, len, offset)
+    } else {
+        pwritev2(fd, ptr, len, offset, flags)
+    };
     if dsync && bdev && result == Ok(len) {
         result = fdatasync(fd).map(|()| len);
     }
@@ -384,6 +388,19 @@ pub(crate) fn read_data(
 #[inline]
 pub(crate) fn flush_data(fd: RawFd, _traits: FileTraits) -> RawResult<()> {
     fdatasync(fd)
+}
+
+/// `pwrite(2)` of one buffer at `offset` (probe).
+#[inline]
+pub(crate) fn pwrite(
+    fd: RawFd,
+    ptr: *const u8,
+    len: usize,
+    offset: libc::off_t,
+) -> RawResult<usize> {
+    // SAFETY: as `pwritev2`.
+    let n = unsafe { libc::pwrite(fd, ptr.cast::<c_void>(), len, offset) };
+    usize::try_from(n).map_err(|_| last_errno())
 }
 
 /// `pwritev2(2)` of one buffer at `offset` with the given `RWF_*` flags.

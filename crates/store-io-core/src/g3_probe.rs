@@ -9,6 +9,8 @@ thread_local! {
 
 /// The one-piece direct write from a pool buffer, not the slot's (V6h).
 pub const NOSLOT: u8 = 64;
+/// The inline write through pwritev2 with no flags, not pwrite (as built).
+pub const PWV2: u8 = 128;
 
 /// Sets this thread's switches.
 pub fn set(m: u8) {

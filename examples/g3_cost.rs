@@ -2,8 +2,9 @@
 //! primitive, and what each candidate cut saves. Alternates, in rounds:
 //! R: copy into an aligned buffer + pwrite + fdatasync on a raw O_DIRECT
 //!    file (G1's raw side);
-//! S: `PageRegion::write_durable` as built (V6i: the slot's own buffer);
-//! P: S with the write from a pool buffer under the slot's mark (V6h).
+//! RV: R through pwritev2 (one iovec, no flags);
+//! S: `PageRegion::write_durable`, its write through pwrite;
+//! V: S, its write through pwritev2 (as built).
 //! Per side: mean latency per op (median over rounds); paired per-round
 //! differences against R and rate ratios R/side.
 //! Usage: g3_cost DIR ROUNDS BURST_MS
@@ -22,7 +23,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use store_io::{Store, StoreOptions};
-use store_io_core::g3_probe::{self, NOSLOT};
+use store_io_core::g3_probe::{self, PWV2};
 
 const K4: usize = 4096;
 const SPAN: u64 = 256 << 20;
@@ -34,9 +35,9 @@ fn aligned(n: usize) -> &'static mut [u8] {
     unsafe { std::slice::from_raw_parts_mut(alloc_zeroed(l), n) }
 }
 
-const N: usize = 3;
-const NAMES: [&str; N] = ["R", "S", "P"];
-const MODES: [u8; N] = [0, 0, NOSLOT];
+const N: usize = 4;
+const NAMES: [&str; N] = ["R", "RV", "S", "V"];
+const MODES: [u8; N] = [0, 0, 0, PWV2];
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -81,6 +82,24 @@ fn main() {
             if which == 0 {
                 rbuf.copy_from_slice(&src);
                 rf.write_at(rbuf, (k % slots) * K4 as u64).unwrap();
+                rf.sync_data().unwrap();
+            } else if which == 1 {
+                rbuf.copy_from_slice(&src);
+                let iov = libc::iovec {
+                    iov_base: rbuf.as_mut_ptr().cast(),
+                    iov_len: K4,
+                };
+                // SAFETY: one iovec over `rbuf`, alive for the call.
+                let n = unsafe {
+                    libc::pwritev2(
+                        std::os::fd::AsRawFd::as_raw_fd(&rf),
+                        &raw const iov,
+                        1,
+                        ((k % slots) * K4 as u64) as libc::off_t,
+                        0,
+                    )
+                };
+                assert_eq!(n, K4 as isize);
                 rf.sync_data().unwrap();
             } else {
                 g3_probe::set(MODES[which]);

@@ -32,10 +32,11 @@ use crate::uring::ring::Flavour;
 
 /// A per-thread synchronous queue.
 ///
-/// **Inline** (the default): `submit` performs the system call (`pwritev2`,
-/// `preadv2` or `fdatasync`) and stores the completion in a ring allocated
-/// once, sized by [`QueueConfig::depth`]; `reap` drains the ring, and `wait`
-/// does the same, since nothing ever completes later. Zero thread hops.
+/// **Inline** (the default): `submit` performs the system call (`pwrite`,
+/// `pwritev2(RWF_DSYNC)`, `pread` or `fdatasync`) and stores the completion
+/// in a ring allocated once, sized by [`QueueConfig::depth`]; `reap` drains
+/// the ring, and `wait` does the same, since nothing ever completes later.
+/// Zero thread hops.
 /// Holding no completion, it also performs an operation directly
 /// (`Queue::perform`): the same system call and checks, no completion.
 ///

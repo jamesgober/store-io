@@ -360,14 +360,14 @@ pub(crate) fn write_data(
 ) -> RawResult<usize> {
     let bdev = traits.bdev;
     let flags: c_int = if dsync && !bdev { libc::RWF_DSYNC } else { 0 };
-    let mut result = pwritev2(fd, ptr, len, offset, flags);
+    let mut result = pwrite_flags(fd, ptr, len, offset, flags);
     if dsync && bdev && result == Ok(len) {
         result = fdatasync(fd).map(|()| len);
     }
     result
 }
 
-/// A data read of one buffer at `offset` (`preadv2`). Returns the bytes
+/// A data read of one buffer at `offset` (`pread`). Returns the bytes
 /// read, which may be fewer than `len`.
 #[inline]
 pub(crate) fn read_data(
@@ -376,7 +376,7 @@ pub(crate) fn read_data(
     len: usize,
     offset: libc::off_t,
 ) -> RawResult<usize> {
-    preadv2(fd, ptr, len, offset, 0)
+    pread(fd, ptr, len, offset)
 }
 
 /// A data flush (`fdatasync`): the data, the metadata needed to read it,
@@ -386,45 +386,48 @@ pub(crate) fn flush_data(fd: RawFd, _traits: FileTraits) -> RawResult<()> {
     fdatasync(fd)
 }
 
-/// `pwritev2(2)` of one buffer at `offset` with the given `RWF_*` flags.
-/// Returns the bytes written, which may be fewer than `len`.
+/// `pwritev2(2)` of one buffer at `offset` with the given `RWF_*` flags,
+/// or `pwrite(2)` when there are none. Returns the bytes written, which may
+/// be fewer than `len`.
 #[inline]
-pub(crate) fn pwritev2(
+pub(crate) fn pwrite_flags(
     fd: RawFd,
     ptr: *const u8,
     len: usize,
     offset: libc::off_t,
     flags: c_int,
 ) -> RawResult<usize> {
-    let iov = libc::iovec {
-        iov_base: ptr.cast_mut().cast::<c_void>(),
-        iov_len: len,
+    // With no flags, the same write through pwrite(2), the kernel's
+    // single-buffer path: pwritev2 first imports and walks an iovec, 120 to
+    // 180 ns more a 4 KiB O_DIRECT write on CI's EPYC runners, 55 ns on its
+    // Xeon 6975P-C (D-186).
+    let n = if flags == 0 {
+        // SAFETY: pwrite(2): `ptr` points at `len` readable bytes that the
+        // caller's `IoBuf` owns for the whole call (platform contract 1);
+        // the kernel reads, never writes, the buffer.
+        unsafe { libc::pwrite(fd, ptr.cast::<c_void>(), len, offset) }
+    } else {
+        let iov = libc::iovec {
+            iov_base: ptr.cast_mut().cast::<c_void>(),
+            iov_len: len,
+        };
+        // SAFETY: pwritev2(2): `iov` describes `len` readable bytes that the
+        // caller's `IoBuf` owns for the whole call (platform contract 1);
+        // the kernel reads, never writes, the buffer; one iovec is passed.
+        unsafe { libc::pwritev2(fd, &raw const iov, 1, offset, flags) }
     };
-    // SAFETY: pwritev2(2): `iov` describes `len` readable bytes that the
-    // caller's `IoBuf` owns for the whole call (platform contract 1); the
-    // kernel reads, never writes, the buffer; one iovec is passed.
-    let n = unsafe { libc::pwritev2(fd, &raw const iov, 1, offset, flags) };
     usize::try_from(n).map_err(|_| last_errno())
 }
 
-/// `preadv2(2)` of one buffer at `offset`. Returns the bytes read, which may
-/// be fewer than `len`.
+/// `pread(2)` of one buffer at `offset` (no read takes `RWF_*` flags; as
+/// `pwrite_flags` without them, D-186). Returns the bytes read, which may be
+/// fewer than `len`.
 #[inline]
-pub(crate) fn preadv2(
-    fd: RawFd,
-    ptr: *mut u8,
-    len: usize,
-    offset: libc::off_t,
-    flags: c_int,
-) -> RawResult<usize> {
-    let iov = libc::iovec {
-        iov_base: ptr.cast::<c_void>(),
-        iov_len: len,
-    };
-    // SAFETY: preadv2(2): `iov` describes `len` writable bytes that the
+pub(crate) fn pread(fd: RawFd, ptr: *mut u8, len: usize, offset: libc::off_t) -> RawResult<usize> {
+    // SAFETY: pread(2): `ptr` points at `len` writable bytes that the
     // caller's `IoBuf` owns exclusively for the whole call (platform contract
-    // 1); one iovec is passed.
-    let n = unsafe { libc::preadv2(fd, &raw const iov, 1, offset, flags) };
+    // 1).
+    let n = unsafe { libc::pread(fd, ptr.cast::<c_void>(), len, offset) };
     usize::try_from(n).map_err(|_| last_errno())
 }
 
@@ -740,11 +743,11 @@ mod tests {
         );
         assert_eq!(fallocate(-1, 0, 0, 1).map_err(|e| e.code), Err(libc::EBADF));
         assert_eq!(
-            pwritev2(-1, [0u8; 1].as_ptr(), 1, 0, 0).map_err(|e| e.code),
+            pwrite_flags(-1, [0u8; 1].as_ptr(), 1, 0, 0).map_err(|e| e.code),
             Err(libc::EBADF)
         );
         assert_eq!(
-            preadv2(-1, [0u8; 1].as_mut_ptr(), 1, 0, 0).map_err(|e| e.code),
+            pread(-1, [0u8; 1].as_mut_ptr(), 1, 0).map_err(|e| e.code),
             Err(libc::EBADF)
         );
         assert_eq!(
@@ -778,6 +781,53 @@ mod tests {
         );
         let cs = cachestat(-1, 0, 1).map(|_| ()).map_err(|e| e.code);
         assert!(matches!(cs, Err(libc::EBADF | libc::ENOSYS)));
+    }
+
+    #[test]
+    fn test_positional_writes_with_and_without_flags_read_back() {
+        use std::os::fd::AsRawFd;
+        let p = std::env::temp_dir().join(format!(".store-io-pos-{}", std::process::id()));
+        // A file a killed run left under a recycled pid is replaced.
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&p)
+            .unwrap();
+        let fd = f.as_raw_fd();
+        let a = [0xa5u8; 4096];
+        let b = [0x5au8; 4096];
+        // pwrite(2) (no flags), then pwritev2(2) (RWF_DSYNC), each at its
+        // own offset, the second past the end the first left.
+        assert_eq!(pwrite_flags(fd, a.as_ptr(), a.len(), 0, 0), Ok(a.len()));
+        assert_eq!(
+            pwrite_flags(fd, b.as_ptr(), b.len(), 8192, libc::RWF_DSYNC),
+            Ok(b.len())
+        );
+        assert_eq!(
+            write_data(fd, b.as_ptr(), 512, 4096, false, FileTraits { bdev: false }),
+            Ok(512)
+        );
+        // Flags reach the kernel: one it does not know is refused, where a
+        // plain pwrite(2) would have written.
+        assert_eq!(
+            pwrite_flags(fd, a.as_ptr(), a.len(), 0, 1 << 30).map_err(|e| e.code),
+            Err(libc::EOPNOTSUPP)
+        );
+        let mut got = vec![0u8; 12288];
+        assert_eq!(pread(fd, got.as_mut_ptr(), got.len(), 0), Ok(got.len()));
+        assert!(got[..4096].iter().all(|&x| x == 0xa5));
+        assert!(got[4096..4608].iter().all(|&x| x == 0x5a));
+        assert!(got[4608..8192].iter().all(|&x| x == 0));
+        assert!(got[8192..].iter().all(|&x| x == 0x5a));
+        // At an offset, and short at the end of the file.
+        let mut tail = [0u8; 100];
+        assert_eq!(read_data(fd, tail.as_mut_ptr(), 100, 12238), Ok(50));
+        assert!(tail[..50].iter().all(|&x| x == 0x5a));
+        assert_eq!(pread(fd, tail.as_mut_ptr(), 100, 12288), Ok(0));
+        drop(f);
+        let _cleanup = std::fs::remove_file(&p);
     }
 
     #[test]

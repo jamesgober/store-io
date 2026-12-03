@@ -1213,6 +1213,15 @@ M = [
  ("crates/store-io-engine/src/open.rs", "        if queues.is_direct() && !read_only {", "        if queues.is_direct() {", ["-p", "store-io-engine", "--lib", "stats::"]),
  ("crates/store-io-engine/src/open.rs", "            let size = WRITE_SLOT.max(pool.min_len());", "            let size = WRITE_SLOT.min(pool.min_len());", ["-p", "store-io-engine", "--lib", "stats::"]),
  ("crates/store-io-engine/src/open.rs", "        if queues.is_direct() && !read_only {", "        if queues.is_direct() && !read_only && false {", ["-p", "store-io-engine", "--lib", "stats::"]),
+ # V6j: a write with no flags through pwrite(2), reads through pread(2)
+ # (D-186). `flags == 0` to `false` is equivalent (every write through
+ # pwritev2, only slower) and is not entered. Which writes carry RWF_DSYNC
+ # (`dsync && !bdev` in `write_data`, `rw_flags` in the io_uring fallback)
+ # is not observable without tracing system calls or cutting power (0.9's
+ # power-cut certification).
+ ('crates/store-io-posix/src/sys.rs', '    let n = if flags == 0 {', '    let n = if true {', POSIX),
+ ('crates/store-io-posix/src/sys.rs', 'unsafe { libc::pwrite(fd, ptr.cast::<c_void>(), len, offset) }', 'unsafe { libc::pwrite(fd, ptr.cast::<c_void>(), len, 0) }', POSIX),
+ ('crates/store-io-posix/src/sys.rs', 'let n = unsafe { libc::pread(fd, ptr.cast::<c_void>(), len, offset) };', 'let n = unsafe { libc::pread(fd, ptr.cast::<c_void>(), len, offset & !4095) };', POSIX),
  # E7 C1: each cached write's exact fate (kept whole, torn at whole
  # blocks and never past its end, lost, lost past the list); its length
  # in blocks; the step probe before each step that can change a crash

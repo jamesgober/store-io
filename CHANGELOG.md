@@ -103,6 +103,12 @@
   probe on CI's Xeon 6975P-C, paired rounds against G1's raw write
   (null_blk): 0.34 us over raw, against 0.375 with a pool buffer.
 
+- Platform: **on Linux a write with no flags goes through `pwrite(2)`,
+  every read through `pread(2)`** (V6j, D-186), not `pwritev2(2)` or
+  `preadv2(2)` of one buffer: 120 to 180 ns less a 4 KiB O_DIRECT write on
+  CI's EPYC runners, 55 ns on its Xeon 6975P-C. A `RWF_DSYNC` write still
+  goes through `pwritev2(2)`.
+
 - Engine: **`StoreSink` keeps its writes in flight together** (V6f3,
   D-182). A restore straight into a store wrote one piece at a time: each
   chunk copied into the region's fill piece, then the piece admitted,

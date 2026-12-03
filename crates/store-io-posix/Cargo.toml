@@ -32,7 +32,7 @@ store-io-buf      = { path = "../store-io-buf", version = "0.6.1" }
 store-io-platform = { path = "../store-io-platform", version = "0.6.1" }
 
 # The Linux ABI: open flags, openat2 resolve flags, fallocate modes, OFD lock
-# commands, pwritev2/preadv2, fstatfs, uname and the ioctl entry point. The
+# commands, pwrite/pwritev2/pread, fstatfs, uname and the ioctl entry point. The
 # structures libc does not expose (statx with its direct-I/O and atomic-write
 # fields, FIEMAP, cachestat, the NVMe admin command) are declared in sys.rs.
 libc = { version = "0.2.190", default-features = false }

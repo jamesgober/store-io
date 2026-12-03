@@ -37,7 +37,7 @@ use super::abi::{Cqe, SQE_FIXED_FILE, Sqe, op};
 use super::ring::{Fixed, Flavour, Reap, Ring, Want};
 use super::sys;
 use crate::file::PosixFile;
-use crate::sys::{errno, fdatasync, preadv2, pwritev2};
+use crate::sys::{errno, fdatasync, pread, pwrite_flags};
 
 /// `user_data` of the armed eventfd read. Never a table tag: a tag's low
 /// half is a slot index, below the depth.
@@ -556,21 +556,19 @@ fn finish(op: &mut InKernel, res: i32, fallbacks: Option<&mut u64>) -> RawResult
     };
     *fallbacks += 1;
     let offset = op.offset + done as libc::off_t;
-    let flags = rw_flags(op.write, false);
     let rest = match op.write {
-        Some(_) => pwritev2(
+        Some(_) => pwrite_flags(
             op.fd,
             op.buf.as_ptr().wrapping_add(done),
             len - done,
             offset,
-            flags,
+            rw_flags(op.write, false),
         ),
-        None => preadv2(
+        None => pread(
             op.fd,
             op.buf.as_mut_ptr().wrapping_add(done),
             len - done,
             offset,
-            flags,
         ),
     };
     rest.map(|n| done + n)

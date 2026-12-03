@@ -4,9 +4,9 @@
 //! R: memcpy + pwrite + fdatasync on a raw O_DIRECT file of its own;
 //! C: the same raw loop on the store's container file (a second O_DIRECT
 //!    descriptor), at the region's second-half pages (found by a marker);
-//! M: R's loop, its buffer in an anonymous mmap marked MADV_DONTFORK (as the
-//!    pool's arena is);
-//! P: R's loop, its buffer in a plain anonymous mmap;
+//! B: R's loop, its buffer taken from the store's pool for each write and
+//!    returned after it (as the store does);
+//! K: R's loop from one pool buffer held throughout;
 //! D: one `pwritev2(RWF_DSYNC)` on the raw file, no `fdatasync`.
 //! Per side: mean latency per op (median over rounds) and the thread's user
 //! and system CPU per op (from /proc/thread-self/stat over all rounds).
@@ -33,23 +33,7 @@ const SPAN: u64 = 256 << 20;
 const O_DIRECT: i32 = 0o40000;
 
 unsafe extern "C" {
-    fn mmap(a: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
-    fn madvise(a: *mut u8, len: usize, advice: i32) -> i32;
     fn pwritev2(fd: i32, iov: *const [usize; 2], n: i32, off: i64, flags: i32) -> isize;
-}
-
-/// A 4 KiB slice at the start of a fresh 1 MiB anonymous private mapping.
-fn mapped(dont_fork: bool) -> &'static mut [u8] {
-    const LEN: usize = 1 << 20;
-    // SAFETY: a fresh anonymous mapping, leaked for the process's life.
-    unsafe {
-        let p = mmap(std::ptr::null_mut(), LEN, 3, 0x22, -1, 0);
-        assert!(p as isize != -1, "mmap");
-        if dont_fork {
-            assert_eq!(madvise(p, LEN, 10), 0, "MADV_DONTFORK");
-        }
-        std::slice::from_raw_parts_mut(p, K4)
-    }
 }
 
 struct Aligned(&'static mut [u8]);
@@ -151,12 +135,17 @@ fn main() {
 
     let mut src = vec![0u8; K4];
     const N: usize = 6;
+    let sub = store
+        .submitter(store_io::submit::SubmitterConfig::default())
+        .unwrap();
+    let held: &'static mut store_io::submit::IoBuf = Box::leak(Box::new(sub.take_buf(K4).unwrap()));
+    assert_eq!(held.as_mut_slice().len(), K4);
     let mut bufs: [&'static mut [u8]; N] = [
         aligned(K4).0,
         aligned(K4).0,
         aligned(K4).0,
-        mapped(true),
-        mapped(false),
+        aligned(K4).0,
+        held.as_mut_slice(),
         aligned(K4).0,
     ];
     let mut i_s = 0u64;
@@ -166,8 +155,8 @@ fn main() {
         "S store",
         "R raw file",
         "C raw on container",
-        "M raw, mmap+DONTFORK",
-        "P raw, plain mmap",
+        "B raw, pool buf per op",
+        "K raw, held pool buf",
         "D raw RWF_DSYNC",
     ];
     use store_io_core::g3_probe;
@@ -210,7 +199,11 @@ fn main() {
                         (&rf, (i % slots) * K4 as u64)
                     };
                     src[..8].copy_from_slice(&i.to_le_bytes());
-                    let buf = &mut *bufs[which];
+                    let mut tb = (which == 3).then(|| sub.take_buf(K4).unwrap());
+                    let buf: &mut [u8] = match tb.as_mut() {
+                        Some(b) => b.as_mut_slice(),
+                        None => &mut *bufs[which],
+                    };
                     buf.copy_from_slice(&src);
                     let m0 = Instant::now();
                     if which == 5 {
@@ -223,6 +216,7 @@ fn main() {
                         f.write_at(buf, off).unwrap();
                     }
                     let m1 = Instant::now();
+                    drop(tb);
                     let m2 = Instant::now();
                     if which != 5 {
                         f.sync_data().unwrap();
@@ -365,7 +359,7 @@ fn main() {
         .map(|(a, b)| a - b)
         .collect();
     println!(
-        "paired medians: S-R {:.3} us, S-C {:.3} us, C-R {:.3} us, M-R {:.3} us, P-R {:.3} us, S-M {:.3} us; rate S/R {:.3}",
+        "paired medians: S-R {:.3} us, S-C {:.3} us, C-R {:.3} us, B-R {:.3} us, K-R {:.3} us, S-B {:.3} us; rate S/R {:.3}",
         med(&d_sr),
         med(&d_sc),
         med(&d_cr),

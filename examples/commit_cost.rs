@@ -170,6 +170,12 @@ fn main() {
         "P raw, plain mmap",
         "D raw RWF_DSYNC",
     ];
+    use store_io_core::g3_probe;
+    const NM: usize = g3_probe::N;
+    // The store's call, mark to mark: entry to mark 0, each mark to the
+    // next, the last to the return.
+    let mut seg = [0f64; NM + 1];
+    let mut seg_n = 0u64;
     let mut run = |which: usize, until: Instant| -> (u64, Duration, [f64; 5]) {
         let mut n = 0u64;
         let mut ph = [0f64; 5];
@@ -180,12 +186,21 @@ fn main() {
                 0 => {
                     let slot = i_s % half;
                     src[..8].copy_from_slice(&i_s.to_le_bytes());
+                    g3_probe::clear();
                     let _ = pages
                         .write_durable(pages.pos(slot * K4 as u64).unwrap(), &src)
                         .unwrap();
+                    let b = Instant::now();
                     i_s += 1;
-                    let m = store_io_posix::g3_probe::marks();
-                    [m[0].unwrap(), m[1].unwrap(), m[2].unwrap(), m[3].unwrap()]
+                    let m = g3_probe::marks();
+                    let m: [Instant; NM] = core::array::from_fn(|k| m[k].expect("every mark"));
+                    seg[0] += ns(a, m[0]);
+                    for k in 1..NM {
+                        seg[k] += ns(m[k - 1], m[k]);
+                    }
+                    seg[NM] += ns(m[NM - 1], b);
+                    seg_n += 1;
+                    [m[8], m[9], m[13], m[14]]
                 }
                 _ => {
                     let i = i_x[which];
@@ -247,6 +262,27 @@ fn main() {
             side.sys += s1 - s0;
         }
     }
+    // A mark's own cost: two marks back to back.
+    let cal = {
+        let n = 200_000;
+        let mut t = 0f64;
+        for _ in 0..n {
+            g3_probe::mark(0);
+            g3_probe::mark(1);
+            let m = g3_probe::marks();
+            t += ns(m[0].unwrap(), m[1].unwrap());
+        }
+        t / f64::from(n)
+    };
+    let segs: Vec<String> = seg
+        .iter()
+        .enumerate()
+        .map(|(k, x)| format!("{k}:{:.0}", x / seg_n as f64))
+        .collect();
+    println!(
+        "store segments ns/op (to mark k; {NM} is the return), one mark costs {cal:.0} ns: {}",
+        segs.join(" ")
+    );
     let med = |v: &[f64]| {
         let mut v = v.to_vec();
         v.sort_by(f64::total_cmp);

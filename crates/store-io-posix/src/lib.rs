@@ -107,29 +107,6 @@ mod uring;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 /// Probe only (exp/g3-probe, never merged): the times this thread last
 /// began and ended a data write and a data flush.
-#[doc(hidden)]
-pub mod g3_probe {
-    use std::cell::Cell;
-    use std::time::Instant;
-
-    thread_local! {
-        static MARKS: Cell<[Option<Instant>; 4]> = const { Cell::new([None; 4]) };
-    }
-
-    /// The marks: write begun, write ended, flush begun, flush ended.
-    #[must_use]
-    pub fn marks() -> [Option<Instant>; 4] {
-        MARKS.with(Cell::get)
-    }
-
-    pub(crate) fn mark(k: usize) {
-        MARKS.with(|m| {
-            let mut a = m.get();
-            a[k] = Some(Instant::now());
-            m.set(a);
-        });
-    }
-}
 
 pub use dir::PosixDir;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -3,11 +3,15 @@
 //! S: `PageRegion::write_durable` (pages in the region's first half);
 //! R: memcpy + pwrite + fdatasync on a raw O_DIRECT file of its own;
 //! C: the same raw loop on the store's container file (a second O_DIRECT
-//!    descriptor), at the region's second-half pages (found by a marker).
+//!    descriptor), at the region's second-half pages (found by a marker);
+//! M: R's loop, its buffer in an anonymous mmap marked MADV_DONTFORK (as the
+//!    pool's arena is);
+//! P: R's loop, its buffer in a plain anonymous mmap.
 //! Per side: mean latency per op (median over rounds) and the thread's user
 //! and system CPU per op (from /proc/thread-self/stat over all rounds).
 //! Usage: commit_cost DIR ROUNDS BURST_MS
-#![allow(unused_results,
+#![allow(
+    unused_results,
     clippy::unwrap_used,
     clippy::print_stdout,
     clippy::cast_precision_loss,
@@ -26,6 +30,25 @@ use store_io::{Store, StoreOptions};
 const K4: usize = 4096;
 const SPAN: u64 = 256 << 20;
 const O_DIRECT: i32 = 0o40000;
+
+unsafe extern "C" {
+    fn mmap(a: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+    fn madvise(a: *mut u8, len: usize, advice: i32) -> i32;
+}
+
+/// A 4 KiB slice at the start of a fresh 1 MiB anonymous private mapping.
+fn mapped(dont_fork: bool) -> &'static mut [u8] {
+    const LEN: usize = 1 << 20;
+    // SAFETY: a fresh anonymous mapping, leaked for the process's life.
+    unsafe {
+        let p = mmap(std::ptr::null_mut(), LEN, 3, 0x22, -1, 0);
+        assert!(p as isize != -1, "mmap");
+        if dont_fork {
+            assert_eq!(madvise(p, LEN, 10), 0, "MADV_DONTFORK");
+        }
+        std::slice::from_raw_parts_mut(p, K4)
+    }
+}
 
 struct Aligned(&'static mut [u8]);
 fn aligned(n: usize) -> Aligned {
@@ -75,7 +98,9 @@ fn main() {
     let slots = SPAN / K4 as u64;
     let half = slots / 2;
     // Find the region's offset in the container: a marker at page `half`.
-    let marker: Vec<u8> = (0..K4).map(|i| (i as u8) ^ 0xA5 ^ ((i >> 8) as u8)).collect();
+    let marker: Vec<u8> = (0..K4)
+        .map(|i| (i as u8) ^ 0xA5 ^ ((i >> 8) as u8))
+        .collect();
     let _ = pages
         .write_durable(pages.pos(half * K4 as u64).unwrap(), &marker)
         .unwrap();
@@ -123,10 +148,24 @@ fn main() {
     rf.sync_all().unwrap();
 
     let mut src = vec![0u8; K4];
-    let buf = aligned(K4).0;
-    let (mut i_s, mut i_r, mut i_c) = (0u64, 0u64, 0u64);
-    let mut sides: [Side; 3] = Default::default();
-    let names = ["S store", "R raw file", "C raw on container"];
+    const N: usize = 5;
+    let mut bufs: [&'static mut [u8]; N] = [
+        aligned(K4).0,
+        aligned(K4).0,
+        aligned(K4).0,
+        mapped(true),
+        mapped(false),
+    ];
+    let mut i_s = 0u64;
+    let mut i_x = [0u64; N];
+    let mut sides: [Side; N] = Default::default();
+    let names = [
+        "S store",
+        "R raw file",
+        "C raw on container",
+        "M raw, mmap+DONTFORK",
+        "P raw, plain mmap",
+    ];
     let mut run = |which: usize, until: Instant| -> (u64, Duration, [f64; 5]) {
         let mut n = 0u64;
         let mut ph = [0f64; 5];
@@ -145,13 +184,14 @@ fn main() {
                     [m[0].unwrap(), m[1].unwrap(), m[2].unwrap(), m[3].unwrap()]
                 }
                 _ => {
-                    let (f, off) = if which == 1 {
-                        (&rf, (i_r % slots) * K4 as u64)
+                    let i = i_x[which];
+                    let (f, off) = if which == 2 {
+                        (&cf, base + (half + 1 + i % (half - 1)) * K4 as u64)
                     } else {
-                        (&cf, base + (half + 1 + i_c % (half - 1)) * K4 as u64)
+                        (&rf, (i % slots) * K4 as u64)
                     };
-                    let i = if which == 1 { i_r } else { i_c };
                     src[..8].copy_from_slice(&i.to_le_bytes());
+                    let buf = &mut *bufs[which];
                     buf.copy_from_slice(&src);
                     let m0 = Instant::now();
                     f.write_at(buf, off).unwrap();
@@ -159,11 +199,7 @@ fn main() {
                     let m2 = Instant::now();
                     f.sync_data().unwrap();
                     let m3 = Instant::now();
-                    if which == 1 {
-                        i_r += 1;
-                    } else {
-                        i_c += 1;
-                    }
+                    i_x[which] += 1;
                     [m0, m1, m2, m3]
                 }
             };
@@ -178,12 +214,12 @@ fn main() {
         (n, t0.elapsed(), ph)
     };
     // Warm-up.
-    for w in 0..3 {
+    for w in 0..N {
         let _ = run(w, Instant::now() + Duration::from_millis(300));
     }
     for r in 0..rounds {
-        for k in 0..3 {
-            let which = (k + r) % 3;
+        for k in 0..N {
+            let which = (k + r) % N;
             let (u0, s0) = ticks();
             let (n, d, ph) = run(which, Instant::now() + burst);
             let (u1, s1) = ticks();
@@ -214,18 +250,60 @@ fn main() {
             s.sys as f64 * tick_us / s.ops as f64,
             s.ops
         );
-        let p: Vec<String> = s.ph.iter().map(|x| format!("{:.3}", x / 1e3 / s.ops as f64)).collect();
-        println!("    phases us/op: before {} | write {} | between {} | flush {} | after {}", p[0], p[1], p[2], p[3], p[4]);
+        let p: Vec<String> =
+            s.ph.iter()
+                .map(|x| format!("{:.3}", x / 1e3 / s.ops as f64))
+                .collect();
+        println!(
+            "    phases us/op: before {} | write {} | between {} | flush {} | after {}",
+            p[0], p[1], p[2], p[3], p[4]
+        );
     }
     // Per-round paired differences.
-    let d_sr: Vec<f64> = sides[0].means.iter().zip(&sides[1].means).map(|(a, b)| a - b).collect();
-    let d_sc: Vec<f64> = sides[0].means.iter().zip(&sides[2].means).map(|(a, b)| a - b).collect();
-    let d_cr: Vec<f64> = sides[2].means.iter().zip(&sides[1].means).map(|(a, b)| a - b).collect();
+    let d_sr: Vec<f64> = sides[0]
+        .means
+        .iter()
+        .zip(&sides[1].means)
+        .map(|(a, b)| a - b)
+        .collect();
+    let d_sc: Vec<f64> = sides[0]
+        .means
+        .iter()
+        .zip(&sides[2].means)
+        .map(|(a, b)| a - b)
+        .collect();
+    let d_cr: Vec<f64> = sides[2]
+        .means
+        .iter()
+        .zip(&sides[1].means)
+        .map(|(a, b)| a - b)
+        .collect();
+    let d_mr: Vec<f64> = sides[3]
+        .means
+        .iter()
+        .zip(&sides[1].means)
+        .map(|(a, b)| a - b)
+        .collect();
+    let d_pr: Vec<f64> = sides[4]
+        .means
+        .iter()
+        .zip(&sides[1].means)
+        .map(|(a, b)| a - b)
+        .collect();
+    let d_sm: Vec<f64> = sides[0]
+        .means
+        .iter()
+        .zip(&sides[3].means)
+        .map(|(a, b)| a - b)
+        .collect();
     println!(
-        "paired medians: S-R {:.3} us, S-C {:.3} us, C-R {:.3} us; rate S/R {:.3}",
+        "paired medians: S-R {:.3} us, S-C {:.3} us, C-R {:.3} us, M-R {:.3} us, P-R {:.3} us, S-M {:.3} us; rate S/R {:.3}",
         med(&d_sr),
         med(&d_sc),
         med(&d_cr),
+        med(&d_mr),
+        med(&d_pr),
+        med(&d_sm),
         ms[1] / ms[0]
     );
     drop(pages);

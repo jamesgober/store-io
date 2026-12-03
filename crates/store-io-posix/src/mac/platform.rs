@@ -9,8 +9,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use store_io_platform::{
-    DeviceIdentity, Evidence, FileIdentity, FileMode, FileName, IoInterface, IoPath, Platform,
-    QueueConfig, RangeState, RawResult, ReleaseHow,
+    DeviceIdentity, Evidence, FileIdentity, FileMode, FileName, IoInterface, IoPath, Performed,
+    Platform, QueueConfig, RangeState, RawResult, ReleaseHow,
 };
 
 use crate::alloc;
@@ -19,7 +19,7 @@ use crate::file::PosixFile;
 use crate::lock::PosixLock;
 use crate::pool::{SubmitPool, default_threads};
 use crate::probe;
-use crate::queue::PosixQueue;
+use crate::queue::{self, PosixQueue};
 use crate::sys;
 
 /// Upper bound on `EINTR` retries of one open.
@@ -235,6 +235,26 @@ impl Platform for PosixPlatform {
             return Err(sys::errno(libc::EBADF));
         }
         file.flush_state().flush(file.raw())
+    }
+
+    /// A queue made with `QueueConfig::default()` performs inline (`queue`):
+    /// so does the platform.
+    fn performs_inline(&self) -> bool {
+        true
+    }
+
+    fn perform_write(
+        &self,
+        file: &PosixFile,
+        offset: u64,
+        data: &[u8],
+        dsync: bool,
+    ) -> Option<Performed> {
+        Some(queue::write_lent(file, offset, data, dsync))
+    }
+
+    fn perform_flush(&self, file: &PosixFile) -> Option<Performed> {
+        Some(queue::flush_lent(file))
     }
 
     fn probe(&self, dir: &PosixDir, file: &PosixFile) -> RawResult<Evidence> {

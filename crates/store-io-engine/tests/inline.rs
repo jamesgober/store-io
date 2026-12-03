@@ -238,6 +238,11 @@ fn test_an_operation_performed_at_once_is_outstanding_while_it_runs() {
         .write(pages.pos(0).unwrap(), &record(7, 3 * CHUNK))
         .unwrap();
     assert!(seen.load(Ordering::Relaxed) >= before + 3, "the pieces");
+    // A metadata commit's slot write and flush, through a lane's borrowed
+    // forms (V6g), too.
+    let before = seen.load(Ordering::Relaxed);
+    s.provision_page_region("q", 1 << 20).unwrap();
+    assert!(seen.load(Ordering::Relaxed) >= before + 2, "the commit");
     p.with_world(|w| w.set_submit_probe(None));
     assert_eq!(p.with_world(|w| w.waits()), waits, "performed at once");
     assert_eq!(idle.load(Ordering::Relaxed), 0);

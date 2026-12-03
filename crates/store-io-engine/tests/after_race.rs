@@ -34,6 +34,7 @@ use store_io_engine::test_hook::{self, Step};
 use store_io_engine::{
     AppendRegion, DurableReceipt, PageRegion, Store, StoreOptions, SubmitterConfig, WriteMode,
 };
+use store_io_platform::Platform;
 use store_io_sim::{SimConfig, SimPlatform};
 
 const DIR: &str = "/db";
@@ -460,7 +461,9 @@ fn test_no_pass_is_held_through_the_write() {
 
 /// A dependent write waiting for its lane holds no pass: a recycle of the
 /// dependency drains meanwhile, and the write, once it has the lane, is
-/// refused with nothing reserved.
+/// refused with nothing reserved. On a platform that performs inline, a
+/// one-piece page write takes no lane (D-184): it waits for nothing and
+/// lands.
 #[test]
 fn test_no_pass_is_taken_before_the_lane() {
     let mut seed = 300;
@@ -489,6 +492,14 @@ fn test_no_pass_is_taken_before_the_lane() {
         let recycled = recycler.join().unwrap();
         let ctx = format!("{way:?}: {:?}, wrote {wrote:?}", *lock());
         assert!(holding && at_lane, "{ctx}");
+        if matches!(way, Way::PagePerform) && fx.p.performs_inline() {
+            assert!(passes_early, "{ctx}: the write waited for the lane");
+            assert!(drained, "{ctx}: the drain waited on the write");
+            assert!(held.is_ok() && recycled.is_ok() && wrote.is_ok(), "{ctx}");
+            assert!(fx.s.poisoned().is_none(), "{ctx}");
+            drop(hooked);
+            continue;
+        }
         assert!(!passes_early, "{ctx}: passes taken before the lane");
         assert!(
             drained,

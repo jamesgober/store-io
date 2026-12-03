@@ -424,8 +424,9 @@ pub struct Rejected {
     pub raw: Option<OsError>,
 }
 
-/// An operation a queue performed at once over borrowed memory
-/// ([`Queue::perform_write`], [`Queue::perform_flush`]).
+/// An operation performed at once over borrowed memory
+/// ([`Queue::perform_write`], [`Queue::perform_flush`], and their
+/// [`Platform`] forms).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Performed {
     /// Refused before any I/O, as [`Rejected`] (`None`: no OS error).
@@ -936,6 +937,36 @@ pub trait Platform: Send + Sync + 'static {
     ///
     /// The raw error.
     fn flush_all(&self, file: &Self::File) -> RawResult<()>;
+
+    /// Whether [`Self::perform_write`] and [`Self::perform_flush`] perform
+    /// (D-184): fixed for the platform's life. The default: false.
+    fn performs_inline(&self) -> bool {
+        false
+    }
+
+    /// [`Queue::perform_write`] without a queue, on any thread at once: a
+    /// write of `data` at `offset` (durable at completion when `dsync`) from
+    /// memory the caller lends for the call only, done when this returns,
+    /// with the checks, faults and result `Queue::perform_write` gives on a
+    /// queue of this platform made with [`QueueConfig::default`] (there is
+    /// no queue, so no room to run out of). `data` must meet the direct-I/O
+    /// rules, as there. `None` exactly when not [`Self::performs_inline`].
+    /// The default: never.
+    fn perform_write(
+        &self,
+        _file: &Self::File,
+        _offset: u64,
+        _data: &[u8],
+        _dsync: bool,
+    ) -> Option<Performed> {
+        None
+    }
+
+    /// [`Queue::perform_flush`] without a queue, as [`Self::perform_write`]:
+    /// a data flush, its result `Ok(0)` on success. The default: never.
+    fn perform_flush(&self, _file: &Self::File) -> Option<Performed> {
+        None
+    }
 
     /// Gathers raw evidence about the file's filesystem, stack and device.
     ///

@@ -138,7 +138,7 @@ mod platform {
 
     use store_io_platform::{
         DeviceIdentity, Evidence, FileIdentity, FileMode, FileName, IoInterface, IoPath, OsError,
-        Owner, Platform, QueueConfig, RangeState, RawResult, ReleaseHow,
+        Owner, Performed, Platform, QueueConfig, RangeState, RawResult, ReleaseHow,
     };
 
     use super::LinuxTier;
@@ -150,7 +150,7 @@ mod platform {
     use crate::lock::PosixLock;
     use crate::pool::{SubmitPool, default_threads};
     use crate::probe;
-    use crate::queue::PosixQueue;
+    use crate::queue::{self, PosixQueue};
     use crate::sys;
 
     /// Upper bound on `EINTR` / `EAGAIN` retries of one open.
@@ -593,6 +593,26 @@ mod platform {
 
         fn flush_all(&self, file: &PosixFile) -> RawResult<()> {
             sys::fsync(file.raw())
+        }
+
+        /// A queue made with `QueueConfig::default()` performs inline on
+        /// every tier (`make_queue`): so does the platform.
+        fn performs_inline(&self) -> bool {
+            true
+        }
+
+        fn perform_write(
+            &self,
+            file: &PosixFile,
+            offset: u64,
+            data: &[u8],
+            dsync: bool,
+        ) -> Option<Performed> {
+            Some(queue::write_lent(file, offset, data, dsync))
+        }
+
+        fn perform_flush(&self, file: &PosixFile) -> Option<Performed> {
+            Some(queue::flush_lent(file))
         }
 
         fn probe(&self, dir: &PosixDir, file: &PosixFile) -> RawResult<Evidence> {

@@ -10,8 +10,13 @@ use store_io_sim::{SimConfig, SimPlatform};
 use super::Outstanding;
 use crate::store::{Store, StoreOptions};
 
+/// A store whose platform performs nothing inline (whatever
+/// `STORE_IO_SIM_INLINE` says): every operation takes a lane.
 fn store() -> (SimPlatform, Store<SimPlatform>) {
-    let p = SimPlatform::new(SimConfig::volatile(30));
+    let p = SimPlatform::new(SimConfig {
+        inline: false,
+        ..SimConfig::volatile(30)
+    });
     let s = Store::create(p.clone(), Path::new("/db"), StoreOptions::default()).unwrap();
     (p, s)
 }
@@ -654,4 +659,241 @@ fn test_real_operations_leave_nothing_outstanding() {
     wal.read(0, &mut out).unwrap();
     assert_eq!(s.oldest_outstanding(), None);
     assert!(s.inner.queues.marks().all(|m| m % 2 == 0));
+}
+
+/// A store on a simulator that performs inline: writes and flushes go out
+/// under the direct marks (D-184). Four shared lanes and four flush slots,
+/// whatever the host's cores.
+fn inline_store(seed: u64) -> (SimPlatform, Store<SimPlatform>) {
+    let p = SimPlatform::new(SimConfig {
+        inline: true,
+        ..SimConfig::volatile(seed)
+    });
+    let opts = StoreOptions {
+        queues: 4,
+        flushes_in_flight: 4,
+        ..StoreOptions::default()
+    };
+    let s = Store::create(p.clone(), Path::new("/db"), opts).unwrap();
+    (p, s)
+}
+
+/// The shared lanes and the flush marks of `s`: the marks are the shared,
+/// parallel and flush lanes', then as many direct write and flush marks.
+fn shape(s: &Store<SimPlatform>) -> (usize, usize) {
+    let n = s.inner.queues.shared_len();
+    let f = (s.inner.queues.marks().len() - 3 * n) / 2;
+    (n, f)
+}
+
+/// Every busy mark is a flush's exactly when it is a flush lane's or a
+/// direct flush's.
+#[test]
+fn test_the_flush_marks_are_the_flush_lanes_and_the_direct_flushes() {
+    let (_p, s) = inline_store(40);
+    let (n, f) = shape(&s);
+    assert_eq!((n, f), (4, 4));
+    for i in 0..s.inner.queues.marks().len() {
+        let flush = (2 * n..2 * n + f).contains(&i) || i >= 3 * n + f;
+        assert_eq!(s.inner.queues.is_flush_mark(i), flush, "mark {i}");
+    }
+}
+
+/// A claim makes its mark odd and its drop even again, with a value the
+/// mark never had; a claimed mark cannot be claimed again; the write marks
+/// are searched from the hint, and when all are claimed none is left.
+#[test]
+fn test_a_direct_mark_is_claimed_once_and_moves_on_each_claim() {
+    let (_p, s) = inline_store(41);
+    let (n, f) = shape(&s);
+    let q = &s.inner.queues;
+    let marks = |i: usize| q.marks().nth(i).unwrap();
+    let first = 2 * n + f;
+    let c = q.claim_write(1).unwrap();
+    let at = first + 1 % n;
+    assert_eq!(marks(at), 1, "the hint's mark claimed");
+    let all: Vec<_> = (0..n).filter_map(|_| q.claim_write(1)).collect();
+    assert_eq!(all.len(), n - 1, "each other mark once");
+    assert!(q.claim_write(0).is_none(), "every mark claimed");
+    drop(all);
+    drop(c);
+    assert_eq!(marks(at), 2, "released: even, a new value");
+    let c = q.claim_write(1).unwrap();
+    assert_eq!(marks(at), 3, "claimed again: another odd value");
+    drop(c);
+    for slot in 0..f {
+        let flush = 3 * n + f + slot;
+        let c = q.claim_flush(slot).unwrap();
+        assert_eq!(marks(flush), 1, "slot {slot}");
+        assert!(q.claim_flush(slot).is_none(), "a claimed slot's mark");
+        drop(c);
+        assert_eq!(marks(flush), 2, "slot {slot}");
+    }
+    assert!(q.claim_flush(f).is_none(), "no mark past the slots");
+    assert!(q.marks().all(|m| m % 2 == 0));
+}
+
+/// Without an inline platform nothing is claimed: every write and flush
+/// takes a lane.
+#[test]
+fn test_no_direct_mark_without_an_inline_platform() {
+    let (_p, s) = store();
+    assert!(s.inner.queues.claim_write(0).is_none());
+    assert!(s.inner.queues.claim_flush(0).is_none());
+    let pages = s.provision_page_region("p", 1 << 20).unwrap();
+    pages
+        .write_durable(pages.pos(0).unwrap(), &[3u8; 4096])
+        .unwrap();
+    let (n, f) = shape(&s);
+    assert!(s.inner.queues.marks().skip(2 * n + f).all(|m| m == 0));
+}
+
+/// What a probe saw while a durable write ran: per operation submitted,
+/// the odd marks and whether the oldest outstanding operation is a flush.
+type Seen = std::sync::Arc<std::sync::Mutex<Vec<(Vec<usize>, Option<bool>)>>>;
+
+fn watch(p: &SimPlatform, s: &Store<SimPlatform>) -> Seen {
+    let seen: Seen = std::sync::Arc::default();
+    let (s, log) = (s.clone(), std::sync::Arc::clone(&seen));
+    p.with_world(|w| {
+        w.set_submit_probe(Some(std::sync::Arc::new(move || {
+            let odd = busy(&s);
+            let flush = s.oldest_outstanding().map(|o| o.flush);
+            log.lock().unwrap().push((odd, flush));
+        })));
+    });
+    seen
+}
+
+/// On an inline platform a one-piece durable write goes out under a direct
+/// write mark and its barrier's flush under its slot's direct flush mark
+/// (a lone leader takes the highest slot), no lane: each outstanding while it runs, the flush reported as a flush,
+/// and nothing once it returns.
+#[test]
+fn test_a_direct_write_and_flush_are_outstanding_under_their_marks() {
+    let (p, s) = inline_store(42);
+    let (n, f) = shape(&s);
+    let pages = s.provision_page_region("p", 1 << 20).unwrap();
+    let seen = watch(&p, &s);
+    pages
+        .write_durable(pages.pos(0).unwrap(), &[4u8; 4096])
+        .unwrap();
+    p.with_world(|w| w.set_submit_probe(None));
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    let (write, flush) = (&seen[0], &seen[1]);
+    assert_eq!(write.0.len(), 1, "{seen:?}");
+    assert!((2 * n + f..3 * n + f).contains(&write.0[0]), "{seen:?}");
+    assert_eq!(write.1, Some(false), "{seen:?}");
+    assert_eq!(flush.0, vec![3 * n + 2 * f - 1], "{seen:?}");
+    assert_eq!(flush.1, Some(true), "{seen:?}");
+    assert_eq!(s.oldest_outstanding(), None);
+    assert!(s.inner.queues.marks().all(|m| m % 2 == 0));
+    let mut back = vec![0u8; 4096];
+    pages.read(pages.pos(0).unwrap(), &mut back).unwrap();
+    assert!(back.iter().all(|&b| b == 4));
+}
+
+/// With every direct write mark claimed, a one-piece write takes a shared
+/// lane instead (and still lands); its flush keeps its direct mark.
+#[test]
+fn test_a_write_takes_a_lane_when_every_direct_mark_is_busy() {
+    let (p, s) = inline_store(43);
+    let (n, f) = shape(&s);
+    let pages = s.provision_page_region("p", 1 << 20).unwrap();
+    let held: Vec<_> = (0..n)
+        .filter_map(|i| s.inner.queues.claim_write(i))
+        .collect();
+    assert_eq!(held.len(), n);
+    let seen = watch(&p, &s);
+    pages
+        .write_durable(pages.pos(0).unwrap(), &[5u8; 4096])
+        .unwrap();
+    p.with_world(|w| w.set_submit_probe(None));
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    let lane: Vec<usize> = seen[0].0.iter().copied().filter(|&i| i < n).collect();
+    assert_eq!(lane.len(), 1, "a shared lane wrote: {seen:?}");
+    assert!(seen[1].0.contains(&(3 * n + 2 * f - 1)), "{seen:?}");
+    drop(held);
+    assert!(s.inner.queues.marks().all(|m| m % 2 == 0));
+    let mut back = vec![0u8; 4096];
+    pages.read(pages.pos(0).unwrap(), &mut back).unwrap();
+    assert!(back.iter().all(|&b| b == 5));
+}
+
+/// On a power-safe device a one-piece write that takes a lane (every direct
+/// mark busy) asks to be durable at completion too, and no flush follows.
+#[test]
+fn test_a_lane_write_on_a_power_safe_store_asks_dsync() {
+    let p = SimPlatform::new(SimConfig {
+        inline: true,
+        ..SimConfig::power_safe(44)
+    });
+    let s = Store::create(p.clone(), Path::new("/db"), StoreOptions::default()).unwrap();
+    let pages = s.provision_page_region("p", 1 << 20).unwrap();
+    let n = s.inner.queues.shared_len();
+    let held: Vec<_> = (0..n)
+        .filter_map(|i| s.inner.queues.claim_write(i))
+        .collect();
+    assert_eq!(held.len(), n);
+    let (dsync, flushes) = p.with_world(|w| (w.dsync_writes(), w.flushes()));
+    pages
+        .write_durable(pages.pos(0).unwrap(), &[6u8; 4096])
+        .unwrap();
+    assert_eq!(
+        p.with_world(|w| (w.dsync_writes(), w.flushes())),
+        (dsync + 1, flushes)
+    );
+}
+
+/// Twice as many writers as direct write marks, each making durable writes
+/// while a watchdog polls: writers that find every mark busy take lanes,
+/// every byte lands, nothing is poisoned, and every mark ends even.
+#[test]
+fn test_concurrent_direct_writers_with_a_watchdog() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (_p, s) = inline_store(45);
+    let (n, _f) = shape(&s);
+    let pages = s.provision_page_region("p", 4 << 20).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let watchdog = {
+        let (s, stop) = (s.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            let mut seen = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                seen += u64::from(s.oldest_outstanding().is_some());
+            }
+            seen
+        })
+    };
+    let writers: Vec<_> = (0..2 * n)
+        .map(|t| {
+            let pages = pages.clone();
+            std::thread::spawn(move || {
+                for k in 0..40 {
+                    let at = ((t * 40 + k) * 4096) as u64;
+                    let byte = (t * 40 + k) as u8;
+                    pages
+                        .write_durable(pages.pos(at).unwrap(), &[byte; 4096])
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    let _seen = watchdog.join().unwrap();
+    assert!(s.poisoned().is_none());
+    assert_eq!(s.oldest_outstanding(), None);
+    assert!(s.inner.queues.marks().all(|m| m % 2 == 0));
+    let mut back = vec![0u8; 2 * n * 40 * 4096];
+    pages.read(pages.pos(0).unwrap(), &mut back).unwrap();
+    for (i, block) in back.chunks(4096).enumerate() {
+        assert!(block.iter().all(|&b| b == i as u8), "block {i}");
+    }
 }

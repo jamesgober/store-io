@@ -61,8 +61,8 @@ where
     P::Queue: Send,
 {
     /// The oldest operation still in flight on the store's queues (shared,
-    /// parallel and flush) and its submitters, or `None` when they are all
-    /// idle. O(queues + submitters), no I/O; reads the platform's coarse
+    /// parallel and flush), among its writes and flushes made without a
+    /// queue (D-184), and on its submitters, or `None` when all are idle. O(queues + submitters), no I/O; reads the platform's coarse
     /// clock once. A submitter's operation counts until its completion is
     /// processed by `reap` or `wait`, a read stream's until `next()`
     /// collects it.
@@ -94,8 +94,6 @@ where
             .filter(|(_, mark)| mark % 2 == 1)
             .collect();
         let now = inner.platform.monotonic_ms();
-        // The flush lanes follow the shared and parallel lanes (D-124).
-        let first_flush = 2 * inner.queues.shared_len();
         let mut oldest: Option<(u64, bool)> = None;
         for (i, entry) in seen.lanes.iter_mut().enumerate() {
             if entry.0 % 2 == 0 {
@@ -105,7 +103,8 @@ where
                 // A new oldest operation on this lane: first seen now.
                 entry.1 = now;
             }
-            let flush = i >= first_flush;
+            // A flush lane's (D-124) or a direct flush's (D-184).
+            let flush = inner.queues.is_flush_mark(i);
             // The oldest wins; on a tie the flush (a leader blocked in a
             // device flush is the more telling report).
             if oldest.is_none_or(|(first, was_flush)| {

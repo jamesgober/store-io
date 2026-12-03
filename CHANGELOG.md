@@ -22,6 +22,13 @@
   does not perform it, so the caller submits as before. The default
   performs neither, so every backend keeps working unchanged. The Linux and
   macOS inline queues and the simulator implement both.
+- Platform: **`Platform::performs_inline`, `Platform::perform_write` and
+  `Platform::perform_flush`** (D-184): the queue's borrowed-memory forms
+  without a queue, on any thread, with the same checks, faults and results
+  (there is no room to run out of); `None` exactly when the platform does
+  not perform inline, which is fixed for its life. The default performs
+  neither. Linux and macOS perform both on every tier; the simulator when
+  `SimConfig::inline`.
 
 - Platform: **digests of an operation's bytes, taken where it is
   performed** (D-180). `Queue::submit_digested` asks for a `Digest` (a
@@ -67,6 +74,16 @@
   ticket, the barrier, slots and receipts are unchanged, and a refused,
   failed or short write settles exactly as before (refused: `Io`, not
   poisoned; failed or short: durability unknown, poisoned).
+- Engine: **a one-piece page write and the barrier's flush take no lane
+  on an inline platform** (V6h, D-184). The single-piece write of
+  `write_durable`, `write` and `write_after`, and every barrier's device
+  flush, go to the platform's borrowed-memory forms under a busy mark of
+  their own (claimed with one compare-and-swap, odd from the claim, just
+  before the write, until it is done), which the watchdog reads with the
+  lanes' marks, so a hung write or flush stays visible (a flush reported
+  as one). A write takes a lane as before when every such mark is busy or
+  the platform performs nothing inline; appends and pumped writes keep
+  their lanes. Such a write never waits for a lane.
 
 - Engine: **`StoreSink` keeps its writes in flight together** (V6f3,
   D-182). A restore straight into a store wrote one piece at a time: each

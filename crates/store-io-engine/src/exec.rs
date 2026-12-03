@@ -65,7 +65,21 @@ pub(crate) struct QueueSet<Q> {
     /// lane (`2 * oldest + 1`, so it changes when the oldest completes),
     /// even otherwise. Only the holder writes it; a watchdog reads it
     /// without the lock. A lane not created yet keeps its mark even.
+    ///
+    /// Then the direct marks (D-184): one per shared lane for writes, then
+    /// one per flush mark for flushes (one per flush slot), each odd while
+    /// a write or flush the platform performs inline, without a lane, is in
+    /// flight under it (claimed with one compare-and-swap,
+    /// [`Self::claim_write`] and [`Self::claim_flush`]; a new value per
+    /// operation).
     marks: Box<[Arc<LaneMark>]>,
+    /// How many flush marks there are, and as many direct flush marks: the
+    /// flush lanes as built, at least one (`keep_flush_lanes` keeps them
+    /// all: the domain never hands out a slot past the lanes kept).
+    flush_marks: usize,
+    /// Whether the direct marks are claimed: the platform performs writes
+    /// and flushes inline (`Platform::performs_inline`, D-184).
+    direct: bool,
     waiters: AtomicU64,
     wake: Mutex<()>,
     returned: Condvar,
@@ -261,6 +275,48 @@ impl LaneMark {
     }
 }
 
+/// A direct operation's claim on its busy mark (D-184): the mark is odd
+/// from the claim until this drops, then even with a value it never had.
+pub(crate) struct Claim<'a> {
+    mark: &'a LaneMark,
+    busy: u64,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.mark.set(self.busy.wrapping_add(1));
+    }
+}
+
+impl LaneMark {
+    /// Claims an even (idle) mark: one compare-and-swap, `None` if it is
+    /// odd or another thread claimed it first.
+    fn claim(&self) -> Option<Claim<'_>> {
+        let idle = self.0.load(Ordering::Relaxed);
+        if idle % 2 == 1 {
+            return None;
+        }
+        let busy = idle.wrapping_add(1);
+        self.0
+            .compare_exchange(idle, busy, Ordering::Relaxed, Ordering::Relaxed)
+            .ok()
+            .map(|_| Claim { mark: self, busy })
+    }
+}
+
+/// Numbers threads as they first ask: where a thread's search for an idle
+/// direct write mark starts, so concurrent writers start apart.
+static THREADS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+thread_local! {
+    static THREAD_HINT: usize = THREADS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// This thread's number, for [`QueueSet::claim_write`].
+pub(crate) fn thread_hint() -> usize {
+    THREAD_HINT.with(|h| *h)
+}
+
 /// A borrowed queue; returning a shared one wakes one caller waiting for a
 /// shared queue (nothing waits for a parallel lane: a call that finds them
 /// all busy takes a shared one).
@@ -343,9 +399,11 @@ impl<Q: Queue> QueueSet<Q> {
 
     fn build(queues: Vec<Q>, flush: Vec<Q>, depth: usize) -> Self {
         // One mark per shared lane, one per parallel lane, then one per
-        // flush lane (one at least, which stays even when there is none).
+        // flush lane (one at least, which stays even when there is none);
+        // then the direct marks, as many shared and flush marks again.
         let n = queues.len();
-        let marks: Box<[Arc<LaneMark>]> = (0..2 * n + flush.len().max(1))
+        let flush_marks = flush.len().max(1);
+        let marks: Box<[Arc<LaneMark>]> = (0..2 * (n + flush_marks) + n)
             .map(|_| Arc::new(LaneMark(AtomicU64::new(0))))
             .collect();
         Self {
@@ -365,10 +423,51 @@ impl<Q: Queue> QueueSet<Q> {
             parallel_off: AtomicBool::new(false),
             depth,
             marks,
+            flush_marks,
+            direct: false,
             waiters: AtomicU64::new(0),
             wake: Mutex::new(()),
             returned: Condvar::new(),
         }
+    }
+
+    /// Claims the direct marks from now on: the platform performs writes and
+    /// flushes inline (`Platform::performs_inline`, D-184).
+    pub(crate) fn direct(mut self, on: bool) -> Self {
+        self.direct = on;
+        self
+    }
+
+    /// An idle direct write mark, claimed (D-184): the search starts at
+    /// `hint`. `None` when the platform performs nothing inline or every
+    /// one is busy: the write takes a lane.
+    pub(crate) fn claim_write(&self, hint: usize) -> Option<Claim<'_>> {
+        if !self.direct {
+            return None;
+        }
+        let n = self.queues.len();
+        let base = 2 * n + self.flush_marks;
+        let start = hint.checked_rem(n)?;
+        (0..n).find_map(|i| self.marks[base + (start + i) % n].claim())
+    }
+
+    /// Flush slot `slot`'s direct mark, claimed (D-184), for the thread
+    /// leading a flush on that slot: `None` when the platform performs
+    /// nothing inline, the slot has none, or it is claimed (never, while
+    /// the domain gives each slot one leader), and the flush takes the
+    /// slot's lane.
+    pub(crate) fn claim_flush(&self, slot: usize) -> Option<Claim<'_>> {
+        if !self.direct || slot >= self.flush_marks {
+            return None;
+        }
+        self.marks[3 * self.queues.len() + self.flush_marks + slot].claim()
+    }
+
+    /// Whether mark `i` of [`Self::marks`] is a flush's: a flush lane's or
+    /// a direct flush mark.
+    pub(crate) fn is_flush_mark(&self, i: usize) -> bool {
+        let (n, f) = (self.queues.len(), self.flush_marks);
+        (2 * n..2 * n + f).contains(&i) || i >= 3 * n + f
     }
 
     /// Flush slot `slot`'s lane, for the thread leading a flush on that
@@ -478,13 +577,15 @@ impl<Q: Queue> QueueSet<Q> {
     }
 
     /// The shared lanes (as many parallel lanes follow them).
+    #[cfg(test)]
     pub(crate) fn shared_len(&self) -> usize {
         self.queues.len()
     }
 
     /// Every lane's busy mark: the shared lanes in order, the parallel lanes,
     /// then the flush lanes (odd while an operation is in flight on it;
-    /// always even for a lane that does not exist).
+    /// always even for a lane that does not exist), then the direct marks
+    /// (writes, then flushes: odd while one is in flight under it).
     pub(crate) fn marks(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
         self.marks.iter().map(|m| m.0.load(Ordering::Relaxed))
     }

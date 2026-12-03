@@ -237,11 +237,7 @@ impl SimQueue {
     /// The first of the checks `submit` makes: the submit probe, the step
     /// (its power cut), then room. `Err(None)`: no room.
     fn admit(&mut self) -> Result<(), Option<OsError>> {
-        let probe = lock(&self.world).submit_probe.0.clone();
-        if let Some(probe) = probe {
-            probe();
-        }
-        step(&self.world).map_err(Some)?;
+        enter(&self.world).map_err(Some)?;
         if self.in_flight.len() >= self.depth {
             return Err(None);
         }
@@ -380,28 +376,7 @@ impl Queue for SimQueue {
         if let Err(raw) = self.admit() {
             return Some(Performed::Refused(raw));
         }
-        {
-            let mut w = lock(&self.world);
-            if let Some(e) = w.submit_fails() {
-                return Some(Performed::Refused(Some(e)));
-            }
-            if let Err(e) = file.check(&w, true) {
-                return Some(Performed::Refused(Some(e)));
-            }
-        }
-        // The world unlocked between the checks and the completion, as
-        // `perform`'s `accept` and `complete`: another thread may lose the
-        // device or the handle in between, and the write then fails.
-        let mut w = lock(&self.world);
-        Some(Performed::Done(if file.epoch != w.epoch() {
-            Err(EBADF)
-        } else if w.powered_off() || w.handle_lost(file.id, file.opened) {
-            Err(EIO)
-        } else if !aligned(&w, offset, data) {
-            Err(EINVAL)
-        } else {
-            w.complete_write(file.id, offset, data, dsync)
-        }))
+        Some(write_lent(&self.world, file, offset, data, dsync))
     }
 
     /// As [`Self::perform`] of a data flush: `accept`'s checks, then
@@ -413,23 +388,7 @@ impl Queue for SimQueue {
         if let Err(raw) = self.admit() {
             return Some(Performed::Refused(raw));
         }
-        let cover = {
-            let w = lock(&self.world);
-            if let Err(e) = file.check(&w, true) {
-                return Some(Performed::Refused(Some(e)));
-            }
-            // The flush covers exactly what completed before this instant.
-            w.flush_cover()
-        };
-        // Unlocked in between, as for a write.
-        let mut w = lock(&self.world);
-        Some(Performed::Done(if file.epoch != w.epoch() {
-            Err(EBADF)
-        } else if w.powered_off() || w.handle_lost(file.id, file.opened) {
-            Err(EIO)
-        } else {
-            w.complete_flush(file.id, cover)
-        }))
+        Some(flush_lent(&self.world, file))
     }
 
     fn reap(&mut self, out: &mut CompletionBuf) -> usize {
@@ -479,6 +438,71 @@ impl Queue for SimQueue {
 const MEM_ALIGN: usize = 4096;
 
 /// Whether a data transfer meets the direct-I/O alignment rules.
+/// The submit probe, then the step (its power cut): what every
+/// submission passes first.
+fn enter(world: &Mutex<World>) -> Result<(), OsError> {
+    let probe = lock(world).submit_probe.0.clone();
+    if let Some(probe) = probe {
+        probe();
+    }
+    step(world)
+}
+
+/// An inline write of the borrowed `data`, past `enter` (and, on a queue,
+/// room): `accept`'s checks under one lock, then `complete`'s under
+/// another. The queue's `perform_write` and the platform's (D-184).
+fn write_lent(
+    world: &Mutex<World>,
+    file: &SimFile,
+    offset: u64,
+    data: &[u8],
+    dsync: bool,
+) -> Performed {
+    {
+        let mut w = lock(world);
+        if let Some(e) = w.submit_fails() {
+            return Performed::Refused(Some(e));
+        }
+        if let Err(e) = file.check(&w, true) {
+            return Performed::Refused(Some(e));
+        }
+    }
+    // The world unlocked between the checks and the completion, as
+    // `perform`'s `accept` and `complete`: another thread may lose the
+    // device or the handle in between, and the write then fails.
+    let mut w = lock(world);
+    Performed::Done(if file.epoch != w.epoch() {
+        Err(EBADF)
+    } else if w.powered_off() || w.handle_lost(file.id, file.opened) {
+        Err(EIO)
+    } else if !aligned(&w, offset, data) {
+        Err(EINVAL)
+    } else {
+        w.complete_write(file.id, offset, data, dsync)
+    })
+}
+
+/// An inline data flush, as [`write_lent`].
+fn flush_lent(world: &Mutex<World>, file: &SimFile) -> Performed {
+    let cover = {
+        let w = lock(world);
+        if let Err(e) = file.check(&w, true) {
+            return Performed::Refused(Some(e));
+        }
+        // The flush covers exactly what completed before this instant.
+        w.flush_cover()
+    };
+    // Unlocked in between, as for a write.
+    let mut w = lock(world);
+    Performed::Done(if file.epoch != w.epoch() {
+        Err(EBADF)
+    } else if w.powered_off() || w.handle_lost(file.id, file.opened) {
+        Err(EIO)
+    } else {
+        w.complete_flush(file.id, cover)
+    })
+}
+
 fn aligned(w: &World, offset: u64, buf: &[u8]) -> bool {
     let lb = u64::from(w.config().logical_block.max(1));
     offset % lb == 0 && buf.len() as u64 % lb == 0 && buf.as_ptr() as usize % MEM_ALIGN == 0
@@ -831,6 +855,40 @@ impl Platform for SimPlatform {
         let mut w = lock(&self.world);
         file.check(&w, true)?;
         w.flush_all(file.id)
+    }
+
+    /// As the queues: when [`SimConfig::inline`] (fixed at the world's
+    /// creation).
+    fn performs_inline(&self) -> bool {
+        lock(&self.world).config().inline
+    }
+
+    /// As a queue's `perform_write`, without the queue's room.
+    fn perform_write(
+        &self,
+        file: &SimFile,
+        offset: u64,
+        data: &[u8],
+        dsync: bool,
+    ) -> Option<Performed> {
+        if !self.performs_inline() {
+            return None;
+        }
+        if let Err(e) = enter(&self.world) {
+            return Some(Performed::Refused(Some(e)));
+        }
+        Some(write_lent(&self.world, file, offset, data, dsync))
+    }
+
+    /// As a queue's `perform_flush`, without the queue's room.
+    fn perform_flush(&self, file: &SimFile) -> Option<Performed> {
+        if !self.performs_inline() {
+            return None;
+        }
+        if let Err(e) = enter(&self.world) {
+            return Some(Performed::Refused(Some(e)));
+        }
+        Some(flush_lent(&self.world, file))
     }
 
     fn device_identity(&self, _dir: &SimDir, file: &SimFile) -> DeviceIdentity {

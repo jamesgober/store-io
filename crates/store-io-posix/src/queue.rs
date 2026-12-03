@@ -521,7 +521,7 @@ impl Queue for PosixQueue {
     }
 
     /// `perform`'s checks (`check`) and `Work::perform`'s system call, from
-    /// the borrowed `data`.
+    /// the borrowed `data` (`write_lent`).
     fn perform_write(
         &mut self,
         file: &PosixFile,
@@ -532,20 +532,7 @@ impl Queue for PosixQueue {
         if !self.performs() {
             return None;
         }
-        if !file.is_writable() {
-            return Some(Performed::Refused(Some(sys::errno(libc::EBADF))));
-        }
-        let Ok(offset) = libc::off_t::try_from(offset) else {
-            return Some(Performed::Refused(Some(sys::errno(libc::EINVAL))));
-        };
-        Some(Performed::Done(sys::write_data(
-            file.raw(),
-            data.as_ptr(),
-            data.len(),
-            offset,
-            dsync,
-            file.traits(),
-        )))
+        Some(write_lent(file, offset, data, dsync))
     }
 
     /// As [`Self::perform_write`], for a data flush.
@@ -553,12 +540,7 @@ impl Queue for PosixQueue {
         if !self.performs() {
             return None;
         }
-        if !file.is_writable() {
-            return Some(Performed::Refused(Some(sys::errno(libc::EBADF))));
-        }
-        Some(Performed::Done(
-            sys::flush_data(file.raw(), file.traits()).map(|()| 0),
-        ))
+        Some(flush_lent(file))
     }
 
     fn in_flight(&self) -> usize {
@@ -598,4 +580,32 @@ impl Drop for PosixQueue {
             p.pool.release(self.depth);
         }
     }
+}
+
+/// An inline write of the borrowed `data`: `perform`'s checks (`check`) and
+/// `Work::perform`'s system call. The queue's `perform_write` and the
+/// platform's (D-184).
+pub(crate) fn write_lent(file: &PosixFile, offset: u64, data: &[u8], dsync: bool) -> Performed {
+    if !file.is_writable() {
+        return Performed::Refused(Some(sys::errno(libc::EBADF)));
+    }
+    let Ok(offset) = libc::off_t::try_from(offset) else {
+        return Performed::Refused(Some(sys::errno(libc::EINVAL)));
+    };
+    Performed::Done(sys::write_data(
+        file.raw(),
+        data.as_ptr(),
+        data.len(),
+        offset,
+        dsync,
+        file.traits(),
+    ))
+}
+
+/// An inline data flush, as [`write_lent`]: its result `Ok(0)` on success.
+pub(crate) fn flush_lent(file: &PosixFile) -> Performed {
+    if !file.is_writable() {
+        return Performed::Refused(Some(sys::errno(libc::EBADF)));
+    }
+    Performed::Done(sys::flush_data(file.raw(), file.traits()).map(|()| 0))
 }

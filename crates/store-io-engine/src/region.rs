@@ -876,7 +876,8 @@ where
         self.write_with(pos, data, || Ok(()))
     }
 
-    /// [`Self::write`], running `before_issue` once its lane is held and
+    /// [`Self::write`], running `before_issue` once its lane (or direct
+    /// mark, D-184) is held and
     /// dropping what it returned before the write is issued (a dependent
     /// write's gate passes, `after.rs`).
     pub(crate) fn write_with<T>(

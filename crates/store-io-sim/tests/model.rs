@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use store_io_buf::{BufPool, PoolConfig};
 use store_io_core::error::OsError;
 use store_io_platform::{
-    CompletionBuf, FileMode, FileName, IoOp, Performed, Platform, Queue, QueueConfig,
+    CompletionBuf, FileMode, FileName, IoOp, Performed, Platform, Queue, QueueConfig, RawResult,
 };
 use store_io_sim::{
     CrashMode, FaultPlan, FlushFailure, SimConfig, SimDir, SimFile, SimPlatform, SimQueue,
@@ -1140,9 +1140,21 @@ fn test_free_space_is_capacity_less_the_files_still_named() {
     assert_eq!(p.free_space(&dir).unwrap(), u64::MAX);
 }
 
-/// The borrowed-memory forms (`Queue::perform_write`, `perform_flush`, V6g)
-/// do what `perform` does with the same operations: the same results under
-/// every write and flush fault, and the same media after a crash.
+/// How a step of the equivalence test below is made.
+#[derive(Clone, Copy, Debug)]
+enum Borrow {
+    /// `Queue::perform` of an operation.
+    No,
+    /// The queue's borrowed-memory forms (V6g).
+    Queue,
+    /// The platform's (D-184).
+    Platform,
+}
+
+/// The borrowed-memory forms (`Queue::perform_write`, `perform_flush`, V6g,
+/// and the platform's, D-184) do what `perform` does with the same
+/// operations: the same results under every write and flush fault, and the
+/// same media after a crash.
 #[test]
 fn test_borrowed_writes_and_flushes_match_perform_under_faults() {
     let plans = [
@@ -1181,9 +1193,15 @@ fn test_borrowed_writes_and_flushes_match_perform_under_faults() {
             lying_flush: true,
             ..FaultPlan::default()
         },
+        // The second write submission (the step's second write) refused
+        // with EIO.
+        FaultPlan {
+            fail_submit: Some((2, 5)),
+            ..FaultPlan::default()
+        },
     ];
     for (k, faults) in plans.iter().enumerate() {
-        let run = |borrowed: bool| {
+        let run = |how: Borrow| {
             let mut cfg = SimConfig::volatile(40 + k as u64);
             cfg.inline = true;
             cfg.faults = faults.clone();
@@ -1200,11 +1218,13 @@ fn test_borrowed_writes_and_flushes_match_perform_under_faults() {
                 let mut b = pool.take(4096).unwrap();
                 b.as_mut_slice().fill(byte);
                 let offset = i as u64 * 4096;
-                results.push(if borrowed {
-                    match q.perform_write(&f, offset, b.as_slice(), dsync) {
-                        Some(Performed::Done(r)) => r,
-                        other => panic!("plan {k}: {other:?}"),
-                    }
+                let lent = match how {
+                    Borrow::No => None,
+                    Borrow::Queue => Some(q.perform_write(&f, offset, b.as_slice(), dsync)),
+                    Borrow::Platform => Some(p.perform_write(&f, offset, b.as_slice(), dsync)),
+                };
+                results.push(if let Some(lent) = lent {
+                    outcome(k, lent)
                 } else {
                     let op = IoOp::Write {
                         file: &f,
@@ -1213,20 +1233,24 @@ fn test_borrowed_writes_and_flushes_match_perform_under_faults() {
                         dsync,
                     };
                     match q.perform(op) {
-                        Ok(Ok((_, r))) => r,
-                        _ => panic!("plan {k}: not performed"),
+                        Ok(Ok((_, r))) => Ok(r),
+                        Err(rejected) => Err(rejected.raw.map(|e| e.code)),
+                        Ok(Err(_)) => panic!("plan {k}: not performed"),
                     }
                 });
                 if flush_after {
-                    results.push(if borrowed {
-                        match q.perform_flush(&f) {
-                            Some(Performed::Done(r)) => r,
-                            other => panic!("plan {k}: {other:?}"),
-                        }
+                    let lent = match how {
+                        Borrow::No => None,
+                        Borrow::Queue => Some(q.perform_flush(&f)),
+                        Borrow::Platform => Some(p.perform_flush(&f)),
+                    };
+                    results.push(if let Some(lent) = lent {
+                        outcome(k, lent)
                     } else {
                         match q.perform(IoOp::FlushData { file: &f }) {
-                            Ok(Ok((_, r))) => r,
-                            _ => panic!("plan {k}: not performed"),
+                            Ok(Ok((_, r))) => Ok(r),
+                            Err(rejected) => Err(rejected.raw.map(|e| e.code)),
+                            Ok(Err(_)) => panic!("plan {k}: not performed"),
                         }
                     });
                 }
@@ -1234,11 +1258,31 @@ fn test_borrowed_writes_and_flushes_match_perform_under_faults() {
             p.with_world(|w| w.crash(&CrashMode::LoseAll));
             (results, media(&p))
         };
-        let borrowed = run(true);
+        let borrowed = run(Borrow::Queue);
         if faults.fail_flush.is_some() {
-            assert!(borrowed.0[2].is_err(), "plan {k}: the step's flush failed");
+            assert!(
+                matches!(borrowed.0[2], Ok(Err(_))),
+                "plan {k}: the step's flush failed"
+            );
         }
-        assert_eq!(borrowed, run(false), "plan {k}");
+        if faults.fail_submit.is_some() {
+            assert!(
+                matches!(borrowed.0[1], Err(Some(5))),
+                "plan {k}: the second write was refused"
+            );
+        }
+        assert_eq!(borrowed, run(Borrow::No), "plan {k}");
+        assert_eq!(run(Borrow::Platform), run(Borrow::No), "plan {k}");
+    }
+}
+
+/// A borrowed form's outcome as the equivalence test records it: a
+/// performed operation's result, or a refusal's OS error code.
+fn outcome(k: usize, lent: Option<Performed>) -> Result<RawResult<usize>, Option<i32>> {
+    match lent {
+        Some(Performed::Done(r)) => Ok(r),
+        Some(Performed::Refused(raw)) => Err(raw.map(|e| e.code)),
+        None => panic!("plan {k}: not performed"),
     }
 }
 
@@ -1271,4 +1315,57 @@ fn test_borrowed_forms_check_alignment_and_perform_only_when_inline_and_idle() {
     let mut q = p.queue(QueueConfig::default()).unwrap();
     assert_eq!(q.perform_write(&f, 0, &b.as_slice()[..4096], false), None);
     assert_eq!(q.perform_flush(&f), None);
+}
+
+/// The platform's borrowed forms (D-184): only when inline
+/// (`performs_inline`), whatever a queue holds (there is no room to run out
+/// of), each passing the submit probe and the step first (a power cut there
+/// refuses it, as it refuses the queue's forms); memory off the alignment
+/// fails as a completion's would.
+#[test]
+fn test_the_platforms_borrowed_forms_perform_only_when_inline() {
+    let mut cfg = SimConfig::volatile(62);
+    cfg.inline = true;
+    let (p, _d, f, pool) = setup(cfg);
+    assert!(p.performs_inline());
+    let b = pool.take(8192).unwrap();
+    assert!(matches!(
+        p.perform_write(&f, 0, &b.as_slice()[8..4104], false),
+        Some(Performed::Done(Err(e))) if e.code == 22
+    ));
+    let mut q = p
+        .queue(QueueConfig {
+            depth: 1,
+            ..QueueConfig::default()
+        })
+        .unwrap();
+    write(&mut q, &f, &pool, 0, 0x44, false);
+    let probes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let seen = std::sync::Arc::clone(&probes);
+    p.with_world(|w| {
+        w.set_submit_probe(Some(std::sync::Arc::new(move || {
+            seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        })));
+    });
+    assert_eq!(
+        p.perform_write(&f, 4096, &b.as_slice()[..4096], false),
+        Some(Performed::Done(Ok(4096)))
+    );
+    assert_eq!(p.perform_flush(&f), Some(Performed::Done(Ok(0))));
+    assert_eq!(probes.load(std::sync::atomic::Ordering::Relaxed), 2);
+    drain(&mut q);
+    p.with_world(|w| w.set_step_probe(Some(std::sync::Arc::new(|| true))));
+    let eio = |d: Option<Performed>| matches!(d, Some(Performed::Refused(Some(e))) if e.code == 5);
+    assert!(eio(p.perform_write(&f, 0, &b.as_slice()[..4096], false)));
+    assert!(eio(p.perform_flush(&f)));
+    // The queue's forms too (an idle queue: its room is never short).
+    assert!(eio(q.perform_write(&f, 0, &b.as_slice()[..4096], false)));
+    assert!(eio(q.perform_flush(&f)));
+
+    let mut cfg = SimConfig::volatile(63);
+    cfg.inline = false;
+    let (p, _d, f, _pool) = setup(cfg);
+    assert!(!p.performs_inline());
+    assert_eq!(p.perform_write(&f, 0, &b.as_slice()[..4096], false), None);
+    assert_eq!(p.perform_flush(&f), None);
 }

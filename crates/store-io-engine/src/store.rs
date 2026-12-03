@@ -766,15 +766,22 @@ pub(crate) fn flush_data<Q: Queue>(q: &mut Lane<Q>, file: &Q::File) -> Result<()
     // A queue that performs inline flushes it at once (no operation built).
     // A lane an earlier holder left work in performs nothing: `run` clears
     // that first.
-    match q.perform_flush(file) {
-        Some(Performed::Done(result)) => return result.map(|_| ()).map_err(Some),
-        Some(Performed::Refused(raw)) => return Err(raw),
-        None => {}
+    if let Some(done) = q.perform_flush(file) {
+        return flushed(done);
     }
     match run(q, IoOp::FlushData { file }) {
         Ok(Ran::Done { result, .. }) => result.map(|_| ()).map_err(Some),
         Ok(Ran::Abandoned(raw)) => Err(Some(raw)),
         Err((_b, raw)) => Err(raw),
+    }
+}
+
+/// A flush performed inline, as `flush_data` reports it: refused before any
+/// I/O with the OS error if any, else the flush's own result.
+pub(crate) fn flushed(done: Performed) -> Result<(), Option<OsError>> {
+    match done {
+        Performed::Done(result) => result.map(|_| ()).map_err(Some),
+        Performed::Refused(raw) => Err(raw),
     }
 }
 
@@ -880,7 +887,12 @@ pub(crate) fn make_queues<P: Platform>(
     for _ in 0..flush_lanes.max(1) {
         flush.push(platform.queue(cfg).map_err(|e| io(Op::Queue, e))?);
     }
-    Ok(QueueSet::with_flush_lanes(qs, flush, cfg.depth as usize))
+    // A platform that performs inline writes and flushes there, without
+    // lanes, under the set's direct marks (D-184).
+    Ok(
+        QueueSet::with_flush_lanes(qs, flush, cfg.depth as usize)
+            .direct(platform.performs_inline()),
+    )
 }
 
 /// The flush slots a store runs (D-124): `opts.flushes_in_flight` clamped to

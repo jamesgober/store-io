@@ -8,19 +8,21 @@ use store_io_core::class::Missing;
 use store_io_core::error::{
     ByteRange, CorruptionKind, Error, ErrorContext, FirstCause, NotWrittenCause, Op, OsError,
 };
-use store_io_core::observe::{Counter, Stage};
+use store_io_core::observe::{Counter, Observer, Stage};
 use store_io_format::meta::RegionKind;
-use store_io_platform::{IoBuf, IoOp, Performed, Platform, QueueConfig};
+use store_io_platform::{IoBuf, IoOp, Performed, Platform, Queue, QueueConfig};
 
 use std::ops::ControlFlow;
 
-use crate::exec::{Lane, LaneGuard, Next, Pumped, Ran, Source, clear_stale, pump, run};
+use crate::exec::{
+    Claim, Lane, LaneGuard, Next, Pumped, Ran, Source, clear_stale, pump, run, thread_hint,
+};
 use crate::frontier::{AppendFrontier, Reservation};
 use crate::mapped::Mapped;
 use crate::receipt::{DurableReceipt, WriteTicket};
 use crate::scan::ScanItem;
 use crate::settle::settle_read;
-use crate::store::{LiveRegion, Store, flush_data};
+use crate::store::{LiveRegion, Store, flush_data, flushed};
 
 /// Spare buffers a [`Stream`] keeps in flight for one large write.
 const SPARES: usize = 8;
@@ -384,17 +386,20 @@ where
 
     /// Stages `data` (non-empty, whole blocks after padding) and writes it at
     /// region offset `offset` of `r`, reporting the outcome as the pump does
-    /// (G1 P4b). Data of one chunk lying in one run is one write: on an idle
-    /// lane of a queue that performs operations at once it is performed here,
-    /// with no stream, no mapping and no pump, settled exactly as the pump
-    /// settles a performed write (the buffer back to the pool, a short
+    /// (G1 P4b). Data of one chunk lying in one run is one write, performed
+    /// here with no stream, no mapping and no pump, settled exactly as the
+    /// pump settles a performed write (the buffer back to the pool, a short
     /// transfer or an error a failure, a refusal before submission
-    /// `Refused`); on any other lane the same staged buffer goes to the
-    /// pump. Anything larger or crossing a run takes the pump as before.
+    /// `Refused`): on a platform that performs inline by the platform under
+    /// a direct mark (D-184), or, every direct mark busy, on an idle lane of
+    /// a queue that performs operations at once; on any other lane the same
+    /// staged buffer goes to the pump. Anything larger or crossing a run
+    /// takes the pump as before.
     ///
-    /// `before_issue` runs once the lane is held (in either branch), and
+    /// `before_issue` runs once the direct mark or the lane is held, and
     /// what it returns is dropped before the write is issued or performed;
-    /// its error ends the call with nothing written. A dependent write's
+    /// its error ends the call with nothing written. A direct mark is odd
+    /// from then (`before_issue` never waits) until the write is done. A dependent write's
     /// gate passes are held so (`after.rs`); a plain write passes
     /// `|| Ok(())`.
     pub(crate) fn write_staged_with<T>(
@@ -422,7 +427,14 @@ where
         dst[data.len()..padded].fill(0);
         // `padded <= chunk <= capacity`: the length always fits.
         let _fits = buf.set_len(padded);
-        let mut lane = self.lane(r, Op::Write)?;
+        // A platform that performs inline writes it from here under a
+        // direct mark (D-184), without a lane; a lane when every direct
+        // mark is busy, or on any other platform. The mark, like the lane,
+        // is held from before `before_issue` (which never waits).
+        let via = match self.inner.queues.claim_write(thread_hint()) {
+            Some(claim) => Via::Direct(claim),
+            None => Via::Lane(self.lane(r, Op::Write)?),
+        };
         drop(before_issue()?);
         // A power-safe commit: the `dsync` write is its whole cost, timed
         // for auto-tuning from here to its outcome.
@@ -431,7 +443,12 @@ where
         } else {
             None
         };
-        let outcome = self.write_one(&mut lane, r, offset, buf, padded, data, block, chunk);
+        let outcome = match via {
+            Via::Direct(claim) => Ok(self.write_direct(claim, r, offset, buf, padded)),
+            Via::Lane(mut lane) => {
+                self.write_one(&mut lane, r, offset, buf, padded, data, block, chunk)
+            }
+        };
         // Only a commit that went out whole is a sample (a refusal is not a
         // commit's latency), and only where no forced flush follows it
         // (`write_entry`).
@@ -463,22 +480,8 @@ where
         // for the call (no operation built, nothing moved): what `perform`
         // below would do, settled the same way, the buffer dropped inside
         // the span as there.
-        let lent = buf.len();
         if let Some(done) = lane.perform_write(&self.inner.file, at, buf.as_slice(), dsync) {
-            let pumped = match done {
-                Performed::Done(result) => {
-                    obs.add(Counter::Writes, 1);
-                    obs.add(Counter::WriteBytes, padded as u64);
-                    match result {
-                        Ok(n) if n == lent => Pumped::All,
-                        result => Pumped::Failed(result.err()),
-                    }
-                }
-                Performed::Refused(raw) => {
-                    obs.add(Counter::Refused, 1);
-                    Pumped::Refused(raw)
-                }
-            };
+            let pumped = performed(obs, done, buf.len(), padded);
             drop(buf);
             return Ok(pumped);
         }
@@ -532,6 +535,41 @@ where
                 Ok(Pumped::Refused(rejected.raw))
             }
         }
+    }
+
+    /// The single-buffer write of [`Self::write_staged_with`] on a platform
+    /// that performs inline (D-184): the platform writes the staged buffer,
+    /// lent for the call, under `claim`'s mark, released once the write is
+    /// done; settled as [`Self::write_one`] settles a performed write.
+    fn write_direct(
+        &self,
+        claim: Claim<'_>,
+        r: &LiveRegion,
+        offset: u64,
+        buf: IoBuf,
+        padded: usize,
+    ) -> Pumped {
+        let obs = &self.inner.observer;
+        let at = r.map.locate(offset, padded as u64);
+        let _timed = obs.span(Stage::Write);
+        let done = self.inner.platform.perform_write(
+            &self.inner.file,
+            at,
+            buf.as_slice(),
+            self.inner.policy.dsync,
+        );
+        drop(claim);
+        // A platform that performs inline always performs: one that did
+        // not breaks its contract, and nothing was written.
+        debug_assert!(done.is_some(), "an inline platform did not perform");
+        let pumped = performed(
+            obs,
+            done.unwrap_or(Performed::Refused(None)),
+            buf.len(),
+            padded,
+        );
+        drop(buf);
+        pumped
     }
 
     /// Submits a staged write on `lane`.
@@ -780,6 +818,14 @@ where
                     0 => &inner.file,
                     s => &inner.flush_files[s - 1],
                 };
+                // A platform that performs inline flushes from here under
+                // the slot's direct mark (D-184), without its lane.
+                if let Some(claim) = inner.queues.claim_flush(slot) {
+                    let done = inner.platform.perform_flush(file);
+                    drop(claim);
+                    debug_assert!(done.is_some(), "an inline platform did not perform");
+                    return flushed(done.unwrap_or(Performed::Refused(None)));
+                }
                 match inner.queues.flush_lane(slot) {
                     Some(mut lane) => flush_data(&mut lane, file),
                     None => flush_data(&mut inner.queues.get(0), file),
@@ -1019,6 +1065,33 @@ where
             });
         }
         Ok(copied)
+    }
+}
+
+/// How a single-buffer write goes out: under a direct mark or on a lane.
+enum Via<'a, Q: Queue> {
+    Direct(Claim<'a>),
+    Lane(LaneGuard<'a, Q>),
+}
+
+/// A write performed at once over the staged buffer (`lent` bytes, `padded`
+/// of them the caller's), settled as the pump settles a performed write:
+/// refused before any I/O `Refused`, a short transfer or an error a
+/// failure.
+fn performed(obs: &Observer, done: Performed, lent: usize, padded: usize) -> Pumped {
+    match done {
+        Performed::Done(result) => {
+            obs.add(Counter::Writes, 1);
+            obs.add(Counter::WriteBytes, padded as u64);
+            match result {
+                Ok(n) if n == lent => Pumped::All,
+                result => Pumped::Failed(result.err()),
+            }
+        }
+        Performed::Refused(raw) => {
+            obs.add(Counter::Refused, 1);
+            Pumped::Refused(raw)
+        }
     }
 }
 

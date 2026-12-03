@@ -13,6 +13,8 @@
 #![deny(warnings)]
 #![forbid(unsafe_code)]
 
+#[doc(hidden)]
+pub mod g3_probe;
 pub mod align;
 pub mod class;
 pub mod decide;

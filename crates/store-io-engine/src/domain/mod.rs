@@ -549,6 +549,9 @@ impl Domain {
     /// Returns the clock it read (`None`: it read none), the entry of
     /// auto-tuning's sample.
     pub(crate) fn note_commit(&self) -> Option<u64> {
+        if store_io_core::g3_probe::has(store_io_core::g3_probe::NOTUNE) {
+            return None;
+        }
         let a = self.activity.as_ref().filter(|a| a.pace.is_none())?;
         let now = (a.clock)();
         a.qos.commit(now);
@@ -558,6 +561,9 @@ impl Domain {
     /// Whether auto-tuning samples this store's commits: its device
     /// group's auto-tuning is on, and the store is no background call's.
     fn tuned(&self) -> bool {
+        if store_io_core::g3_probe::has(store_io_core::g3_probe::NOTUNE) {
+            return false;
+        }
         self.activity
             .as_ref()
             .is_some_and(|a| a.pace.is_none() && a.qos.tuned())

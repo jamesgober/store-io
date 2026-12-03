@@ -419,6 +419,35 @@ where
             drop(before_issue()?);
             return Ok(self.pump(r, &mut lane, &mut Mapped::new(&r.map, &mut stream)));
         }
+        if store_io_core::g3_probe::has(store_io_core::g3_probe::NOPOOL) {
+            if let Some(claim) = self.inner.queues.claim_write(thread_hint()) {
+                drop(before_issue()?);
+                let at = r.map.locate(offset, padded as u64);
+                let done = PROBE_BUF.with(|b| {
+                    let mut b = b.borrow_mut();
+                    if b.is_none() {
+                        *b = self.take(chunk, c).ok();
+                    }
+                    let buf = b.as_mut()?;
+                    let dst = &mut buf.as_mut_capacity()[..padded];
+                    dst[..data.len()].copy_from_slice(data);
+                    dst[data.len()..].fill(0);
+                    self.inner.platform.perform_write(
+                        &self.inner.file,
+                        at,
+                        dst,
+                        self.inner.policy.dsync,
+                    )
+                });
+                drop(claim);
+                return Ok(match done {
+                    Some(Performed::Done(Ok(n))) if n == padded => Pumped::All,
+                    Some(Performed::Done(r)) => Pumped::Failed(r.err()),
+                    Some(Performed::Refused(raw)) => Pumped::Refused(raw),
+                    None => Pumped::Refused(None),
+                });
+            }
+        }
         // As `stage` fills its first buffer, and in the same order: the
         // buffer, then the lane.
         let mut buf = self.take(padded, c)?;
@@ -760,6 +789,16 @@ where
             return self.barrier().map(|need| (need, false));
         }
         let need = self.inner.domain.ticket();
+        if store_io_core::g3_probe::has(store_io_core::g3_probe::NOBAR) {
+            if let Some(claim) = self.inner.queues.claim_flush(0) {
+                let done = self.inner.platform.perform_flush(&self.inner.file);
+                drop(claim);
+                return match done {
+                    Some(Performed::Done(Ok(_))) => Ok((need, true)),
+                    _ => Err(crate::store::corrupt()),
+                };
+            }
+        }
         self.barrier_to_classed_from(need, IoClass::Commit, entry)?;
         Ok((need, true))
     }
@@ -1171,4 +1210,10 @@ mod tests {
         assert_eq!(after.led - before.led, 1, "no flush was led");
         assert!(after.flushes > before.flushes, "no flush was issued");
     }
+}
+
+thread_local! {
+    /// Probe only: this thread's write buffer (from the first store's pool,
+    /// never returned).
+    static PROBE_BUF: std::cell::RefCell<Option<IoBuf>> = const { std::cell::RefCell::new(None) };
 }

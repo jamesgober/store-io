@@ -933,7 +933,6 @@ where
             .gate
             .check()
             .map_err(|why| retired_error(why, &self.state))?;
-        store_io_core::g3_probe::mark(12);
         let (need, synced) = s.barrier_for(&self.state, entry)?;
         Ok(s.receipt(&self.state, ticket.start, ticket.end, need, false, synced))
     }
@@ -949,7 +948,7 @@ where
         let entry = self.store.write_entry(&self.state);
         store_io_core::g3_probe::mark(1);
         let t = self.write(pos, data)?;
-        store_io_core::g3_probe::mark(11);
+        store_io_core::g3_probe::mark(12);
         let r = self.sync_through_from(&t, entry);
         store_io_core::g3_probe::mark(15);
         r

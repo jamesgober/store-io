@@ -420,12 +420,13 @@ where
         store_io_core::g3_probe::mark(4);
         let dst = buf.as_mut_capacity();
         dst[..data.len()].copy_from_slice(data);
+        store_io_core::g3_probe::mark(5);
         dst[data.len()..padded].fill(0);
         // `padded <= chunk <= capacity`: the length always fits.
         let _fits = buf.set_len(padded);
-        store_io_core::g3_probe::mark(5);
-        let mut lane = self.lane(r, Op::Write)?;
         store_io_core::g3_probe::mark(6);
+        let mut lane = self.lane(r, Op::Write)?;
+        store_io_core::g3_probe::mark(7);
         drop(before_issue()?);
         // A power-safe commit: the `dsync` write is its whole cost, timed
         // for auto-tuning from here to its outcome.
@@ -434,9 +435,8 @@ where
         } else {
             None
         };
-        store_io_core::g3_probe::mark(7);
         let outcome = self.write_one(&mut lane, r, offset, buf, padded, data, block, chunk);
-        store_io_core::g3_probe::mark(10);
+        store_io_core::g3_probe::mark(11);
         // Only a commit that went out whole is a sample (a refusal is not a
         // commit's latency), and only where no forced flush follows it
         // (`write_entry`).
@@ -468,7 +468,9 @@ where
         };
         // One span for the write, however it goes (as `Self::pump`'s).
         let _timed = obs.span(Stage::Write);
-        match lane.perform(op) {
+        let performed = lane.perform(op);
+        store_io_core::g3_probe::mark(10);
+        match performed {
             Ok(Ok((buf, result))) => {
                 obs.add(Counter::Writes, 1);
                 obs.add(Counter::WriteBytes, padded as u64);

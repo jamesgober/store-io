@@ -37,5 +37,4 @@ jobs:
           set -eu
           lscpu | grep -E "Model name" || true
           target/release/examples/g3_cost /mnt/gates 30 250
-          target/release/examples/g3_steps /mnt/gates 30 250
-          for i in 1 2 3; do target/release/examples/g3_mem /mnt/gates 20 250; done
+          for i in 1 2 3; do target/release/examples/g3_steps /mnt/gates 30 250; done

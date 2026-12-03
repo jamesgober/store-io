@@ -427,7 +427,11 @@ where
         // first buffer, and in the same order: the buffer, then the lane.
         // The slot, like the lane, is held from before `before_issue`
         // (which never waits).
-        let via = match self.inner.queues.claim_write(thread_hint()) {
+        let hint = thread_hint();
+        store_io_buf::g3_stamp::stamp(15);
+        let claimed = self.inner.queues.claim_write(hint);
+        store_io_buf::g3_stamp::stamp(16);
+        let via = match claimed {
             Some(mut slot)
                 if slot.capacity() >= padded
                     && !store_io_core::g3_probe::has(store_io_core::g3_probe::NOSLOT) =>

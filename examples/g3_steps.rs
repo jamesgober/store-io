@@ -23,10 +23,12 @@ const K4: usize = 4096;
 const SPAN: u64 = 256 << 20;
 const O_DIRECT: i32 = 0o40000;
 
-const STEPS: [(usize, &str); 15] = [
+const STEPS: [(usize, &str); 17] = [
     (0, "write_entry (clock)"),
     (1, "write: pass, ready, check, ctx"),
-    (2, "claim slot + copy"),
+    (15, "thread_hint"),
+    (16, "claim slot"),
+    (2, "copy into slot"),
     (3, "before_issue + note_commit"),
     (4, "pwrite (perform_write)"),
     (5, "settle performed + sample"),
@@ -126,7 +128,7 @@ fn main() {
         } else {
             cy as f64 / n as f64 / ghz
         };
-        if idx >= 12 {
+        if (12..15).contains(&idx) {
             r_sum += per;
         } else {
             s_sum += per;

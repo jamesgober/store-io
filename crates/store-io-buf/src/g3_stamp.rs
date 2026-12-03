@@ -4,7 +4,7 @@
 use std::cell::Cell;
 
 /// Steps recorded.
-pub const STEPS: usize = 16;
+pub const STEPS: usize = 20;
 
 thread_local! {
     static LAST: Cell<u64> = const { Cell::new(0) };

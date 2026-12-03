@@ -23,12 +23,14 @@ const K4: usize = 4096;
 const SPAN: u64 = 256 << 20;
 const O_DIRECT: i32 = 0o40000;
 
-const STEPS: [(usize, &str); 17] = [
+const STEPS: [(usize, &str); 19] = [
     (0, "write_entry (clock)"),
     (1, "write: pass, ready, check, ctx"),
     (15, "thread_hint"),
     (16, "claim slot"),
-    (2, "copy into slot"),
+    (17, "read source lines"),
+    (18, "copy into slot (first)"),
+    (2, "copy into slot (again, probe only)"),
     (3, "before_issue + note_commit"),
     (4, "pwrite (perform_write)"),
     (5, "settle performed + sample"),

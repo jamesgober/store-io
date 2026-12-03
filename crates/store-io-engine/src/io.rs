@@ -436,7 +436,17 @@ where
                 if slot.capacity() >= padded
                     && !store_io_core::g3_probe::has(store_io_core::g3_probe::NOSLOT) =>
             {
+                let mut sum = 0u8;
+                let mut i = 0;
+                while i < data.len() {
+                    sum ^= core::hint::black_box(data[i]);
+                    i += 64;
+                }
+                let _ = core::hint::black_box(sum);
+                store_io_buf::g3_stamp::stamp(17);
                 fill(slot.as_mut_capacity(), data, padded);
+                store_io_buf::g3_stamp::stamp(18);
+                fill(core::hint::black_box(slot.as_mut_capacity()), core::hint::black_box(data), padded);
                 let _fits = slot.set_len(padded);
                 Via::Direct(slot, None)
             }

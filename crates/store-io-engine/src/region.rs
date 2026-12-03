@@ -972,7 +972,7 @@ where
     /// As [`Self::write`] and [`Self::sync_through`].
     pub fn write_durable(&self, pos: RegionPos, data: &[u8]) -> Result<DurableReceipt, Error> {
         let mode = store_io_core::g3_probe::mode();
-        if mode == 4 || mode == 5 {
+        if (4..=7).contains(&mode) {
             // N: a direct plain write (no lane), then today's barrier.
             let entry = self.store.write_entry(&self.state);
             let t = {
@@ -985,11 +985,18 @@ where
                 let mut buf = s.take(len, ctx(&self.state))?;
                 buf.as_mut_capacity()[..len].copy_from_slice(data);
                 let _fits = buf.set_len(len);
-                match s
-                    .inner
-                    .platform
-                    .write_now(&s.inner.file, off, buf.as_slice(), false)
-                {
+                let w = || {
+                    s.inner
+                        .platform
+                        .write_now(&s.inner.file, off, buf.as_slice(), false)
+                };
+                let r = if mode >= 6 {
+                    let mut lane = s.lane(&self.state, store_io_core::error::Op::Write)?;
+                    lane.run_direct(w).flatten()
+                } else {
+                    w()
+                };
+                match r {
                     Some(Ok(n)) if n == len => {}
                     _ => panic!("probe: write_now failed"),
                 }

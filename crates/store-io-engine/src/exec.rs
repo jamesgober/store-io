@@ -152,6 +152,24 @@ impl<Q: Queue> Lane<Q> {
         self.core.queue.perform(op)
     }
 
+    /// Probe only: runs `f` (a direct platform call) as `perform` runs an
+    /// operation, its busy mark published for the duration; `None` when
+    /// the lane holds anything.
+    pub(crate) fn run_direct<T>(&mut self, f: impl FnOnce() -> T) -> Option<T> {
+        if self.core.table.live > 0 || !self.done.is_empty() {
+            return None;
+        }
+        struct Idle<'t>(&'t crate::optable::Table);
+        impl Drop for Idle<'_> {
+            fn drop(&mut self) {
+                self.0.publish();
+            }
+        }
+        self.core.table.busy();
+        let _idle = Idle(&self.core.table);
+        Some(f())
+    }
+
     /// Waits until at least `min` of the queue's operations complete, then
     /// moves every completion that arrived into `done` under its caller's
     /// tag (also when the wait then failed). Returns how many arrived.

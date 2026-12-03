@@ -763,9 +763,17 @@ where
                     0 => &inner.file,
                     s => &inner.flush_files[s - 1],
                 };
-                if store_io_core::g3_probe::mode() == 5 {
+                let mode = store_io_core::g3_probe::mode();
+                if mode == 5 {
                     if let Some(r) = inner.platform.flush_now(file) {
                         return r.map_err(Some);
+                    }
+                }
+                if mode == 7 {
+                    if let Some(mut lane) = inner.queues.flush_lane(slot) {
+                        if let Some(Some(r)) = lane.run_direct(|| inner.platform.flush_now(file)) {
+                            return r.map_err(Some);
+                        }
                     }
                 }
                 match inner.queues.flush_lane(slot) {

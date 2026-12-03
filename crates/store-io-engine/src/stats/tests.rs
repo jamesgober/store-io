@@ -897,3 +897,139 @@ fn test_concurrent_direct_writers_with_a_watchdog() {
         assert!(block.iter().all(|&b| b == i as u8), "block {i}");
     }
 }
+
+/// Every ordinary pool buffer `s` writes from, held.
+fn drain(s: &Store<SimPlatform>) -> Vec<store_io_buf::IoBuf> {
+    std::iter::from_fn(|| s.inner.pool.take_within(1, s.ordinary()).ok()).collect()
+}
+
+/// An inline store's piece that fits a write slot is staged in the slot's
+/// own buffer (V6i): it is written with every pool buffer held, where a
+/// larger piece, or any piece on a store that is not inline, is refused
+/// for want of one.
+#[test]
+fn test_a_small_direct_write_needs_no_pool_buffer() {
+    let (_p, s) = inline_store(44);
+    let pages = s.provision_page_region("p", 1 << 20).unwrap();
+    let held = drain(&s);
+    assert!(!held.is_empty());
+    for (k, len) in [(0u64, 4096usize), (1, 16 << 10)] {
+        pages
+            .write_durable(pages.pos(k * (16 << 10)).unwrap(), &vec![k as u8 + 1; len])
+            .unwrap();
+    }
+    let big = pages.write_durable(pages.pos(64 << 10).unwrap(), &[9u8; 32 << 10]);
+    assert!(
+        matches!(
+            big,
+            Err(store_io_core::error::Error::NotWritten {
+                cause: store_io_core::error::NotWrittenCause::PoolExhausted,
+                ..
+            })
+        ),
+        "{big:?}"
+    );
+    drop(held);
+    // With pool buffers again, the larger piece goes out from one under
+    // its slot's mark.
+    pages
+        .write_durable(pages.pos(64 << 10).unwrap(), &[9u8; 32 << 10])
+        .unwrap();
+    let mut back = vec![0u8; 96 << 10];
+    pages.read(pages.pos(0).unwrap(), &mut back).unwrap();
+    assert!(back[..4096].iter().all(|&b| b == 1));
+    assert!(back[16 << 10..32 << 10].iter().all(|&b| b == 2));
+    assert!(back[64 << 10..].iter().all(|&b| b == 9));
+    assert!(s.poisoned().is_none());
+    assert!(s.inner.queues.marks().all(|m| m % 2 == 0));
+
+    let (_p, s) = store();
+    let pages = s.provision_page_region("p", 1 << 20).unwrap();
+    let held = drain(&s);
+    assert!(
+        pages
+            .write_durable(pages.pos(0).unwrap(), &[1u8; 4096])
+            .is_err(),
+        "a lane write takes a pool buffer"
+    );
+    drop(held);
+}
+
+/// A write from a slot writes its own length, never what the slot's last,
+/// larger write left past it.
+#[test]
+fn test_a_write_slot_writes_only_its_own_bytes() {
+    let (_p, s) = inline_store(45);
+    let pages = s.provision_page_region("p", 1 << 20).unwrap();
+    let block = s.inner.layout.block() as usize;
+    pages
+        .write_durable(pages.pos(0).unwrap(), &vec![0xFF; 16 << 10])
+        .unwrap();
+    pages
+        .write_durable(pages.pos(16 << 10).unwrap(), &vec![0x22; block])
+        .unwrap();
+    let mut back = vec![0xEEu8; 32 << 10];
+    pages.read(pages.pos(0).unwrap(), &mut back).unwrap();
+    assert!(back[..16 << 10].iter().all(|&b| b == 0xFF));
+    assert!(
+        back[16 << 10..(16 << 10) + block]
+            .iter()
+            .all(|&b| b == 0x22)
+    );
+    assert!(
+        back[(16 << 10) + block..].iter().all(|&b| b == 0),
+        "nothing past the write"
+    );
+}
+
+/// The write slots are one per shared lane, made only for an inline store
+/// that writes: a read-only open of the same store has none.
+#[test]
+fn test_write_slots_only_where_an_inline_store_writes() {
+    let (p, s) = inline_store(46);
+    let (n, _) = shape(&s);
+    let held: Vec<_> = (0..n)
+        .filter_map(|i| s.inner.queues.claim_write(i))
+        .collect();
+    assert_eq!(held.len(), n);
+    assert!(held.iter().all(|slot| slot.capacity() >= 16 << 10));
+    drop(held);
+    drop(s);
+    let ro = Store::open_readonly(
+        p,
+        Path::new("/db"),
+        StoreOptions {
+            queues: 4,
+            ..StoreOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(ro.inner.queues.is_direct());
+    assert!(ro.inner.queues.claim_write(0).is_none());
+}
+
+/// A piece larger than a slot's buffer is staged in a pool buffer and
+/// still written under a direct write slot's mark: outstanding while it
+/// runs, nothing once it returns.
+#[test]
+fn test_a_larger_direct_write_is_outstanding_under_its_slot() {
+    let (p, s) = inline_store(47);
+    let (n, f) = shape(&s);
+    assert!(s.inner.queues.slot_size() < 32 << 10);
+    let pages = s.provision_page_region("p", 1 << 20).unwrap();
+    let seen = watch(&p, &s);
+    pages
+        .write_durable(pages.pos(0).unwrap(), &[6u8; 32 << 10])
+        .unwrap();
+    p.with_world(|w| w.set_submit_probe(None));
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].0.len(), 1, "{seen:?}");
+    assert!((2 * n + f..3 * n + f).contains(&seen[0].0[0]), "{seen:?}");
+    assert_eq!(seen[0].1, Some(false), "{seen:?}");
+    assert_eq!(s.oldest_outstanding(), None);
+    assert!(s.inner.queues.marks().all(|m| m % 2 == 0));
+    let mut back = vec![0u8; 32 << 10];
+    pages.read(pages.pos(0).unwrap(), &mut back).unwrap();
+    assert!(back.iter().all(|&b| b == 6));
+}

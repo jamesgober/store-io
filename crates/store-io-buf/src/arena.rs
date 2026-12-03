@@ -20,8 +20,10 @@ pub struct Arena {
 }
 
 // SAFETY: the arena is plain memory with no thread affinity. Access to its
-// bytes is partitioned into slots by the pool, and each slot is reachable only
-// through the single `IoBuf` that owns it.
+// bytes is partitioned into slots by the pool (or a `Slots` set), and each
+// slot is reachable only through the single `IoBuf` (or claimed `Slot`) that
+// owns it, which keeps the arena alive while it does (an `IoBuf` holds the
+// pool; a `Slot` borrows its set).
 unsafe impl Send for Arena {}
 // SAFETY: as above; shared references to the arena only read its base pointer
 // and length.

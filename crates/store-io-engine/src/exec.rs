@@ -16,6 +16,7 @@
 
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
+use store_io_buf::{Slot, Slots};
 use store_io_core::observe::{Counter, Observer};
 
 use store_io_core::error::OsError;
@@ -66,13 +67,17 @@ pub(crate) struct QueueSet<Q> {
     /// even otherwise. Only the holder writes it; a watchdog reads it
     /// without the lock. A lane not created yet keeps its mark even.
     ///
-    /// Then the direct marks (D-184): one per shared lane for writes, then
-    /// one per flush mark for flushes (one per flush slot), each odd while
-    /// a write or flush the platform performs inline, without a lane, is in
-    /// flight under it (claimed with one compare-and-swap,
-    /// [`Self::claim_write`] and [`Self::claim_flush`]; a new value per
-    /// operation).
+    /// Then the direct flush marks (D-184): one per flush mark (one per
+    /// flush slot), each odd while a flush the platform performs inline,
+    /// without a lane, is in flight under it (claimed with one
+    /// compare-and-swap, [`Self::claim_flush`]; a new value per flush).
     marks: Box<[Arc<LaneMark>]>,
+    /// The direct write slots (D-185): one per shared lane, each a
+    /// buffer behind a busy mark, odd while a write the platform performs
+    /// inline is in flight from it ([`Self::claim_write`]). Lent once the
+    /// store's pool exists ([`Self::lend_slots`]); none on a platform that
+    /// performs nothing inline, or a read-only store.
+    slots: Option<Slots>,
     /// How many flush marks there are, and as many direct flush marks: the
     /// flush lanes as built, at least one (`keep_flush_lanes` keeps them
     /// all: the domain never hands out a slot past the lanes kept).
@@ -275,8 +280,8 @@ impl LaneMark {
     }
 }
 
-/// A direct operation's claim on its busy mark (D-184): the mark is odd
-/// from the claim until this drops, then even with a value it never had.
+/// A direct flush's claim on its busy mark (D-184): the mark is odd from
+/// the claim until this drops, then even with a value it never had.
 pub(crate) struct Claim<'a> {
     mark: &'a LaneMark,
     busy: u64,
@@ -400,10 +405,10 @@ impl<Q: Queue> QueueSet<Q> {
     fn build(queues: Vec<Q>, flush: Vec<Q>, depth: usize) -> Self {
         // One mark per shared lane, one per parallel lane, then one per
         // flush lane (one at least, which stays even when there is none);
-        // then the direct marks, as many shared and flush marks again.
+        // then the direct flush marks, as many as the flush marks.
         let n = queues.len();
         let flush_marks = flush.len().max(1);
-        let marks: Box<[Arc<LaneMark>]> = (0..2 * (n + flush_marks) + n)
+        let marks: Box<[Arc<LaneMark>]> = (0..2 * (n + flush_marks))
             .map(|_| Arc::new(LaneMark(AtomicU64::new(0))))
             .collect();
         Self {
@@ -423,6 +428,7 @@ impl<Q: Queue> QueueSet<Q> {
             parallel_off: AtomicBool::new(false),
             depth,
             marks,
+            slots: None,
             flush_marks,
             direct: false,
             waiters: AtomicU64::new(0),
@@ -438,17 +444,39 @@ impl<Q: Queue> QueueSet<Q> {
         self
     }
 
-    /// An idle direct write mark, claimed (D-184): the search starts at
-    /// `hint`. `None` when the platform performs nothing inline or every
-    /// one is busy: the write takes a lane.
-    pub(crate) fn claim_write(&self, hint: usize) -> Option<Claim<'_>> {
-        if !self.direct {
-            return None;
-        }
-        let n = self.queues.len();
-        let base = 2 * n + self.flush_marks;
-        let start = hint.checked_rem(n)?;
-        (0..n).find_map(|i| self.marks[base + (start + i) % n].claim())
+    /// Whether the platform performs writes and flushes inline: the
+    /// direct marks are claimed.
+    pub(crate) fn is_direct(&self) -> bool {
+        self.direct
+    }
+
+    /// How many direct write slots [`Self::lend_slots`] wants: one per
+    /// shared lane.
+    pub(crate) fn write_slots(&self) -> usize {
+        self.queues.len()
+    }
+
+    /// Gives the set its direct write slots ([`Self::write_slots`] of
+    /// them), made from the store's pool. Without them every write takes a
+    /// lane.
+    pub(crate) fn lend_slots(&mut self, slots: Slots) {
+        debug_assert!(self.direct, "slots lent to a set that is not direct");
+        debug_assert_eq!(slots.len(), self.write_slots());
+        self.slots = Some(slots);
+    }
+
+    /// An idle direct write slot, claimed (D-185): its mark is odd and its
+    /// buffer the caller's until it drops. The search starts at `hint`.
+    /// `None` when the set has no slots (lent only where the platform
+    /// performs inline) or every one is busy: the write takes a lane.
+    pub(crate) fn claim_write(&self, hint: usize) -> Option<Slot<'_>> {
+        self.slots.as_ref()?.claim_from(hint)
+    }
+
+    /// The bytes a direct write slot's buffer holds: 0 when the set has
+    /// no slots.
+    pub(crate) fn slot_size(&self) -> usize {
+        self.slots.as_ref().map_or(0, Slots::size)
     }
 
     /// Flush slot `slot`'s direct mark, claimed (D-184), for the thread
@@ -460,7 +488,7 @@ impl<Q: Queue> QueueSet<Q> {
         if !self.direct || slot >= self.flush_marks {
             return None;
         }
-        self.marks[3 * self.queues.len() + self.flush_marks + slot].claim()
+        self.marks[2 * self.queues.len() + self.flush_marks + slot].claim()
     }
 
     /// Whether mark `i` of [`Self::marks`] is a flush's: a flush lane's or
@@ -585,9 +613,16 @@ impl<Q: Queue> QueueSet<Q> {
     /// Every lane's busy mark: the shared lanes in order, the parallel lanes,
     /// then the flush lanes (odd while an operation is in flight on it;
     /// always even for a lane that does not exist), then the direct marks
-    /// (writes, then flushes: odd while one is in flight under it).
+    /// (the write slots', then the flushes': odd while one is in flight
+    /// under it; a write slot the set has not got stays even).
     pub(crate) fn marks(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
-        self.marks.iter().map(|m| m.0.load(Ordering::Relaxed))
+        let n = self.queues.len();
+        let lanes = 2 * n + self.flush_marks;
+        (0..self.marks.len() + n).map(move |i| match i.checked_sub(lanes) {
+            None => self.marks[i].get(),
+            Some(k) if k < n => self.slots.as_ref().and_then(|s| s.mark(k)).unwrap_or(0),
+            Some(_) => self.marks[i - n].get(),
+        })
     }
 
     fn try_any(&self, hint: usize) -> Option<(usize, MutexGuard<'_, Lane<Q>>)> {

@@ -13,6 +13,13 @@
 
 ### Added
 
+- Buffers: **`BufPool::slots`, `Slots` and `Slot`** (D-185): a fixed set
+  of aligned buffers, each behind a busy mark a thread claims with one
+  compare-and-swap (`Slots::claim`, `claim_from`), with the pool's
+  alignment and sensitivity in an arena of their own. A claimed `Slot` is
+  its buffer until it drops, which wipes it (a sensitive pool's) and frees
+  the slot with a new even mark (`Slots::mark`: even while free, odd while
+  claimed, a new value per claim).
 - Platform: **`Queue::perform_write` and `Queue::perform_flush`**, the
   inline `perform` of a write from memory the caller lends for the call
   only, and of a data flush (D-183). A queue that performs inline does the
@@ -84,6 +91,17 @@
   as one). A write takes a lane as before when every such mark is busy or
   the platform performs nothing inline; appends and pumped writes keep
   their lanes. Such a write never waits for a lane.
+- Engine: **a small direct write needs no pool buffer** (V6i, D-185). On
+  an inline platform each direct write mark is a write slot's, with a
+  buffer of its own (16 KiB, or the pool's smallest buffer if larger): a
+  one-piece write that fits is staged there, so it takes and returns no
+  pool buffer (four atomic operations on shared cache lines fewer). A
+  larger piece takes a pool buffer under the slot's mark, as before. A
+  read-only store has no slots. The slots cost one buffer per shared lane
+  in memory (16 KiB each by default; locked in RAM for a sensitive pool,
+  as `Slots::protection` reports). Measured with a
+  probe on CI's Xeon 6975P-C, paired rounds against G1's raw write
+  (null_blk): 0.34 us over raw, against 0.375 with a pool buffer.
 
 - Engine: **`StoreSink` keeps its writes in flight together** (V6f3,
   D-182). A restore straight into a store wrote one piece at a time: each

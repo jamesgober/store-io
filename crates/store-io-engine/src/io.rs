@@ -2,6 +2,7 @@
 //! bytes into pooled aligned buffers, writes of any length, the reservation
 //! guard, barriers, tickets, receipts and reads.
 
+use store_io_buf::Slot;
 use store_io_core::IoClass;
 use store_io_core::align::align_up;
 use store_io_core::class::Missing;
@@ -15,7 +16,7 @@ use store_io_platform::{IoBuf, IoOp, Performed, Platform, Queue, QueueConfig};
 use std::ops::ControlFlow;
 
 use crate::exec::{
-    Claim, Lane, LaneGuard, Next, Pumped, Ran, Source, clear_stale, pump, run, thread_hint,
+    Lane, LaneGuard, Next, Pumped, Ran, Source, clear_stale, pump, run, thread_hint,
 };
 use crate::frontier::{AppendFrontier, Reservation};
 use crate::mapped::Mapped;
@@ -388,20 +389,23 @@ where
     /// region offset `offset` of `r`, reporting the outcome as the pump does
     /// (G1 P4b). Data of one chunk lying in one run is one write, performed
     /// here with no stream, no mapping and no pump, settled exactly as the
-    /// pump settles a performed write (the buffer back to the pool, a short
+    /// pump settles a performed write (the buffer released, a short
     /// transfer or an error a failure, a refusal before submission
-    /// `Refused`): on a platform that performs inline by the platform under
-    /// a direct mark (D-184), or, every direct mark busy, on an idle lane of
-    /// a queue that performs operations at once; on any other lane the same
-    /// staged buffer goes to the pump. Anything larger or crossing a run
-    /// takes the pump as before.
+    /// `Refused`): on a platform that performs inline by the platform from
+    /// a direct write slot (D-184, D-185), staged in the slot's own buffer
+    /// when it fits, else in a pool buffer staged before the slot is
+    /// claimed; or, every slot busy, on an idle lane of a queue that
+    /// performs operations at once; on any other lane the same staged pool
+    /// buffer goes to the pump. Anything larger or crossing a run takes the
+    /// pump as before.
     ///
-    /// `before_issue` runs once the direct mark or the lane is held, and
-    /// what it returns is dropped before the write is issued or performed;
-    /// its error ends the call with nothing written. A direct mark is odd
-    /// from then (`before_issue` never waits) until the write is done. A dependent write's
-    /// gate passes are held so (`after.rs`); a plain write passes
-    /// `|| Ok(())`.
+    /// `before_issue` runs once the slot or the lane is held, and what it
+    /// returns is dropped before the write is issued or performed; its
+    /// error ends the call with nothing written. A slot's mark is odd from
+    /// its claim (then the copy into its buffer, if it fits, and
+    /// `before_issue`, which never waits) until the write is done. A
+    /// dependent write's gate passes are held so (`after.rs`); a plain
+    /// write passes `|| Ok(())`.
     pub(crate) fn write_staged_with<T>(
         &self,
         r: &LiveRegion,
@@ -419,21 +423,31 @@ where
             drop(before_issue()?);
             return Ok(self.pump(r, &mut lane, &mut Mapped::new(&r.map, &mut stream)));
         }
-        // As `stage` fills its first buffer, and in the same order: the
-        // buffer, then the lane.
-        let mut buf = self.take(padded, c)?;
-        let dst = buf.as_mut_capacity();
-        dst[..data.len()].copy_from_slice(data);
-        dst[data.len()..padded].fill(0);
-        // `padded <= chunk <= capacity`: the length always fits.
-        let _fits = buf.set_len(padded);
-        // A platform that performs inline writes it from here under a
-        // direct mark (D-184), without a lane; a lane when every direct
-        // mark is busy, or on any other platform. The mark, like the lane,
-        // is held from before `before_issue` (which never waits).
-        let via = match self.inner.queues.claim_write(thread_hint()) {
-            Some(claim) => Via::Direct(claim),
-            None => Via::Lane(self.lane(r, Op::Write)?),
+        // A platform that performs inline writes it from here from a
+        // direct write slot (D-185), without a lane: a piece that fits is
+        // staged in the slot's own buffer once it is claimed. A larger one,
+        // like any piece on another platform, is staged in a pool buffer
+        // first, as `stage` fills its first buffer, and the slot or else the
+        // lane taken after it, so no slot is held through a large copy. The
+        // slot, like the lane, is held from before `before_issue` (which
+        // never waits).
+        let queues = &self.inner.queues;
+        let via = match (padded <= queues.slot_size())
+            .then(|| queues.claim_write(thread_hint()))
+            .flatten()
+        {
+            Some(mut slot) => {
+                fill(slot.as_mut_capacity(), data, padded);
+                let _fits = slot.set_len(padded);
+                Via::Direct(slot, None)
+            }
+            None => {
+                let buf = self.staged(data, padded, c)?;
+                match queues.claim_write(thread_hint()) {
+                    Some(slot) => Via::Direct(slot, Some(buf)),
+                    None => Via::Lane(buf, self.lane(r, Op::Write)?),
+                }
+            }
         };
         drop(before_issue()?);
         // A power-safe commit: the `dsync` write is its whole cost, timed
@@ -444,8 +458,8 @@ where
             None
         };
         let outcome = match via {
-            Via::Direct(claim) => Ok(self.write_direct(claim, r, offset, buf, padded)),
-            Via::Lane(mut lane) => {
+            Via::Direct(slot, buf) => Ok(self.write_direct(slot, buf, r, offset, padded)),
+            Via::Lane(buf, mut lane) => {
                 self.write_one(&mut lane, r, offset, buf, padded, data, block, chunk)
             }
         };
@@ -537,39 +551,49 @@ where
         }
     }
 
+    /// `padded` bytes from the pool: `data`, then zeros.
+    fn staged(&self, data: &[u8], padded: usize, c: ErrorContext) -> Result<IoBuf, Error> {
+        let mut buf = self.take(padded, c)?;
+        fill(buf.as_mut_capacity(), data, padded);
+        // `padded <= chunk <= capacity`: the length always fits.
+        let _fits = buf.set_len(padded);
+        Ok(buf)
+    }
+
     /// The single-buffer write of [`Self::write_staged_with`] on a platform
-    /// that performs inline (D-184): the platform writes the staged buffer,
-    /// lent for the call, under `claim`'s mark, released once the write is
-    /// done; settled as [`Self::write_one`] settles a performed write.
+    /// that performs inline (D-184, D-185): the platform writes the staged bytes,
+    /// `slot`'s own or else `buf`'s, lent for the call, under the slot's
+    /// mark, released once the write is done; settled as
+    /// [`Self::write_one`] settles a performed write.
     fn write_direct(
         &self,
-        claim: Claim<'_>,
+        slot: Slot<'_>,
+        buf: Option<IoBuf>,
         r: &LiveRegion,
         offset: u64,
-        buf: IoBuf,
         padded: usize,
     ) -> Pumped {
         let obs = &self.inner.observer;
         let at = r.map.locate(offset, padded as u64);
         let _timed = obs.span(Stage::Write);
-        let done = self.inner.platform.perform_write(
-            &self.inner.file,
-            at,
-            buf.as_slice(),
-            self.inner.policy.dsync,
-        );
-        drop(claim);
+        let bytes = buf
+            .as_ref()
+            .map_or_else(|| slot.as_slice(), IoBuf::as_slice);
+        let done =
+            self.inner
+                .platform
+                .perform_write(&self.inner.file, at, bytes, self.inner.policy.dsync);
+        drop(slot);
+        drop(buf);
         // A platform that performs inline always performs: one that did
         // not breaks its contract, and nothing was written.
         debug_assert!(done.is_some(), "an inline platform did not perform");
-        let pumped = performed(
+        performed(
             obs,
             done.unwrap_or(Performed::Refused(None)),
-            buf.len(),
             padded,
-        );
-        drop(buf);
-        pumped
+            padded,
+        )
     }
 
     /// Submits a staged write on `lane`.
@@ -1068,10 +1092,21 @@ where
     }
 }
 
-/// How a single-buffer write goes out: under a direct mark or on a lane.
+/// How a single-buffer write goes out: from a direct write slot or on a
+/// lane.
 enum Via<'a, Q: Queue> {
-    Direct(Claim<'a>),
-    Lane(LaneGuard<'a, Q>),
+    /// A direct write slot, with a pool buffer when the data does not fit
+    /// the slot's own.
+    Direct(Slot<'a>, Option<IoBuf>),
+    /// A pool buffer and a lane.
+    Lane(IoBuf, LaneGuard<'a, Q>),
+}
+
+/// Stages `data` in `dst`'s first `padded` bytes (`data.len() <= padded <=
+/// dst.len()`): the data, then zeros to the block.
+fn fill(dst: &mut [u8], data: &[u8], padded: usize) {
+    dst[..data.len()].copy_from_slice(data);
+    dst[data.len()..padded].fill(0);
 }
 
 /// A write performed at once over the staged buffer (`lent` bytes, `padded`

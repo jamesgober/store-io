@@ -47,6 +47,13 @@ use crate::sync::{AtomicBool, AtomicU64, Ordering};
 /// millisecond, so the line stays shared).
 const COMMIT_STRIDE_NS: u64 = 1_000_000;
 
+/// The shortest `commit_quiet` whose marks a coarse clock may defer (D-188):
+/// a mark is then normally at most a tick (1 to 10 ms) later than a fine
+/// clock would have stored it, immaterial against 100 ms or more (a stall
+/// of the kernel's timekeeping defers it longer: the quiet then ends that
+/// much earlier). A shorter quiet reads the fine clock at every commit.
+const COARSE_QUIET_NS: u64 = 100_000_000;
+
 // Time: every call that needs it is given `now`, its store's platform's
 // fine clock (`monotonic_ns`), read by the caller (the store holds the
 // platform; this module holds none). Members of a group compare their own
@@ -815,6 +822,33 @@ impl Qos {
                 if self.scope.has_unknown() {
                     stamp(&self.scope.any_commit, now);
                 }
+            }
+        }
+    }
+
+    /// Whether a commit now must read the fine clock: its value is a
+    /// sample's entry, or it would store a mark ([`Self::commit`]), judged
+    /// from `coarse`, a coarse clock's reading (the fine clock's origin,
+    /// never ahead of it, normally a tick behind, longer only while the
+    /// kernel's timekeeping stalls). Never for an unpaced store (it marks
+    /// nothing and is never tuned). Always for a store that asked for
+    /// auto-tuning (its commits are samples while its group is tuned),
+    /// whose quiet is under `COARSE_QUIET_NS`, or whose scope holds a store
+    /// of unknown device (that store's group reads this store's scope marks
+    /// with its own quiet, which may be shorter). Otherwise not while this
+    /// store's last mark is within the stride by `coarse`. When this says
+    /// no, a fine clock might have stored the mark: it comes at the coarse
+    /// clock's next update instead (D-188).
+    pub(crate) fn commit_due(&self, coarse: u64) -> bool {
+        match self.kind {
+            Kind::Unpaced => false,
+            Kind::Named | Kind::Unknown => {
+                let at = self.counters.last_commit.load(Ordering::Relaxed);
+                self.opts.autotune
+                    || self.opts.commit_quiet_ns < COARSE_QUIET_NS
+                    || self.scope.has_unknown()
+                    || at == 0
+                    || coarse >= at.saturating_add(COMMIT_STRIDE_NS)
             }
         }
     }
@@ -2195,6 +2229,46 @@ mod tests {
         let _was = t.fetch_add(MS, Ordering::Relaxed);
         a.commit(c());
         assert!(a.counters.last_commit.load(Ordering::Relaxed) > first);
+    }
+
+    /// A coarse clock defers a mark only within the stride (D-188): a
+    /// store never marked is due, then not until the stride has passed by
+    /// the coarse clock; an unpaced store never (it marks nothing); a quiet
+    /// under 100 ms, a store that asked for auto-tuning, and any store whose
+    /// scope holds one of unknown device always (they read the fine clock).
+    #[test]
+    fn test_a_commit_is_due_by_the_coarse_clock_only_past_the_stride() {
+        let (r, _t, c) = fixture();
+        let a = join(r, &on(1), &c);
+        assert!(a.commit_due(c()), "never marked");
+        assert!(a.commit_due(0), "never marked, even at the origin");
+        a.commit(c());
+        let at = a.counters.last_commit.load(Ordering::Relaxed);
+        assert!(!a.commit_due(at));
+        assert!(!a.commit_due(at + COMMIT_STRIDE_NS - 1));
+        assert!(a.commit_due(at + COMMIT_STRIDE_NS));
+        let m = join(r, &Placement::Memory, &c);
+        assert!(!m.commit_due(c()), "unpaced");
+        let due = |n, opts: QosOptions| {
+            let s = r.join(0, &on(n), opts, c());
+            s.commit(c());
+            s.commit_due(c())
+        };
+        let quiet = |q| QosOptions {
+            commit_quiet_ns: q,
+            ..QosOptions::default()
+        };
+        assert!(due(2, quiet(COARSE_QUIET_NS - 1)), "a short quiet");
+        assert!(!due(3, quiet(COARSE_QUIET_NS)));
+        let tuning = QosOptions {
+            autotune: true,
+            ..QosOptions::default()
+        };
+        assert!(due(4, tuning), "asked for auto-tuning");
+        // A store of unknown device in the scope reads the scope's marks
+        // with its own quiet: every commit is due.
+        let _u = join(r, &unknown(None), &c);
+        assert!(a.commit_due(at + COMMIT_STRIDE_NS - 1), "an unknown store");
     }
 
     /// Runs `wait` on another thread, waits until it is registered as a

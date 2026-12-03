@@ -520,6 +520,10 @@ mod platform {
             Arc::new(sys::monotonic_ns)
         }
 
+        fn coarse_clock(&self) -> Option<store_io_platform::Clock> {
+            Some(Arc::new(sys::monotonic_coarse_ns))
+        }
+
         fn io_path(&self) -> IoPath {
             let fell_back = self.fell_back.load(Ordering::Acquire);
             let refused = self.refused.load(Ordering::Acquire);

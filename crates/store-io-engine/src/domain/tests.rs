@@ -772,6 +772,63 @@ fn test_a_commit_leader_is_timed_from_its_entry_to_its_flush() {
     assert!(q.samples_written().is_empty(), "auto-tuning off: no sample");
 }
 
+/// With a coarse clock, a commit barrier on an untuned store reads the
+/// fine clock only when its activity mark is due by the coarse one (never
+/// marked, or the stride passed); a tuned one reads it at every barrier,
+/// its entry and its sample's end (D-188).
+#[test]
+fn test_an_untuned_commit_reads_the_fine_clock_only_when_its_mark_is_due() {
+    let counted = |autotune: bool| {
+        let (_plain, qos, now) = tuning_domain(autotune);
+        let reads = Arc::new(AtomicU64::new(0));
+        let coarse = Arc::new(AtomicU64::new(0));
+        let (clock, counter, tick) = (Arc::clone(&now), Arc::clone(&reads), Arc::clone(&coarse));
+        let d = Domain::with_slots(1)
+            .with_activity(
+                qos,
+                Arc::new(move || {
+                    let _n = counter.fetch_add(1, Ordering::SeqCst);
+                    clock.load(Ordering::SeqCst)
+                }),
+                None,
+            )
+            .with_coarse_clock(Some(Arc::new(move || tick.load(Ordering::SeqCst))));
+        (d, now, coarse, reads)
+    };
+    let barrier = |d: &Domain| {
+        let need = d.ticket();
+        assert!(
+            d.barrier_classed(need, IoClass::Commit, |_, _| Ok(()))
+                .is_ok()
+        );
+    };
+    let (d, now, coarse, reads) = counted(false);
+    now.store(5_000_000, Ordering::SeqCst);
+    coarse.store(5_000_000, Ordering::SeqCst);
+    barrier(&d);
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "never marked: due");
+    barrier(&d);
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "within the stride");
+    // The fine clock past the stride, the coarse one a tick behind: the
+    // mark waits for the tick.
+    now.store(6_200_000, Ordering::SeqCst);
+    barrier(&d);
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "deferred by a tick");
+    coarse.store(6_000_000, Ordering::SeqCst);
+    barrier(&d);
+    assert_eq!(reads.load(Ordering::SeqCst), 2, "due by the coarse clock");
+    let (d, now, coarse, reads) = counted(true);
+    now.store(5_000_000, Ordering::SeqCst);
+    coarse.store(5_000_000, Ordering::SeqCst);
+    barrier(&d);
+    barrier(&d);
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        4,
+        "tuned: entry and end, each"
+    );
+}
+
 /// A flush a background barrier leads while a commit waits for it is
 /// timed from that commit's entry; the flush before it, issued before the
 /// commit arrived, is timed for nobody.

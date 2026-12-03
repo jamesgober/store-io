@@ -109,6 +109,20 @@
   CI's EPYC runners, 55 ns on its Xeon 6975P-C. A `RWF_DSYNC` write still
   goes through `pwritev2(2)`.
 
+- Engine and platform: **a commit reads the fine clock only when its
+  activity mark is due** (V6l, D-188). Each commit-class barrier read the
+  platform's fine clock to mark its device group's commits active, though
+  the mark is stored at most once a millisecond. `Platform::coarse_clock`
+  (new, defaulted to `None`; Linux: `CLOCK_MONOTONIC_COARSE`, 3 to 6 ns
+  against 20 to 33 ns on CI's runners) now tells a store that did not ask
+  for auto-tuning that its mark is not yet due, and the commit reads no
+  fine clock. A mark may be stored up to one scheduler tick later than
+  before; a store whose `commit_quiet` is under 100 ms, or that shares a
+  scope with a store of unknown device, reads the fine clock at every
+  commit, as before. Measured on CI, paired against the same store
+  without it: 16 to 94 ns less a QD1 4 KiB durable write in 16 of 18
+  rounds (Xeon 8370C, EPYC 7763, 9V45, 9V74).
+
 - Engine: **`StoreSink` keeps its writes in flight together** (V6f3,
   D-182). A restore straight into a store wrote one piece at a time: each
   chunk copied into the region's fill piece, then the piece admitted,

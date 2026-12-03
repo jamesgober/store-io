@@ -20,7 +20,7 @@ use store_io_core::observe::{Counter, Observer};
 
 use store_io_core::error::OsError;
 use store_io_platform::{
-    Completion, CompletionBuf, Digest, IoBuf, IoOp, Queue, RawResult, Rejected,
+    Completion, CompletionBuf, Digest, IoBuf, IoOp, Performed, Queue, RawResult, Rejected,
 };
 
 use crate::optable::Kind;
@@ -136,20 +136,47 @@ impl<Q: Queue> Lane<Q> {
         &mut self,
         op: IoOp<'a, Q::File>,
     ) -> Result<Result<(Option<IoBuf>, RawResult<usize>), IoOp<'a, Q::File>>, Rejected> {
-        if self.core.table.live > 0 || !self.done.is_empty() || !self.core.queue.performs() {
+        if !self.performs() {
             return Ok(Err(op));
-        }
-        /// Publishes the mark again when dropped: also if the call panics,
-        /// so no performed operation is left looking outstanding.
-        struct Idle<'t>(&'t crate::optable::Table);
-        impl Drop for Idle<'_> {
-            fn drop(&mut self) {
-                self.0.publish();
-            }
         }
         self.core.table.busy();
         let _idle = Idle(&self.core.table);
         self.core.queue.perform(op)
+    }
+
+    /// Whether the lane holds nothing and its queue performs operations
+    /// inside `submit`: [`Self::perform`] and its borrowed-memory forms
+    /// would run an operation now.
+    fn performs(&self) -> bool {
+        self.core.table.live == 0 && self.done.is_empty() && self.core.queue.performs()
+    }
+
+    /// [`Self::perform`] of a write from memory lent for the call only
+    /// (`Queue::perform_write`): the same conditions, the same busy mark.
+    /// `None`: not performed (use `perform` or `submit`).
+    pub(crate) fn perform_write(
+        &mut self,
+        file: &Q::File,
+        offset: u64,
+        data: &[u8],
+        dsync: bool,
+    ) -> Option<Performed> {
+        if !self.performs() {
+            return None;
+        }
+        self.core.table.busy();
+        let _idle = Idle(&self.core.table);
+        self.core.queue.perform_write(file, offset, data, dsync)
+    }
+
+    /// As [`Self::perform_write`], for a data flush (`Queue::perform_flush`).
+    pub(crate) fn perform_flush(&mut self, file: &Q::File) -> Option<Performed> {
+        if !self.performs() {
+            return None;
+        }
+        self.core.table.busy();
+        let _idle = Idle(&self.core.table);
+        self.core.queue.perform_flush(file)
     }
 
     /// Waits until at least `min` of the queue's operations complete, then
@@ -199,6 +226,17 @@ impl<Q: Queue> Lane<Q> {
             );
         }
         n
+    }
+}
+
+/// Publishes a lane's mark again when dropped, after an operation the lane
+/// performed: also if the call panics, so no performed operation is left
+/// looking outstanding.
+struct Idle<'t>(&'t crate::optable::Table);
+
+impl Drop for Idle<'_> {
+    fn drop(&mut self) {
+        self.0.publish();
     }
 }
 

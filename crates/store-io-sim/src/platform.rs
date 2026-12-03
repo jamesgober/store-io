@@ -20,7 +20,8 @@ use store_io_core::evidence::{
 };
 use store_io_platform::{
     Completion, CompletionBuf, DeviceIdentity, Digest, FileIdentity, FileMode, FileName, IoBuf,
-    IoOp, Platform, Queue, QueueConfig, RangeState, RawResult, Rejected, ReleaseHow, Wake,
+    IoOp, Performed, Platform, Queue, QueueConfig, RangeState, RawResult, Rejected, ReleaseHow,
+    Wake,
 };
 
 use crate::world::{DeviceKind, EBADF, EINVAL, EIO, FileId, SimConfig, World};
@@ -233,30 +234,30 @@ impl SimQueue {
         added
     }
 
-    /// The checks `submit` makes (the submit probe first, then room, the
-    /// injected submission fault, the file): the operation as it will
-    /// complete, or its refusal.
-    fn accept(&mut self, op: IoOp<'_, SimFile>) -> Result<Pending, Rejected> {
+    /// The first of the checks `submit` makes: the submit probe, the step
+    /// (its power cut), then room. `Err(None)`: no room.
+    fn admit(&mut self) -> Result<(), Option<OsError>> {
         let probe = lock(&self.world).submit_probe.0.clone();
         if let Some(probe) = probe {
             probe();
         }
-        if let Err(raw) = step(&self.world) {
-            let buf = match op {
-                IoOp::Write { buf, .. } | IoOp::Read { buf, .. } => Some(buf),
-                IoOp::FlushData { .. } => None,
-            };
-            return Err(Rejected {
-                buf,
-                raw: Some(raw),
-            });
-        }
+        step(&self.world).map_err(Some)?;
         if self.in_flight.len() >= self.depth {
+            return Err(None);
+        }
+        Ok(())
+    }
+
+    /// The checks `submit` makes (the submit probe first, then room, the
+    /// injected submission fault, the file): the operation as it will
+    /// complete, or its refusal.
+    fn accept(&mut self, op: IoOp<'_, SimFile>) -> Result<Pending, Rejected> {
+        if let Err(raw) = self.admit() {
             let buf = match op {
                 IoOp::Write { buf, .. } | IoOp::Read { buf, .. } => Some(buf),
                 IoOp::FlushData { .. } => None,
             };
-            return Err(Rejected { buf, raw: None });
+            return Err(Rejected { buf, raw });
         }
         let mut w = lock(&self.world);
         let pending = match op {
@@ -364,6 +365,73 @@ impl Queue for SimQueue {
         Ok(Ok((c.buf, c.result)))
     }
 
+    /// As [`Self::perform`] of the same write: `accept`'s checks, then
+    /// `complete`'s, from the borrowed `data`.
+    fn perform_write(
+        &mut self,
+        file: &SimFile,
+        offset: u64,
+        data: &[u8],
+        dsync: bool,
+    ) -> Option<Performed> {
+        if !self.performs() {
+            return None;
+        }
+        if let Err(raw) = self.admit() {
+            return Some(Performed::Refused(raw));
+        }
+        {
+            let mut w = lock(&self.world);
+            if let Some(e) = w.submit_fails() {
+                return Some(Performed::Refused(Some(e)));
+            }
+            if let Err(e) = file.check(&w, true) {
+                return Some(Performed::Refused(Some(e)));
+            }
+        }
+        // The world unlocked between the checks and the completion, as
+        // `perform`'s `accept` and `complete`: another thread may lose the
+        // device or the handle in between, and the write then fails.
+        let mut w = lock(&self.world);
+        Some(Performed::Done(if file.epoch != w.epoch() {
+            Err(EBADF)
+        } else if w.powered_off() || w.handle_lost(file.id, file.opened) {
+            Err(EIO)
+        } else if !aligned(&w, offset, data) {
+            Err(EINVAL)
+        } else {
+            w.complete_write(file.id, offset, data, dsync)
+        }))
+    }
+
+    /// As [`Self::perform`] of a data flush: `accept`'s checks, then
+    /// `complete`'s.
+    fn perform_flush(&mut self, file: &SimFile) -> Option<Performed> {
+        if !self.performs() {
+            return None;
+        }
+        if let Err(raw) = self.admit() {
+            return Some(Performed::Refused(raw));
+        }
+        let cover = {
+            let w = lock(&self.world);
+            if let Err(e) = file.check(&w, true) {
+                return Some(Performed::Refused(Some(e)));
+            }
+            // The flush covers exactly what completed before this instant.
+            w.flush_cover()
+        };
+        // Unlocked in between, as for a write.
+        let mut w = lock(&self.world);
+        Some(Performed::Done(if file.epoch != w.epoch() {
+            Err(EBADF)
+        } else if w.powered_off() || w.handle_lost(file.id, file.opened) {
+            Err(EIO)
+        } else {
+            w.complete_flush(file.id, cover)
+        }))
+    }
+
     fn reap(&mut self, out: &mut CompletionBuf) -> usize {
         if lock(&self.world).reap_held() {
             return 0;
@@ -411,7 +479,7 @@ impl Queue for SimQueue {
 const MEM_ALIGN: usize = 4096;
 
 /// Whether a data transfer meets the direct-I/O alignment rules.
-fn aligned(w: &World, offset: u64, buf: &IoBuf) -> bool {
+fn aligned(w: &World, offset: u64, buf: &[u8]) -> bool {
     let lb = u64::from(w.config().logical_block.max(1));
     offset % lb == 0 && buf.len() as u64 % lb == 0 && buf.as_ptr() as usize % MEM_ALIGN == 0
 }
@@ -431,7 +499,7 @@ fn complete(w: &mut World, tag: u64, p: Pending) -> Completion {
                 Err(EBADF)
             } else if w.powered_off() || w.handle_lost(file, opened) {
                 Err(EIO)
-            } else if !aligned(w, offset, &buf) {
+            } else if !aligned(w, offset, buf.as_slice()) {
                 Err(EINVAL)
             } else {
                 w.complete_write(file, offset, buf.as_slice(), dsync)
@@ -453,7 +521,7 @@ fn complete(w: &mut World, tag: u64, p: Pending) -> Completion {
                 Err(EBADF)
             } else if w.powered_off() || w.handle_lost(file, opened) {
                 Err(EIO)
-            } else if !aligned(w, offset, &buf) {
+            } else if !aligned(w, offset, buf.as_slice()) {
                 w.count_misaligned_read();
                 Err(EINVAL)
             } else {

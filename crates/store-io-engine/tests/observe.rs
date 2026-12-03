@@ -278,3 +278,41 @@ fn test_every_read_and_write_path_counts_exactly() {
     assert_eq!(delta(&after, &before, Counter::Barriers), 3);
     assert_eq!(delta(&after, &before, Counter::Flushes), 0);
 }
+
+/// A one-piece page write counts one device write of its block, and one
+/// refused before any I/O counts as refused and as no write: on the slow
+/// path and on the inline fast path alike.
+#[cfg(feature = "observe")]
+#[test]
+fn test_a_one_piece_write_counts_the_same_on_both_paths() {
+    for inline in [false, true] {
+        let p = SimPlatform::new(SimConfig {
+            inline,
+            ..SimConfig::volatile(94)
+        });
+        let s = Store::create(p.clone(), Path::new(DIR), opts()).unwrap();
+        let pages = s.provision_page_region("pages", 1 << 20).unwrap();
+        let before = s.observe();
+        pages
+            .write_durable(pages.pos(0).unwrap(), &[3u8; BLOCK as usize])
+            .unwrap();
+        let after = s.observe();
+        assert_eq!(delta(&after, &before, Counter::Writes), 1, "{inline}");
+        assert_eq!(
+            delta(&after, &before, Counter::WriteBytes),
+            BLOCK,
+            "{inline}"
+        );
+        assert_eq!(delta(&after, &before, Counter::Refused), 0, "{inline}");
+        p.with_world(|w| w.faults_mut().fail_submit = Some((w.write_submits() + 1, 5)));
+        let before = s.observe();
+        assert!(
+            pages
+                .write(pages.pos(0).unwrap(), &[4u8; BLOCK as usize])
+                .is_err()
+        );
+        let after = s.observe();
+        assert_eq!(delta(&after, &before, Counter::Writes), 0, "{inline}");
+        assert_eq!(delta(&after, &before, Counter::Refused), 1, "{inline}");
+    }
+}

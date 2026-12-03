@@ -13,6 +13,16 @@
 
 ### Added
 
+- Platform: **`Queue::perform_write` and `Queue::perform_flush`**, the
+  inline `perform` of a write from memory the caller lends for the call
+  only, and of a data flush (D-183). A queue that performs inline does the
+  operation before returning, with the same checks, faults and result
+  `perform` gives the same `IoOp`, and reports `Performed::Done` (the raw
+  result) or `Performed::Refused` (refused before any I/O); `None` when it
+  does not perform it, so the caller submits as before. The default
+  performs neither, so every backend keeps working unchanged. The Linux and
+  macOS inline queues and the simulator implement both.
+
 - Platform: **digests of an operation's bytes, taken where it is
   performed** (D-180). `Queue::submit_digested` asks for a `Digest` (a
   function and a cut: its value over the bytes before the cut and over the
@@ -46,6 +56,17 @@
   stays for commits however long its visitor runs.
 
 ### Changed
+
+- Engine: **a durable write on an inline queue costs less** (V6g, D-183).
+  A blocking write of one piece (`write_durable`, `write` and a dependent
+  write) and a barrier's device flush (also the metadata slot's) go to the
+  queue's borrowed-memory forms: no operation is built and the pool buffer
+  is lent, not moved through the queue and back.
+  The lanes are still held and marked busy for the call, so the watchdog
+  sees a hung write or flush as before; the pool buffer and copy, the
+  ticket, the barrier, slots and receipts are unchanged, and a refused,
+  failed or short write settles exactly as before (refused: `Io`, not
+  poisoned; failed or short: durability unknown, poisoned).
 
 - Engine: **`StoreSink` keeps its writes in flight together** (V6f3,
   D-182). A restore straight into a store wrote one piece at a time: each

@@ -424,6 +424,16 @@ pub struct Rejected {
     pub raw: Option<OsError>,
 }
 
+/// An operation a queue performed at once over borrowed memory
+/// ([`Queue::perform_write`], [`Queue::perform_flush`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Performed {
+    /// Refused before any I/O, as [`Rejected`] (`None`: no OS error).
+    Refused(Option<OsError>),
+    /// Performed: bytes transferred (possibly short), or the raw error.
+    Done(RawResult<usize>),
+}
+
 /// Completions collected by [`Queue::reap`] / [`Queue::wait`].
 ///
 /// Allocated once with a fixed capacity; reaping never grows it, so the hot
@@ -591,6 +601,33 @@ pub trait Queue {
         op: IoOp<'a, Self::File>,
     ) -> Result<Result<(Option<IoBuf>, RawResult<usize>), IoOp<'a, Self::File>>, Rejected> {
         Ok(Err(op))
+    }
+
+    /// [`Self::perform`] of a write of `data` at `offset` (durable at
+    /// completion when `dsync`), from memory the caller lends for the call
+    /// only: when [`Self::performs`], the write is done when this returns
+    /// (nothing of it stays in flight), with the checks, faults and result
+    /// `perform` gives the same [`IoOp::Write`]. `data` must meet the
+    /// direct-I/O rules an [`IoBuf`] of the store's pool meets; memory that
+    /// does not fails as such a write would (`Done(Err(EINVAL))` where the
+    /// file is opened for direct I/O). `None` when the queue does not
+    /// perform it (the caller then uses `perform` or `submit`). The
+    /// default: never.
+    fn perform_write(
+        &mut self,
+        _file: &Self::File,
+        _offset: u64,
+        _data: &[u8],
+        _dsync: bool,
+    ) -> Option<Performed> {
+        None
+    }
+
+    /// [`Self::perform`] of an [`IoOp::FlushData`], as
+    /// [`Self::perform_write`]: its result `Ok(0)` on success. The default:
+    /// never.
+    fn perform_flush(&mut self, _file: &Self::File) -> Option<Performed> {
+        None
     }
 
     /// A handle another thread uses to end this queue's wait (D-083).

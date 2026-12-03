@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use store_io_buf::{BufPool, PoolConfig};
 use store_io_core::error::OsError;
-use store_io_platform::{CompletionBuf, FileMode, FileName, IoOp, Platform, Queue, QueueConfig};
+use store_io_platform::{
+    CompletionBuf, FileMode, FileName, IoOp, Performed, Platform, Queue, QueueConfig,
+};
 use store_io_sim::{
     CrashMode, FaultPlan, FlushFailure, SimConfig, SimDir, SimFile, SimPlatform, SimQueue,
 };
@@ -1136,4 +1138,137 @@ fn test_free_space_is_capacity_less_the_files_still_named() {
     // Without a capacity: unbounded.
     p.with_world(|w| w.faults_mut().capacity = None);
     assert_eq!(p.free_space(&dir).unwrap(), u64::MAX);
+}
+
+/// The borrowed-memory forms (`Queue::perform_write`, `perform_flush`, V6g)
+/// do what `perform` does with the same operations: the same results under
+/// every write and flush fault, and the same media after a crash.
+#[test]
+fn test_borrowed_writes_and_flushes_match_perform_under_faults() {
+    let plans = [
+        FaultPlan::default(),
+        FaultPlan {
+            fail_write: Some(1),
+            ..FaultPlan::default()
+        },
+        FaultPlan {
+            fail_write: Some(3),
+            ..FaultPlan::default()
+        },
+        FaultPlan {
+            short_write: Some(2),
+            ..FaultPlan::default()
+        },
+        FaultPlan {
+            misdirect_write: Some((2, 4096)),
+            ..FaultPlan::default()
+        },
+        FaultPlan {
+            lose_write: Some(3),
+            ..FaultPlan::default()
+        },
+        // The setup's flush is the first: the step's flush is the second.
+        FaultPlan {
+            fail_flush: Some(2),
+            ..FaultPlan::default()
+        },
+        FaultPlan {
+            fail_flush: Some(2),
+            flush_failure: FlushFailure::Drop,
+            ..FaultPlan::default()
+        },
+        FaultPlan {
+            lying_flush: true,
+            ..FaultPlan::default()
+        },
+    ];
+    for (k, faults) in plans.iter().enumerate() {
+        let run = |borrowed: bool| {
+            let mut cfg = SimConfig::volatile(40 + k as u64);
+            cfg.inline = true;
+            cfg.faults = faults.clone();
+            let (p, _d, f, pool) = setup(cfg);
+            let mut q = p.queue(QueueConfig::default()).unwrap();
+            let mut results = Vec::new();
+            let steps = [
+                (1u8, false, false),
+                (2, false, true),
+                (3, true, false),
+                (4, false, false),
+            ];
+            for (i, (byte, dsync, flush_after)) in steps.into_iter().enumerate() {
+                let mut b = pool.take(4096).unwrap();
+                b.as_mut_slice().fill(byte);
+                let offset = i as u64 * 4096;
+                results.push(if borrowed {
+                    match q.perform_write(&f, offset, b.as_slice(), dsync) {
+                        Some(Performed::Done(r)) => r,
+                        other => panic!("plan {k}: {other:?}"),
+                    }
+                } else {
+                    let op = IoOp::Write {
+                        file: &f,
+                        offset,
+                        buf: b,
+                        dsync,
+                    };
+                    match q.perform(op) {
+                        Ok(Ok((_, r))) => r,
+                        _ => panic!("plan {k}: not performed"),
+                    }
+                });
+                if flush_after {
+                    results.push(if borrowed {
+                        match q.perform_flush(&f) {
+                            Some(Performed::Done(r)) => r,
+                            other => panic!("plan {k}: {other:?}"),
+                        }
+                    } else {
+                        match q.perform(IoOp::FlushData { file: &f }) {
+                            Ok(Ok((_, r))) => r,
+                            _ => panic!("plan {k}: not performed"),
+                        }
+                    });
+                }
+            }
+            p.with_world(|w| w.crash(&CrashMode::LoseAll));
+            (results, media(&p))
+        };
+        let borrowed = run(true);
+        if faults.fail_flush.is_some() {
+            assert!(borrowed.0[2].is_err(), "plan {k}: the step's flush failed");
+        }
+        assert_eq!(borrowed, run(false), "plan {k}");
+    }
+}
+
+/// The borrowed forms: memory off the direct-I/O alignment fails as a
+/// completion's would (EINVAL); a queue that does not perform inline, or
+/// holds an operation, performs nothing.
+#[test]
+fn test_borrowed_forms_check_alignment_and_perform_only_when_inline_and_idle() {
+    let mut cfg = SimConfig::volatile(60);
+    cfg.inline = true;
+    let (p, _d, f, pool) = setup(cfg);
+    let mut q = p.queue(QueueConfig::default()).unwrap();
+    let b = pool.take(8192).unwrap();
+    assert!(matches!(
+        q.perform_write(&f, 0, &b.as_slice()[8..4104], false),
+        Some(Performed::Done(Err(e))) if e.code == 22
+    ));
+    write(&mut q, &f, &pool, 0, 0x44, false);
+    assert_eq!(
+        q.perform_write(&f, 4096, &b.as_slice()[..4096], false),
+        None
+    );
+    assert_eq!(q.perform_flush(&f), None);
+    drain(&mut q);
+    assert_eq!(q.perform_flush(&f), Some(Performed::Done(Ok(0))));
+
+    let mut cfg = SimConfig::volatile(61);
+    cfg.inline = false;
+    let (p, _d, f, _pool) = setup(cfg);
+    let mut q = p.queue(QueueConfig::default()).unwrap();
+    assert_eq!(q.perform_write(&f, 0, &b.as_slice()[..4096], false), None);
+    assert_eq!(q.perform_flush(&f), None);
 }

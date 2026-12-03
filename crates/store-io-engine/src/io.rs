@@ -10,7 +10,7 @@ use store_io_core::error::{
 };
 use store_io_core::observe::{Counter, Stage};
 use store_io_format::meta::RegionKind;
-use store_io_platform::{IoBuf, IoOp, Platform, QueueConfig};
+use store_io_platform::{IoBuf, IoOp, Performed, Platform, QueueConfig};
 
 use std::ops::ControlFlow;
 
@@ -455,14 +455,39 @@ where
         chunk: usize,
     ) -> Result<Pumped, Error> {
         let obs = &self.inner.observer;
-        let op = IoOp::Write {
-            file: &self.inner.file,
-            offset: r.map.locate(offset, padded as u64),
-            buf,
-            dsync: self.inner.policy.dsync,
-        };
+        let at = r.map.locate(offset, padded as u64);
+        let dsync = self.inner.policy.dsync;
         // One span for the write, however it goes (as `Self::pump`'s).
         let _timed = obs.span(Stage::Write);
+        // A queue that performs inline writes from the staged buffer, lent
+        // for the call (no operation built, nothing moved): what `perform`
+        // below would do, settled the same way, the buffer dropped inside
+        // the span as there.
+        let lent = buf.len();
+        if let Some(done) = lane.perform_write(&self.inner.file, at, buf.as_slice(), dsync) {
+            let pumped = match done {
+                Performed::Done(result) => {
+                    obs.add(Counter::Writes, 1);
+                    obs.add(Counter::WriteBytes, padded as u64);
+                    match result {
+                        Ok(n) if n == lent => Pumped::All,
+                        result => Pumped::Failed(result.err()),
+                    }
+                }
+                Performed::Refused(raw) => {
+                    obs.add(Counter::Refused, 1);
+                    Pumped::Refused(raw)
+                }
+            };
+            drop(buf);
+            return Ok(pumped);
+        }
+        let op = IoOp::Write {
+            file: &self.inner.file,
+            offset: at,
+            buf,
+            dsync,
+        };
         match lane.perform(op) {
             Ok(Ok((buf, result))) => {
                 obs.add(Counter::Writes, 1);

@@ -443,6 +443,7 @@ pub struct World {
     /// `n` shared holders.
     locks: BTreeMap<FileId, Option<u32>>,
     writes_completed: u64,
+    dsync_writes: u64,
     reads_completed: u64,
     misaligned_reads: u64,
     clock_ns: u64,
@@ -503,6 +504,7 @@ impl World {
             epoch: 0,
             locks: BTreeMap::new(),
             writes_completed: 0,
+            dsync_writes: 0,
             reads_completed: 0,
             misaligned_reads: 0,
             clock_ns: 0,
@@ -686,6 +688,13 @@ impl World {
     #[must_use]
     pub fn writes(&self) -> u64 {
         self.writes_completed
+    }
+
+    /// Of [`Self::writes`], those asked to be durable at completion
+    /// (`dsync`).
+    #[must_use]
+    pub fn dsync_writes(&self) -> u64 {
+        self.dsync_writes
     }
 
     /// Counts a queue wait; the raw error if the fault plan fails this one.
@@ -1361,6 +1370,7 @@ impl World {
         dsync: bool,
     ) -> Result<usize, OsError> {
         self.writes_completed += 1;
+        self.dsync_writes += u64::from(dsync);
         let n = self.writes_completed;
         // No test writes this much: a write that never stops (a bug, or a
         // mutation of one) fails here instead of exhausting memory with

@@ -224,9 +224,70 @@ fn test_an_operation_performed_at_once_is_outstanding_while_it_runs() {
     pages
         .write_durable(pages.pos(0).unwrap(), &record(6, B))
         .unwrap();
+    assert!(seen.load(Ordering::Relaxed) >= 2, "the write and the flush");
+    // A read, and a write of several pieces (each performed through
+    // `perform`, not the borrowed forms), are outstanding while they run
+    // too.
+    let before = seen.load(Ordering::Relaxed);
+    let mut back = vec![0u8; B];
+    pages.read(pages.pos(0).unwrap(), &mut back).unwrap();
+    assert_eq!(back, record(6, B));
+    assert!(seen.load(Ordering::Relaxed) > before, "the read");
+    let before = seen.load(Ordering::Relaxed);
+    pages
+        .write(pages.pos(0).unwrap(), &record(7, 3 * CHUNK))
+        .unwrap();
+    assert!(seen.load(Ordering::Relaxed) >= before + 3, "the pieces");
     p.with_world(|w| w.set_submit_probe(None));
     assert_eq!(p.with_world(|w| w.waits()), waits, "performed at once");
-    assert!(seen.load(Ordering::Relaxed) >= 2, "the write and the flush");
     assert_eq!(idle.load(Ordering::Relaxed), 0);
     assert_eq!(s.oldest_outstanding(), None);
+}
+
+/// A barrier's flush refused before any I/O (power fails as it is
+/// submitted, after the write completed): the durable write is not
+/// acknowledged and the store is poisoned, on either path.
+#[test]
+fn test_a_refused_flush_ends_the_same_on_both_paths() {
+    let e = both(1514, |p, pages| {
+        let writes = p.with_world(|w| w.writes());
+        let q = p.clone();
+        p.with_world(|w| {
+            w.set_step_probe(Some(Arc::new(move || {
+                q.with_world(|w| w.writes()) > writes
+            })));
+        });
+        let r = pages
+            .write_durable(pages.pos(0).unwrap(), &record(8, B))
+            .map(drop);
+        p.with_world(|w| w.set_step_probe(None));
+        r
+    });
+    assert!(e.starts_with("DurabilityUnknown poisoned=true"), "{e}");
+}
+
+/// On a power-safe device the store asks each write to be durable at
+/// completion (`dsync`) and issues no flush, on either path.
+#[test]
+fn test_a_power_safe_store_writes_with_dsync_on_both_paths() {
+    for inline in [false, true] {
+        let p = SimPlatform::new(SimConfig {
+            inline,
+            ..SimConfig::power_safe(1515)
+        });
+        let s = Store::create(p.clone(), Path::new(DIR), opts()).unwrap();
+        let pages = s.provision_page_region("p", 1 << 20).unwrap();
+        let (dsync, flushes) = p.with_world(|w| (w.dsync_writes(), w.flushes()));
+        pages
+            .write_durable(pages.pos(0).unwrap(), &record(9, B))
+            .unwrap();
+        pages
+            .write(pages.pos(B as u64).unwrap(), &record(10, B))
+            .unwrap();
+        assert_eq!(
+            p.with_world(|w| (w.dsync_writes(), w.flushes())),
+            (dsync + 2, flushes),
+            "inline {inline}"
+        );
+    }
 }

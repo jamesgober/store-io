@@ -23,7 +23,9 @@ use store_io_core::evidence::Evidence;
 use store_io_core::id::{Generation, RegionId, VolumeId};
 use store_io_core::observe::{Observer, Snapshot};
 use store_io_format::meta::{RegionKind, RegionName, TableEntry, VolumeMeta};
-use store_io_platform::{FileName, IoOp, IoPath, LinuxTier, Platform, Queue, QueueConfig};
+use store_io_platform::{
+    FileName, IoOp, IoPath, LinuxTier, Performed, Platform, Queue, QueueConfig,
+};
 
 use crate::domain::Domain;
 use crate::exec::{Lane, QueueSet, Ran, run};
@@ -761,6 +763,14 @@ pub(crate) fn durable_slot<P: Platform>(
 /// One device flush through a queue. A flush refused without an OS error
 /// (a full queue) carries no code: none is invented.
 pub(crate) fn flush_data<Q: Queue>(q: &mut Lane<Q>, file: &Q::File) -> Result<(), Option<OsError>> {
+    // A queue that performs inline flushes it at once (no operation built).
+    // A lane an earlier holder left work in performs nothing: `run` clears
+    // that first.
+    match q.perform_flush(file) {
+        Some(Performed::Done(result)) => return result.map(|_| ()).map_err(Some),
+        Some(Performed::Refused(raw)) => return Err(raw),
+        None => {}
+    }
     match run(q, IoOp::FlushData { file }) {
         Ok(Ran::Done { result, .. }) => result.map(|_| ()).map_err(Some),
         Ok(Ran::Abandoned(raw)) => Err(Some(raw)),

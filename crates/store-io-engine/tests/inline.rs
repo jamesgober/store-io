@@ -246,7 +246,7 @@ fn test_an_operation_performed_at_once_is_outstanding_while_it_runs() {
 
 /// A barrier's flush refused before any I/O (power fails as it is
 /// submitted, after the write completed): the durable write is not
-/// acknowledged, on either path.
+/// acknowledged and the store is poisoned, on either path.
 #[test]
 fn test_a_refused_flush_ends_the_same_on_both_paths() {
     let e = both(1514, |p, pages| {
@@ -263,5 +263,31 @@ fn test_a_refused_flush_ends_the_same_on_both_paths() {
         p.with_world(|w| w.set_step_probe(None));
         r
     });
-    assert!(!e.starts_with("ok"), "{e}");
+    assert!(e.starts_with("DurabilityUnknown poisoned=true"), "{e}");
+}
+
+/// On a power-safe device the store asks each write to be durable at
+/// completion (`dsync`) and issues no flush, on either path.
+#[test]
+fn test_a_power_safe_store_writes_with_dsync_on_both_paths() {
+    for inline in [false, true] {
+        let p = SimPlatform::new(SimConfig {
+            inline,
+            ..SimConfig::power_safe(1515)
+        });
+        let s = Store::create(p.clone(), Path::new(DIR), opts()).unwrap();
+        let pages = s.provision_page_region("p", 1 << 20).unwrap();
+        let (dsync, flushes) = p.with_world(|w| (w.dsync_writes(), w.flushes()));
+        pages
+            .write_durable(pages.pos(0).unwrap(), &record(9, B))
+            .unwrap();
+        pages
+            .write(pages.pos(B as u64).unwrap(), &record(10, B))
+            .unwrap();
+        assert_eq!(
+            p.with_world(|w| (w.dsync_writes(), w.flushes())),
+            (dsync + 2, flushes),
+            "inline {inline}"
+        );
+    }
 }

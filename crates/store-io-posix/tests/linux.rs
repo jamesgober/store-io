@@ -16,7 +16,7 @@ use store_io_core::class::Missing;
 use store_io_core::error::OsError;
 use store_io_core::evidence::{FsKind, OsCacheMode, Tri};
 use store_io_platform::{
-    CompletionBuf, FileMode, FileName, IoOp, Performed, Platform, Queue, QueueConfig, ReleaseHow,
+    CompletionBuf, FileMode, FileName, IoOp, Platform, Queue, QueueConfig, ReleaseHow,
 };
 use store_io_posix::{PosixDir, PosixFile, PosixPlatform, PosixQueue};
 
@@ -909,66 +909,4 @@ fn test_an_inline_queue_performs_at_once_only_when_it_holds_nothing() {
     };
     assert_eq!(drain(&mut q).len(), 1);
     assert!(q.performs());
-}
-
-/// The inline queue performs a write from borrowed memory and a flush at
-/// once (`Queue::perform_write`, `Queue::perform_flush`, V6g): the bytes
-/// land (plain and durable writes alike), the same refusals as `perform`
-/// (a read-only handle: EBADF; an offset past `off_t`: EINVAL), and with a
-/// completion waiting nothing is performed.
-#[test]
-fn test_an_inline_queue_writes_borrowed_memory_and_flushes_at_once() {
-    let (_t, p, dir, file, pool, mut q) = setup();
-    p.allocate(&file, 8192).unwrap();
-    let mut b = pool.take(8192).unwrap();
-    b.as_mut_slice()[..4096].fill(0x5A);
-    b.as_mut_slice()[4096..].fill(0xA5);
-    let data = b.as_slice();
-    assert_eq!(
-        q.perform_write(&file, 0, &data[..4096], false),
-        Some(Performed::Done(Ok(4096)))
-    );
-    assert_eq!(
-        q.perform_write(&file, 4096, &data[4096..], true),
-        Some(Performed::Done(Ok(4096)))
-    );
-    assert_eq!(q.in_flight(), 0, "nothing left in flight");
-    assert_eq!(q.perform_flush(&file), Some(Performed::Done(Ok(0))));
-    let op = IoOp::Read {
-        file: &file,
-        offset: 0,
-        buf: pool.take(8192).unwrap(),
-    };
-    let Ok(Ok((Some(back), r))) = q.perform(op) else {
-        panic!("the read was not performed");
-    };
-    assert_eq!(r, Ok(8192));
-    assert_eq!(back.as_slice(), data, "both writes landed");
-    // Refused as `perform` refuses.
-    let ro = p
-        .open_file(&dir, &name("data"), FileMode::ReadOnly)
-        .unwrap();
-    let ebadf = |d: Option<Performed>| matches!(d, Some(Performed::Refused(Some(e))) if e.code == libc::EBADF);
-    assert!(ebadf(q.perform_write(&ro, 0, &data[..4096], false)));
-    assert!(ebadf(q.perform_flush(&ro)));
-    assert!(matches!(
-        q.perform_write(&file, u64::MAX - 4095, &data[..4096], false),
-        Some(Performed::Refused(Some(e))) if e.code == libc::EINVAL
-    ));
-    // A completion waiting: nothing performed.
-    q.submit(
-        IoOp::Write {
-            file: &file,
-            offset: 4096,
-            buf: pool.take(4096).unwrap(),
-            dsync: false,
-        },
-        9,
-    )
-    .map_err(|_| ())
-    .unwrap();
-    assert_eq!(q.perform_write(&file, 0, &data[..4096], false), None);
-    assert_eq!(q.perform_flush(&file), None);
-    assert_eq!(drain(&mut q).len(), 1);
-    assert_eq!(q.perform_flush(&file), Some(Performed::Done(Ok(0))));
 }

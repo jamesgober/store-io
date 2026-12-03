@@ -58,9 +58,10 @@
 ### Changed
 
 - Engine: **a durable write on an inline queue costs less** (V6g, D-183).
-  The single-piece write of `write_durable` and `write` and the barrier's
-  device flush go to the queue's borrowed-memory forms: no operation is
-  built and the pool buffer is lent, not moved through the queue and back.
+  A blocking write of one piece (`write_durable`, `write` and a dependent
+  write) and a barrier's device flush (also the metadata slot's) go to the
+  queue's borrowed-memory forms: no operation is built and the pool buffer
+  is lent, not moved through the queue and back.
   The lanes are still held and marked busy for the call, so the watchdog
   sees a hung write or flush as before; the pool buffer and copy, the
   ticket, the barrier, slots and receipts are unchanged, and a refused,

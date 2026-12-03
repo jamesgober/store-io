@@ -461,14 +461,16 @@ where
         let _timed = obs.span(Stage::Write);
         // A queue that performs inline writes from the staged buffer, lent
         // for the call (no operation built, nothing moved): what `perform`
-        // below would do, settled the same way.
+        // below would do, settled the same way, the buffer dropped inside
+        // the span as there.
+        let lent = buf.len();
         if let Some(done) = lane.perform_write(&self.inner.file, at, buf.as_slice(), dsync) {
-            return Ok(match done {
+            let pumped = match done {
                 Performed::Done(result) => {
                     obs.add(Counter::Writes, 1);
                     obs.add(Counter::WriteBytes, padded as u64);
                     match result {
-                        Ok(n) if n == padded => Pumped::All,
+                        Ok(n) if n == lent => Pumped::All,
                         result => Pumped::Failed(result.err()),
                     }
                 }
@@ -476,7 +478,9 @@ where
                     obs.add(Counter::Refused, 1);
                     Pumped::Refused(raw)
                 }
-            });
+            };
+            drop(buf);
+            return Ok(pumped);
         }
         let op = IoOp::Write {
             file: &self.inner.file,

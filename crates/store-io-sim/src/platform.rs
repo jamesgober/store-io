@@ -380,13 +380,19 @@ impl Queue for SimQueue {
         if let Err(raw) = self.admit() {
             return Some(Performed::Refused(raw));
         }
+        {
+            let mut w = lock(&self.world);
+            if let Some(e) = w.submit_fails() {
+                return Some(Performed::Refused(Some(e)));
+            }
+            if let Err(e) = file.check(&w, true) {
+                return Some(Performed::Refused(Some(e)));
+            }
+        }
+        // The world unlocked between the checks and the completion, as
+        // `perform`'s `accept` and `complete`: another thread may lose the
+        // device or the handle in between, and the write then fails.
         let mut w = lock(&self.world);
-        if let Some(e) = w.submit_fails() {
-            return Some(Performed::Refused(Some(e)));
-        }
-        if let Err(e) = file.check(&w, true) {
-            return Some(Performed::Refused(Some(e)));
-        }
         Some(Performed::Done(if file.epoch != w.epoch() {
             Err(EBADF)
         } else if w.powered_off() || w.handle_lost(file.id, file.opened) {
@@ -407,12 +413,16 @@ impl Queue for SimQueue {
         if let Err(raw) = self.admit() {
             return Some(Performed::Refused(raw));
         }
+        let cover = {
+            let w = lock(&self.world);
+            if let Err(e) = file.check(&w, true) {
+                return Some(Performed::Refused(Some(e)));
+            }
+            // The flush covers exactly what completed before this instant.
+            w.flush_cover()
+        };
+        // Unlocked in between, as for a write.
         let mut w = lock(&self.world);
-        if let Err(e) = file.check(&w, true) {
-            return Some(Performed::Refused(Some(e)));
-        }
-        // The flush covers exactly what completed before this instant.
-        let cover = w.flush_cover();
         Some(Performed::Done(if file.epoch != w.epoch() {
             Err(EBADF)
         } else if w.powered_off() || w.handle_lost(file.id, file.opened) {

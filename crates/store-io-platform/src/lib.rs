@@ -607,10 +607,12 @@ pub trait Queue {
     /// completion when `dsync`), from memory the caller lends for the call
     /// only: when [`Self::performs`], the write is done when this returns
     /// (nothing of it stays in flight), with the checks, faults and result
-    /// `perform` gives the same [`IoOp::Write`]. `data` meets the direct-I/O
-    /// rules an [`IoBuf`] of the store's pool meets. `None` when the queue
-    /// does not perform it (the caller then uses `perform` or `submit`).
-    /// The default: never.
+    /// `perform` gives the same [`IoOp::Write`]. `data` must meet the
+    /// direct-I/O rules an [`IoBuf`] of the store's pool meets; memory that
+    /// does not fails as such a write would (`Done(Err(EINVAL))` where the
+    /// file is opened for direct I/O). `None` when the queue does not
+    /// perform it (the caller then uses `perform` or `submit`). The
+    /// default: never.
     fn perform_write(
         &mut self,
         _file: &Self::File,

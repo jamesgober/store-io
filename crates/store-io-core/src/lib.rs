@@ -19,6 +19,8 @@ pub mod decide;
 pub mod errno;
 pub mod error;
 pub mod evidence;
+#[doc(hidden)]
+pub mod g3_probe;
 pub mod id;
 pub mod identity;
 pub mod observe;

@@ -92,11 +92,15 @@ store-io-win = { path = "crates/store-io-win", version = "0.6.1" }
 store-io-posix = { path = "crates/store-io-posix", version = "0.6.1" }
 
 [dev-dependencies]
+store-io-buf = { path = "crates/store-io-buf" }
 store-io-conformance = { path = "crates/store-io-conformance", version = "0.6.1" }
 store-io-format = { path = "crates/store-io-format", version = "0.6.1" }
 
 # The idle test's per-thread counters (tests/idle.rs): the crates the
 # backends already depend on, with the features that read them.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = { version = "0.2.190", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 libc = { version = "0.2.190", default-features = false }
 

@@ -437,11 +437,9 @@ where
         };
         Self {
             inner: Arc::new(Inner {
-                domain: Domain::with_slots(1 + flush_files.len()).with_activity(
-                    Arc::clone(&qos),
-                    platform.clock(),
-                    pace,
-                ),
+                domain: Domain::with_slots(1 + flush_files.len())
+                    .with_activity(Arc::clone(&qos), platform.clock(), pace)
+                    .with_coarse_clock(platform.coarse_clock()),
                 qos,
                 flush_files: flush_files.into_boxed_slice(),
                 platform,

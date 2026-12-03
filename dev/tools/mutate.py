@@ -1222,6 +1222,19 @@ M = [
  ('crates/store-io-posix/src/sys.rs', '    let n = if flags == 0 {', '    let n = if true {', POSIX),
  ('crates/store-io-posix/src/sys.rs', 'unsafe { libc::pwrite(fd, ptr.cast::<c_void>(), len, offset) }', 'unsafe { libc::pwrite(fd, ptr.cast::<c_void>(), len, 0) }', POSIX),
  ('crates/store-io-posix/src/sys.rs', 'let n = unsafe { libc::pread(fd, ptr.cast::<c_void>(), len, offset) };', 'let n = unsafe { libc::pread(fd, ptr.cast::<c_void>(), len, offset & !4095) };', POSIX),
+ # V6l: a commit's activity mark judged due by a coarse clock (D-188).
+ # The coarse clock's wiring (`open.rs` `with_coarse_clock`, the posix
+ # platform's `coarse_clock`) is not observable but in time: without it
+ # every commit reads the fine clock, as before.
+ ('crates/store-io-engine/src/qos.rs', '            Kind::Unpaced => false,\n            Kind::Named | Kind::Unknown => {\n                let at', '            Kind::Unpaced => true,\n            Kind::Named | Kind::Unknown => {\n                let at', ENGINE),
+ ('crates/store-io-engine/src/qos.rs', 'self.opts.commit_quiet_ns < COARSE_QUIET_NS', 'self.opts.commit_quiet_ns <= COARSE_QUIET_NS', ENGINE),
+ ('crates/store-io-engine/src/qos.rs', '                    || at == 0\n', '                    || at == 1\n', ENGINE),
+ ('crates/store-io-engine/src/qos.rs', '|| coarse >= at.saturating_add(COMMIT_STRIDE_NS)', '|| coarse > at.saturating_add(COMMIT_STRIDE_NS)', ENGINE),
+ (DOMAIN_SRC, 'if !a.qos.tuned() && !a.qos.commit_due(coarse()) {', 'if !a.qos.tuned() && !a.qos.commit_due(coarse()) && false {', DOMAIN_ALL),
+ (DOMAIN_SRC, 'if !a.qos.tuned() && !a.qos.commit_due(coarse()) {', 'if !a.qos.commit_due(coarse()) {', DOMAIN_ALL),
+ (DOMAIN_SRC, '            a.coarse = coarse;', '            a.coarse = coarse.filter(|_| false);', DOMAIN_ALL),
+ ('crates/store-io-posix/src/sys.rs', '    monotonic_coarse_ns() / 1_000_000\n', '    monotonic_coarse_ns() / 1_000\n', POSIX),
+ ('crates/store-io-posix/src/sys.rs', 'libc::CLOCK_MONOTONIC_COARSE, ts.as_mut_ptr()', 'libc::CLOCK_REALTIME_COARSE, ts.as_mut_ptr()', POSIX),
  # E7 C1: each cached write's exact fate (kept whole, torn at whole
  # blocks and never past its end, lost, lost past the list); its length
  # in blocks; the step probe before each step that can change a crash

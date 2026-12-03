@@ -444,6 +444,9 @@ pub struct Domain {
 struct Activity {
     qos: Arc<crate::qos::Qos>,
     clock: store_io_platform::Clock,
+    /// The platform's coarse clock, if any (`Platform::coarse_clock`):
+    /// whether a commit's mark is due without the fine clock (D-188).
+    coarse: Option<store_io_platform::Clock>,
     /// The background call the store belongs to (a store created at
     /// `Background`: `copy_store`'s target): its barriers and its `dsync`
     /// writes are that call's, never commits, and its metadata writes are
@@ -519,7 +522,22 @@ impl Domain {
         clock: store_io_platform::Clock,
         pace: Option<crate::pace::Pace>,
     ) -> Self {
-        self.activity = Some(Activity { qos, clock, pace });
+        self.activity = Some(Activity {
+            qos,
+            clock,
+            coarse: None,
+            pace,
+        });
+        self
+    }
+
+    /// Gives a domain with activity its platform's coarse clock
+    /// (`Platform::coarse_clock`, D-188): an untuned commit whose mark is
+    /// not due by it reads no fine clock. Nothing without activity.
+    pub(crate) fn with_coarse_clock(mut self, coarse: Option<store_io_platform::Clock>) -> Self {
+        if let Some(a) = self.activity.as_mut() {
+            a.coarse = coarse;
+        }
         self
     }
 
@@ -547,9 +565,20 @@ impl Domain {
     /// call's (so a copy's own metadata never marks its group active).
     ///
     /// Returns the clock it read (`None`: it read none), the entry of
-    /// auto-tuning's sample.
+    /// auto-tuning's sample. With auto-tuning off the clock only marks
+    /// activity: given a coarse clock, a commit whose mark is not due by it
+    /// reads no fine clock and marks nothing (D-188).
     pub(crate) fn note_commit(&self) -> Option<u64> {
         let a = self.activity.as_ref().filter(|a| a.pace.is_none())?;
+        if let Some(coarse) = a
+            .coarse
+            .as_ref()
+            .filter(|_| !store_io_core::g3_probe::has(store_io_core::g3_probe::NOCOARSE))
+        {
+            if !a.qos.tuned() && !a.qos.commit_due(coarse()) {
+                return None;
+            }
+        }
         let now = (a.clock)();
         a.qos.commit(now);
         Some(now)

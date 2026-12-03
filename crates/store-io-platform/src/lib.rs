@@ -781,10 +781,22 @@ pub trait Platform: Send + Sync + 'static {
     /// The clock [`Self::monotonic_ns`] reads, as a handle the engine keeps
     /// (PLANNING R5.4): the same values as `monotonic_ns`, from the same
     /// origin. A store calls it at every barrier and, on a power-safe store,
-    /// every durable write, with engine locks held: so it must be cheap (a
-    /// user-space read where the system offers one), never block, never take
-    /// a lock the I/O path might hold, and never panic.
+    /// every durable write (fewer given [`Self::coarse_clock`]), with engine
+    /// locks held: so it must be cheap (a user-space read where the system
+    /// offers one), never block, never take a lock the I/O path might hold,
+    /// and never panic.
     fn clock(&self) -> Clock;
+
+    /// A coarse reading of [`Self::clock`]'s clock, cheaper than it: the
+    /// same origin, never ahead of it, behind it by at most one scheduler
+    /// tick (milliseconds). The engine uses it only to tell that a commit's
+    /// activity mark is not yet due, so that the commit need not read the
+    /// fine clock (D-188). `None` (the default) where the backend has no
+    /// such clock: every commit then reads the fine one. The same rules as
+    /// [`Self::clock`] apply.
+    fn coarse_clock(&self) -> Option<Clock> {
+        None
+    }
 
     /// The scope device identities of this backend are unique in: two
     /// identities, file-system devices or volumes from backends of

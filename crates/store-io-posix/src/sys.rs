@@ -315,10 +315,17 @@ pub(crate) fn monotonic_ns() -> u64 {
         .saturating_add(ts.tv_nsec as u64)
 }
 
-/// `clock_gettime(CLOCK_MONOTONIC_COARSE)` in milliseconds: a vDSO read of
-/// the kernel's tick, no system call. 0 if the call fails (it cannot for a
-/// valid clock id and pointer).
+/// `clock_gettime(CLOCK_MONOTONIC_COARSE)` in milliseconds (see
+/// [`monotonic_coarse_ns`]).
 pub(crate) fn monotonic_coarse_ms() -> u64 {
+    monotonic_coarse_ns() / 1_000_000
+}
+
+/// `clock_gettime(CLOCK_MONOTONIC_COARSE)` in nanoseconds: a vDSO read of
+/// the kernel's tick, no system call; `CLOCK_MONOTONIC`'s value at the last
+/// tick, so never ahead of [`monotonic_ns`] and behind it by at most a
+/// tick. 0 if the call fails (it cannot for a valid clock id and pointer).
+pub(crate) fn monotonic_coarse_ns() -> u64 {
     // Zeroed rather than a struct literal: some 32-bit targets add private
     // padding fields to `timespec`.
     let mut ts = MaybeUninit::<libc::timespec>::zeroed();
@@ -331,8 +338,8 @@ pub(crate) fn monotonic_coarse_ms() -> u64 {
     // SAFETY: zero-initialised, and filled by the successful call above.
     let ts = unsafe { ts.assume_init() };
     (ts.tv_sec as u64)
-        .saturating_mul(1000)
-        .saturating_add(ts.tv_nsec as u64 / 1_000_000)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(ts.tv_nsec as u64)
 }
 
 // ----- data -----------------------------------------------------------------
@@ -844,6 +851,21 @@ mod tests {
                 .map_err(|e| e.code);
             assert_eq!(e, Err(libc::EXDEV));
         }
+    }
+
+    #[test]
+    fn test_the_coarse_clock_trails_the_fine_one_by_at_most_a_tick() {
+        for _ in 0..1000 {
+            let coarse = monotonic_coarse_ns();
+            let fine = monotonic_ns();
+            assert!(coarse > 0 && coarse <= fine, "{coarse} {fine}");
+            // A tick is at most 10 ms (HZ 100); a pre-empted thread may see
+            // more, never seconds.
+            assert!(fine - coarse < 1_000_000_000, "{coarse} {fine}");
+        }
+        let ms = monotonic_coarse_ms();
+        let ns = monotonic_coarse_ns();
+        assert!(ms <= ns / 1_000_000 && ns / 1_000_000 - ms < 1_000);
     }
 
     #[test]

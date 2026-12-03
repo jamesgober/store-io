@@ -452,6 +452,11 @@ pub struct World {
     held_reaps: u64,
     /// Queues report no digests (D-180): the caller's own path.
     no_digests: bool,
+    /// Writes are never performed from lent bytes, nor flushes at once,
+    /// and the platform never performs inline ([`World::set_lending`]).
+    no_lending: bool,
+    /// Lent writes and flushes ([`World::lent_performs`]).
+    pub(crate) lent_performs: u64,
     /// Every digest reported is wrong (a backend's fault).
     digest_fault: bool,
     /// Digests reported so far.
@@ -511,6 +516,8 @@ impl World {
             waits: 0,
             held_reaps: 0,
             no_digests: false,
+            no_lending: false,
+            lent_performs: 0,
             digest_fault: false,
             digests: 0,
             write_submits: 0,
@@ -766,6 +773,38 @@ impl World {
     /// would (the default), or report none, as an inline backend does.
     pub fn set_digests(&mut self, on: bool) {
         self.no_digests = !on;
+    }
+
+    /// Whether a queue performing at once ([`SimConfig::inline`]) performs
+    /// a write from the caller's lent bytes, and a flush, without an
+    /// operation built (`Queue::perform_write`, `Queue::perform_flush`),
+    /// and the platform performs inline (`Platform::performs_inline`): the
+    /// default. Off, as a backend whose queues offer only `Queue::perform`:
+    /// the queue declines them, the platform performs nothing itself (no
+    /// direct writes or flushes), and the engine builds each operation.
+    ///
+    /// # Panics
+    ///
+    /// Once any queue was made: `Platform::performs_inline` is fixed for
+    /// the platform's life, and a store asks it once, at its making.
+    pub fn set_lending(&mut self, on: bool) {
+        assert!(self.queues == 0, "set_lending before any queue is made");
+        self.no_lending = !on;
+    }
+
+    /// Writes from lent bytes and flushes performed at once (by a queue or
+    /// the platform), counted once past the submit probe, the step and the
+    /// queue's room: one refused there is not counted, one refused after
+    /// (for a closed file, say) is.
+    #[must_use]
+    pub fn lent_performs(&self) -> u64 {
+        self.lent_performs
+    }
+
+    /// Whether writes and flushes are performed from lent buffers
+    /// ([`Self::set_lending`]).
+    pub(crate) fn lends(&self) -> bool {
+        !self.no_lending
     }
 
     /// Makes every digest reported from now on wrong (its values' low bit

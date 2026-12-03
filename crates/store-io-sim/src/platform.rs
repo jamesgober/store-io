@@ -362,7 +362,8 @@ impl Queue for SimQueue {
     }
 
     /// As [`Self::perform`] of the same write: `accept`'s checks, then
-    /// `complete`'s, from the borrowed `data`.
+    /// `complete`'s, from the borrowed `data`; `None` with lending off
+    /// ([`World::set_lending`]).
     fn perform_write(
         &mut self,
         file: &SimFile,
@@ -370,7 +371,7 @@ impl Queue for SimQueue {
         data: &[u8],
         dsync: bool,
     ) -> Option<Performed> {
-        if !self.performs() {
+        if !self.performs() || !lock(&self.world).lends() {
             return None;
         }
         if let Err(raw) = self.admit() {
@@ -380,9 +381,9 @@ impl Queue for SimQueue {
     }
 
     /// As [`Self::perform`] of a data flush: `accept`'s checks, then
-    /// `complete`'s.
+    /// `complete`'s; `None` with lending off.
     fn perform_flush(&mut self, file: &SimFile) -> Option<Performed> {
-        if !self.performs() {
+        if !self.performs() || !lock(&self.world).lends() {
             return None;
         }
         if let Err(raw) = self.admit() {
@@ -460,6 +461,7 @@ fn write_lent(
 ) -> Performed {
     {
         let mut w = lock(world);
+        w.lent_performs += 1;
         if let Some(e) = w.submit_fails() {
             return Performed::Refused(Some(e));
         }
@@ -485,7 +487,8 @@ fn write_lent(
 /// An inline data flush, as [`write_lent`].
 fn flush_lent(world: &Mutex<World>, file: &SimFile) -> Performed {
     let cover = {
-        let w = lock(world);
+        let mut w = lock(world);
+        w.lent_performs += 1;
         if let Err(e) = file.check(&w, true) {
             return Performed::Refused(Some(e));
         }
@@ -858,9 +861,11 @@ impl Platform for SimPlatform {
     }
 
     /// As the queues: when [`SimConfig::inline`] (fixed at the world's
-    /// creation).
+    /// creation), and lending (a backend whose queues perform only
+    /// operations built performs nothing itself: [`World::set_lending`]).
     fn performs_inline(&self) -> bool {
-        lock(&self.world).config().inline
+        let w = lock(&self.world);
+        w.config().inline && w.lends()
     }
 
     /// As a queue's `perform_write`, without the queue's room.

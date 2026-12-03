@@ -2,9 +2,12 @@
 //! `submit` (Linux's synchronous tier; the simulator with
 //! `SimConfig::inline`), an operation made while nothing is in flight is
 //! performed at once (`Queue::perform`), with no op-table row and no
-//! completion. Each scenario here runs on the slow path and on the fast
-//! path and must end the same: the same result, the same poisoning, the
-//! same bytes on the media after a crash.
+//! completion. Each scenario here runs on the slow path, on the fast path,
+//! and on the fast path of a backend whose queues perform only operations
+//! built and whose platform performs nothing inline (no direct writes or
+//! flushes, nothing from lent bytes: `World::set_lending`), and must end
+//! the same: the same result, the same poisoning, the same bytes on the
+//! media after a crash.
 
 #![allow(
     clippy::unwrap_used,
@@ -79,14 +82,16 @@ fn ending(p: &SimPlatform, s: Store<SimPlatform>, r: &Result<(), Error>) -> Stri
 
 /// Runs `scenario` (given the platform and region "p", 2 MiB, its first
 /// 4 KiB written durably) on the slow path and the fast path (where it
-/// waits on no queue): both end the same, and that ending is returned.
+/// waits on no queue), with lent bytes and without: each ends the same,
+/// and that ending is returned.
 fn both(
     seed: u64,
     scenario: impl Fn(&SimPlatform, &store_io_engine::PageRegion<SimPlatform>) -> Result<(), Error>,
 ) -> String {
     let mut endings = Vec::new();
-    for inline in [false, true] {
+    for (inline, lend) in [(false, true), (true, true), (true, false)] {
         let p = platform(seed, inline);
+        p.with_world(|w| w.set_lending(lend));
         let s = Store::create(p.clone(), Path::new(DIR), opts()).unwrap();
         let pages = s.provision_page_region("p", 2 << 20).unwrap();
         pages
@@ -97,10 +102,18 @@ fn both(
         if inline {
             assert_eq!(p.with_world(|w| w.waits()), waits, "performed at once");
         }
+        // Lent bytes on the fast path; none without them (or submitted).
+        let lent = p.with_world(|w| w.lent_performs());
+        assert_eq!(
+            lent > 0,
+            inline && lend,
+            "{lent} lent, inline {inline}, lending {lend}"
+        );
         drop(pages);
         endings.push(ending(&p, s, &r));
     }
     assert_eq!(endings[0], endings[1], "slow path, then fast path");
+    assert_eq!(endings[1], endings[2], "fast path, then without lent bytes");
     endings.pop().unwrap()
 }
 
@@ -179,15 +192,32 @@ fn test_failed_writes_and_flushes_end_the_same_on_both_paths() {
     }
 }
 
+/// A read failing at completion (EINVAL: not a media error): `Io`, nothing
+/// poisoned, on every path; the store reads again.
+#[test]
+fn test_a_failed_read_ends_the_same_on_every_path() {
+    let e = both(1516, |p, pages| {
+        p.with_world(|w| w.faults_mut().fail_read = Some((w.reads() + 1, 22)));
+        let mut back = vec![0u8; B];
+        let r = pages.read(pages.pos(0).unwrap(), &mut back);
+        p.with_world(|w| w.faults_mut().fail_read = None);
+        assert!(matches!(r, Err(Error::Io { .. })), "{r:?}");
+        pages.read(pages.pos(0).unwrap(), &mut back)?;
+        assert_eq!(back, record(0, B));
+        r.map(drop)
+    });
+    assert!(e.starts_with("Io poisoned=false"), "{e}");
+}
+
 /// On the fast path a durable write waits on no queue (it is performed at
-/// once); on the slow path it does.
+/// once, from lent bytes); on the slow path it does.
 #[test]
 fn test_the_fast_path_waits_on_no_queue() {
     for inline in [false, true] {
         let p = platform(1510, inline);
         let s = Store::create(p.clone(), Path::new(DIR), opts()).unwrap();
         let pages = s.provision_page_region("p", 1 << 20).unwrap();
-        let waits = p.with_world(|w| w.waits());
+        let (waits, lent) = p.with_world(|w| (w.waits(), w.lent_performs()));
         pages
             .write_durable(pages.pos(0).unwrap(), &record(5, B))
             .unwrap();
@@ -196,6 +226,10 @@ fn test_the_fast_path_waits_on_no_queue() {
         assert_eq!(back, record(5, B));
         let waited = p.with_world(|w| w.waits()) - waits;
         assert_eq!(waited == 0, inline, "{waited} waits, inline {inline}");
+        // On the fast path the write from lent bytes and the barrier's
+        // flush, at once (the read never: its buffer is filled).
+        let lent = p.with_world(|w| w.lent_performs()) - lent;
+        assert_eq!(lent, if inline { 2 } else { 0 }, "inline {inline}");
     }
 }
 
@@ -295,4 +329,14 @@ fn test_a_power_safe_store_writes_with_dsync_on_both_paths() {
             "inline {inline}"
         );
     }
+}
+
+/// Lending is fixed once a queue is made (a store asked the platform
+/// whether it performs inline when it was made).
+#[test]
+#[should_panic(expected = "set_lending before any queue is made")]
+fn test_lending_is_fixed_once_a_queue_is_made() {
+    let p = platform(1517, true);
+    let _s = Store::create(p.clone(), Path::new(DIR), opts()).unwrap();
+    p.with_world(|w| w.set_lending(false));
 }

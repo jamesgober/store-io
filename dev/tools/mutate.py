@@ -1142,8 +1142,8 @@ M = [
  (IO_SRC, "            obs.add(Counter::Refused, 1);\n            Pumped::Refused(raw)", "            Pumped::Refused(raw)", DEPS_OBS),
  ("crates/store-io-engine/src/store.rs", "        Performed::Done(result) => result.map(|_| ()).map_err(Some),", "        Performed::Done(_) => Ok(()),", INLINE),
  ("crates/store-io-engine/src/store.rs", "        Performed::Refused(raw) => Err(raw),", "        Performed::Refused(_) => Ok(()),", INLINE),
- (SIMP, "        dsync: bool,\n    ) -> Option<Performed> {\n        if !self.performs() {", "        dsync: bool,\n    ) -> Option<Performed> {\n        if false {", MODEL),
- (SIMP, "    fn perform_flush(&mut self, file: &SimFile) -> Option<Performed> {\n        if !self.performs() {", "    fn perform_flush(&mut self, file: &SimFile) -> Option<Performed> {\n        if false {", MODEL),
+ (SIMP, "        dsync: bool,\n    ) -> Option<Performed> {\n        if !self.performs() || !lock(&self.world).lends() {", "        dsync: bool,\n    ) -> Option<Performed> {\n        if false {", MODEL),
+ (SIMP, "    fn perform_flush(&mut self, file: &SimFile) -> Option<Performed> {\n        if !self.performs() || !lock(&self.world).lends() {", "    fn perform_flush(&mut self, file: &SimFile) -> Option<Performed> {\n        if false {", MODEL),
  (SIMP, "    } else if !aligned(&w, offset, data) {", "    } else if false {", MODEL),
  (SIMP, "        w.complete_write(file.id, offset, data, dsync)", "        w.complete_write(file.id, offset, data, dsync && false)", MODEL),
  (SIMP, "            return Some(Performed::Refused(raw));\n        }\n        Some(write_lent(", "            return Some(Performed::Refused(raw)).filter(|_| false);\n        }\n        Some(write_lent(", MODEL),
@@ -1175,7 +1175,7 @@ M = [
  (IO_SRC, "                if let Some(claim) = inner.queues.claim_flush(slot) {", "                if let Some(claim) = inner.queues.claim_flush(slot).filter(|_| false) {", ["-p", "store-io-engine", "--lib", "stats::"]),
  (IO_SRC, "                    return flushed(done.unwrap_or(Performed::Refused(None)));", "                    return flushed(done.map(|_| Performed::Done(Ok(0))).unwrap_or(Performed::Refused(None)));", INLINE),
  ("crates/store-io-engine/src/stats/mod.rs", "            let flush = inner.queues.is_flush_mark(i);", "            let flush = inner.queues.is_flush_mark(i) && i == usize::MAX;", ["-p", "store-io-engine", "--lib", "stats::"]),
- (SIMP, "    fn performs_inline(&self) -> bool {\n        lock(&self.world).config().inline", "    fn performs_inline(&self) -> bool {\n        true", MODEL),
+ (SIMP, "    fn performs_inline(&self) -> bool {\n        let w = lock(&self.world);\n        w.config().inline && w.lends()", "    fn performs_inline(&self) -> bool {\n        let _w = lock(&self.world);\n        true", MODEL),
  (SIMP, "    ) -> Option<Performed> {\n        if !self.performs_inline() {", "    ) -> Option<Performed> {\n        if false {", MODEL),
  (SIMP, "    fn perform_flush(&self, file: &SimFile) -> Option<Performed> {\n        if !self.performs_inline() {", "    fn perform_flush(&self, file: &SimFile) -> Option<Performed> {\n        if false {", MODEL),
  (SIMP, "            return Some(Performed::Refused(Some(e)));\n        }\n        Some(write_lent(", "            return Some(Performed::Refused(Some(e))).filter(|_| false);\n        }\n        Some(write_lent(", MODEL),
@@ -1249,6 +1249,14 @@ M = [
  (FILE_SINK_SRC, '        if self.unsynced.is_empty() {\n            return Ok(());\n        }\n        for (f, _) in &self.unsynced {', '        if self.unsynced.is_empty() {\n            return Ok(());\n        }\n        for (_, at) in &self.unsynced {\n            if let (Some(c), Some(at)) = (&self.call, *at) {\n                c.region_ended_at(self.id, at);\n            }\n        }\n        for (f, _) in &self.unsynced {', FILE_SINK_T),
  (CALL_SRC, '        self.ended.borrow().iter().copied().min()', '        self.ended.borrow().iter().copied().max()', FILE_SINK_T),
  (EXPORT_SRC, '.map(|a| call.base(n + 1).unwrap_or(report.bytes).saturating_sub(a));', '.map(|a| call.base(n + 1).unwrap_or(0).saturating_sub(a));', FILE_SINK_T),
+ # Inline tests without lent bytes (World::set_lending): a queue that
+ # performs only operations built, and the platform performing nothing.
+ (SIMP, '        dsync: bool,\n    ) -> Option<Performed> {\n        if !self.performs() || !lock(&self.world).lends() {', '        dsync: bool,\n    ) -> Option<Performed> {\n        if !self.performs() {', INLINE),
+ (SIMP, '    fn perform_flush(&mut self, file: &SimFile) -> Option<Performed> {\n        if !self.performs() || !lock(&self.world).lends() {', '    fn perform_flush(&mut self, file: &SimFile) -> Option<Performed> {\n        if !self.performs() {', INLINE),
+ (SIMP, '        w.config().inline && w.lends()', '        w.config().inline', INLINE),
+ (SIMW, '        assert!(self.queues == 0, "set_lending before any queue is made");\n', '', INLINE),
+ (SIMP, '        w.lent_performs += 1;\n        if let Some(e) = w.submit_fails() {', '        w.lent_performs += 0;\n        if let Some(e) = w.submit_fails() {', INLINE),
+ (SIMP, '        w.lent_performs += 1;\n        if let Err(e) = file.check(&w, true) {', '        w.lent_performs += 0;\n        if let Err(e) = file.check(&w, true) {', INLINE),
  # E7 C1: each cached write's exact fate (kept whole, torn at whole
  # blocks and never past its end, lost, lost past the list); its length
  # in blocks; the step probe before each step that can change a crash

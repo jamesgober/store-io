@@ -36,6 +36,13 @@
   not perform inline, which is fixed for its life. The default performs
   neither. Linux and macOS perform both on every tier; the simulator when
   `SimConfig::inline`.
+- Simulator: **`World::set_lending` and `World::lent_performs`**, test
+  support (D-191). With lending off, a queue performing at once declines
+  `perform_write` and `perform_flush` and the platform does not perform
+  inline, as a backend whose queues offer only `perform`: the engine then
+  builds each operation. The engine's inline tests run every scenario
+  that way too, so its fallback (a short single write, a refused one, a
+  failed read) is tested.
 
 - Platform: **digests of an operation's bytes, taken where it is
   performed** (D-180). `Queue::submit_digested` asks for a `Digest` (a

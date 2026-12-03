@@ -190,12 +190,18 @@ fn restored_matches(p: &SimPlatform, want: &Keep) {
                 assert_eq!(gi.durable_len, None, "{} restored unpositioned", wi.name);
                 assert_eq!(gb.len() as u64, wi.data_size);
                 assert!(gb[..d as usize] == wb[..], "{}'s prefix", wi.name);
-                let mut tail = vec![0u8; (wi.data_size - d) as usize];
+                // The format's pattern itself, word for word from the
+                // data area's start (never shifted to `d`'s word).
+                let mut area = vec![0u8; wi.data_size as usize];
                 match wi.fill {
-                    FillPattern::KeyedV1 => fill_keyed_v1(&wi.fill_key, d, &mut tail),
+                    FillPattern::KeyedV1 => fill_keyed_v1(&wi.fill_key, 0, &mut area),
                     FillPattern::Zeros => {}
                 }
-                assert!(gb[d as usize..] == tail[..], "{}'s pattern", wi.name);
+                assert!(
+                    gb[d as usize..] == area[d as usize..],
+                    "{}'s pattern",
+                    wi.name
+                );
             }
             None => assert!(gb == wb, "{}'s bytes", wi.name),
         }
@@ -869,9 +875,10 @@ fn test_a_failed_write_mid_region_leaves_no_store() {
         assert_eq!(r.regions, 0);
         // Nothing past the failed write's start counted.
         assert_eq!(r.bytes, r.offset);
-        // The second piece: 128 KiB pieces, the first holding the two
-        // header blocks and 120 KiB of the region.
-        assert_eq!(r.offset, 120 << 10);
+        // The second chunk's write (V6f3: the region's header blocks are
+        // written first on their own, then each chunk from its own
+        // buffer).
+        assert_eq!(r.offset, CHUNK as u64);
         assert!(!a.inner.is_complete());
         drop(a);
         none_restored(&p);
@@ -1241,8 +1248,11 @@ fn test_a_write_failing_inside_a_chunk_counts_none_of_it() {
     none_restored(&p);
 }
 
-/// The last piece of an append region (its durable prefix's tail and the
-/// pattern) failing at `end_region`: the report at that piece's start.
+/// The write at an append region's `end_region` failing: the report where
+/// its writes done reach. Its durable prefix is exported in whole blocks
+/// (a chunk of 128 KiB and one of a block, each written from its own
+/// buffer before `end_region`), so the write that fails is the first of the
+/// pattern past them, and the report is at the prefix's end.
 #[test]
 fn test_a_last_piece_failing_at_the_region_s_end_is_where_it_began() {
     let p = SimPlatform::new(SimConfig::volatile(5611));
@@ -1257,7 +1267,7 @@ fn test_a_last_piece_failing_at_the_region_s_end_is_where_it_began() {
         e.error
     );
     assert_eq!(e.report.region.as_deref(), Some("log"));
-    assert_eq!(e.report.offset, 120 << 10);
+    assert_eq!(e.report.offset, CHUNK as u64 + 4096);
     drop(a);
     none_restored(&p);
 }
@@ -1280,11 +1290,10 @@ fn four_chunks(p: &SimPlatform) -> (Store<SimPlatform>, u64) {
 
 /// A media error mid-region stops the export with the sink holding
 /// accepted bytes it has not written: the report counts only its writes
-/// done (`StoreSink`: up to its second piece's start; `FileSink`: its first
-/// chunk and the bisected second's 8 KiB before the bad block, each whole
-/// blocks written from its own buffer, D-175; staged, with a stream lending
-/// one chunk, only its first 128 KiB piece). The store sink restores
-/// nothing, and a later
+/// done (each sink: its first chunk and the bisected second's 8 KiB before
+/// the bad block, each whole blocks written from its own buffer, D-175,
+/// V6f3; `FileSink` staged, with a stream lending one chunk: only its first
+/// 128 KiB piece). The store sink restores nothing, and a later
 /// `end_region` or `finish` by hand is refused.
 #[test]
 fn test_an_export_side_stop_counts_only_the_sink_s_writes() {
@@ -1315,8 +1324,8 @@ fn test_an_export_side_stop_counts_only_the_sink_s_writes() {
     let e = export_into(&s, &mut ss).unwrap_err();
     assert!(media(&e), "{:?}", e.error);
     assert_eq!(e.report.region.as_deref(), Some("pages"));
-    assert_eq!(e.report.offset, 120 << 10, "accepted {}", bad.start);
-    assert_eq!(e.report.bytes, 120 << 10);
+    assert_eq!(e.report.offset, bad.start, "accepted {}", bad.start);
+    assert_eq!(e.report.bytes, bad.start);
     assert_eq!(ss.end_region(), Err(SinkError::Refused));
     assert_eq!(ss.finish(), Err(SinkError::Refused));
     assert!(!ss.is_complete());
@@ -1467,13 +1476,14 @@ fn test_a_restore_across_devices_completes_with_commits_quiet() {
     restored_matches(&p, &want);
 }
 
-/// A commit hold taken at the second chunk while the sink fills a piece
-/// sized unpaced (up to the new store's chunk): that piece goes out as
-/// pieces of the paced size, consecutive writes with no read between them
-/// (a split: one call's), each charged to the call when it was submitted
-/// (each write paired with its own submission's sample of the group's
-/// pieces in flight), and from the hold on no write past `bound`.
-fn split_under_hold(seed: u64, src: StoreOptions, so: StoreSinkOptions, bound: u64) {
+/// A commit hold taken at the second chunk, the new store's chunk larger
+/// than the group's piece: from the hold on, none of the new store's
+/// writes is past `bound`, the group had pieces in flight at the last
+/// submission before each one completed, and the first two are one size
+/// and contiguous. (Each write's own charge: the unit tests' `held_here`.
+/// The sink's pieces are the pace's from its begin (V6f3), so none is
+/// sized unpaced and split; import's split is `import.rs`'s test.)
+fn under_hold(seed: u64, src: StoreOptions, so: StoreSinkOptions, bound: u64) {
     use store_io_sim::world::TraceEvent;
 
     let p = SimPlatform::new(SimConfig::volatile(seed));
@@ -1507,30 +1517,25 @@ fn split_under_hold(seed: u64, src: StoreOptions, so: StoreSinkOptions, bound: u
     drop(a);
     let seen = seen.lock().unwrap().clone();
     // The new store's writes from the hold on, each at its completion's
-    // place in the trace; and whether a read came between two of them.
-    let (writes, reads_between): (Vec<(usize, u64, u64)>, Vec<bool>) = p.with_world(|w| {
+    // place in the trace.
+    let writes: Vec<(usize, u64, u64)> = p.with_world(|w| {
         let id = w.file_id(&PathBuf::from(TO), CONTAINER).unwrap();
-        let mut writes = Vec::new();
-        let mut between = Vec::new();
-        let mut read = false;
-        for (t, e) in w.trace().iter().enumerate().skip(hold_trace) {
-            match e {
+        w.trace()
+            .iter()
+            .enumerate()
+            .skip(hold_trace)
+            .filter_map(|(t, e)| match e {
                 TraceEvent::Write {
                     file, offset, len, ..
-                } if *file == id => {
-                    writes.push((t, *offset, *len));
-                    between.push(read);
-                    read = false;
-                }
-                TraceEvent::Read { .. } => read = true,
-                _ => {}
-            }
-        }
-        (writes, between)
+                } if *file == id => Some((t, *offset, *len)),
+                _ => None,
+            })
+            .collect()
     });
     assert!(!writes.is_empty());
-    // Each write's own submission: the last one before its completion (its
-    // call submits nothing else while it waits).
+    // Each write's completion: the last submission before it (its own or,
+    // several in flight, another of the call's) saw the group's pieces in
+    // flight, so no write went out uncharged while commits were active.
     for &(t, offset, len) in &writes {
         let sample = seen.iter().rev().find(|(at, _)| *at <= t);
         assert!(
@@ -1541,33 +1546,32 @@ fn split_under_hold(seed: u64, src: StoreOptions, so: StoreSinkOptions, bound: u
             len <= bound,
             "a write past the paced piece: {len} at {offset}"
         );
+        assert!(
+            len % B == 0 && offset % B == 0,
+            "a write of part of a block: {len} at {offset}"
+        );
     }
-    // A split: the piece sized before the hold (no write of it before
-    // then) is the first written after it, as writes of one size,
-    // contiguous, with no read between (one call's).
+    // The writes after the hold: pieces of one size, one after another.
     assert!(writes.len() >= 2);
     let ((_, a, n), (_, b, m)) = (writes[0], writes[1]);
-    assert!(
-        !reads_between[1] && n == m && a + n == b,
-        "the first piece was not split: {writes:?}"
-    );
+    assert!(n == m && a + n == b, "{writes:?}");
     restored_matches(&p, &want);
 }
 
 /// The group's piece a power of two (the default, 128 KiB here: the
 /// source's `max_io`), the new store's chunk 1 MiB.
 #[test]
-fn test_a_hold_taken_mid_piece_splits_it_and_every_write_is_charged() {
+fn test_a_hold_taken_mid_export_keeps_every_write_within_the_piece() {
     let mut so = sink_opts();
     so.store.max_io = 1 << 20;
-    split_under_hold(5650, opts(), so, CHUNK as u64);
+    under_hold(5650, opts(), so, CHUNK as u64);
 }
 
 /// The group's piece 192 KiB (no power of two), the new store asking for
-/// a single buffer per class (a pool keeps at least four): the split at
-/// that piece completes, its writes in whole blocks of at most the piece.
+/// a single buffer per class (a pool keeps at least four): the export
+/// completes, its writes in whole blocks of at most the piece.
 #[test]
-fn test_a_split_at_an_odd_piece_with_the_fewest_buffers_completes() {
+fn test_an_odd_group_piece_with_the_fewest_buffers_completes() {
     let src = StoreOptions {
         background_io: 192 << 10,
         max_io: 1 << 20,
@@ -1576,7 +1580,7 @@ fn test_a_split_at_an_odd_piece_with_the_fewest_buffers_completes() {
     let mut so = sink_opts();
     so.store.max_io = 1 << 20;
     so.store.buffers_per_class = 1;
-    split_under_hold(5651, src, so, 192 << 10);
+    under_hold(5651, src, so, 192 << 10);
 }
 
 /// A header the sink refused is never kept: `header()` stays `None`.

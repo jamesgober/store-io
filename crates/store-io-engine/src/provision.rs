@@ -27,6 +27,28 @@ use crate::store::*;
 /// source bytes, D-137).
 pub(crate) type Content<'a> = dyn FnMut(u64, &mut [u8]) -> Result<(), Error> + 'a;
 
+/// Fills `out` with a region's pattern for the data area's bytes from
+/// `index` on: zeros, or the keyed pattern's own bytes there even when
+/// `index` is not on one of its 8-byte words (`fill_keyed_v1` takes a
+/// word's offset: from any other its bytes would come out shifted).
+pub(crate) fn pattern_at(fill: FillPattern, key: &[u8; 16], index: u64, out: &mut [u8]) {
+    match fill {
+        FillPattern::KeyedV1 => {
+            let skip = (index % 8) as usize;
+            if skip == 0 {
+                fill_keyed_v1(key, index, out);
+            } else {
+                let mut word = [0u8; 8];
+                fill_keyed_v1(key, index - skip as u64, &mut word);
+                let head = (8 - skip).min(out.len());
+                out[..head].copy_from_slice(&word[skip..skip + head]);
+                fill_keyed_v1(key, index - skip as u64 + 8, &mut out[head..]);
+            }
+        }
+        FillPattern::Zeros => out.fill(0),
+    }
+}
+
 impl<P: Platform> Store<P>
 where
     P::Queue: Send,
@@ -439,15 +461,27 @@ where
         // Completed (or abandoned): the piece's charge goes with it.
         drop(charge);
         drop(q);
-        // A fill write that failed after submission stops the store
-        // (fail-stop, D-071); only running out of space is reported as
-        // `NoSpace` without poisoning: the region never became Ready.
-        // An abandoned write (its wait failed) is never "out of space":
-        // its fate is unknown, so it poisons like any other failure.
         let (result, abandoned) = match ran {
             Ran::Done { result, .. } => (result, false),
             Ran::Abandoned(raw) => (Err(raw), true),
         };
+        self.fill_written(result, len, abandoned)
+    }
+
+    /// A fill write's `result`, `len` bytes asked (`abandoned`: its wait
+    /// failed, or it is not the only write of its fill that failed).
+    /// A fill write that failed after submission stops the store
+    /// (fail-stop, D-071); only running out of space is reported as
+    /// `NoSpace` without poisoning: the region never became Ready.
+    /// An abandoned write (its wait failed) is never "out of space":
+    /// its fate is unknown, so it poisons like any other failure.
+    pub(crate) fn fill_written(
+        &self,
+        result: store_io_platform::RawResult<usize>,
+        len: u64,
+        abandoned: bool,
+    ) -> Result<(), Error> {
+        let inner = &self.inner;
         match result {
             Ok(n) if n as u64 == len => Ok(()),
             Err(raw) if !abandoned && store_io_core::errno::is_no_space(raw) => {

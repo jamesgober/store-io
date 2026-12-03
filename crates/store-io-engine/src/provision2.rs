@@ -617,14 +617,15 @@ struct Placed {
 }
 
 /// A format-2 region placed (phase 1) whose data area is given to it in
-/// order, from its first byte (an import's or a [`StoreSink`]'s region,
-/// D-170): each piece filled in place in its buffer (one copy), written
-/// once full, admitted and completed before the call that filled it
-/// returns (the progress rule, R5.4: nothing is in flight between calls);
-/// at [`Self::finish`] the rest of the data area and any slack its
-/// pattern, then made durable, verified, its header written and committed,
-/// as any provisioning. Dropped before that, every hold is given back
-/// (`Holds`).
+/// order, from its first byte (D-170). An import's region: each piece
+/// filled in place in its buffer (one copy), written once full, admitted
+/// and completed before the call that filled it returns (the progress
+/// rule, R5.4: nothing is in flight between calls). A [`StoreSink`]'s
+/// region: written by the sink's own writes, every one completed before
+/// [`Self::finish_written`]. At the finish the rest of the data area and
+/// any slack its pattern, then made durable, verified, its header written
+/// and committed, as any provisioning. Dropped before that, every hold is
+/// given back (`Holds`).
 ///
 /// [`StoreSink`]: crate::StoreSink
 pub(crate) struct Pushed<P: Platform>
@@ -667,13 +668,6 @@ impl<P: Platform> Pushed<P>
 where
     P::Queue: Send,
 {
-    /// The data area's bytes given and written (a failed write began
-    /// there).
-    pub(crate) fn written(&self) -> u64 {
-        let block = self.holds.store.inner.layout.block();
-        self.at.saturating_sub(2 * block)
-    }
-
     /// Room for the data area's next bytes: the rest of the piece being
     /// filled, a new one taken when there is none (its share of the header
     /// blocks zeroed first, a piece of them alone written at once). Empty
@@ -719,23 +713,6 @@ where
         Ok(())
     }
 
-    /// Gives `bytes`, the data area's next, in order.
-    pub(crate) fn give(&mut self, mut bytes: &[u8]) -> Result<(), Error> {
-        while !bytes.is_empty() {
-            let room = self.room()?;
-            // Past the data area (a backstop: a stream's length is at most
-            // its data size).
-            if room.is_empty() {
-                return Err(corrupt());
-            }
-            let n = room.len().min(bytes.len());
-            room[..n].copy_from_slice(&bytes[..n]);
-            self.filled(n)?;
-            bytes = &bytes[n..];
-        }
-        Ok(())
-    }
-
     /// Writes the piece being filled, its unfilled rest the region's
     /// pattern (the data area past the bytes given), each write admitted
     /// first: an admission that ends without one is
@@ -754,12 +731,7 @@ where
         if (n as u64) < len {
             let index = (self.at + n as u64).saturating_sub(2 * block);
             let rest = &mut buf.as_mut_slice()[n..];
-            match self.pl.fill {
-                FillPattern::KeyedV1 => {
-                    store_io_format::fill::fill_keyed_v1(&self.pl.fill_key, index, rest)
-                }
-                FillPattern::Zeros => rest.fill(0),
-            }
+            crate::provision::pattern_at(self.pl.fill, &self.pl.fill_key, index, rest);
         }
         let now = store.fill_piece_len();
         if len <= now {
@@ -791,6 +763,37 @@ where
     /// Its data size as placed (a slot's: 0).
     pub(crate) fn data_size(&self) -> u64 {
         self.pl.data_size
+    }
+
+    /// Its header blocks' offset in the container (its data area starts
+    /// two blocks past it), for writes made by someone else
+    /// ([`Self::finish_written`]).
+    pub(crate) fn base(&self) -> u64 {
+        self.pl.offset
+    }
+
+    /// Its fill pattern and key.
+    pub(crate) fn pattern(&self) -> (FillPattern, [u8; 16]) {
+        (self.pl.fill, self.pl.fill_key)
+    }
+
+    /// As [`Self::finish`], its first `written` bytes from its header
+    /// blocks on written by someone else (a [`StoreSink`]'s writes, every
+    /// one of them done): whole blocks, within its header blocks and data
+    /// area, and nothing given here.
+    ///
+    /// [`StoreSink`]: crate::StoreSink
+    pub(crate) fn finish_written(&mut self, written: u64) -> Result<Arc<LiveRegion>, Error> {
+        let block = self.holds.store.inner.layout.block();
+        if self.piece.is_some()
+            || self.at != 0
+            || written % block != 0
+            || written > 2 * block + self.pl.data_size
+        {
+            return Err(corrupt());
+        }
+        self.at = written;
+        self.finish()
     }
 
     /// The data area's rest (past the bytes given) and any slack its

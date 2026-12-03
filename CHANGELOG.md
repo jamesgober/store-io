@@ -47,6 +47,19 @@
 
 ### Changed
 
+- Engine: **`StoreSink` keeps its writes in flight together** (V6f3,
+  D-182). A restore straight into a store wrote one piece at a time: each
+  chunk copied into the region's fill piece, then the piece admitted,
+  written and waited for on the export's thread. It now writes through a
+  queue of its own, up to 8 writes in flight, a whole chunk from its own
+  buffer when it is aligned (no copy), each write admitted by the call's
+  pace as before and at most its piece. Each region is still written in
+  full, flushed and verified before its header, as before. A write that
+  fails after submission poisons the new store before anything else is
+  written to it; a lone write refused for want of space is `NoSpace`, the
+  store not poisoned. On CI's memory-backed device `StoreSink` now
+  restores as fast as `FileSink` exports (2962 to 5026 MB/s, within 2%
+  of it on three runners), where it ran at 70% to 75% of it.
 - Engine: **`FileSink` takes its span CRCs where the bytes are written**
   (V6f2c, D-180). A write from a chunk's own buffer asks its queue for its
   CRC-32C, cut where its 1 MiB span ends: on the submit pool the worker
@@ -142,6 +155,14 @@
 - CI: the Windows test jobs' limit is 60 minutes (the 1.85 job's three
   test passes take 12 to 15 minutes each since V6; 45 cut one short at
   the third, every test that ran passing); the other legs keep 45.
+
+### Fixed
+
+- Engine: a region's data area past its bytes, restored by an import or a
+  `StoreSink` from a stream whose length is not a multiple of 8, held the
+  keyed pattern shifted by that remainder rather than the format's own
+  pattern at those offsets. Nothing reads those bytes as data; they are
+  now the format's pattern, whichever restored them.
 
 ## [0.6.0] - 2026-11-20
 

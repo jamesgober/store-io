@@ -114,7 +114,7 @@ pub(crate) const DEPTH: usize = 8;
 /// (up to where a span ends) and of the rest of its `len` data bytes (a
 /// staged write's padding is not data).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Parts {
+pub(crate) struct Parts {
     cut: usize,
     len: usize,
     head: u32,
@@ -123,7 +123,7 @@ struct Parts {
 
 /// What a write contributes to its file's span CRCs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sum {
+pub(crate) enum Sum {
     /// Nothing: a write of `regions.info`.
     None,
     /// Its parts, known (a staged write's, taken from the source bytes).
@@ -255,7 +255,7 @@ impl Spans {
 }
 
 /// One write in flight.
-struct Pending {
+pub(crate) struct Pending {
     tag: u64,
     offset: u64,
     len: usize,
@@ -272,29 +272,51 @@ struct Pending {
 
 /// The sink's writes in flight, oldest first, and how far its writes done
 /// reach: a collector of the export's call on the sink's thread (R5.4).
-struct Writes<Q: Queue> {
-    lane: Lane<Q>,
-    pending: VecDeque<Pending>,
+/// [`StoreSink`](crate::StoreSink)'s writes are kept the same way, with no
+/// span CRCs ([`Sum::None`]).
+pub(crate) struct Writes<Q: Queue> {
+    pub(crate) lane: Lane<Q>,
+    pub(crate) pending: VecDeque<Pending>,
     /// The buffers of writes completed, for staging again.
-    free: Vec<IoBuf>,
+    pub(crate) free: Vec<IoBuf>,
     /// The file being written: where its writes done reach without a gap.
-    done_to: u64,
+    pub(crate) done_to: u64,
     /// Its span CRCs, joined as far as its writes done reach (D-180).
     spans: Spans,
     /// The first failure: the error, and the start of the write it lost
     /// (every write before it done).
-    failed: Option<(Error, u64)>,
+    pub(crate) failed: Option<(Error, u64)>,
+    /// A write done that failed or came back short after the first
+    /// failure (a lone failure out of space is reported as such only
+    /// without one).
+    pub(crate) failed_again: bool,
     /// A failed wait, as [`Collect::failed`] reports it.
-    wait_failed: Option<(OsError, u64)>,
+    pub(crate) wait_failed: Option<(OsError, u64)>,
     next_tag: u64,
 }
 
 impl<Q: Queue> Writes<Q> {
+    /// No write in flight yet, on an owned lane over `queue` of [`DEPTH`]
+    /// rows, `free` the buffers to stage in.
+    pub(crate) fn new(queue: Q, free: Vec<IoBuf>) -> Self {
+        Self {
+            lane: owned_lane(queue, &Arc::new(LaneMark::new()), DEPTH),
+            pending: VecDeque::with_capacity(DEPTH),
+            free,
+            done_to: 0,
+            spans: Spans::default(),
+            failed: None,
+            failed_again: false,
+            wait_failed: None,
+            next_tag: 0,
+        }
+    }
+
     /// Submits `buf` at `offset` of `file`, its admission `charge` held
     /// until it completes; `chunk`: the chunk `buf` is from (a write with
     /// no copy), else `buf` is a staging buffer; `sum`: what it adds to
     /// the file's span CRCs (its parts asked of the queue when due).
-    fn submit(
+    pub(crate) fn submit(
         &mut self,
         file: &Q::File,
         offset: u64,
@@ -389,8 +411,19 @@ impl<Q: Queue> Writes<Q> {
             let Some(result) = w.result else {
                 break;
             };
-            if self.failed.is_none() {
+            if self.failed.is_some() {
+                self.failed_again |= result != Ok(w.len);
+            } else {
                 match result {
+                    // Never past a gap: it starts where the writes done
+                    // reach (a write that does not is the region's
+                    // failure, whatever its parts).
+                    Ok(n) if n == w.len && w.offset != self.done_to => {
+                        self.failed = Some((
+                            not_written(NotWrittenCause::Interrupted, ErrorContext::default()),
+                            w.offset,
+                        ));
+                    }
                     Ok(n) if n == w.len => {
                         // Its parts joined to the file's spans in file
                         // order: a write whose parts are missing or do
@@ -423,14 +456,14 @@ impl<Q: Queue> Writes<Q> {
     }
 
     /// Collects what has completed, without waiting.
-    fn reap(&mut self) {
+    pub(crate) fn reap(&mut self) {
         let _arrived = self.lane.reap();
         self.file();
     }
 
     /// Writes in flight from chunks' own buffers (the stream's buffers the
     /// sink holds).
-    fn chunks(&self) -> usize {
+    pub(crate) fn chunks(&self) -> usize {
         self.pending.iter().filter(|w| w.chunk.is_some()).count()
     }
 
@@ -438,7 +471,7 @@ impl<Q: Queue> Writes<Q> {
     /// failed wait is the sink's failure (sticky), at the oldest write's
     /// start, and every write's charge is dropped (the writes stay with the
     /// queue, never waited on again).
-    fn wait_one(&mut self) -> Result<bool, OsError> {
+    pub(crate) fn wait_one(&mut self) -> Result<bool, OsError> {
         if let Some((raw, _)) = self.wait_failed {
             return Err(raw);
         }
@@ -466,7 +499,7 @@ impl<Q: Queue> Writes<Q> {
     }
 
     /// Waits for every write in flight.
-    fn wait_all(&mut self) -> Result<(), OsError> {
+    pub(crate) fn wait_all(&mut self) -> Result<(), OsError> {
         while self.wait_one()? {}
         Ok(())
     }
@@ -1097,16 +1130,7 @@ impl<P: Platform> FileSink<P> {
                 owner: crate::submitter::bulk_owner(&ev),
             })
             .map_err(|raw| io(Op::Queue, raw))?;
-        let writes = Rc::new(RefCell::new(Writes {
-            lane: owned_lane(queue, &Arc::new(LaneMark::new()), DEPTH),
-            pending: VecDeque::with_capacity(DEPTH),
-            free,
-            done_to: 0,
-            spans: Spans::default(),
-            failed: None,
-            wait_failed: None,
-            next_tag: 0,
-        }));
+        let writes = Rc::new(RefCell::new(Writes::new(queue, free)));
         if let Some(p) = &self.pace {
             let part: Rc<dyn Collect> = writes.clone();
             let weak: Weak<dyn Collect> = Rc::downgrade(&part);
@@ -2184,16 +2208,7 @@ mod tests {
             })
             .unwrap();
         let pool = BufPool::new(&PoolConfig::uniform(4096, 4096, 4096, 4)).unwrap();
-        let mut w = Writes {
-            lane: owned_lane(q, &Arc::new(LaneMark::new()), DEPTH),
-            pending: VecDeque::new(),
-            free: Vec::new(),
-            done_to: 0,
-            spans: Spans::default(),
-            failed: None,
-            wait_failed: None,
-            next_tag: 0,
-        };
+        let mut w = Writes::new(q, Vec::new());
         p.with_world(|w| {
             let n = w.writes();
             w.faults_mut().fail_write = Some(n + 2);
@@ -2209,8 +2224,50 @@ mod tests {
             w.failed,
             Some((Error::Io { op: Op::Write, .. }, 4096))
         ));
+        // The third write completed: no failure after the first.
+        assert!(!w.failed_again);
         assert!(w.pending.is_empty());
         assert_eq!(w.free.len(), 3);
+    }
+
+    /// A write that does not start where the writes done reach (a gap)
+    /// stops them there, whatever its parts (none here: `Sum::None`); a
+    /// write failing after it is counted as a failure after the first.
+    #[test]
+    fn test_a_write_past_a_gap_stops_the_writes_done() {
+        let p = SimPlatform::new(SimConfig::volatile(3112));
+        let d = p.open_dir(Path::new("/w"), true).unwrap();
+        let f = p.create_file(&d, &FileName::new("f").unwrap()).unwrap();
+        let q = p
+            .queue(QueueConfig {
+                depth: DEPTH as u32,
+                ..QueueConfig::default()
+            })
+            .unwrap();
+        let pool = BufPool::new(&PoolConfig::uniform(4096, 4096, 4096, 4)).unwrap();
+        let mut w = Writes::new(q, Vec::new());
+        p.with_world(|w| {
+            let n = w.writes();
+            w.faults_mut().fail_write = Some(n + 3);
+        });
+        for at in [0u64, 8192, 12288] {
+            let mut b = pool.take(4096).unwrap();
+            assert!(b.set_len(4096));
+            w.submit(&f, at, b, None, None, Sum::None).unwrap();
+        }
+        w.wait_all().unwrap();
+        assert_eq!(w.done_to, 4096);
+        assert!(matches!(
+            w.failed,
+            Some((
+                Error::NotWritten {
+                    cause: NotWrittenCause::Interrupted,
+                    ..
+                },
+                8192
+            ))
+        ));
+        assert!(w.failed_again);
     }
 
     /// An admission that ends without one (here: every piece of the call

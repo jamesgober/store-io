@@ -190,12 +190,18 @@ fn restored_matches(p: &SimPlatform, want: &Keep) {
                 assert_eq!(gi.durable_len, None, "{} restored unpositioned", wi.name);
                 assert_eq!(gb.len() as u64, wi.data_size);
                 assert!(gb[..d as usize] == wb[..], "{}'s prefix", wi.name);
-                let mut tail = vec![0u8; (wi.data_size - d) as usize];
+                // The format's pattern itself, word for word from the
+                // data area's start (never shifted to `d`'s word).
+                let mut area = vec![0u8; wi.data_size as usize];
                 match wi.fill {
-                    FillPattern::KeyedV1 => fill_keyed_v1(&wi.fill_key, d, &mut tail),
+                    FillPattern::KeyedV1 => fill_keyed_v1(&wi.fill_key, 0, &mut area),
                     FillPattern::Zeros => {}
                 }
-                assert!(gb[d as usize..] == tail[..], "{}'s pattern", wi.name);
+                assert!(
+                    gb[d as usize..] == area[d as usize..],
+                    "{}'s pattern",
+                    wi.name
+                );
             }
             None => assert!(gb == wb, "{}'s bytes", wi.name),
         }
@@ -644,6 +650,90 @@ fn test_an_import_across_devices_completes_with_commits_held() {
     let r = import_files(&p).unwrap();
     assert!(r.complete);
     drop(hold);
+    restored_matches(&p, &want);
+}
+
+/// A source that takes a commit hold on `store` at its `at`-th read, so
+/// a piece the import sized while commits were quiet is written after
+/// they began.
+struct HoldAt<'a> {
+    inner: FileSource<SimPlatform>,
+    store: &'a Store<SimPlatform>,
+    at: usize,
+    reads: usize,
+    hold: Option<store_io_engine::CommitHold>,
+}
+
+impl ImportSource for HoldAt<'_> {
+    fn header(&mut self) -> Result<ExportHeader, SinkError> {
+        self.inner.header()
+    }
+
+    fn next_region(&mut self) -> Result<Option<RegionInfo>, SinkError> {
+        self.inner.next_region()
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, SinkError> {
+        self.reads += 1;
+        if self.reads == self.at {
+            self.hold = Some(self.store.commit_hold());
+        }
+        self.inner.read(buf)
+    }
+}
+
+/// A commit hold taken while the import fills its first piece, sized with
+/// commits quiet (1 MiB, the target's chunk): that piece goes out as
+/// pieces of the paced size, the target's 256 KiB (D-156), as every piece
+/// after it, and every byte is restored where it belongs. (Unsplit, the
+/// first write would be the whole 1 MiB.)
+#[test]
+fn test_a_piece_sized_before_a_commit_hold_is_split_and_restored_whole() {
+    let p = SimPlatform::new(SimConfig::volatile(4012));
+    let s = Store::create(p.clone(), Path::new(DIR), opts()).unwrap();
+    let r = s.provision_page_region("pages", 4 << 20).unwrap();
+    let _d = r
+        .write_durable(r.pos(0).unwrap(), &stamped(9, 4 << 20))
+        .unwrap();
+    let want = kept(&s);
+    to_files(&p, &s);
+    p.with_world(|w| w.advance_clock_ns(10_000_000_000));
+    assert!(!s.qos().active);
+    let mut src = HoldAt {
+        inner: source(&p),
+        store: &s,
+        at: 1,
+        reads: 0,
+        hold: None,
+    };
+    let mut o = import_opts();
+    o.store.max_io = 1 << 20;
+    let r = import(p.clone(), Path::new(TO), &mut src, o).unwrap();
+    assert!(r.complete);
+    assert!(src.hold.is_some(), "the hold was never taken");
+    drop(src);
+    // The region's data, 4 MiB, written only as pieces of 256 KiB, one
+    // after another: the first, sized at 1 MiB before the hold, split.
+    let paced = 256u64 << 10;
+    let data: Vec<(u64, u64)> = p.with_world(|w| {
+        let id = w
+            .file_id(&PathBuf::from(TO), store_io_engine::CONTAINER)
+            .unwrap();
+        w.trace()
+            .iter()
+            .filter_map(|e| match e {
+                store_io_sim::world::TraceEvent::Write {
+                    file, offset, len, ..
+                } if *file == id && *len >= paced => Some((*offset, *len)),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(data.len(), 16, "{data:?}");
+    assert!(
+        data.iter().all(|&(_, n)| n == paced) && data.windows(2).all(|x| x[0].0 + paced == x[1].0),
+        "{data:?}"
+    );
     restored_matches(&p, &want);
 }
 

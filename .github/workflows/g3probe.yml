@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
-        run: cargo build --release --example g3_cost --example g3_steps
+        run: cargo build --release --example g3_cost --example g3_steps --example g3_mem
       - name: A memory-backed device with a write-back cache
         run: |
           set -eux
@@ -37,4 +37,5 @@ jobs:
           set -eu
           lscpu | grep -E "Model name" || true
           target/release/examples/g3_cost /mnt/gates 30 250
-          for i in 1 2 3; do target/release/examples/g3_steps /mnt/gates 30 250; done
+          target/release/examples/g3_steps /mnt/gates 30 250
+          for i in 1 2 3; do target/release/examples/g3_mem /mnt/gates 20 250; done

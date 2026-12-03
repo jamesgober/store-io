@@ -92,6 +92,7 @@ store-io-win = { path = "crates/store-io-win", version = "0.6.1" }
 store-io-posix = { path = "crates/store-io-posix", version = "0.6.1" }
 
 [dev-dependencies]
+store-io-buf = { path = "crates/store-io-buf" }
 store-io-conformance = { path = "crates/store-io-conformance", version = "0.6.1" }
 store-io-format = { path = "crates/store-io-format", version = "0.6.1" }
 

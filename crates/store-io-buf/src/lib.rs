@@ -19,6 +19,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod arena;
+#[doc(hidden)]
+pub mod g3_stamp;
 mod pad;
 pub mod pool;
 mod queue;

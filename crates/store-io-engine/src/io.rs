@@ -442,6 +442,7 @@ where
                 Via::Lane(buf, self.lane(r, Op::Write)?)
             }
         };
+        store_io_buf::g3_stamp::stamp(2);
         drop(before_issue()?);
         // A power-safe commit: the `dsync` write is its whole cost, timed
         // for auto-tuning from here to its outcome.
@@ -450,6 +451,7 @@ where
         } else {
             None
         };
+        store_io_buf::g3_stamp::stamp(3);
         let outcome = match via {
             Via::Direct(slot, buf) => Ok(self.write_direct(slot, buf, r, offset, padded)),
             Via::Lane(buf, mut lane) => {
@@ -462,6 +464,7 @@ where
         if matches!(outcome, Ok(Pumped::All)) && !r.forced() {
             self.inner.domain.sample_since(entry);
         }
+        store_io_buf::g3_stamp::stamp(5);
         outcome
     }
 
@@ -576,6 +579,7 @@ where
             self.inner
                 .platform
                 .perform_write(&self.inner.file, at, bytes, self.inner.policy.dsync);
+        store_io_buf::g3_stamp::stamp(4);
         drop(slot);
         drop(buf);
         // A platform that performs inline always performs: one that did
@@ -827,6 +831,7 @@ where
         inner
             .domain
             .barrier_classed_from(need, class, entry, |slot, _k| {
+                store_io_buf::g3_stamp::stamp(8);
                 let _flush = obs.span(Stage::Flush);
                 obs.add(Counter::Flushes, 1);
                 // Each slot its own handle and lane (D-124); the domain
@@ -839,6 +844,7 @@ where
                 // the slot's direct mark (D-184), without its lane.
                 if let Some(claim) = inner.queues.claim_flush(slot) {
                     let done = inner.platform.perform_flush(file);
+                    store_io_buf::g3_stamp::stamp(9);
                     drop(claim);
                     debug_assert!(done.is_some(), "an inline platform did not perform");
                     return flushed(done.unwrap_or(Performed::Refused(None)));

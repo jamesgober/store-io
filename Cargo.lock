@@ -170,6 +170,7 @@ name = "store-io"
 version = "0.6.1"
 dependencies = [
  "libc",
+ "store-io-buf",
  "store-io-conformance",
  "store-io-core",
  "store-io-engine",

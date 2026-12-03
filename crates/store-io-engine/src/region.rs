@@ -891,6 +891,7 @@ where
         s.ready_for(&self.state)?;
         let end = self.check(&pos, data.len())?;
         let c = ctx_range(&self.state, pos.offset, end);
+        store_io_buf::g3_stamp::stamp(1);
         let outcome = s.write_staged_with(&self.state, pos.offset, data, c, before_issue)?;
         let wrote = Wrote::Page {
             start: pos.offset,
@@ -932,7 +933,9 @@ where
             .gate
             .check()
             .map_err(|why| retired_error(why, &self.state))?;
+        store_io_buf::g3_stamp::stamp(7);
         let (need, synced) = s.barrier_for(&self.state, entry)?;
+        store_io_buf::g3_stamp::stamp(10);
         Ok(s.receipt(&self.state, ticket.start, ticket.end, need, false, synced))
     }
 
@@ -944,8 +947,12 @@ where
     pub fn write_durable(&self, pos: RegionPos, data: &[u8]) -> Result<DurableReceipt, Error> {
         // Timed for auto-tuning from before the write (D-160).
         let entry = self.store.write_entry(&self.state);
+        store_io_buf::g3_stamp::stamp(0);
         let t = self.write(pos, data)?;
-        self.sync_through_from(&t, entry)
+        store_io_buf::g3_stamp::stamp(6);
+        let r = self.sync_through_from(&t, entry);
+        store_io_buf::g3_stamp::stamp(11);
+        r
     }
 
     /// A batch: many page writes submitted together and made durable with

@@ -3,10 +3,8 @@
 //! R: copy into an aligned buffer + pwrite + fdatasync on a raw O_DIRECT
 //!    file (G1's raw side);
 //! S: `PageRegion::write_durable` as built;
-//! A: S, the barrier's commit mark reusing the commit's entry time;
-//! T: S with no auto-tuning and no commit mark (no clock read);
 //! V: S with the write and the flush made directly, no lanes;
-//! VA: V and A.
+//! VM: V, each write and flush claiming and releasing a busy mark.
 //! Per side: mean latency per op (median over rounds); paired per-round
 //! differences against R and rate ratios R/side.
 //! Usage: g3_cost DIR ROUNDS BURST_MS
@@ -25,7 +23,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use store_io::{Store, StoreOptions};
-use store_io_core::g3_probe::{self, CLK, NOLANE, NOTUNE};
+use store_io_core::g3_probe::{self, MARK, NOLANE};
 
 const K4: usize = 4096;
 const SPAN: u64 = 256 << 20;
@@ -37,8 +35,9 @@ fn aligned(n: usize) -> &'static mut [u8] {
     unsafe { std::slice::from_raw_parts_mut(alloc_zeroed(l), n) }
 }
 
-const NAMES: [&str; 6] = ["R", "S", "A", "T", "V", "VA"];
-const MODES: [u8; 6] = [0, 0, CLK, NOTUNE, NOLANE, NOLANE | CLK];
+const N: usize = 4;
+const NAMES: [&str; N] = ["R", "S", "V", "VM"];
+const MODES: [u8; N] = [0, 0, NOLANE, NOLANE | MARK];
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -72,8 +71,8 @@ fn main() {
     rf.sync_all().unwrap();
     let mut src = vec![0u8; K4];
     let rbuf = aligned(K4);
-    let mut i = [0u64; 6];
-    let mut means: Vec<Vec<f64>> = vec![Vec::new(); 6];
+    let mut i = [0u64; N];
+    let mut means: Vec<Vec<f64>> = vec![Vec::new(); N];
     let mut run = |which: usize, until: Instant| -> (u64, Duration) {
         let mut n = 0u64;
         let t0 = Instant::now();
@@ -96,12 +95,12 @@ fn main() {
         }
         (n, t0.elapsed())
     };
-    for w in 0..6 {
+    for w in 0..N {
         let _ = run(w, Instant::now() + Duration::from_millis(300));
     }
     for r in 0..rounds {
-        for k in 0..6 {
-            let which = (k + r) % 6;
+        for k in 0..N {
+            let which = (k + r) % N;
             let (n, d) = run(which, Instant::now() + burst);
             means[which].push(d.as_secs_f64() * 1e6 / n as f64);
         }
@@ -113,7 +112,7 @@ fn main() {
     };
     let ms: Vec<f64> = means.iter().map(|m| med(m)).collect();
     let mut line = format!("R {:.3} us;", ms[0]);
-    for k in 1..6 {
+    for k in 1..N {
         let d: Vec<f64> = means[k].iter().zip(&means[0]).map(|(x, y)| x - y).collect();
         let rr: Vec<f64> = means[k].iter().zip(&means[0]).map(|(x, y)| y / x).collect();
         line.push_str(&format!(

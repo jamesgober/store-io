@@ -424,6 +424,12 @@ where
         let _fits = buf.set_len(padded);
         if store_io_core::g3_probe::has(store_io_core::g3_probe::NOLANE) {
             let at = r.map.locate(offset, padded as u64);
+            let mark = if store_io_core::g3_probe::has(store_io_core::g3_probe::MARK) {
+                store_io_core::g3_probe::claim(0)
+            } else {
+                None
+            };
+            let _rel = Rel(mark);
             if let Some(result) = self.inner.platform.write_now(
                 &self.inner.file,
                 at,
@@ -796,6 +802,12 @@ where
                     s => &inner.flush_files[s - 1],
                 };
                 if store_io_core::g3_probe::has(store_io_core::g3_probe::NOLANE) {
+                    let mark = if store_io_core::g3_probe::has(store_io_core::g3_probe::MARK) {
+                        store_io_core::g3_probe::claim(8)
+                    } else {
+                        None
+                    };
+                    let _rel = Rel(mark);
                     if let Some(r) = inner.platform.flush_now(file) {
                         return r.map_err(Some);
                     }
@@ -1117,5 +1129,16 @@ mod tests {
         let after = s.domain_stats();
         assert_eq!(after.led - before.led, 1, "no flush was led");
         assert!(after.flushes > before.flushes, "no flush was issued");
+    }
+}
+
+/// Probe only: releases a claimed mark.
+struct Rel(Option<usize>);
+
+impl Drop for Rel {
+    fn drop(&mut self) {
+        if let Some(at) = self.0 {
+            store_io_core::g3_probe::release(at);
+        }
     }
 }

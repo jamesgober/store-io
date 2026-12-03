@@ -35,8 +35,10 @@
 //! exported counts only bytes the sink's `data` accepted, and with a
 //! reference sink (`FileSink`, `StoreSink`) only bytes it wrote (a chunk it
 //! holds in a piece not yet written counts none); a region counts as
-//! exported only once `end_region` returned `Ok`; the export is `complete`
-//! only once `finish` returned `Ok`.
+//! exported only once `end_region` returned `Ok` (and, with a reference
+//! sink, the sink made it durable: `FileSink` syncs its region files in
+//! batches, D-190); the export is `complete` only once `finish` returned
+//! `Ok`.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -425,7 +427,9 @@ pub trait ImportSource {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ExportReport {
-    /// Regions exported: each counted once its `end_region` returned `Ok`.
+    /// Regions exported: each counted once its `end_region` returned `Ok`,
+    /// and, through a reference sink, once the sink made it durable
+    /// (`FileSink` syncs its region files in batches, D-190).
     pub regions: usize,
     /// Bytes the sink's `data` accepted.
     pub bytes: u64,
@@ -433,6 +437,10 @@ pub struct ExportReport {
     /// every region ended, or before the first).
     pub region: Option<String>,
     /// The offset in that region's stream the sink accepted bytes up to.
+    /// After a failure, through a reference sink, it can be the region's
+    /// whole length while the region is not counted: its writes all done
+    /// but its file not yet durable (`FileSink` syncs its region files in
+    /// batches, D-190); `bytes` then counts it, `regions` does not.
     pub offset: u64,
     /// Whether the store was open for writing.
     pub writable: bool,
@@ -534,7 +542,8 @@ pub trait ExportSink {
     }
 
     /// After a region's last bytes: the region counts as exported once
-    /// this returns `Ok`.
+    /// this returns `Ok` (a reference sink's, once it made the region
+    /// durable: `FileSink` syncs its region files in batches, D-190).
     ///
     /// # Errors
     ///
@@ -778,7 +787,7 @@ where
                 None => call.inside_region(),
             };
             if let (Some(i), Some(_)) = (inside, report.region.as_ref()) {
-                if let Some(w) = call.written_up_to(i) {
+                if let Some(w) = call.written_up_to(i, Some(report.offset)) {
                     report.offset = report.offset.min(w);
                 }
                 if let Some(b) = call.base(i) {
@@ -801,7 +810,13 @@ where
                 if i < named.unwrap_or(report.regions) {
                     report.regions = i;
                     report.region = plan.facts.get(i).map(|f| f.name.clone());
-                    report.offset = call.written_up_to(n).unwrap_or(0);
+                    // Its length, if a sink went past it: the bytes the
+                    // export accepted from its start to the next region's
+                    // (or to where the export stands).
+                    let whole = call
+                        .base(n)
+                        .map(|a| call.base(n + 1).unwrap_or(report.bytes).saturating_sub(a));
+                    report.offset = call.written_up_to(n, whole).unwrap_or(0);
                     if let Some(b) = call.base(n) {
                         report.bytes = report.bytes.min(b.saturating_add(report.offset));
                     }

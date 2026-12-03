@@ -123,6 +123,24 @@
   without it: 16 to 94 ns less a QD1 4 KiB durable write in 16 of 18
   rounds (Xeon 8370C, EPYC 7763, 9V45, 9V74).
 
+- Engine: **`FileSink` syncs its region files in batches** (V6n, D-190).
+  Each region's file was flushed and its directory synced at its
+  `end_region`: a device cache flush and a journal commit per region,
+  though a directory is restorable only once `finish` wrote
+  `regions.info`. The files of the regions ended now wait, open, until
+  `FileSinkOptions::sync_batch` of them do (new; 0, the default: 32; at
+  most 256, each waiting file holding a descriptor) and at `finish`;
+  then each is flushed and the directory synced once, and a failed sync
+  fails the call that made it. `regions.info` is still written only
+  after every data file and its name are durable, and a region still
+  counts as exported (in the export's report) only once durable, so a
+  failed export's report may count fewer regions than before; it stands
+  at the first region not yet durable, at its whole length once the sink
+  ended it. `sync_batch` 1 syncs each region at its end, as before. Measured on CI (G21's export,
+  paired against `sync_batch` 1): 1.3 to 4.2% faster on six runners; on a
+  virtual disk whose flushes reach real storage, 1.3 to 2.4 times as
+  fast.
+
 - Engine: **`StoreSink` keeps its writes in flight together** (V6f3,
   D-182). A restore straight into a store wrote one piece at a time: each
   chunk copied into the region's fill piece, then the piece admitted,

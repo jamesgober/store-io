@@ -65,7 +65,19 @@ fn out_dir(p: &SimPlatform) {
 }
 
 fn sink(p: &SimPlatform) -> FileSink<SimPlatform> {
-    FileSink::create(p.clone(), Path::new(OUT), FileSinkOptions::default()).unwrap()
+    batched(p, 0)
+}
+
+/// A sink syncing its region files `n` at a time (0: the default).
+fn batched(p: &SimPlatform, n: usize) -> FileSink<SimPlatform> {
+    let mut o = FileSinkOptions::default();
+    o.sync_batch = n;
+    FileSink::create(p.clone(), Path::new(OUT), o).unwrap()
+}
+
+/// A sink syncing each region at its `end_region`: its progress exact.
+fn each(p: &SimPlatform) -> FileSink<SimPlatform> {
+    batched(p, 1)
 }
 
 /// A file's durable bytes in the sink's directory (`None`: not there).
@@ -148,9 +160,9 @@ struct Wrap {
 }
 
 impl Wrap {
-    fn new(p: &SimPlatform, misuse: Misuse) -> Self {
+    fn new(p: &SimPlatform, misuse: Misuse, batch: usize) -> Self {
         Self {
-            inner: sink(p),
+            inner: batched(p, batch),
             misuse,
             regions: 0,
             chunks: 0,
@@ -418,7 +430,7 @@ fn test_a_failed_write_with_later_ones_in_flight_counts_none_after_it() {
             w.hold_reaps(1 << 40);
         });
         let e = if swallow {
-            let mut w = Wrap::new(&p, Misuse::None);
+            let mut w = Wrap::new(&p, Misuse::None, 1);
             export(&s, &mut w).unwrap_err()
         } else {
             let mut fs = sink(&p);
@@ -481,7 +493,7 @@ fn test_a_later_region_s_first_write_failing_fails_it_at_its_start() {
     }
     let (p, s) = every_kind(3054);
     let mut arm = Arm {
-        inner: sink(&p),
+        inner: each(&p),
         p: p.clone(),
         index: 0,
     };
@@ -536,7 +548,7 @@ fn test_a_stop_before_a_file_s_first_write_completes_counts_none_of_it() {
     }
     let (p, s) = every_kind(3056);
     let mut stop = Stop {
-        inner: sink(&p),
+        inner: each(&p),
         index: 0,
         chunks: 0,
     };
@@ -551,7 +563,8 @@ fn test_a_stop_before_a_file_s_first_write_completes_counts_none_of_it() {
 }
 
 /// A region whose file cannot be made durable (its directory's sync
-/// failing at `end_region`): the export fails there, the region not
+/// failing at `end_region`, each region synced there): the export fails
+/// there, the region not
 /// counted, the report's offset where its writes done reached when it
 /// ended. Its chunks are whole blocks, each written from its own buffer as
 /// it came (D-175), so that is its whole length; with a stream lending one
@@ -587,7 +600,7 @@ fn test_a_region_whose_file_is_not_made_durable_counts_only_its_writes_done() {
     for (seed, depth, offset) in [(3058, None, 2 * SPAN + 3 * B), (3059, Some(1), 2 * SPAN)] {
         let (p, s) = every_kind(seed);
         let mut arm = Arm {
-            inner: sink(&p),
+            inner: each(&p),
             p: p.clone(),
         };
         let mut o = ExportOptions::default();
@@ -613,6 +626,409 @@ fn test_a_region_whose_file_is_not_made_durable_counts_only_its_writes_done() {
         assert_eq!(r.bytes, r.offset);
         assert!(media(&p, REGIONS_INFO).unwrap_or_default().is_empty());
     }
+}
+
+/// Each sync, as `FileSink` issues it: with the default batch no region's
+/// file is flushed and the directory not synced until `finish`, which
+/// flushes every data file, syncs the directory, then writes, flushes and
+/// syncs `regions.info`; with a batch of 1, each region's at its
+/// `end_region` (D-190).
+#[test]
+fn test_region_files_are_synced_in_batches() {
+    struct Count {
+        inner: FileSink<SimPlatform>,
+        p: SimPlatform,
+        at_ends: Vec<(u64, u64)>,
+    }
+    impl Count {
+        fn now(&self) -> (u64, u64) {
+            self.p.with_world(|w| (w.flushes(), w.dir_syncs()))
+        }
+    }
+    impl ExportSink for Count {
+        fn begin(&mut self, header: &ExportHeader) -> Result<(), SinkError> {
+            let r = self.inner.begin(header);
+            let n = self.now();
+            self.at_ends.push(n);
+            r
+        }
+        fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {
+            self.inner.region(info)
+        }
+        fn data(&mut self, chunk: Chunk) -> Result<(), SinkError> {
+            self.inner.data(chunk)
+        }
+        fn end_region(&mut self) -> Result<(), SinkError> {
+            let r = self.inner.end_region();
+            let n = self.now();
+            self.at_ends.push(n);
+            r
+        }
+        fn finish(&mut self) -> Result<(), SinkError> {
+            let r = self.inner.finish();
+            let n = self.now();
+            self.at_ends.push(n);
+            r
+        }
+    }
+    for (seed, batch) in [(3101, 0), (3102, 1), (3103, 2)] {
+        let (p, s) = every_kind(seed);
+        let mut c = Count {
+            inner: batched(&p, batch),
+            p: p.clone(),
+            at_ends: Vec::new(),
+        };
+        let r = export(&s, &mut c).unwrap();
+        assert!(r.complete && r.regions == 5);
+        // Flushes and directory syncs after `begin`, each region's end and
+        // `finish`, as counted from `begin`.
+        let (f0, d0) = c.at_ends[0];
+        let got: Vec<(u64, u64)> = c.at_ends[1..]
+            .iter()
+            .map(|&(f, d)| (f - f0, d - d0))
+            .collect();
+        let want: Vec<(u64, u64)> = match batch {
+            // Five data files and `regions.info`; the directory after the
+            // data files, then after `regions.info`.
+            0 => vec![(0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (6, 2)],
+            1 => vec![(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6)],
+            _ => vec![(0, 0), (2, 1), (2, 1), (4, 2), (4, 2), (6, 4)],
+        };
+        assert_eq!(got, want, "batch {batch}");
+    }
+}
+
+/// An export that fails after some regions ended counts only those whose
+/// batch was synced; the report stands at the first that was not, at its
+/// whole length when the sink ended it (its writes done, not durable), and
+/// its bytes are those before it and its own (D-190).
+#[test]
+fn test_a_failure_counts_only_the_regions_synced() {
+    struct Arm {
+        inner: FileSink<SimPlatform>,
+        p: SimPlatform,
+        index: u32,
+    }
+    impl ExportSink for Arm {
+        fn begin(&mut self, header: &ExportHeader) -> Result<(), SinkError> {
+            self.inner.begin(header)
+        }
+        fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {
+            // The third region's (`log`'s) first write fails.
+            if self.index == 2 {
+                self.p.with_world(|w| {
+                    let n = w.writes();
+                    w.faults_mut().fail_write = Some(n + 1);
+                });
+            }
+            self.index += 1;
+            self.inner.region(info)
+        }
+        fn data(&mut self, chunk: Chunk) -> Result<(), SinkError> {
+            self.inner.data(chunk)
+        }
+        fn end_region(&mut self) -> Result<(), SinkError> {
+            self.inner.end_region()
+        }
+        fn finish(&mut self) -> Result<(), SinkError> {
+            self.inner.finish()
+        }
+    }
+    let pages = 2 * SPAN + 3 * B;
+    // (batch, regions counted, the region it stands in, offset, bytes)
+    for (seed, batch, regions, region, offset, bytes) in [
+        // Nothing synced: it stands at `pages`, every byte of it written.
+        (3104, 0, 0, "pages", pages, pages),
+        // `pages` and `capped` synced together at `capped`'s end: it
+        // stands at `log`'s start.
+        (3105, 2, 2, "log", 0, pages + 4 * B),
+        // Each synced at its end, as with a batch of 2 here.
+        (3106, 1, 2, "log", 0, pages + 4 * B),
+    ] {
+        let (p, s) = every_kind(seed);
+        let mut arm = Arm {
+            inner: batched(&p, batch),
+            p: p.clone(),
+            index: 0,
+        };
+        let e = export(&s, &mut arm).unwrap_err();
+        assert!(
+            matches!(e.error, Error::Io { op: Op::Write, .. }),
+            "{:?}",
+            e.error
+        );
+        let r = &e.report;
+        assert_eq!(r.regions, regions, "batch {batch}: {r:?}");
+        assert_eq!(r.region.as_deref(), Some(region), "batch {batch}");
+        assert_eq!(r.offset, offset, "batch {batch}");
+        assert_eq!(r.bytes, bytes, "batch {batch}");
+        drop(arm);
+        p.with_world(|w| w.crash(&store_io_sim::CrashMode::Random));
+        // What it counts is durable.
+        let want = [stamped(1, pages as usize), stamped(2, 4 * B as usize)];
+        for (i, w) in want.iter().enumerate().take(regions) {
+            assert_eq!(
+                media(&p, &format!("region-{i:05}.data")).as_ref(),
+                Some(w),
+                "batch {batch}: region {i}"
+            );
+        }
+    }
+}
+
+/// A failure inside a later region, after its first write completed and
+/// with nothing synced yet: the report stands at the first region, at its
+/// whole length (the sink ended it, its writes done), not at the later
+/// region's writes (D-190).
+#[test]
+fn test_a_failure_past_an_unsynced_region_stands_at_its_whole_length() {
+    struct Arm {
+        inner: FileSink<SimPlatform>,
+        p: SimPlatform,
+        index: u32,
+    }
+    impl ExportSink for Arm {
+        fn begin(&mut self, header: &ExportHeader) -> Result<(), SinkError> {
+            self.inner.begin(header)
+        }
+        fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {
+            // The second region's second write fails, its first done.
+            if self.index == 1 {
+                self.p.with_world(|w| {
+                    let n = w.writes();
+                    w.faults_mut().fail_write = Some(n + 2);
+                });
+            }
+            self.index += 1;
+            self.inner.region(info)
+        }
+        fn data(&mut self, chunk: Chunk) -> Result<(), SinkError> {
+            self.inner.data(chunk)
+        }
+        fn end_region(&mut self) -> Result<(), SinkError> {
+            self.inner.end_region()
+        }
+        fn finish(&mut self) -> Result<(), SinkError> {
+            self.inner.finish()
+        }
+    }
+    let (p, s) = store(3108);
+    let a = page(&s, "a", 2 * SPAN, 4);
+    let _b = page(&s, "b", 2 * SPAN, 5);
+    out_dir(&p);
+    let mut arm = Arm {
+        inner: sink(&p),
+        p: p.clone(),
+        index: 0,
+    };
+    let e = export(&s, &mut arm).unwrap_err();
+    assert!(
+        matches!(e.error, Error::Io { op: Op::Write, .. }),
+        "{:?}",
+        e.error
+    );
+    let r = &e.report;
+    assert_eq!(r.regions, 0, "{r:?}");
+    assert_eq!(r.region.as_deref(), Some("a"));
+    assert_eq!(r.offset, a.len() as u64);
+    assert_eq!(r.bytes, a.len() as u64);
+}
+
+/// The last region's file not made durable at `finish` (the directory's
+/// sync failing there): the export fails, that region not counted, the
+/// report standing at its whole length (its writes done), and no
+/// `regions.info` (D-190).
+#[test]
+fn test_the_last_region_not_synced_at_finish_is_not_counted() {
+    let (p, s) = store(3107);
+    let data = page(&s, "only", 2 * SPAN + 5 * B, 9);
+    out_dir(&p);
+    p.with_world(|w| {
+        let n = w.dir_syncs();
+        w.faults_mut().fail_dir_sync = Some(n + 1);
+    });
+    let mut fs = sink(&p);
+    let e = export(&s, &mut fs).unwrap_err();
+    assert!(
+        matches!(
+            e.error,
+            Error::Io {
+                op: Op::SyncDir,
+                ..
+            }
+        ),
+        "{:?}",
+        e.error
+    );
+    let r = &e.report;
+    assert_eq!(r.regions, 0, "{r:?}");
+    assert_eq!(r.region.as_deref(), Some("only"));
+    assert_eq!(r.offset, data.len() as u64);
+    assert_eq!(r.bytes, data.len() as u64);
+    assert!(media(&p, REGIONS_INFO).unwrap_or_default().is_empty());
+}
+
+/// A wrapper that fails after its `FileSink` ended a region (the sink's
+/// `end_region` returned `Ok`, the wrapper's own step then failing): the
+/// report stands in that region at its whole length (the sink wrote it
+/// whole), counting it not; with the default batch, at the first region,
+/// not synced, whole (D-190).
+#[test]
+fn test_a_wrapper_failing_after_its_sink_ended_a_region_stands_at_its_end() {
+    struct After {
+        inner: FileSink<SimPlatform>,
+        ends: u32,
+    }
+    impl ExportSink for After {
+        fn begin(&mut self, header: &ExportHeader) -> Result<(), SinkError> {
+            self.inner.begin(header)
+        }
+        fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {
+            self.inner.region(info)
+        }
+        fn data(&mut self, chunk: Chunk) -> Result<(), SinkError> {
+            self.inner.data(chunk)
+        }
+        fn end_region(&mut self) -> Result<(), SinkError> {
+            self.inner.end_region()?;
+            self.ends += 1;
+            if self.ends == 2 {
+                return Err(SinkError::Other(9));
+            }
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<(), SinkError> {
+            self.inner.finish()
+        }
+    }
+    for (seed, batch) in [(3109, 1), (3110, 2), (3111, 0)] {
+        let (p, s) = store(seed);
+        let a = page(&s, "a", 2 * SPAN, 4);
+        let b = page(&s, "b", SPAN + 3 * B, 5);
+        out_dir(&p);
+        let mut after = After {
+            inner: batched(&p, batch),
+            ends: 0,
+        };
+        let e = export(&s, &mut after).unwrap_err();
+        assert_eq!(e.sink, Some(SinkError::Other(9)), "batch {batch}");
+        let r = &e.report;
+        let (a, b) = (a.len() as u64, b.len() as u64);
+        let want = if batch == 0 {
+            (0, "a", a, a)
+        } else {
+            (1, "b", b, a + b)
+        };
+        assert_eq!(
+            (r.regions, r.region.as_deref().unwrap(), r.offset, r.bytes),
+            want,
+            "batch {batch}: {r:?}"
+        );
+    }
+}
+
+/// A flush failing inside a batch (the first region's file, or the
+/// second's) fails the `end_region` that filled the batch: the error is
+/// the flush's, and the report stands at the batch's first region at its
+/// whole length, counting none of it (D-190).
+#[test]
+fn test_a_flush_failing_in_a_batch_fails_the_region_that_filled_it() {
+    let pages = 2 * SPAN + 3 * B;
+    for (seed, nth) in [(3112, 1), (3113, 2)] {
+        let (p, s) = every_kind(seed);
+        p.with_world(|w| {
+            let n = w.flushes();
+            w.faults_mut().fail_flush = Some(n + nth);
+        });
+        let mut fs = batched(&p, 2);
+        let e = export(&s, &mut fs).unwrap_err();
+        assert!(
+            matches!(
+                e.error,
+                Error::Io {
+                    op: Op::FlushAll,
+                    ..
+                }
+            ),
+            "{nth}: {:?}",
+            e.error
+        );
+        let r = &e.report;
+        assert_eq!(r.regions, 0, "{nth}: {r:?}");
+        assert_eq!(r.region.as_deref(), Some("pages"), "{nth}");
+        assert_eq!((r.offset, r.bytes), (pages, pages), "{nth}");
+        assert!(media(&p, REGIONS_INFO).unwrap_or_default().is_empty());
+    }
+}
+
+/// Two `FileSink`s bound to one export (a wrapper keeping a second to
+/// fall back to, given only `begin`): a region counts once every bound
+/// reference sink ended it. The first syncs each region; the wrapper fails
+/// after it ended the third: none counts, the report standing at the
+/// first region's start (the second sink wrote none of it).
+#[test]
+fn test_a_region_counts_once_every_bound_file_sink_ended_it() {
+    const OUT2: &str = "/backup2";
+    struct Spare {
+        a: FileSink<SimPlatform>,
+        b: FileSink<SimPlatform>,
+        ends: u32,
+    }
+    impl ExportSink for Spare {
+        fn begin(&mut self, header: &ExportHeader) -> Result<(), SinkError> {
+            self.a.begin(header)?;
+            self.b.begin(header)
+        }
+        fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {
+            self.a.region(info)
+        }
+        fn data(&mut self, chunk: Chunk) -> Result<(), SinkError> {
+            self.a.data(chunk)
+        }
+        fn end_region(&mut self) -> Result<(), SinkError> {
+            self.a.end_region()?;
+            self.ends += 1;
+            if self.ends == 3 {
+                return Err(SinkError::Other(4));
+            }
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<(), SinkError> {
+            self.a.finish()
+        }
+    }
+    let (p, s) = every_kind(3114);
+    drop(p.open_dir(Path::new(OUT2), true).unwrap());
+    let mut spare = Spare {
+        a: each(&p),
+        b: FileSink::create(p.clone(), Path::new(OUT2), FileSinkOptions::default()).unwrap(),
+        ends: 0,
+    };
+    let e = export(&s, &mut spare).unwrap_err();
+    assert_eq!(e.sink, Some(SinkError::Other(4)));
+    let r = &e.report;
+    assert_eq!(r.regions, 0, "{r:?}");
+    assert_eq!(r.region.as_deref(), Some("pages"));
+    assert_eq!((r.offset, r.bytes), (0, 0));
+}
+
+/// A batch larger than 256 is taken as 256 (each file waiting holds a
+/// descriptor): 258 regions with a batch of `usize::MAX` sync at the
+/// 256th region's end, then at `finish` (D-190).
+#[test]
+fn test_a_sync_batch_past_its_bound_is_taken_as_256() {
+    let (p, s) = store(3115);
+    for i in 0..258 {
+        let _slot = s.provision_slot(&format!("s{i:03}")).unwrap();
+    }
+    out_dir(&p);
+    let d0 = p.with_world(|w| w.dir_syncs());
+    let mut fs = batched(&p, usize::MAX);
+    let r = export(&s, &mut fs).unwrap();
+    assert!(r.complete && r.regions == 258);
+    // At the 256th region's end; at `finish`, after the last two data
+    // files, then after `regions.info`.
+    assert_eq!(p.with_world(|w| w.dir_syncs()) - d0, 3);
 }
 
 /// A store with no region: `begin` then `finish`, and a `regions.info`
@@ -647,78 +1063,89 @@ fn test_the_directory_must_exist_and_be_empty() {
 /// Each misuse is refused at the call that misuses it, the refusal
 /// sticky (so `finish` never writes `regions.info`), and the export is not
 /// complete although the wrapper swallowed every error: the call knows its
-/// sink failed.
+/// sink failed. With each region synced at its end, and with the default
+/// batch (D-190: a region ended before the misuse, not yet synced, is not
+/// counted, and the report stands in it, at its whole length).
 #[test]
 fn test_each_misuse_is_refused_and_the_export_is_not_complete() {
-    // Each misuse, the call first refused, and where the report says the
-    // export stopped: the regions ended before it and the region it was in
-    // (none at `begin` or at `finish`).
-    for (n, (m, at, ended, inside)) in [
-        (Misuse::BeginTwice, "begin", 0, None),
-        // The first region's `end_region` never reached the sink: it never
-        // ended it, so the report stands in it, at the sink's writes done.
-        (Misuse::SkipFirstEnd, "region", 0, Some("pages")),
-        (Misuse::DropFirstChunk, "data", 0, Some("pages")),
-        (Misuse::EndEarly, "end_region", 0, Some("pages")),
-        // The second region never reached the sink: only the first counts
-        // (the sink ended no region after a gap); the report stands at the
-        // second's start, nothing past it.
-        (Misuse::SkipSecondRegion, "finish", 1, Some("capped")),
-        (Misuse::FinishTwice, "finish", 5, None),
-        (Misuse::BadInfo, "region", 0, Some("pages")),
-        (Misuse::SmallTotal, "region", 0, Some("pages")),
-        (Misuse::SameName, "region", 1, Some("capped")),
-        (Misuse::FewerCount, "region", 1, Some("capped")),
-        (Misuse::BadBlock, "begin", 0, None),
-        (Misuse::HugeCount, "begin", 0, None),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (p, s) = every_kind(3010 + n as u64);
-        let mut w = Wrap::new(&p, m);
-        let e = export(&s, &mut w).unwrap_err();
-        assert!(!e.report.complete, "{m:?}");
-        assert_eq!(e.report.regions, ended, "{m:?}");
-        assert_eq!(e.report.region.as_deref(), inside, "{m:?}");
-        // Where it stands in that region: its writes done (the whole first
-        // region when its end never came: its chunks are whole blocks,
-        // each written from its own buffer as it came, D-175), none
-        // otherwise.
-        let offset = if m == Misuse::SkipFirstEnd {
-            2 * SPAN + 3 * B
-        } else {
-            0
-        };
-        assert_eq!(e.report.offset, offset, "{m:?}");
-        if ended < 5 {
-            // The bytes of the regions before it, and its own written.
-            let before = if ended == 1 { 2 * SPAN + 3 * B } else { 0 };
-            assert_eq!(e.report.bytes, before + offset, "{m:?}");
-        }
-        assert_eq!(
-            cause(&e.error),
-            Some(NotWrittenCause::InvalidOptions),
-            "{m:?}"
-        );
-        assert_eq!(
-            w.errors.first().map(|x| x.0),
-            Some(at),
-            "{m:?}: {:?}",
-            w.errors
-        );
-        assert!(
-            w.errors.iter().all(|x| x.1 == SinkError::Refused),
-            "{m:?}: {:?}",
-            w.errors
-        );
-        // Never restorable, except a second `finish` after a first that
-        // wrote it (the export is still refused).
-        let info = media(&p, REGIONS_INFO).unwrap_or_default();
-        if m == Misuse::FinishTwice {
-            assert!(exportinfo::decode(&info).is_ok());
-        } else {
-            assert!(info.is_empty(), "{m:?}: regions.info written");
+    for batch in [1, 0] {
+        // Each misuse, the call first refused, and where the report says the
+        // export stopped: the regions ended before it and the region it was in
+        // (none at `begin` or at `finish`).
+        for (n, (m, at, ended, inside)) in [
+            (Misuse::BeginTwice, "begin", 0, None),
+            // The first region's `end_region` never reached the sink: it never
+            // ended it, so the report stands in it, at the sink's writes done.
+            (Misuse::SkipFirstEnd, "region", 0, Some("pages")),
+            (Misuse::DropFirstChunk, "data", 0, Some("pages")),
+            (Misuse::EndEarly, "end_region", 0, Some("pages")),
+            // The second region never reached the sink: only the first counts
+            // (the sink ended no region after a gap); the report stands at the
+            // second's start, nothing past it.
+            (Misuse::SkipSecondRegion, "finish", 1, Some("capped")),
+            (Misuse::FinishTwice, "finish", 5, None),
+            (Misuse::BadInfo, "region", 0, Some("pages")),
+            (Misuse::SmallTotal, "region", 0, Some("pages")),
+            (Misuse::SameName, "region", 1, Some("capped")),
+            (Misuse::FewerCount, "region", 1, Some("capped")),
+            (Misuse::BadBlock, "begin", 0, None),
+            (Misuse::HugeCount, "begin", 0, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (p, s) = every_kind(3010 + n as u64);
+            let mut w = Wrap::new(&p, m, batch);
+            let e = export(&s, &mut w).unwrap_err();
+            // The first region, ended but not synced (the default batch).
+            let unsynced = batch == 0 && ended == 1;
+            let (ended, inside) = if unsynced {
+                (0, Some("pages"))
+            } else {
+                (ended, inside)
+            };
+            assert!(!e.report.complete, "{m:?}");
+            assert_eq!(e.report.regions, ended, "{m:?} {batch}");
+            assert_eq!(e.report.region.as_deref(), inside, "{m:?} {batch}");
+            // Where it stands in that region: its writes done (the whole first
+            // region when its end never came: its chunks are whole blocks,
+            // each written from its own buffer as it came, D-175; or when it
+            // ended, not synced), none otherwise.
+            let offset = if m == Misuse::SkipFirstEnd || unsynced {
+                2 * SPAN + 3 * B
+            } else {
+                0
+            };
+            assert_eq!(e.report.offset, offset, "{m:?} {batch}");
+            if ended < 5 {
+                // The bytes of the regions before it, and its own written.
+                let before = if ended == 1 { 2 * SPAN + 3 * B } else { 0 };
+                assert_eq!(e.report.bytes, before + offset, "{m:?} {batch}");
+            }
+            assert_eq!(
+                cause(&e.error),
+                Some(NotWrittenCause::InvalidOptions),
+                "{m:?}"
+            );
+            assert_eq!(
+                w.errors.first().map(|x| x.0),
+                Some(at),
+                "{m:?}: {:?}",
+                w.errors
+            );
+            assert!(
+                w.errors.iter().all(|x| x.1 == SinkError::Refused),
+                "{m:?}: {:?}",
+                w.errors
+            );
+            // Never restorable, except a second `finish` after a first that
+            // wrote it (the export is still refused).
+            let info = media(&p, REGIONS_INFO).unwrap_or_default();
+            if m == Misuse::FinishTwice {
+                assert!(exportinfo::decode(&info).is_ok());
+            } else {
+                assert!(info.is_empty(), "{m:?}: regions.info written");
+            }
         }
     }
 }
@@ -727,12 +1154,14 @@ fn test_each_misuse_is_refused_and_the_export_is_not_complete() {
 /// another) leaves the export incomplete, with no error of the sink's.
 #[test]
 fn test_a_sink_never_finished_leaves_the_export_incomplete() {
-    let (p, s) = every_kind(3025);
-    let mut w = Wrap::new(&p, Misuse::NoFinish);
-    let e = export(&s, &mut w).unwrap_err();
-    assert!(!e.report.complete && w.errors.is_empty());
-    assert_eq!(cause(&e.error), Some(NotWrittenCause::Interrupted));
-    assert!(media(&p, REGIONS_INFO).unwrap_or_default().is_empty());
+    for batch in [1, 0] {
+        let (p, s) = every_kind(3025);
+        let mut w = Wrap::new(&p, Misuse::NoFinish, batch);
+        let e = export(&s, &mut w).unwrap_err();
+        assert!(!e.report.complete && w.errors.is_empty());
+        assert_eq!(cause(&e.error), Some(NotWrittenCause::Interrupted));
+        assert!(media(&p, REGIONS_INFO).unwrap_or_default().is_empty());
+    }
 }
 
 /// A short write fails the export: never a file shorter than it says.
@@ -763,7 +1192,7 @@ fn test_a_failed_write_fails_the_export_where_it_began() {
             w.faults_mut().fail_write = Some(n + 2);
         });
         let e = if swallow {
-            let mut w = Wrap::new(&p, Misuse::None);
+            let mut w = Wrap::new(&p, Misuse::None, 1);
             let e = export(&s, &mut w).unwrap_err();
             assert!(matches!(w.errors.first(), Some((_, SinkError::Io(_)))));
             e
@@ -899,7 +1328,9 @@ fn test_a_paced_export_through_the_sink_completes() {
 /// size change, flush and directory sync), then a crash that keeps, drops
 /// or tears what was not flushed: every region the export counted as ended
 /// is there, whole and exact, and whenever `regions.info` decodes, every
-/// region is. A backup that says it holds a region holds it.
+/// region is. A backup that says it holds a region holds it. With the
+/// default sync batch (every file synced at `finish`) and with batches of
+/// 2 (synced between regions too, D-190).
 #[test]
 fn test_a_power_cut_at_any_step_leaves_no_false_backup() {
     use std::sync::Arc;
@@ -941,43 +1372,46 @@ fn test_a_power_cut_at_any_step_leaves_no_false_backup() {
         });
         steps
     };
-    // The steps of a whole export.
-    let all = {
-        let (p, s) = fixture(None);
-        let steps = probe(&p, u64::MAX);
-        let mut fs = sink(&p);
-        let _r = export(&s, &mut fs).unwrap();
-        steps.load(Ordering::Relaxed)
-    };
-    assert!(all > 10, "{all} steps");
-    each_cut(all, |cut| {
-        let (p, s) = fixture(Some(cut));
-        let _steps = probe(&p, cut);
-        let mut fs = sink(&p);
-        let ended = match export(&s, &mut fs) {
-            Ok(r) => r.regions,
-            Err(e) => e.report.regions,
+    for batch in [0, 2] {
+        // The steps of a whole export.
+        let all = {
+            let (p, s) = fixture(None);
+            let steps = probe(&p, u64::MAX);
+            let mut fs = batched(&p, batch);
+            let _r = export(&s, &mut fs).unwrap();
+            steps.load(Ordering::Relaxed)
         };
-        drop(fs);
-        p.with_world(|w| {
-            w.set_step_probe(None);
-            w.crash(&CrashMode::Random);
-        });
-        let whole = |i: usize| media(&p, &format!("region-{i:05}.data")).as_ref() == Some(&want[i]);
-        for i in 0..ended {
-            assert!(whole(i), "cut {cut}: region {i} counted ended, not durable");
-        }
-        if let Some(info) = media(&p, REGIONS_INFO) {
-            if exportinfo::decode(&info).is_ok() {
-                for i in 0..want.len() {
-                    assert!(
-                        whole(i),
-                        "cut {cut}: regions.info decodes, region {i} not whole"
-                    );
+        assert!(all > 10, "{all} steps");
+        each_cut(all, |cut| {
+            let (p, s) = fixture(Some(cut));
+            let _steps = probe(&p, cut);
+            let mut fs = batched(&p, batch);
+            let ended = match export(&s, &mut fs) {
+                Ok(r) => r.regions,
+                Err(e) => e.report.regions,
+            };
+            drop(fs);
+            p.with_world(|w| {
+                w.set_step_probe(None);
+                w.crash(&CrashMode::Random);
+            });
+            let whole =
+                |i: usize| media(&p, &format!("region-{i:05}.data")).as_ref() == Some(&want[i]);
+            for i in 0..ended {
+                assert!(whole(i), "cut {cut}: region {i} counted ended, not durable");
+            }
+            if let Some(info) = media(&p, REGIONS_INFO) {
+                if exportinfo::decode(&info).is_ok() {
+                    for i in 0..want.len() {
+                        assert!(
+                            whole(i),
+                            "cut {cut}: regions.info decodes, region {i} not whole"
+                        );
+                    }
                 }
             }
-        }
-    });
+        });
+    }
 }
 
 /// Runs `f` for every cut in `0..=all`, each exactly once, spread over up

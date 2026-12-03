@@ -50,6 +50,10 @@ pub(crate) struct CallState {
     /// Each bound reference sink's regions ended, from the first, without
     /// a gap: a region counts as exported only once every one ended it.
     ended: RefCell<Vec<u32>>,
+    /// Each bound reference sink's regions written whole (its `end_region`
+    /// returned `Ok`), from the first, without a gap: ended, or not yet
+    /// durable (`FileSink` syncs in batches, D-190).
+    whole: RefCell<Vec<u32>>,
     /// The first failure a part recorded (sticky).
     failure: RefCell<Option<Failure>>,
     /// Where the export is: its region index, whether inside it, and the
@@ -80,6 +84,7 @@ impl CallState {
             finished: Cell::new(0),
             written: RefCell::new(Vec::new()),
             ended: RefCell::new(Vec::new()),
+            whole: RefCell::new(Vec::new()),
             failure: RefCell::new(None),
             region: Cell::new(0),
             inside: Cell::new(false),
@@ -118,6 +123,7 @@ impl CallState {
     pub(crate) fn sink_bound(&self) -> usize {
         self.sinks.set(self.sinks.get().saturating_add(1));
         self.ended.borrow_mut().push(0);
+        self.whole.borrow_mut().push(0);
         let mut w = self.written.borrow_mut();
         w.push((u32::MAX, 0));
         w.len() - 1
@@ -126,7 +132,32 @@ impl CallState {
     /// Sink `id` ended the export's current region (its `end_region`
     /// returned `Ok`): counted when it ended every region before it.
     pub(crate) fn region_ended(&self, id: usize) {
+        self.region_written(id);
+        self.region_ended_at(id, self.region.get());
+    }
+
+    /// Sink `id` wrote the export's current region whole (its
+    /// `end_region` returned `Ok`), perhaps not yet durable: counted when
+    /// it wrote every region before it.
+    pub(crate) fn region_written(&self, id: usize) {
         let region = self.region.get();
+        if let Some(n) = self.whole.borrow_mut().get_mut(id) {
+            if *n == region {
+                *n = region.saturating_add(1);
+            }
+        }
+    }
+
+    /// The export's current region (its index), for a sink that counts it
+    /// ended later ([`Self::region_ended_at`]).
+    pub(crate) fn current_region(&self) -> u32 {
+        self.region.get()
+    }
+
+    /// Sink `id` ended region `region` (its `end_region` returned `Ok`,
+    /// and it is durable: `FileSink` syncs its regions in batches, D-190):
+    /// counted when it ended every region before it.
+    pub(crate) fn region_ended_at(&self, id: usize, region: u32) {
         if let Some(n) = self.ended.borrow_mut().get_mut(id) {
             if *n == region {
                 *n = region.saturating_add(1);
@@ -150,12 +181,25 @@ impl CallState {
     }
 
     /// The offset in region `index`'s stream every bound reference sink's
-    /// writes done reach (one that wrote nothing there: 0); `None` with no
-    /// reference sink bound.
-    pub(crate) fn written_up_to(&self, index: u32) -> Option<u64> {
+    /// writes done reach: `whole` (the region's length, or the offset the
+    /// export reached in it; 0 if neither is known) for one that wrote it
+    /// whole ([`Self::region_written`]: its writes
+    /// all done, though perhaps not yet durable, D-190), 0 for one that
+    /// wrote nothing there; `None` with no reference sink bound.
+    pub(crate) fn written_up_to(&self, index: u32, whole: Option<u64>) -> Option<u64> {
         let w = self.written.borrow();
+        let done = self.whole.borrow();
         w.iter()
-            .map(|&(r, at)| if r == index { at } else { 0 })
+            .zip(done.iter())
+            .map(|(&(r, at), &d)| {
+                if d > index {
+                    whole.unwrap_or(0)
+                } else if r == index {
+                    at
+                } else {
+                    0
+                }
+            })
             .min()
     }
 

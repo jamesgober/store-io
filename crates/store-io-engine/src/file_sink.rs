@@ -45,9 +45,8 @@
 //! an admission anywhere in the call (the export stream's, or the sink's
 //! own) reaps them first and never waits on itself. What the sink reports
 //! written is only how far its writes done reach without a gap. A
-//! region's writes are all completed before its last is padded and the
-//! file cut to its length, flushed, and its directory synced: a region
-//! counts as written only then. A failed write is reported to the export's
+//! region counts as written only once its file is synced (below). A failed
+//! write is reported to the export's
 //! call with where it began (every write before it done), so the export's
 //! report never counts bytes the sink did not write. A failed or refused
 //! sink collects its writes in flight at once (their charges released on
@@ -55,6 +54,23 @@
 //! media error, say) is not told, and holds its writes in flight, at most
 //! [`DEPTH`], until its next call or its drop: drop it once the export
 //! returns.
+//!
+//! **Syncs, in batches** (D-190). A region's writes are all completed
+//! before its last is padded and its file cut to its length; its file is
+//! then flushed and the directory synced together with other regions'
+//! once [`FileSinkOptions::sync_batch`] wait (32 by default; 1 syncs each
+//! at its end), and at `finish`. Each flush is a device cache flush, and a
+//! file system commits its journal once for the whole batch: one sync per
+//! region cost a G21 export 2 to 4% on CI's memory-backed device and
+//! halved it on a virtual disk. A region counts as written (to the
+//! export's call, and so in its report) only once its batch is synced;
+//! nothing is restorable before `finish` in any case (`regions.info` is
+//! written there), and `regions.info` is written only after every data
+//! file and its name are durable. A batch's sync failing fails the call
+//! that synced it (the `end_region` that filled the batch, or `finish`),
+//! whichever region's file failed: the report stands at the batch's first
+//! region, at its whole length (its writes done), and counts none of the
+//! batch.
 //!
 //! **The spans' CRCs** (D-180). Every byte of a data file is in exactly
 //! one write, and each write's CRC-32C is taken in two parts, cut where a
@@ -536,6 +552,16 @@ pub struct FileSinkOptions {
     /// on that device would take them. The sink writes at most 1 MiB at
     /// once whatever `background_io` asks (D-180).
     pub store: StoreOptions,
+    /// How many regions' files are synced together (D-190): the files of
+    /// the regions ended since the last sync are flushed, then the
+    /// directory, once this many wait, and at `finish`. A region counts as
+    /// exported (in the export's report) only once its file is synced, so
+    /// 1 syncs each region at its `end_region`, its progress exact; a
+    /// larger batch costs fewer device cache flushes and journal commits
+    /// (on a virtual disk, half the export's time at 1). Each file waiting
+    /// stays open (a descriptor each), so at most 256 wait: a larger batch
+    /// is taken as 256. 0 (the default): 32.
+    pub sync_batch: usize,
 }
 
 /// Where the sink is in its calls.
@@ -548,6 +574,15 @@ enum State {
     Finished,
     Failed,
 }
+
+/// The regions whose files are synced together by default
+/// ([`FileSinkOptions::sync_batch`], D-190).
+pub(crate) const SYNC_BATCH: usize = 32;
+
+/// The most region files waiting for their sync, each open meanwhile
+/// ([`FileSinkOptions::sync_batch`]): far under a process's usual limit of
+/// open files (1024 on Linux by default).
+pub(crate) const MAX_SYNC_BATCH: usize = 256;
 
 /// The data file of region `index`.
 fn data_name(index: u32) -> String {
@@ -621,6 +656,9 @@ pub struct FileSink<P: Platform> {
     stage_tail: u32,
     /// Every region written, with its span CRCs.
     done: Vec<(RegionRecord, Vec<u32>)>,
+    /// The files of the regions ended since the last sync, fewer than the
+    /// sync batch, each with the export's region index at its end (D-190).
+    unsynced: Vec<(P::File, Option<u32>)>,
     /// What the regions written so far charge against the header's total.
     charged: u64,
     /// An admission ended without one (another part's collection failed).
@@ -685,6 +723,7 @@ impl<P: Platform> FileSink<P> {
             stage_head: 0,
             stage_tail: 0,
             done: Vec::new(),
+            unsynced: Vec::new(),
             charged: 0,
             admit_failed: false,
             _thread: PhantomData,
@@ -1198,11 +1237,42 @@ impl<P: Platform> FileSink<P> {
         let (Some(file), Some(record)) = (self.file.take(), self.cur.take()) else {
             return Err(refusal());
         };
-        self.settle_file(&file, declared)?;
-        // The region counts as exported once its name is durable too.
-        self.sync_dir()?;
+        self.platform
+            .set_len(&file, declared)
+            .map_err(|raw| io(Op::Allocate, raw))?;
         self.done.push((record, spans));
         self.index += 1;
+        // Its flush waits for a batch (D-190).
+        let at = self.call.as_ref().map(|c| c.current_region());
+        self.unsynced.push((file, at));
+        let batch = match self.opts.sync_batch {
+            0 => SYNC_BATCH,
+            n => n.min(MAX_SYNC_BATCH),
+        };
+        if self.unsynced.len() >= batch {
+            self.sync_regions()?;
+        }
+        Ok(())
+    }
+
+    /// Flushes every region file waiting for its sync, then the directory
+    /// (their names durable too), and tells the export's call every region
+    /// ended so far is written: a region counts as exported only then.
+    fn sync_regions(&mut self) -> Result<(), Error> {
+        if self.unsynced.is_empty() {
+            return Ok(());
+        }
+        for (f, _) in &self.unsynced {
+            self.platform
+                .flush_all(f)
+                .map_err(|raw| io(Op::FlushAll, raw))?;
+        }
+        self.sync_dir()?;
+        for (_, at) in self.unsynced.drain(..) {
+            if let (Some(c), Some(at)) = (&self.call, at) {
+                c.region_ended_at(self.id, at);
+            }
+        }
         Ok(())
     }
 
@@ -1213,6 +1283,10 @@ impl<P: Platform> FileSink<P> {
         if self.index != header.region_count || self.charged > header.total {
             return Err(refusal());
         }
+        // Every data file and its name durable before `regions.info` is
+        // written: a `regions.info` that decodes never names a region that
+        // is not whole.
+        self.sync_regions()?;
         let facts = &header.facts;
         let omitted: Vec<u64> = facts.omitted.iter().map(|id| id.get()).collect();
         let mut verified = Vec::with_capacity(facts.verified_up_to.len());
@@ -1396,10 +1470,12 @@ impl<P: Platform> ExportSink for FileSink<P> {
         // reports such a failure the same way, D-170).
         let before = self.written().min(declared);
         match self.end_run(declared) {
+            // Written whole; counted ended by the call once its file is
+            // synced (D-190).
             Ok(()) => {
                 self.state = State::Ended;
                 if let Some(c) = &self.call {
-                    c.region_ended(self.id);
+                    c.region_written(self.id);
                 }
                 Ok(())
             }

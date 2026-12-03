@@ -972,7 +972,7 @@ where
     /// As [`Self::write`] and [`Self::sync_through`].
     pub fn write_durable(&self, pos: RegionPos, data: &[u8]) -> Result<DurableReceipt, Error> {
         let mode = store_io_core::g3_probe::mode();
-        if mode == 4 {
+        if mode == 4 || mode == 5 {
             // N: a direct plain write (no lane), then today's barrier.
             let entry = self.store.write_entry(&self.state);
             let t = {

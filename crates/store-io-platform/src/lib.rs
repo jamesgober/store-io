@@ -699,6 +699,12 @@ pub trait Platform: Send + Sync + 'static {
         None
     }
 
+    /// Probe only: a data flush of `file` performed now; `None` where the
+    /// platform has none.
+    fn flush_now(&self, _file: &Self::File) -> Option<RawResult<()>> {
+        None
+    }
+
     /// Removes a file.
     ///
     /// # Errors

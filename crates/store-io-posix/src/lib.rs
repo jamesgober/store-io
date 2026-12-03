@@ -439,6 +439,11 @@ mod platform {
             PosixDir::open(self, path, create)
         }
 
+        fn flush_now(&self, file: &PosixFile) -> Option<RawResult<()>> {
+            use std::os::fd::AsRawFd;
+            Some(sys::flush_data(file.as_raw_fd(), file.traits()))
+        }
+
         fn write_now(
             &self,
             file: &PosixFile,

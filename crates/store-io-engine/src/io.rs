@@ -763,6 +763,11 @@ where
                     0 => &inner.file,
                     s => &inner.flush_files[s - 1],
                 };
+                if store_io_core::g3_probe::mode() == 5 {
+                    if let Some(r) = inner.platform.flush_now(file) {
+                        return r.map_err(Some);
+                    }
+                }
                 match inner.queues.flush_lane(slot) {
                     Some(mut lane) => flush_data(&mut lane, file),
                     None => flush_data(&mut inner.queues.get(0), file),

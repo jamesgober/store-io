@@ -148,7 +148,7 @@ fn main() {
         "S store",
         "R raw file",
         "N store, direct write + barrier",
-        "F store, RWF_DSYNC via lane",
+        "V store, direct write + direct flush",
         "L store, direct from pool",
         "D raw RWF_DSYNC",
     ];
@@ -170,7 +170,7 @@ fn main() {
                     // The prototype paths: F (3) today's write with RWF_DSYNC,
                     // no barrier; L (4) a direct write from a pool buffer;
                     // Z (2) a direct write from the caller's (aligned) memory.
-                    let mode = [0, 0, 4, 1, 2][which];
+                    let mode = [0, 0, 4, 5, 2][which];
                     let i = i_x[which];
                     let slot = i % half;
                     let from: &mut [u8] = &mut src[..];
@@ -323,15 +323,15 @@ fn main() {
         med(&d)
     };
     println!(
-        "paired medians: S-R {:.3} us, N-R {:.3} us, D-R {:.3} us, F-D {:.3} us, L-D {:.3} us; rates S/R {:.3}, R/N {:.3}, D/F {:.3}, D/L {:.3}",
+        "paired medians: S-R {:.3} us, N-R {:.3} us, D-R {:.3} us, V-R {:.3} us, L-D {:.3} us; rates S/R {:.3}, R/N {:.3}, R/V {:.3}, D/L {:.3}",
         pd(0, 1),
         pd(2, 1),
         pd(5, 1),
-        pd(3, 5),
+        pd(3, 1),
         pd(4, 5),
         ms[1] / ms[0],
         ms[1] / ms[2],
-        ms[5] / ms[3],
+        ms[1] / ms[3],
         ms[5] / ms[4]
     );
     drop(pages);

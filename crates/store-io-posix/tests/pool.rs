@@ -10,7 +10,9 @@
 use std::path::PathBuf;
 
 use store_io_buf::{BufPool, PoolConfig};
-use store_io_platform::{CompletionBuf, FileMode, FileName, IoOp, Platform, Queue, QueueConfig};
+use store_io_platform::{
+    CompletionBuf, Digest, FileMode, FileName, IoOp, Platform, Queue, QueueConfig,
+};
 use store_io_posix::{PosixDir, PosixFile, PosixPlatform, PosixQueue};
 
 const MIB: usize = 1 << 20;
@@ -299,6 +301,65 @@ fn test_submit_pool() {
         other.iter().all(|&b| b == 0),
         "a write reached another file"
     );
+
+    // Digests (D-180): a pooled queue applies them on the worker that
+    // moved the bytes and reports every one, of exactly those bytes, for
+    // writes and reads alike; an inline queue reports none (its caller
+    // digests the buffer, on the same thread the queue would have).
+    fn sum(b: &[u8]) -> u64 {
+        b.iter().map(|&x| u64::from(x)).sum::<u64>() ^ ((b.len() as u64) << 40)
+    }
+    let f = p.create_file(&dir, &name("digests")).unwrap();
+    p.allocate(&f, (8 * 64 * 1024) as u64).unwrap();
+    let mut out = CompletionBuf::with_capacity(8);
+    for i in 0..8usize {
+        let mut b = pool.take(64 * 1024).unwrap();
+        b.as_mut_slice().fill(byte_of(i));
+        let op = IoOp::Write {
+            file: &f,
+            offset: (i * 64 * 1024) as u64,
+            buf: b,
+            dsync: false,
+        };
+        q.submit_digested(op, i as u64, Digest::new(sum, i * 9000))
+            .unwrap();
+    }
+    let mut seen = 0;
+    while seen < 8 {
+        q.wait(1, &mut out).unwrap();
+        for (c, d) in out.drain_digested() {
+            let i = usize::try_from(c.tag).unwrap();
+            let want = Digest::new(sum, i * 9000).apply(&vec![byte_of(i); 64 * 1024]);
+            assert_eq!(d, Some(want), "write {i}'s digest");
+            seen += 1;
+        }
+    }
+    for i in 0..8usize {
+        let op = IoOp::Read {
+            file: &f,
+            offset: (i * 64 * 1024) as u64,
+            buf: pool.take(64 * 1024).unwrap(),
+        };
+        q.submit_digested(op, 0, Digest::new(sum, 4096)).unwrap();
+        q.wait(1, &mut out).unwrap();
+        let (c, d) = out.drain_digested().next().unwrap();
+        assert_eq!(c.result, Ok(64 * 1024));
+        let want = Digest::new(sum, 4096).apply(&vec![byte_of(i); 64 * 1024]);
+        assert_eq!(d, Some(want), "read {i}'s digest");
+    }
+    let mut plain = p.queue(QueueConfig::default()).unwrap();
+    let op = IoOp::Read {
+        file: &f,
+        offset: 0,
+        buf: pool.take(64 * 1024).unwrap(),
+    };
+    plain.submit_digested(op, 0, Digest::new(sum, 0)).unwrap();
+    plain.wait(1, &mut out).unwrap();
+    let (c, d) = out.drain_digested().next().unwrap();
+    assert_eq!(c.result, Ok(64 * 1024));
+    assert_eq!(d, None, "an inline queue reports none");
+    drop(plain);
+    drop(f);
 
     // A full pooled queue refuses before any I/O, with the buffer and no
     // OS error, while its depth is in flight.

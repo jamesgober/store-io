@@ -19,7 +19,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockE
 use store_io_core::observe::{Counter, Observer};
 
 use store_io_core::error::OsError;
-use store_io_platform::{Completion, CompletionBuf, IoBuf, IoOp, Queue, RawResult, Rejected};
+use store_io_platform::{
+    Completion, CompletionBuf, Digest, IoBuf, IoOp, Queue, RawResult, Rejected,
+};
 
 use crate::optable::Kind;
 use crate::queue_core::Core;
@@ -85,6 +87,29 @@ impl<Q: Queue> Lane<Q> {
     /// `tag`. A lane with no free row refuses it as a full queue (`raw:
     /// None`, the buffer returned).
     pub(crate) fn submit(&mut self, op: IoOp<'_, Q::File>, tag: u64) -> Result<(), Rejected> {
+        self.submit_with(op, tag, None)
+    }
+
+    /// [`Self::submit`], asking the queue for `digest` of the bytes
+    /// (`Queue::submit_digested`, D-180): it comes back in `done` beside
+    /// the completion, if the queue computed one. Only for a lane its
+    /// holder drains with `drain_digested` (an owned lane: `run`, `pump`
+    /// and `clear_stale` drain shared lanes without digests).
+    pub(crate) fn submit_digested(
+        &mut self,
+        op: IoOp<'_, Q::File>,
+        tag: u64,
+        digest: Digest,
+    ) -> Result<(), Rejected> {
+        self.submit_with(op, tag, Some(digest))
+    }
+
+    fn submit_with(
+        &mut self,
+        op: IoOp<'_, Q::File>,
+        tag: u64,
+        digest: Option<Digest>,
+    ) -> Result<(), Rejected> {
         let Some((index, qtag)) = self.core.table.claim() else {
             let buf = match op {
                 IoOp::Write { buf, .. } | IoOp::Read { buf, .. } => Some(buf),
@@ -93,10 +118,11 @@ impl<Q: Queue> Lane<Q> {
             return Err(Rejected { buf, raw: None });
         };
         self.core.table.start(index, tag, Kind::Raw, None, false);
-        self.core
-            .queue
-            .submit(op, qtag)
-            .inspect_err(|_| self.core.table.abort(index))
+        let submitted = match digest {
+            Some(d) => self.core.queue.submit_digested(op, qtag, d),
+            None => self.core.queue.submit(op, qtag),
+        };
+        submitted.inspect_err(|_| self.core.table.abort(index))
     }
 
     /// Performs `op` at once when the lane holds nothing and its queue
@@ -154,7 +180,7 @@ impl<Q: Queue> Lane<Q> {
 
     fn collect(&mut self) -> usize {
         let mut n = 0;
-        for c in self.core.raw.drain() {
+        for (c, digest) in self.core.raw.drain_digested() {
             // A completion names a row in use: the queue is this lane's alone
             // and every tag names one use of one row.
             let Some(tag) = self.core.table.take(c.tag) else {
@@ -166,7 +192,9 @@ impl<Q: Queue> Lane<Q> {
             // holder drains it before waiting again: a completion that did
             // not fit would be a result lost, so this stops instead.
             assert!(
-                self.done.push(Completion { tag, ..c }).is_ok(),
+                self.done
+                    .push_digested(Completion { tag, ..c }, digest)
+                    .is_ok(),
                 "a lane's completions overflowed"
             );
         }

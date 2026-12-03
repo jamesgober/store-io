@@ -13,6 +13,20 @@
 
 ### Added
 
+- Platform: **digests of an operation's bytes, taken where it is
+  performed** (D-180). `Queue::submit_digested` asks for a `Digest` (a
+  function and a cut: its value over the bytes before the cut and over the
+  rest) of the bytes an operation transfers; a backend that runs
+  operations on worker threads applies it there, right after the
+  transfer, and reports the `Digested` values beside the completion
+  (`CompletionBuf::drain_digested`); one that does not reports none, and
+  the caller digests the returned buffer itself. The default submits
+  without one, so every backend keeps working unchanged. The Linux and
+  macOS submit pool digests; inline, io_uring and Windows queues report
+  none; the simulator digests at completion and can be told not to, or to
+  report wrong values (`World::set_digests`, `set_digest_fault`).
+- Format: **`crc32c_combine`**, the CRC-32C of two byte strings joined,
+  from their CRCs and the second's length, without reading them again.
 - Platform: **`Owner::Pool`**, a queue used by one thread whose operations
   run on the backend's worker threads where it has them, never inside the
   caller's own calls (D-178). The Linux and macOS backends give it the
@@ -33,6 +47,17 @@
 
 ### Changed
 
+- Engine: **`FileSink` takes its span CRCs where the bytes are written**
+  (V6f2c, D-180). A write from a chunk's own buffer asks its queue for its
+  CRC-32C, cut where its 1 MiB span ends: on the submit pool the worker
+  that wrote it takes it, off the export's thread; elsewhere the sink takes
+  it from the returned buffer. A staged write's CRC is still taken from
+  the chunks' own bytes as they are copied (never from the copy, so a bad
+  copy still fails the import's check). The parts are joined in file order
+  as the writes complete, each checked to start where the last ended; a
+  region whose parts do not cover it exactly fails. `regions.info` is the
+  same, byte for byte. The sink's piece is now at most 1 MiB, so a write
+  crosses at most one span's end.
 - Engine: **on a RAM-backed device, an export's reads and its
   `FileSink`'s writes run on the platform's worker threads** (V6f2b,
   D-178): the export stream's queue (its source device RAM-backed) and

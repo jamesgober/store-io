@@ -28,7 +28,7 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use store_io_platform::{Completion, CompletionBuf, RawResult};
+use store_io_platform::{Completion, CompletionBuf, Digest, Digested, RawResult};
 
 use crate::queue::Work;
 use crate::sync::{Condvar, Mutex, lock, wait};
@@ -40,9 +40,10 @@ pub(crate) struct Inbox {
 }
 
 struct InboxState {
-    /// Posted, not yet reaped. Capacity is the queue's depth and the queue
-    /// never has more than that in flight, so a post never allocates.
-    done: Vec<Completion>,
+    /// Posted, not yet reaped, each with its digest if one was asked for
+    /// (D-180). Capacity is the queue's depth and the queue never has more
+    /// than that in flight, so a post never allocates.
+    done: Vec<(Completion, Option<Digested>)>,
     /// Completions the queue's waiting thread needs; 0 when none waits. The
     /// waiter is woken once, when its target is reached, not per post.
     want: usize,
@@ -63,10 +64,10 @@ impl Inbox {
         }
     }
 
-    /// Posts a finished operation (a worker).
-    pub(crate) fn post(&self, c: Completion) {
+    /// Posts a finished operation and its digest (a worker).
+    pub(crate) fn post(&self, c: Completion, digest: Option<Digested>) {
         let mut st = lock(&self.state);
-        st.done.push(c);
+        st.done.push((c, digest));
         let reached = st.want != 0 && st.done.len() >= st.want;
         if reached {
             st.want = 0;
@@ -136,12 +137,12 @@ impl Inbox {
     }
 }
 
-fn move_into(done: &mut Vec<Completion>, out: &mut CompletionBuf) -> usize {
+fn move_into(done: &mut Vec<(Completion, Option<Digested>)>, out: &mut CompletionBuf) -> usize {
     let n = out.room().min(done.len());
     let mut added = 0;
-    for c in done.drain(..n) {
+    for (c, digest) in done.drain(..n) {
         // `n` is at most the room, so no push is refused.
-        if out.push(c).is_ok() {
+        if out.push_digested(c, digest).is_ok() {
             added += 1;
         }
     }
@@ -241,21 +242,43 @@ impl<J> Jobs<J> {
     }
 }
 
-/// One pooled operation: the work, its tag, and the inbox to post it to.
+/// One pooled operation: the work, its tag, the digest asked of its bytes
+/// (D-180), and the inbox to post it to.
 pub(crate) struct Job {
     pub(crate) work: Work<Arc<OwnedFd>>,
     pub(crate) tag: u64,
+    pub(crate) digest: Option<Digest>,
     pub(crate) inbox: Arc<Inbox>,
 }
 
 impl Job {
     fn run(self) {
-        let Self { work, tag, inbox } = self;
+        let Self {
+            work,
+            tag,
+            digest,
+            inbox,
+        } = self;
         // `perform` drops the descriptor clone before returning: once the
         // completion is visible, the job holds nothing of the file.
         let (buf, result) = work.perform();
-        inbox.post(Completion { tag, buf, result });
+        let digested = digested(digest, buf.as_ref(), &result);
+        inbox.post(Completion { tag, buf, result }, digested);
     }
+}
+
+/// `digest` over the bytes an operation transferred, here on the worker
+/// that transferred them (contract 6): none for a failure, a flush, or a
+/// count beyond the buffer.
+fn digested(
+    digest: Option<Digest>,
+    buf: Option<&store_io_platform::IoBuf>,
+    result: &RawResult<usize>,
+) -> Option<Digested> {
+    let (Some(d), Some(b), Ok(n)) = (digest, buf, result) else {
+        return None;
+    };
+    b.as_slice().get(..*n).map(|bytes| d.apply(bytes))
 }
 
 /// The worker threads and their job queue.
@@ -404,7 +427,7 @@ mod loom_tests {
             let posters: Vec<_> = (0..2u64)
                 .map(|t| {
                     let ib = LoomArc::clone(&inbox);
-                    loom::thread::spawn(move || ib.post(completion(t)))
+                    loom::thread::spawn(move || ib.post(completion(t), None))
                 })
                 .collect();
             let mut out = CompletionBuf::with_capacity(2);
@@ -431,7 +454,7 @@ mod loom_tests {
             let posters: Vec<_> = (0..2u64)
                 .map(|t| {
                     let ib = LoomArc::clone(&inbox);
-                    loom::thread::spawn(move || ib.post(completion(t)))
+                    loom::thread::spawn(move || ib.post(completion(t), None))
                 })
                 .collect();
             // A stray wake (loom's condvar never wakes spuriously by itself):
@@ -454,7 +477,7 @@ mod loom_tests {
         model(|| {
             let inbox = LoomArc::new(Inbox::new(2));
             let ib = LoomArc::clone(&inbox);
-            let poster = loom::thread::spawn(move || ib.post(completion(0)));
+            let poster = loom::thread::spawn(move || ib.post(completion(0), None));
             let ib = LoomArc::clone(&inbox);
             let waker = loom::thread::spawn(move || ib.wake());
             let mut out = CompletionBuf::with_capacity(2);
@@ -474,8 +497,8 @@ mod loom_tests {
             let inbox = LoomArc::new(Inbox::new(2));
             let ib = LoomArc::clone(&inbox);
             let poster = loom::thread::spawn(move || {
-                ib.post(completion(0));
-                ib.post(completion(1));
+                ib.post(completion(0), None);
+                ib.post(completion(1), None);
             });
             inbox.settle(2);
             let mut out = CompletionBuf::with_capacity(2);
@@ -518,7 +541,7 @@ mod loom_tests {
             let (w, d) = (LoomArc::clone(&jobs), LoomArc::clone(&done));
             let worker = loom::thread::spawn(move || {
                 while let Some(j) = w.pop() {
-                    d.post(completion(j));
+                    d.post(completion(j), None);
                 }
             });
             jobs.push(1);
@@ -546,7 +569,7 @@ mod loom_tests {
                     let d = LoomArc::clone(&done);
                     loom::thread::spawn(move || {
                         while let Some(j) = w.pop() {
-                            d.post(completion(j));
+                            d.post(completion(j), None);
                         }
                     })
                 })

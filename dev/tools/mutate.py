@@ -442,12 +442,12 @@ M = [
  ('crates/store-io-engine/src/optable.rs', '        drop(live);\n        self.free.push(index);\n', '        drop(live);\n'),
  # A1 C5: a lane's operations live in its op table; a refused submission
  # gives its row back
- ('crates/store-io-engine/src/exec.rs', '            .inspect_err(|_| self.core.table.abort(index))', '            .inspect_err(|_| ())'),
+ ('crates/store-io-engine/src/exec.rs', '        submitted.inspect_err(|_| self.core.table.abort(index))', '        submitted.inspect_err(|_| ())'),
  # A1 C6: a lane's busy mark is its op table's: odd while an operation is in
  # flight (published when a row starts and when one is freed)
  ('crates/store-io-engine/src/optable.rs', '            Some(&(_, seq)) if self.live > 0 => 2 * seq + 1,', '            Some(&(_, seq)) if self.live > 0 => 2 * seq,'),
  ('crates/store-io-engine/src/optable.rs', '        self.free.push(index as u32);\n        self.live -= 1;\n        while let Some(&(i, s)) = self.order.front() {\n            if is_live(&self.rows, i, s) {\n                break;\n            }\n            let _stale = self.order.pop_front();\n        }\n        self.publish();\n        Some(live.tag)', '        self.free.push(index as u32);\n        self.live -= 1;\n        self.publish();\n        Some(live.tag)'),
- ('crates/store-io-engine/src/exec.rs', '        self.core.table.start(index, tag, Kind::Raw, None, false);\n        self.core\n            .queue\n            .submit(op, qtag)', '        let r = self.core.queue.submit(op, qtag);\n        self.core.table.start(index, tag, Kind::Raw, None, false);\n        r'),
+ ('crates/store-io-engine/src/exec.rs', '        self.core.table.start(index, tag, Kind::Raw, None, false);\n        let submitted = match digest {\n            Some(d) => self.core.queue.submit_digested(op, qtag, d),\n            None => self.core.queue.submit(op, qtag),\n        };\n', '        let submitted = match digest {\n            Some(d) => self.core.queue.submit_digested(op, qtag, d),\n            None => self.core.queue.submit(op, qtag),\n        };\n        self.core.table.start(index, tag, Kind::Raw, None, false);\n'),
  # 3d (D-078, D-107): the direct descriptor only for a read of the
  # registered file itself, never a write (lock fencing); the slot is a
  # read-only twin of the file, never the store's own description (the
@@ -1997,9 +1997,9 @@ M = [
  (FILE_SINK_SRC, '        if self.index >= header.region_count || info.validate(header.block_size).is_err() {', '        if self.index >= header.region_count || info.validate(header.block_size).is_err() && false {', FILE_SINK_T),
  (FILE_SINK_SRC, '        if self.done.iter().any(|(r, _)| r.name.as_str() == info.name) {', '        if self.done.iter().any(|(r, _)| r.name.as_str() == info.name) && false {', FILE_SINK_T),
  (FILE_SINK_SRC, '        (charged <= header.total).then_some(charged)', '        (charged <= header.total.max(charged)).then_some(charged)', FILE_SINK_T),
- (FILE_SINK_SRC, '                    Ok(n) if n == w.len => self.done_to = w.offset + w.len as u64,', '                    Ok(n) if n <= w.len => self.done_to = w.offset + w.len as u64,', FILE_SINK_T),
- (FILE_SINK_SRC, '            if self.span_len == SPAN {', '            if self.span_len == SPAN / 2 {', FILE_SINK_T),
- (FILE_SINK_SRC, '        if self.span_len > 0 {', '        if self.span_len > 0 && false {', FILE_SINK_T),
+ (FILE_SINK_SRC, '                    Ok(n) if n == w.len => {\n                        // Its parts', '                    Ok(n) if n <= w.len => {\n                        // Its parts', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '        if self.len == SPAN {', '        if self.len == SPAN / 2 {', FILE_SINK_T),
+ (FILE_SINK_SRC, '        if self.len > 0 {\n            self.done.push(self.crc);', '        if self.len > 0 && false {\n            self.done.push(self.crc);', FILE_SINK_T),
  (FILE_SINK_SRC, '        self.platform\n            .set_len(file, len)\n            .map_err(|raw| io(Op::Allocate, raw))?;\n', '        if false {\n            self.platform\n                .set_len(file, len)\n                .map_err(|raw| io(Op::Allocate, raw))?;\n        }\n', FILE_SINK_T),
  (FILE_SINK_SRC, '        self.platform\n            .flush_all(file)\n            .map_err(|raw| io(Op::FlushAll, raw))\n    }', '        let _ = file;\n        Ok(())\n    }', FILE_SINK_T),
  (FILE_SINK_SRC, '        self.platform\n            .sync_dir(&self.dir)\n            .map_err(|raw| io(Op::SyncDir, raw))\n    }', '        if false {\n            self.platform\n                .sync_dir(&self.dir)\n                .map_err(|raw| io(Op::SyncDir, raw))?;\n        }\n        Ok(())\n    }', FILE_SINK_T),
@@ -2020,7 +2020,7 @@ M = [
  (FILE_SINK_SRC, '            self.id = c.sink_bound();', '            if false {\n                self.id = c.sink_bound();\n            }', FILE_SINK_T),
  (EXPORT_SRC, '        let _bound = call::bind(&call);', '        let _bound = Some(call::bind(&call)).filter(|_| false);', FILE_SINK_T),
  (EXPORT_SRC, '                    report.regions = i;', '                    report.regions = i.max(report.regions);', FILE_SINK_T),
- (FILE_SINK_SRC, '        self.crc_bytes(chunk.bytes());', '        if false {\n            self.crc_bytes(chunk.bytes());\n        }', FILE_SINK_T),
+ (FILE_SINK_SRC, '                self.stage_tail = crc32c_append(self.stage_tail, t);', '                self.stage_tail = crc32c_append(0, t);', FILE_SINK_LIB),
  (CALL_SRC, '        if f.is_none() {', '        if f.is_none() || true {', FILE_SINK_T),
  (FILE_SINK_SRC, '        self.platform\n            .set_len(file, len)\n            .map_err(|raw| io(Op::Allocate, raw))?;\n        self.platform\n            .flush_all(file)\n            .map_err(|raw| io(Op::FlushAll, raw))\n    }', '        self.platform\n            .flush_all(file)\n            .map_err(|raw| io(Op::FlushAll, raw))?;\n        self.platform\n            .set_len(file, len)\n            .map_err(|raw| io(Op::Allocate, raw))\n    }', FILE_SINK_T),
  (FILE_SINK_SRC, '        self.sync_dir()?;\n        self.done.push(', '        if false {\n            self.sync_dir()?;\n        }\n        self.done.push(', FILE_SINK_T),
@@ -2126,7 +2126,7 @@ M = [
  # allocated before its writes.
  (FILE_SINK_SRC, '            if self.failed.is_none() {\n                match result {', '            if self.failed.is_none() || true {\n                match result {', FILE_SINK_LIB),
  (FILE_SINK_SRC, '                    Err(raw) => self.failed = Some((io(Op::Write, raw), w.offset)),', '                    Err(_) => {}', FILE_SINK_T),
- (FILE_SINK_SRC, '            w.borrow_mut().done_to = 0;', '            let _w = w;', FILE_SINK_T),
+ (FILE_SINK_SRC, '            ws.done_to = 0;', '            let _ = ws.done_to;', FILE_SINK_T),
  (FILE_SINK_SRC, '        if len > 0 {\n            self.platform\n                .allocate(&file, len)', '        if len > 0 && false {\n            self.platform\n                .allocate(&file, len)', FILE_SINK_T),
  (FILE_SINK_SRC, '        self.drain_stage(false)?;\n        self.settle_writes()?;\n', '        self.drain_stage(false)?;\n', FILE_SINK_T),
  (FILE_SINK_SRC, '        self.drain_stage(true)?;\n        self.settle_writes()?;\n', '        self.drain_stage(true)?;\n', FILE_SINK_T),
@@ -2160,6 +2160,28 @@ M = [
  ('crates/store-io-engine/src/submitter/mod.rs', '    if ev.device.bus == store_io_core::evidence::Bus::Ram {', '    if ev.device.bus == store_io_core::evidence::Bus::Ram && false {', FILE_SINK_T),
  (STREAM_SRC, '        if self.inline >= depth && !self.pooled {', '        if self.inline >= depth && (!self.pooled || true) {', STREAM_UNIT_T),
  ('crates/store-io-posix/src/lib.rs', '            if cfg.parallel || pooled {', '            if cfg.parallel {', ["-p", "store-io-posix", "--test", "uring"]),
+ # V6f2c (D-180): the span CRCs taken where the bytes are written.
+ (FILE_SINK_SRC, '    usize::try_from(left).map_or(len, |l| l.min(len))', '    usize::try_from(left).map_or(len, |_l| len)', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '            crc32c_combine(self.crc, crc, len)', '            crc32c_combine(self.crc, crc, len / 2)', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '        let fits = offset == self.at\n', '        let fits = offset == offset\n', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '            && (cut == len || cut == room)\n', '', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '                self.stage_head = crc32c_append(self.stage_head, h);', '                self.stage_head = crc32c_append(self.stage_head, &h[h.len().min(1)..]);', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '        self.stage_head = 0;\n        self.stage_tail = 0;\n', '', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '                            w.sum = Sum::Ready(p);', '                            let _ = p;', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '                cut: self.stage_cut.min(data),', '                cut: self.stage_cut,', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '.min(SPAN) as usize', ' as usize', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '        if joined != declared {', '        if joined != joined {', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '    let reported = digest.and_then(|d| {', '    let reported = digest.filter(|_| false).and_then(|d| {', ["-p", "store-io-engine", "--test", "import"]),
+ (FILE_SINK_SRC, '            Some(own) if own != p => None,', '            Some(own) if own != p && false => None,', FILE_SINK_LIB),
+ ('crates/store-io-engine/src/exec.rs', '            Some(d) => self.core.queue.submit_digested(op, qtag, d),', '            Some(_) => self.core.queue.submit(op, qtag),', FILE_SINK_T),
+ ('crates/store-io-engine/src/exec.rs', '.push_digested(Completion { tag, ..c }, digest)', '.push_digested(Completion { tag, ..c }, digest.filter(|_| false))', ["-p", "store-io-engine", "--test", "import"]),
+ ('crates/store-io-platform/src/lib.rs', '        self.digests.clear();\n        self.items.drain(..)', '        self.items.drain(..)', ["-p", "store-io-platform"]),
+ ('crates/store-io-platform/src/lib.rs', 'bytes.split_at(self.cut.min(bytes.len()))', 'bytes.split_at(self.cut.min(bytes.len()) / 2)', ["-p", "store-io-platform"]),
+ ('crates/store-io-format/src/crc32c.rs', '    mult_mod_p(x_pow_8n_u64(len_b), crc_a) ^ crc_b\n', '    mult_mod_p(x_pow_8n_u64(len_b), crc_a) ^ crc_b ^ 1\n', ["-p", "store-io-format", "--lib", "crc32c"]),
+ ('crates/store-io-format/src/crc32c.rs', '    while k < 67 {', '    while k < 64 {', ["-p", "store-io-format", "--lib", "crc32c"]),
+ ('crates/store-io-sim/src/world.rs', '        let d = digest.filter(|_| !self.no_digests)?;', '        let d = digest?;', FILE_SINK_T),
+ ('crates/store-io-posix/src/pool.rs', '    b.as_slice().get(..*n).map(|bytes| d.apply(bytes))', '    b.as_slice().get(..b.as_slice().len().max(*n)).map(|bytes| d.apply(bytes))', ["--test", "conformance"]),
+ ('crates/store-io-posix/src/pool.rs', '        let digested = digested(digest, buf.as_ref(), &result);', '        let digested = digested(digest.filter(|_| false), buf.as_ref(), &result);', ["-p", "store-io-posix", "--test", "pool"]),
 ]
 
 def kill_stuck_tests():

@@ -18,7 +18,7 @@ use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use store_io_platform::OsError;
 use store_io_platform::{
-    Completion, CompletionBuf, IoBuf, IoOp, Queue, QueueConfig, RawResult, Rejected, Wake,
+    Completion, CompletionBuf, Digest, IoBuf, IoOp, Queue, QueueConfig, RawResult, Rejected, Wake,
 };
 
 use crate::file::PosixFile;
@@ -239,6 +239,45 @@ impl PosixQueue {
         }
         added
     }
+
+    /// [`Queue::submit`], with the digest asked of the bytes if any.
+    fn submit_with(
+        &mut self,
+        op: IoOp<'_, PosixFile>,
+        tag: u64,
+        digest: Option<Digest>,
+    ) -> Result<(), Rejected> {
+        #[cfg(target_os = "linux")]
+        if let Some(u) = &mut self.uring {
+            return u.submit(op, tag);
+        }
+        if self.in_flight() >= self.depth {
+            let buf = match op {
+                IoOp::Write { buf, .. } | IoOp::Read { buf, .. } => Some(buf),
+                IoOp::FlushData { .. } => None,
+            };
+            return Err(Rejected { buf, raw: None });
+        }
+        match &mut self.pooled {
+            None => {
+                let (buf, result) = check(op, PosixFile::raw)?.perform();
+                // Capacity is `depth` and the length is below it, so this
+                // never grows.
+                self.ready.push(Completion { tag, buf, result });
+            }
+            Some(p) => {
+                let work = check(op, PosixFile::share_fd)?;
+                p.in_flight += 1;
+                p.pool.push(Job {
+                    work,
+                    tag,
+                    digest,
+                    inbox: Arc::clone(&p.inbox),
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 fn depth_of(cfg: QueueConfig) -> usize {
@@ -406,35 +445,19 @@ impl Queue for PosixQueue {
     type Waker = PosixWaker;
 
     fn submit(&mut self, op: IoOp<'_, PosixFile>, tag: u64) -> Result<(), Rejected> {
-        #[cfg(target_os = "linux")]
-        if let Some(u) = &mut self.uring {
-            return u.submit(op, tag);
-        }
-        if self.in_flight() >= self.depth {
-            let buf = match op {
-                IoOp::Write { buf, .. } | IoOp::Read { buf, .. } => Some(buf),
-                IoOp::FlushData { .. } => None,
-            };
-            return Err(Rejected { buf, raw: None });
-        }
-        match &mut self.pooled {
-            None => {
-                let (buf, result) = check(op, PosixFile::raw)?.perform();
-                // Capacity is `depth` and the length is below it, so this
-                // never grows.
-                self.ready.push(Completion { tag, buf, result });
-            }
-            Some(p) => {
-                let work = check(op, PosixFile::share_fd)?;
-                p.in_flight += 1;
-                p.pool.push(Job {
-                    work,
-                    tag,
-                    inbox: Arc::clone(&p.inbox),
-                });
-            }
-        }
-        Ok(())
+        self.submit_with(op, tag, None)
+    }
+
+    /// A pooled queue applies `digest` on the worker that transferred the
+    /// bytes (D-180); an inline or io_uring queue reports none (the caller
+    /// digests the returned buffer on its own thread, as the queue would).
+    fn submit_digested(
+        &mut self,
+        op: IoOp<'_, PosixFile>,
+        tag: u64,
+        digest: Digest,
+    ) -> Result<(), Rejected> {
+        self.submit_with(op, tag, Some(digest))
     }
 
     fn reap(&mut self, out: &mut CompletionBuf) -> usize {

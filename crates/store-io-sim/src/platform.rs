@@ -19,8 +19,8 @@ use store_io_core::evidence::{
     Bus, DeviceFacts, Evidence, FsFacts, FsKind, OsCacheMode, PlatformKind, Privilege, Tri,
 };
 use store_io_platform::{
-    Completion, CompletionBuf, DeviceIdentity, FileIdentity, FileMode, FileName, IoBuf, IoOp,
-    Platform, Queue, QueueConfig, RangeState, RawResult, Rejected, ReleaseHow, Wake,
+    Completion, CompletionBuf, DeviceIdentity, Digest, FileIdentity, FileMode, FileName, IoBuf,
+    IoOp, Platform, Queue, QueueConfig, RangeState, RawResult, Rejected, ReleaseHow, Wake,
 };
 
 use crate::world::{DeviceKind, EBADF, EINVAL, EIO, FileId, SimConfig, World};
@@ -180,7 +180,9 @@ enum Pending {
 pub struct SimQueue {
     _live: crate::world::Live,
     world: Arc<Mutex<World>>,
-    in_flight: Vec<(u64, Pending)>,
+    /// Each operation in flight: its tag, its effect, and the digest asked
+    /// of its bytes (D-180).
+    in_flight: Vec<(u64, Pending, Option<Digest>)>,
     depth: usize,
     woken: Arc<AtomicBool>,
 }
@@ -215,10 +217,12 @@ impl SimQueue {
             } else {
                 0
             };
-            let (tag, p) = self.in_flight.remove(pick);
+            let (tag, p, d) = self.in_flight.remove(pick);
+            let c = complete(&mut w, tag, p);
+            let digested = w.digest(d, &c);
             // The loop checked room() > 0 before completing, so the push
             // cannot be refused.
-            if out.push(complete(&mut w, tag, p)).is_err() {
+            if out.push_digested(c, digested).is_err() {
                 break;
             }
             added += 1;
@@ -324,7 +328,20 @@ impl Queue for SimQueue {
 
     fn submit(&mut self, op: IoOp<'_, SimFile>, tag: u64) -> Result<(), Rejected> {
         let pending = self.accept(op)?;
-        self.in_flight.push((tag, pending));
+        self.in_flight.push((tag, pending, None));
+        Ok(())
+    }
+
+    /// The digest is applied at completion, as a backend's worker applies
+    /// it right after the transfer ([`crate::World::set_digests`]).
+    fn submit_digested(
+        &mut self,
+        op: IoOp<'_, SimFile>,
+        tag: u64,
+        digest: Digest,
+    ) -> Result<(), Rejected> {
+        let pending = self.accept(op)?;
+        self.in_flight.push((tag, pending, Some(digest)));
         Ok(())
     }
 
@@ -369,9 +386,10 @@ impl Queue for SimQueue {
             } else {
                 0
             };
-            let (tag, p) = self.in_flight.remove(pick);
+            let (tag, p, d) = self.in_flight.remove(pick);
             let c = complete(&mut w, tag, p);
-            if out.push(c).is_err() {
+            let digested = w.digest(d, &c);
+            if out.push_digested(c, digested).is_err() {
                 break;
             }
             added += 1;

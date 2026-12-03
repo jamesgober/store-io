@@ -222,6 +222,14 @@ where
                 wake::wake_keeps_every_completion,
             ),
             (
+                "a digest reported is of the bytes transferred, and none for a flush",
+                parallel::digests,
+            ),
+            (
+                "a parallel queue's digests are of the bytes transferred",
+                parallel::parallel_digests,
+            ),
+            (
                 "a read-only handle reads and never writes",
                 read_only_handle,
             ),

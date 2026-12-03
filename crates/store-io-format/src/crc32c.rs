@@ -60,6 +60,30 @@ pub fn crc32c_append(crc: u32, data: &[u8]) -> u32 {
     !update(!crc, data)
 }
 
+/// The CRC-32C of `a` followed by `b`, from `crc32c(a)`, `crc32c(b)` and
+/// `b`'s length alone: checksums computed apart (on other threads, in any
+/// order) join without reading the bytes again.
+///
+/// Costs one multiplication modulo the polynomial (a 32-step loop) per set
+/// bit of `len_b`, plus one: well under a microsecond for any length, and
+/// a few dozen steps for a power of two.
+///
+/// # Examples
+///
+/// ```
+/// use store_io_format::crc32c::{crc32c, crc32c_combine};
+/// let (a, b) = (b"hello ", b"world");
+/// let joined = crc32c_combine(crc32c(a), crc32c(b), b.len() as u64);
+/// assert_eq!(joined, crc32c(b"hello world"));
+/// ```
+#[must_use]
+pub fn crc32c_combine(crc_a: u32, crc_b: u32, len_b: u64) -> u32 {
+    // The CRC is linear in its register: appending `b` to `a` shifts `a`'s
+    // value by `len_b` zero bytes and adds `b`'s. The initial and final
+    // inversions cancel in the sum, so the stored values combine as they are.
+    mult_mod_p(x_pow_8n_u64(len_b), crc_a) ^ crc_b
+}
+
 /// Updates a raw (pre-inverted) CRC register with `data`, choosing the fastest
 /// implementation the CPU supports.
 #[inline]
@@ -108,25 +132,36 @@ const fn mult_mod_p(a: u32, mut b: u32) -> u32 {
     p
 }
 
-/// Returns x^(8 * `bytes`) mod P (reflected), by square-and-multiply.
-const fn x_pow_8n(bytes: usize) -> u32 {
-    // x2n[k] = x^(2^k) mod P, starting from x^1 = 1 << 30 in reflected order.
-    let mut x2n = [0u32; 64];
+/// `X2N[k]` = x^(2^k) mod P (reflected), for every exponent bit of
+/// 8 * `len` with `len` any `u64` (bits 3 to 66).
+const X2N: [u32; 67] = {
+    let mut t = [0u32; 67];
+    // x^1 is 1 << 30 in reflected order.
     let mut p: u32 = 1 << 30;
-    x2n[0] = p;
+    t[0] = p;
     let mut k = 1;
-    while k < 64 {
+    while k < 67 {
         p = mult_mod_p(p, p);
-        x2n[k] = p;
+        t[k] = p;
         k += 1;
     }
-    // exponent = 8 * bytes = bytes << 3, so start the walk at x2n[3].
+    t
+};
+
+/// Returns x^(8 * `bytes`) mod P (reflected), by square-and-multiply.
+const fn x_pow_8n(bytes: usize) -> u32 {
+    x_pow_8n_u64(bytes as u64)
+}
+
+/// [`x_pow_8n`] for any `u64` length, from [`X2N`].
+const fn x_pow_8n_u64(bytes: u64) -> u32 {
+    // exponent = 8 * bytes = bytes << 3, so the walk starts at X2N[3].
     let mut result: u32 = 1 << 31; // x^0
     let mut n = bytes;
     let mut idx = 3;
     while n != 0 {
         if n & 1 != 0 {
-            result = mult_mod_p(x2n[idx], result);
+            result = mult_mod_p(X2N[idx], result);
         }
         n >>= 1;
         idx += 1;
@@ -457,6 +492,84 @@ mod tests {
         for split in [0, 1, 7, 8, 100, 768, 999, 1000] {
             let (a, b) = data.split_at(split);
             assert_eq!(crc32c_append(crc32c(a), b), whole, "split {split}");
+        }
+    }
+
+    #[test]
+    fn test_crc32c_combine_equals_whole_for_every_split() {
+        let data: Vec<u8> = (0..3000u32).map(|i| (i * 131 + 17) as u8).collect();
+        let whole = crc32c(&data);
+        for split in [0, 1, 2, 7, 8, 9, 255, 256, 257, 1024, 2047, 2999, 3000] {
+            let (a, b) = data.split_at(split);
+            let joined = crc32c_combine(crc32c(a), crc32c(b), b.len() as u64);
+            assert_eq!(joined, whole, "split {split}");
+        }
+    }
+
+    #[test]
+    fn test_crc32c_combine_joins_many_parts_in_order() {
+        let data: Vec<u8> = (0..(1u32 << 20) + 4099)
+            .map(|i| (i ^ (i >> 7)) as u8)
+            .collect();
+        let whole = crc32c(&data);
+        // Parts of uneven sizes, joined left to right.
+        let mut acc = 0;
+        let mut at = 0;
+        for (k, step) in [1usize, 4096, 65_536, 3, 262_144, 511, 700_000]
+            .iter()
+            .cycle()
+            .enumerate()
+        {
+            if at == data.len() {
+                break;
+            }
+            let end = (at + step).min(data.len());
+            let part = &data[at..end];
+            acc = if k == 0 {
+                crc32c(part)
+            } else {
+                crc32c_combine(acc, crc32c(part), part.len() as u64)
+            };
+            at = end;
+        }
+        assert_eq!(acc, whole);
+    }
+
+    #[test]
+    fn test_crc32c_combine_with_empty_parts_is_the_other() {
+        let c = crc32c(b"store-io");
+        assert_eq!(crc32c_combine(c, crc32c(b""), 0), c);
+        assert_eq!(crc32c_combine(crc32c(b""), c, 8), c);
+    }
+
+    #[test]
+    fn test_x_pow_8n_matches_appending_zero_bytes_for_large_lengths() {
+        // x^(8n) by the table against the slow walk of squarings (the
+        // table's own definition), for lengths up to the top bit of u64.
+        let slow = |n: u64| {
+            let mut r: u32 = 1 << 31;
+            let mut sq: u32 = 1 << 30;
+            let mut e = u128::from(n) << 3;
+            while e != 0 {
+                if e & 1 != 0 {
+                    r = mult_mod_p(sq, r);
+                }
+                sq = mult_mod_p(sq, sq);
+                e >>= 1;
+            }
+            r
+        };
+        for n in [
+            0,
+            1,
+            3,
+            4096,
+            1 << 20,
+            (1 << 40) + 5,
+            u64::MAX >> 3,
+            u64::MAX,
+        ] {
+            assert_eq!(x_pow_8n_u64(n), slow(n), "n {n}");
         }
     }
 

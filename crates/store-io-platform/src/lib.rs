@@ -37,6 +37,14 @@
 //!    which may be short, or `Err(code)`.
 //! 5. No call ever waits with a timeout. [`Queue::wait`] blocks until the
 //!    requested completions exist.
+//! 6. A [`Digested`] a queue reports with a completion is its operation's
+//!    [`Digest`] applied to exactly the bytes the completion says were
+//!    transferred, after the transfer and before the completion is visible
+//!    ([`Queue::submit_digested`]). A queue may report none; it never
+//!    reports one for a failed operation or a flush. The digest's function
+//!    may run on a backend's worker threads, shared by every queue of the
+//!    process: it must be cheap and must not panic (a panic there aborts
+//!    the process).
 
 #![deny(warnings)]
 #![forbid(unsafe_code)]
@@ -322,6 +330,91 @@ pub struct Completion {
     pub result: RawResult<usize>,
 }
 
+/// A function a queue may run over an operation's bytes where it performs
+/// the operation (D-180): on a backend's worker thread, right after the
+/// transfer, while the bytes are likely in that CPU's cache, so a checksum
+/// costs the submitting thread nothing. See [`Queue::submit_digested`].
+///
+/// The bytes are split in two at a cut (where a checksummed span ends, say)
+/// and `f` runs over each part; its value is opaque to the queue.
+///
+/// # Examples
+///
+/// ```
+/// use store_io_platform::Digest;
+/// fn sum(b: &[u8]) -> u64 {
+///     b.iter().map(|&x| u64::from(x)).sum()
+/// }
+/// let d = Digest::new(sum, 2).apply(&[1, 2, 3, 4]);
+/// assert_eq!((d.head(), d.tail()), (3, 7));
+/// // A cut past the end leaves the tail empty.
+/// let d = Digest::new(sum, 9).apply(&[1, 2, 3, 4]);
+/// assert_eq!((d.head(), d.tail()), (10, 0));
+/// ```
+#[derive(Clone, Copy)]
+pub struct Digest {
+    f: fn(&[u8]) -> u64,
+    cut: usize,
+}
+
+impl Digest {
+    /// `f` over the bytes before `cut` and over the rest (`cut` past the
+    /// bytes' end leaves the rest empty).
+    #[must_use]
+    pub const fn new(f: fn(&[u8]) -> u64, cut: usize) -> Self {
+        Self { f, cut }
+    }
+
+    /// Where the bytes are split.
+    #[must_use]
+    pub const fn cut(&self) -> usize {
+        self.cut
+    }
+
+    /// Runs the function over `bytes[..cut]` and `bytes[cut..]`, the cut
+    /// taken at most `bytes.len()`. The only way to make a [`Digested`]: a
+    /// value reported is always the function's output, though only
+    /// contract 6 ties it to the operation's bytes.
+    #[must_use]
+    pub fn apply(&self, bytes: &[u8]) -> Digested {
+        let (head, tail) = bytes.split_at(self.cut.min(bytes.len()));
+        Digested {
+            head: (self.f)(head),
+            tail: (self.f)(tail),
+        }
+    }
+}
+
+impl fmt::Debug for Digest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Digest")
+            .field("cut", &self.cut)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A [`Digest`]'s values over one operation's transferred bytes: of the
+/// part before the cut and of the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Digested {
+    head: u64,
+    tail: u64,
+}
+
+impl Digested {
+    /// The value over the bytes before the cut.
+    #[must_use]
+    pub const fn head(&self) -> u64 {
+        self.head
+    }
+
+    /// The value over the bytes from the cut on.
+    #[must_use]
+    pub const fn tail(&self) -> u64 {
+        self.tail
+    }
+}
+
 /// An operation `submit` refused; it never reached the kernel or device.
 #[derive(Debug)]
 pub struct Rejected {
@@ -334,10 +427,13 @@ pub struct Rejected {
 /// Completions collected by [`Queue::reap`] / [`Queue::wait`].
 ///
 /// Allocated once with a fixed capacity; reaping never grows it, so the hot
-/// path never allocates.
+/// path never allocates. Each completion may carry its operation's
+/// [`Digested`] ([`Self::push_digested`], [`Self::drain_digested`]).
 #[derive(Debug)]
 pub struct CompletionBuf {
     items: Vec<Completion>,
+    /// `digests[i]` is `items[i]`'s, kept in step by every method.
+    digests: Vec<Option<Digested>>,
     cap: usize,
 }
 
@@ -347,6 +443,7 @@ impl CompletionBuf {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             items: Vec::with_capacity(cap),
+            digests: Vec::with_capacity(cap),
             cap,
         }
     }
@@ -358,17 +455,47 @@ impl CompletionBuf {
     }
 
     /// Adds a completion; returns it back if the buffer is full.
+    ///
+    /// # Errors
+    ///
+    /// The completion, when the buffer is full.
     pub fn push(&mut self, c: Completion) -> Result<(), Completion> {
+        self.push_digested(c, None)
+    }
+
+    /// Adds a completion with its operation's [`Digested`], if the queue
+    /// computed one (contract 6); returns the completion back if the
+    /// buffer is full.
+    ///
+    /// # Errors
+    ///
+    /// The completion, when the buffer is full.
+    pub fn push_digested(
+        &mut self,
+        c: Completion,
+        digest: Option<Digested>,
+    ) -> Result<(), Completion> {
         if self.items.len() == self.cap {
             return Err(c);
         }
         self.items.push(c);
+        self.digests.push(digest);
         Ok(())
     }
 
-    /// Removes and returns every collected completion, in arrival order.
+    /// Removes and returns every collected completion, in arrival order
+    /// (their digests dropped).
     pub fn drain(&mut self) -> std::vec::Drain<'_, Completion> {
+        self.digests.clear();
         self.items.drain(..)
+    }
+
+    /// Removes and returns every collected completion with its digest, in
+    /// arrival order.
+    pub fn drain_digested(
+        &mut self,
+    ) -> impl ExactSizeIterator<Item = (Completion, Option<Digested>)> + '_ {
+        self.items.drain(..).zip(self.digests.drain(..))
     }
 
     /// Number of collected completions.
@@ -398,6 +525,31 @@ pub trait Queue {
     /// [`Rejected`] when the operation was not submitted (queue full or an OS
     /// refusal before any I/O); its buffer is returned.
     fn submit(&mut self, op: IoOp<'_, Self::File>, tag: u64) -> Result<(), Rejected>;
+
+    /// Submits `op` as [`Self::submit`] does, asking for `digest` of the
+    /// bytes it transfers (D-180): a read's bytes read, a write's bytes
+    /// written, as many as its completion's result says. A backend that runs
+    /// operations on worker threads applies it there, right after the
+    /// transfer, and reports it with the completion ([`CompletionBuf::drain_digested`]);
+    /// one that does not reports none, and the caller digests the returned
+    /// buffer itself. None is reported for a failed operation or a flush
+    /// (contract 6). The function may run on a worker thread every queue
+    /// of the process shares: it must be cheap and must not panic.
+    ///
+    /// The default submits without digesting.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::submit`].
+    fn submit_digested(
+        &mut self,
+        op: IoOp<'_, Self::File>,
+        tag: u64,
+        digest: Digest,
+    ) -> Result<(), Rejected> {
+        let _unused = digest;
+        self.submit(op, tag)
+    }
 
     /// Moves finished completions into `out` without blocking; returns how
     /// many were added.
@@ -799,6 +951,33 @@ mod tests {
             FileName::new("store.sio").map(|n| n.as_str().to_owned()),
             Ok("store.sio".to_owned())
         );
+    }
+
+    #[test]
+    fn test_completion_buf_keeps_digests_with_their_completions() {
+        fn len(b: &[u8]) -> u64 {
+            b.len() as u64
+        }
+        let c = |tag| Completion {
+            tag,
+            buf: None,
+            result: Ok(0),
+        };
+        let mut out = CompletionBuf::with_capacity(3);
+        let d = Digest::new(len, 3).apply(&[0; 10]);
+        assert!(out.push(c(1)).is_ok());
+        assert!(out.push_digested(c(2), Some(d)).is_ok());
+        assert!(out.push(c(3)).is_ok());
+        assert!(out.push_digested(c(4), Some(d)).is_err());
+        let got: Vec<_> = out.drain_digested().map(|(c, d)| (c.tag, d)).collect();
+        assert_eq!(got, [(1, None), (2, Some(d)), (3, None)]);
+        assert_eq!((d.head(), d.tail()), (3, 7));
+        // `drain` drops the digests with their completions.
+        assert!(out.push_digested(c(5), Some(d)).is_ok());
+        assert_eq!(out.drain().count(), 1);
+        assert!(out.push(c(6)).is_ok());
+        let got: Vec<_> = out.drain_digested().map(|(c, d)| (c.tag, d)).collect();
+        assert_eq!(got, [(6, None)]);
     }
 
     #[test]

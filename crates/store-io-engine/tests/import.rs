@@ -1350,3 +1350,56 @@ fn test_a_verified_length_past_its_stream_is_refused() {
         }
     }
 }
+
+/// A backend that reports a wrong digest for a write from a chunk's own
+/// buffer (D-180) never yields a backup that restores wrong data. A debug
+/// build checks each digest against its returned buffer, so the export
+/// itself fails there and leaves nothing restorable; a release build trusts
+/// the queue as it trusts the write, so the record's span CRCs then disagree
+/// with the data files and the import refuses the backup as corrupt. With
+/// honest digests the same store restores.
+#[test]
+fn test_a_wrong_digest_from_a_backend_is_caught_by_the_import() {
+    let p = SimPlatform::new(SimConfig::volatile(3400));
+    let s = every_kind(&p);
+    p.with_world(|w| w.set_digest_fault(true));
+    drop(p.open_dir(Path::new(OUT), true).unwrap());
+    let mut fs = FileSink::create(p.clone(), Path::new(OUT), FileSinkOptions::default()).unwrap();
+    let r = s.export(&mut fs);
+    drop(fs);
+    assert!(p.with_world(|w| w.digests()) > 0, "some writes digested");
+    if cfg!(debug_assertions) {
+        let e = r.unwrap_err();
+        assert!(!e.report.complete);
+        // `regions.info` never written: no backup there to import.
+        let info = p.with_world(|w| {
+            w.media_of(&PathBuf::from(OUT), REGIONS_INFO)
+                .map(<[u8]>::to_vec)
+        });
+        assert!(info.unwrap_or_default().is_empty());
+        assert!(import_files(&p).is_err());
+    } else {
+        assert!(r.unwrap().complete);
+        let e = import_files(&p).unwrap_err();
+        assert!(
+            matches!(
+                e.error,
+                Error::Corruption {
+                    kind: CorruptionKind::Metadata,
+                    ..
+                }
+            ),
+            "{:?}",
+            e.error
+        );
+    }
+    none_restored(&p);
+    // The same export with honest digests restores.
+    let p = SimPlatform::new(SimConfig::volatile(3401));
+    let s = every_kind(&p);
+    let want = kept(&s);
+    to_files(&p, &s);
+    let r = import_files(&p).unwrap();
+    assert!(r.complete);
+    restored_matches(&p, &want);
+}

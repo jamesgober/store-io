@@ -998,3 +998,96 @@ fn each_cut(all: u64, f: impl Fn(u64) + Sync) {
         }
     });
 }
+
+/// Each data file's span CRCs in `regions.info` against the file's own
+/// bytes (each 1 MiB span's CRC-32C, taken here), and its length against
+/// its record's.
+fn spans_match_the_files(p: &SimPlatform) {
+    let raw = media(p, REGIONS_INFO).unwrap();
+    let x = exportinfo::decode(&raw).unwrap();
+    for (i, (rec, spans)) in x.regions().enumerate() {
+        let got = media(p, &format!("region-{i:05}.data")).unwrap();
+        assert_eq!(got.len() as u64, rec.stream_len, "region {i}'s length");
+        let want: Vec<u32> = got.chunks(SPAN as usize).map(crc32c).collect();
+        assert_eq!(spans.len(), want.len(), "region {i}'s spans");
+        for (k, c) in want.iter().enumerate() {
+            assert_eq!(spans.get(k), Some(*c), "region {i} span {k}");
+        }
+    }
+}
+
+/// The spans are the same whoever takes each write's CRC (D-180): the
+/// queue's worker (the simulator applies the digest at completion), or the
+/// sink from the returned buffer when the queue reports none. The two
+/// `regions.info` are byte for byte the same, and match the files.
+#[test]
+fn test_spans_are_the_same_whoever_takes_the_crc() {
+    let mut infos = Vec::new();
+    for digests in [true, false] {
+        let (p, s) = every_kind(3200);
+        p.with_world(|w| w.set_digests(digests));
+        let mut fs = sink(&p);
+        let r = export(&s, &mut fs).unwrap();
+        assert!(r.complete);
+        drop(fs);
+        let taken = p.with_world(|w| w.digests());
+        if digests {
+            assert!(taken > 0, "the writes from chunks' own buffers digested");
+        } else {
+            assert_eq!(taken, 0);
+        }
+        spans_match_the_files(&p);
+        infos.push(media(&p, REGIONS_INFO).unwrap());
+    }
+    assert!(infos[0] == infos[1], "the same record either way");
+}
+
+/// Random shapes (D-180): region lengths that are and are not whole blocks
+/// or spans, the source's pieces and the sink's (up to 4 MiB asked, capped
+/// at a span), completions in any order, reaps held so writes stay in
+/// flight together, digests on or off: every span matches its file.
+#[test]
+fn test_spans_match_the_files_over_random_shapes() {
+    let mut x: u64 = 0x5EED_D179;
+    let mut next = move |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    };
+    for seed in 0..24u64 {
+        let mut cfg = SimConfig::volatile(3300 + seed);
+        cfg.reorder = next(2) == 0;
+        let p = SimPlatform::new(cfg);
+        let mut o = opts();
+        o.max_io = [1usize << 12, 1 << 14, 1 << 17, 1 << 18][next(4) as usize];
+        // Pieces that are not powers of two too (12 and 192 KiB): from
+        // offset 0 their writes cross a span's end.
+        o.background_io = [4096u32, 12 << 10, 64 << 10, 192 << 10, 256 << 10][next(5) as usize];
+        let s = Store::create(p.clone(), Path::new(DIR), o).unwrap();
+        let pages = (1 + next(3 * SPAN / B)) * B;
+        let _p = page(&s, "pages", pages, seed);
+        let log = s.provision_append_region("log", 4 * SPAN).unwrap();
+        let n = 1 + next(3 * SPAN - 1) as usize;
+        let t = log.append(&stamped(seed + 1, n)).unwrap();
+        let _d = log.sync_through(&t).unwrap();
+        let _d = s
+            .provision_slot("slot")
+            .unwrap()
+            .commit(&stamped(seed + 2, 1 + next(3000) as usize))
+            .unwrap();
+        out_dir(&p);
+        p.with_world(|w| {
+            w.set_digests(next(4) != 0);
+            w.hold_reaps(next(64));
+        });
+        let mut so = FileSinkOptions::default();
+        so.store.max_io = 8 << 20;
+        so.store.background_io = [4096u32, 64 << 10, 1 << 20, 4 << 20][next(4) as usize];
+        let mut fs = FileSink::create(p.clone(), Path::new(OUT), so).unwrap();
+        let r = export(&s, &mut fs).unwrap();
+        assert!(r.complete, "seed {seed}");
+        drop(fs);
+        spans_match_the_files(&p);
+    }
+}

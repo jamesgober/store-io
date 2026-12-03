@@ -55,6 +55,23 @@
 //! media error, say) is not told, and holds its writes in flight, at most
 //! [`DEPTH`], until its next call or its drop: drop it once the export
 //! returns.
+//!
+//! **The spans' CRCs** (D-180). Every byte of a data file is in exactly
+//! one write, and each write's CRC-32C is taken in two parts, cut where a
+//! 1 MiB span ends (a write is at most a span: the sink's piece is capped
+//! at [`SPAN`]). A staged write's parts are taken from the chunks' own
+//! bytes as they are copied into the stage, on the export's thread, so a
+//! bad copy fails the import's check instead of matching its own CRC. A
+//! write from a chunk's own buffer asks its queue for the parts
+//! (`Queue::submit_digested`): a queue that runs writes on worker
+//! threads takes them there, right after the write, while the bytes are
+//! likely in that CPU's cache; one that does not reports none, and the
+//! sink takes them from the returned buffer before it goes back to the
+//! stream. Parts are joined in file order as the writes done advance
+//! (`crc32c_combine`), each write checked to start where the last ended;
+//! a region's spans are closed once its writes are all done, and must
+//! cover exactly its length. A write done whose parts cannot be taken (a
+//! backend that returned neither them nor the buffer) fails the region.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -65,11 +82,13 @@ use std::sync::Arc;
 
 use store_io_buf::{BufPool, IoBuf, PoolConfig};
 use store_io_core::error::{Error, ErrorContext, Named, NotWrittenCause, Op, OsError, ReserveTag};
-use store_io_format::crc32c::crc32c_append;
+use store_io_format::crc32c::{crc32c, crc32c_append, crc32c_combine};
 use store_io_format::exportinfo::{self, InfoHeader, RegionRecord, SPAN};
 use store_io_format::meta::{RegionKind, RegionName};
 use store_io_format::meta2::max_object;
-use store_io_platform::{FileName, IoOp, Platform, Queue, QueueConfig, RawResult};
+use store_io_platform::{
+    Digest, Digested, FileName, IoOp, Platform, Queue, QueueConfig, RawResult,
+};
 
 use crate::call::{self, CallState};
 use crate::exec::{Lane, LaneMark, owned_lane};
@@ -91,11 +110,157 @@ const UNPACED_PIECE: usize = 256 << 10;
 /// staging buffers: one being filled and the others in flight.
 pub(crate) const DEPTH: usize = 8;
 
+/// A write's CRC-32C in two parts (D-180): of its first `cut` data bytes
+/// (up to where a span ends) and of the rest of its `len` data bytes (a
+/// staged write's padding is not data).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Parts {
+    cut: usize,
+    len: usize,
+    head: u32,
+    tail: u32,
+}
+
+/// What a write contributes to its file's span CRCs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sum {
+    /// Nothing: a write of `regions.info`.
+    None,
+    /// Its parts, known (a staged write's, taken from the source bytes).
+    Ready(Parts),
+    /// Its parts, due from its completion (a write from a chunk's own
+    /// buffer): cut at `cut` of its `len` bytes.
+    Due { cut: usize, len: usize },
+}
+
+/// The digest asked of a write from a chunk's own buffer: its CRC-32C.
+fn crc_digest(bytes: &[u8]) -> u64 {
+    u64::from(crc32c(bytes))
+}
+
+/// Where a write of `len` bytes at file offset `at` crosses into the next
+/// span (`len` when it does not).
+fn span_cut(at: u64, len: usize) -> usize {
+    let left = SPAN - at % SPAN;
+    usize::try_from(left).map_or(len, |l| l.min(len))
+}
+
+/// A due write's parts, from its queue's digest or, when it reported none
+/// (or values no CRC-32C has), from the buffer the completion returned
+/// (before it goes back): `None` when there is neither (a backend breaking
+/// its contract), which fails the region.
+///
+/// In a debug build a digest is checked against the buffer whenever both
+/// came back, and one that disagrees fails the region too: every test on
+/// every backend checks the backend's digests, where a release build
+/// trusts them as it trusts the write (a wrong one is then caught only by
+/// the import's check of the spans).
+fn due_parts(
+    cut: usize,
+    len: usize,
+    digest: Option<Digested>,
+    buf: Option<&store_io_buf::IoBuf>,
+) -> Option<Parts> {
+    let from_buf = || {
+        let bytes = buf?.as_slice().get(..len)?;
+        let (h, t) = bytes.split_at(cut.min(len));
+        Some(Parts {
+            cut,
+            len,
+            head: crc32c(h),
+            tail: crc32c(t),
+        })
+    };
+    let reported = digest.and_then(|d| {
+        Some(Parts {
+            cut,
+            len,
+            head: u32::try_from(d.head()).ok()?,
+            tail: u32::try_from(d.tail()).ok()?,
+        })
+    });
+    match reported {
+        Some(p) if cfg!(debug_assertions) => match from_buf() {
+            Some(own) if own != p => None,
+            _ => Some(p),
+        },
+        Some(p) => Some(p),
+        None => from_buf(),
+    }
+}
+
+/// A data file's span CRCs, joined in file order as its writes are done.
+#[derive(Debug, Default)]
+struct Spans {
+    /// The file offset joined up to.
+    at: u64,
+    /// The open span's CRC and length so far.
+    crc: u32,
+    len: u64,
+    /// The spans closed.
+    done: Vec<u32>,
+}
+
+impl Spans {
+    /// Joins `crc`, of the next `len` bytes, to the open span (which it
+    /// never passes), closing it when it is whole.
+    fn join(&mut self, crc: u32, len: u64) {
+        if len == 0 {
+            return;
+        }
+        self.crc = if self.len == 0 {
+            crc
+        } else {
+            crc32c_combine(self.crc, crc, len)
+        };
+        self.len += len;
+        self.at += len;
+        if self.len == SPAN {
+            self.done.push(self.crc);
+            self.crc = 0;
+            self.len = 0;
+        }
+    }
+
+    /// Joins a write's parts, the write at file offset `offset`: whether
+    /// they fit (it starts where the last ended, its head ends at most at
+    /// the open span's end and exactly there when a tail follows, and its
+    /// tail fits in one span).
+    fn add(&mut self, offset: u64, p: Parts) -> bool {
+        let (cut, len) = (p.cut as u64, p.len as u64);
+        let room = SPAN - self.len;
+        let fits = offset == self.at
+            && cut <= len
+            && cut <= room
+            && (cut == len || cut == room)
+            && len - cut <= SPAN;
+        if fits {
+            self.join(p.head, cut);
+            self.join(p.tail, len - cut);
+        }
+        fits
+    }
+
+    /// Closes the last span (if open) and returns the file's spans and its
+    /// length joined; ready for the next file.
+    fn finish(&mut self) -> (Vec<u32>, u64) {
+        if self.len > 0 {
+            self.done.push(self.crc);
+        }
+        let at = self.at;
+        let done = core::mem::take(&mut self.done);
+        *self = Self::default();
+        (done, at)
+    }
+}
+
 /// One write in flight.
 struct Pending {
     tag: u64,
     offset: u64,
     len: usize,
+    /// What it adds to the file's span CRCs.
+    sum: Sum,
     /// Its result, once its completion was collected.
     result: Option<RawResult<usize>>,
     /// Its admission, released when its completion is collected.
@@ -114,6 +279,8 @@ struct Writes<Q: Queue> {
     free: Vec<IoBuf>,
     /// The file being written: where its writes done reach without a gap.
     done_to: u64,
+    /// Its span CRCs, joined as far as its writes done reach (D-180).
+    spans: Spans,
     /// The first failure: the error, and the start of the write it lost
     /// (every write before it done).
     failed: Option<(Error, u64)>,
@@ -125,7 +292,8 @@ struct Writes<Q: Queue> {
 impl<Q: Queue> Writes<Q> {
     /// Submits `buf` at `offset` of `file`, its admission `charge` held
     /// until it completes; `chunk`: the chunk `buf` is from (a write with
-    /// no copy), else `buf` is a staging buffer.
+    /// no copy), else `buf` is a staging buffer; `sum`: what it adds to
+    /// the file's span CRCs (its parts asked of the queue when due).
     fn submit(
         &mut self,
         file: &Q::File,
@@ -133,6 +301,7 @@ impl<Q: Queue> Writes<Q> {
         buf: IoBuf,
         charge: Option<Held>,
         mut chunk: Option<Chunk>,
+        sum: Sum,
     ) -> Result<(), Error> {
         let len = buf.len();
         let tag = self.next_tag;
@@ -142,13 +311,21 @@ impl<Q: Queue> Writes<Q> {
             buf,
             dsync: false,
         };
-        match self.lane.submit(op, tag) {
+        let submitted = match sum {
+            Sum::Due { cut, .. } => {
+                self.lane
+                    .submit_digested(op, tag, Digest::new(crc_digest, cut))
+            }
+            Sum::None | Sum::Ready(_) => self.lane.submit(op, tag),
+        };
+        match submitted {
             Ok(()) => {
                 self.next_tag += 1;
                 self.pending.push_back(Pending {
                     tag,
                     offset,
                     len,
+                    sum,
                     result: None,
                     charge,
                     chunk,
@@ -175,11 +352,20 @@ impl<Q: Queue> Writes<Q> {
     /// writes done in order: a write that failed or came back short stops
     /// it there, recorded as the failure.
     fn file(&mut self) {
-        for comp in self.lane.done.drain() {
+        for (comp, digest) in self.lane.done.drain_digested() {
             let mut buf = comp.buf;
             if let Some(w) = self.pending.iter_mut().find(|w| w.tag == comp.tag) {
                 w.result = Some(comp.result);
                 w.charge = None;
+                // A whole write's parts, while its buffer is still here
+                // (from its queue's digest, else from the buffer).
+                if let Sum::Due { cut, len } = w.sum {
+                    if comp.result == Ok(w.len) {
+                        if let Some(p) = due_parts(cut, len, digest, buf.as_ref()) {
+                            w.sum = Sum::Ready(p);
+                        }
+                    }
+                }
                 // A chunk's buffer goes back to its stream now (a chunk
                 // whose completion has none is dropped when it is popped,
                 // its buffer counted lost).
@@ -205,7 +391,24 @@ impl<Q: Queue> Writes<Q> {
             };
             if self.failed.is_none() {
                 match result {
-                    Ok(n) if n == w.len => self.done_to = w.offset + w.len as u64,
+                    Ok(n) if n == w.len => {
+                        // Its parts joined to the file's spans in file
+                        // order: a write whose parts are missing or do
+                        // not fit is the region's failure.
+                        let joined = match w.sum {
+                            Sum::None => true,
+                            Sum::Ready(p) => self.spans.add(w.offset, p),
+                            Sum::Due { .. } => false,
+                        };
+                        if joined {
+                            self.done_to = w.offset + w.len as u64;
+                        } else {
+                            self.failed = Some((
+                                not_written(NotWrittenCause::Interrupted, ErrorContext::default()),
+                                w.offset,
+                            ));
+                        }
+                    }
                     Ok(_) => {
                         self.failed = Some((
                             not_written(NotWrittenCause::Interrupted, ErrorContext::default()),
@@ -297,7 +500,8 @@ impl<Q: Queue> Collect for RefCell<Writes<Q>> {
 pub struct FileSinkOptions {
     /// Its pacing on the target's device group: the background fields
     /// ([`StoreOptions::background_io`], pacing and the rest), as a store
-    /// on that device would take them.
+    /// on that device would take them. The sink writes at most 1 MiB at
+    /// once whatever `background_io` asks (D-180).
     pub store: StoreOptions,
 }
 
@@ -374,12 +578,14 @@ pub struct FileSink<P: Platform> {
     at: u64,
     info: Option<P::File>,
     file: Option<P::File>,
-    /// The region being written, its index, and its span CRCs so far.
+    /// The region being written and its index.
     cur: Option<RegionRecord>,
     index: u32,
-    span_crc: u32,
-    span_len: u64,
-    spans: Vec<u32>,
+    /// The stage's parts so far (D-180): the CRC-32C of its data bytes
+    /// before `stage_cut` (where the span it starts in ends) and after.
+    stage_cut: usize,
+    stage_head: u32,
+    stage_tail: u32,
     /// Every region written, with its span CRCs.
     done: Vec<(RegionRecord, Vec<u32>)>,
     /// What the regions written so far charge against the header's total.
@@ -442,9 +648,9 @@ impl<P: Platform> FileSink<P> {
             file: None,
             cur: None,
             index: 0,
-            span_crc: 0,
-            span_len: 0,
-            spans: Vec::new(),
+            stage_cut: 0,
+            stage_head: 0,
+            stage_tail: 0,
             done: Vec::new(),
             charged: 0,
             admit_failed: false,
@@ -504,12 +710,14 @@ impl<P: Platform> FileSink<P> {
         (charged <= header.total).then_some(charged)
     }
 
-    /// Submits the staging buffer's first `len` bytes (whole blocks) at
-    /// the current offset of `which` (the region's file, or
-    /// `regions.info`), admitted by the call's record first; the write
-    /// stays in flight (with up to [`DEPTH`] - 1 others) until a collection
-    /// completes it, and the next staging buffer is a completed write's.
-    fn write_stage(&mut self, len: usize, info_file: bool) -> Result<(), Error> {
+    /// Submits the staging buffer's first `len` bytes (whole blocks, the
+    /// first `data` of them staged, the rest padding) at the current
+    /// offset of `which` (the region's file, or `regions.info`), admitted
+    /// by the call's record first; the write stays in flight (with up to
+    /// [`DEPTH`] - 1 others) until a collection completes it, and the next
+    /// staging buffer is a completed write's. A data file's write carries
+    /// the stage's parts.
+    fn write_stage(&mut self, len: usize, data: usize, info_file: bool) -> Result<(), Error> {
         let Some(w) = self.writes.clone() else {
             return Err(refusal());
         };
@@ -530,8 +738,21 @@ impl<P: Platform> FileSink<P> {
             self.stage = Some(buf);
             return Err(refusal());
         };
-        w.borrow_mut().submit(file, self.at, buf, charge, None)?;
+        let sum = if info_file {
+            Sum::None
+        } else {
+            Sum::Ready(Parts {
+                cut: self.stage_cut.min(data),
+                len: data,
+                head: self.stage_head,
+                tail: self.stage_tail,
+            })
+        };
+        w.borrow_mut()
+            .submit(file, self.at, buf, charge, None, sum)?;
         self.at += len as u64;
+        self.stage_head = 0;
+        self.stage_tail = 0;
         // The next staging buffer: a completed write's, else one waited
         // for (the pool holds one per write in flight and one to fill).
         self.stage = loop {
@@ -636,8 +857,12 @@ impl<P: Platform> FileSink<P> {
             chunk.restore(buf);
             return Err(refusal());
         };
+        let sum = Sum::Due {
+            cut: span_cut(self.at, len),
+            len,
+        };
         w.borrow_mut()
-            .submit(file, self.at, buf, charge, Some(chunk))?;
+            .submit(file, self.at, buf, charge, Some(chunk), sum)?;
         self.at += len as u64;
         self.direct_writes += 1;
         self.failure_of(&w)
@@ -696,8 +921,13 @@ impl<P: Platform> FileSink<P> {
 
     /// Starts a file: its writes done counted from 0 (none in flight).
     fn start_file(&mut self) {
+        // Only after a file's last stage was written (or before the
+        // first): its parts were reset with it.
+        debug_assert_eq!(self.fill, 0, "a file started with bytes staged");
         if let Some(w) = &self.writes {
-            w.borrow_mut().done_to = 0;
+            let mut ws = w.borrow_mut();
+            ws.done_to = 0;
+            ws.spans = Spans::default();
         }
         self.fill = 0;
         self.at = 0;
@@ -714,45 +944,46 @@ impl<P: Platform> FileSink<P> {
         if let Some(b) = self.stage.as_mut() {
             b.as_mut_capacity()[self.fill..len].fill(0);
         }
-        self.write_stage(len, info_file)?;
+        self.write_stage(len, self.fill, info_file)?;
         self.fill = 0;
         Ok(())
     }
 
     /// Copies `bytes` into the staging buffer, writing it whenever full.
+    /// A data file's bytes are summed into the stage's parts from `bytes`
+    /// themselves, a slice at a time just before its copy (so the copy
+    /// reads it from cache), never from the copy (D-180).
     fn stage_bytes(&mut self, mut bytes: &[u8], info_file: bool) -> Result<(), Error> {
+        /// Summed and copied a slice at a time: small enough to stay in
+        /// a core's L1 and L2 between the two.
+        const SLICE: usize = 32 << 10;
         while !bytes.is_empty() {
+            if self.fill == 0 && !info_file {
+                // A new stage: where the span it starts in ends.
+                self.stage_cut = span_cut(self.at, self.piece);
+            }
             let Some(b) = self.stage.as_mut() else {
                 return Err(not_written(
                     NotWrittenCause::PoolExhausted,
                     ErrorContext::default(),
                 ));
             };
-            let n = bytes.len().min(self.piece - self.fill);
-            b.as_mut_capacity()[self.fill..self.fill + n].copy_from_slice(&bytes[..n]);
+            let n = bytes.len().min(self.piece - self.fill).min(SLICE);
+            let src = &bytes[..n];
+            if !info_file {
+                let (h, t) = src.split_at(self.stage_cut.saturating_sub(self.fill).min(n));
+                self.stage_head = crc32c_append(self.stage_head, h);
+                self.stage_tail = crc32c_append(self.stage_tail, t);
+            }
+            b.as_mut_capacity()[self.fill..self.fill + n].copy_from_slice(src);
             self.fill += n;
             bytes = &bytes[n..];
             if self.fill == self.piece {
-                self.write_stage(self.piece, info_file)?;
+                self.write_stage(self.piece, self.piece, info_file)?;
                 self.fill = 0;
             }
         }
         Ok(())
-    }
-
-    /// Extends the region's span CRCs over `bytes`.
-    fn crc_bytes(&mut self, mut bytes: &[u8]) {
-        while !bytes.is_empty() {
-            let n = bytes.len().min((SPAN - self.span_len) as usize);
-            self.span_crc = crc32c_append(self.span_crc, &bytes[..n]);
-            self.span_len += n as u64;
-            bytes = &bytes[n..];
-            if self.span_len == SPAN {
-                self.spans.push(self.span_crc);
-                self.span_crc = 0;
-                self.span_len = 0;
-            }
-        }
     }
 
     /// Cuts `file` to `len`, then flushes it (data and size).
@@ -820,7 +1051,9 @@ impl<P: Platform> FileSink<P> {
             None => Some(Pace::new(&qos, clock)),
         };
         let piece = self.pace.as_ref().map_or(UNPACED_PIECE, Pace::piece);
-        self.piece = (piece as u64).max(self.block).next_power_of_two() as usize;
+        // At most a span (D-180), so a write crosses at most one span's
+        // end (a block is at most 64 KiB, so it still fits).
+        self.piece = (piece as u64).max(self.block).next_power_of_two().min(SPAN) as usize;
         let align = [
             4096,
             ev.fs.dio_mem_align as usize,
@@ -869,6 +1102,7 @@ impl<P: Platform> FileSink<P> {
             pending: VecDeque::with_capacity(DEPTH),
             free,
             done_to: 0,
+            spans: Spans::default(),
             failed: None,
             wait_failed: None,
             next_tag: 0,
@@ -919,18 +1153,23 @@ impl<P: Platform> FileSink<P> {
         self.file = Some(file);
         self.cur = Some(record);
         self.start_file();
-        self.span_crc = 0;
-        self.span_len = 0;
-        self.spans = Vec::new();
         Ok(())
     }
 
     fn end_run(&mut self, declared: u64) -> Result<(), Error> {
         self.drain_stage(false)?;
         self.settle_writes()?;
-        if self.span_len > 0 {
-            self.spans.push(self.span_crc);
-            self.span_len = 0;
+        // Every write done and joined: the spans must cover the region's
+        // bytes exactly.
+        let (spans, joined) = match &self.writes {
+            Some(w) => w.borrow_mut().spans.finish(),
+            None => return Err(refusal()),
+        };
+        if joined != declared {
+            return Err(not_written(
+                NotWrittenCause::Interrupted,
+                ErrorContext::default(),
+            ));
         }
         let (Some(file), Some(record)) = (self.file.take(), self.cur.take()) else {
             return Err(refusal());
@@ -938,7 +1177,7 @@ impl<P: Platform> FileSink<P> {
         self.settle_file(&file, declared)?;
         // The region counts as exported once its name is durable too.
         self.sync_dir()?;
-        self.done.push((record, core::mem::take(&mut self.spans)));
+        self.done.push((record, spans));
         self.index += 1;
         Ok(())
     }
@@ -1056,7 +1295,6 @@ impl<P: Platform> ExportSink for FileSink<P> {
         if chunk.offset() != written || n > declared - written {
             return Err(self.refuse(written));
         }
-        self.crc_bytes(chunk.bytes());
         let staged = self.accept(chunk);
         match staged {
             Ok(()) => {
@@ -1421,8 +1659,17 @@ mod tests {
     /// A sink begun by hand for one append region whose stream length is
     /// `len` bytes.
     fn begun_by_hand(p: &SimPlatform, lend: usize, len: u64) -> FileSink<SimPlatform> {
-        let mut sink =
-            FileSink::create(p.clone(), Path::new("/out"), FileSinkOptions::default()).unwrap();
+        begun_by_hand_with(p, lend, len, FileSinkOptions::default())
+    }
+
+    /// [`begun_by_hand`] with the sink's options.
+    fn begun_by_hand_with(
+        p: &SimPlatform,
+        lend: usize,
+        len: u64,
+        opts: FileSinkOptions,
+    ) -> FileSink<SimPlatform> {
+        let mut sink = FileSink::create(p.clone(), Path::new("/out"), opts).unwrap();
         let header = ExportHeader {
             region_count: 1,
             block_size: 4096,
@@ -1475,6 +1722,244 @@ mod tests {
         sink.finish().unwrap();
         assert_eq!(sink.direct_writes(), 0);
         assert!(out_file(&p) == data);
+    }
+
+    /// The record's spans for the one region written by hand, and the
+    /// CRC-32C of each 1 MiB of its file, taken here.
+    fn spans_and_file(p: &SimPlatform) -> (Vec<u32>, Vec<u32>) {
+        let raw = p
+            .with_world(|w| {
+                w.media_of(&std::path::PathBuf::from("/out"), REGIONS_INFO)
+                    .map(<[u8]>::to_vec)
+            })
+            .unwrap();
+        let x = exportinfo::decode(&raw).unwrap();
+        let (_, spans) = x.regions().next().unwrap();
+        let got: Vec<u32> = (0..spans.len()).filter_map(|k| spans.get(k)).collect();
+        let want = out_file(p).chunks(SPAN as usize).map(crc32c).collect();
+        (got, want)
+    }
+
+    /// Parts join only where they fit (D-180): at the offset joined up to,
+    /// a head ending exactly at the open span's end when a tail follows, a
+    /// tail within one span. What joins is the CRC of the bytes in order.
+    #[test]
+    fn test_spans_join_only_parts_that_fit() {
+        let data: Vec<u8> = (0..(SPAN as usize) + 3 * 4096)
+            .map(|i| (i % 253) as u8)
+            .collect();
+        let parts = |from: usize, cut: usize, len: usize| Parts {
+            cut,
+            len,
+            head: crc32c(&data[from..from + cut]),
+            tail: crc32c(&data[from + cut..from + len]),
+        };
+        let mut sp = Spans::default();
+        assert!(sp.add(0, parts(0, 4096, 4096)));
+        // A gap, an overlap.
+        assert!(!sp.add(8192, parts(8192, 4096, 4096)));
+        assert!(!sp.add(0, parts(0, 4096, 4096)));
+        // A head past the open span's end; a head short of it with a tail.
+        let room = SPAN as usize - 4096;
+        assert!(!sp.add(4096, parts(4096, room + 4096, room + 4096)));
+        assert!(!sp.add(4096, parts(4096, 4096, 8192)));
+        // A tail longer than a span; a cut past the write.
+        let bad = Parts {
+            cut: room,
+            len: room + SPAN as usize + 1,
+            head: 0,
+            tail: 0,
+        };
+        assert!(!sp.add(4096, bad));
+        let bad = Parts {
+            cut: 8192,
+            len: 4096,
+            head: 0,
+            tail: 0,
+        };
+        assert!(!sp.add(4096, bad));
+        // Nothing joined by a refusal: the span's end, then a tail.
+        assert!(sp.add(4096, parts(4096, room, room + 8192)));
+        assert!(sp.add(SPAN + 8192, parts(SPAN as usize + 8192, 4096, 4096)));
+        let (spans, joined) = sp.finish();
+        assert_eq!(joined, data.len() as u64);
+        let want: Vec<u32> = data.chunks(SPAN as usize).map(crc32c).collect();
+        assert_eq!(spans, want);
+        // Ready for the next file.
+        assert_eq!(sp.finish(), (Vec::new(), 0));
+    }
+
+    /// Writes from chunks' own buffers that cross a span's end (192 KiB
+    /// chunks: the 6th and 11th do), their CRCs taken by the queue or, with
+    /// digests off, by the sink from the returned buffer: the spans match
+    /// the file either way.
+    #[test]
+    fn test_writes_from_chunks_crossing_spans_are_cut_where_they_end() {
+        for (seed, digests) in [(950, true), (951, false)] {
+            let (p, _s, log, stream) = by_hand(seed);
+            p.with_world(|w| w.set_digests(digests));
+            let piece = 192 << 10;
+            let data: Vec<u8> = (0..12 * piece).map(|i| (i % 249) as u8).collect();
+            let mut sink = begun_by_hand(&p, stream.lend(), data.len() as u64);
+            for at in (0..data.len()).step_by(piece) {
+                let c = stream
+                    .lend_bytes(log.state(), at as u64, &data[at..at + piece])
+                    .unwrap();
+                sink.data(c).unwrap();
+            }
+            sink.end_region().unwrap();
+            sink.finish().unwrap();
+            assert_eq!(sink.direct_writes(), 12);
+            assert_eq!(p.with_world(|w| w.digests()) > 0, digests);
+            assert!(out_file(&p) == data);
+            let (got, want) = spans_and_file(&p);
+            assert_eq!(got.len(), 3);
+            assert_eq!(got, want);
+        }
+    }
+
+    /// A stage that starts after a write from a chunk's own buffer (192
+    /// KiB) and a few bytes that are not a block: every later byte is
+    /// staged, in pieces that start off the pieces' grid, so one crosses
+    /// the first span's end and its parts are cut there.
+    #[test]
+    fn test_a_stage_crossing_a_span_is_cut_where_it_ends() {
+        let (p, _s, log, stream) = by_hand(952);
+        let data: Vec<u8> = (0..SPAN as usize + 300_000)
+            .map(|i| (i % 247) as u8)
+            .collect();
+        let mut sink = begun_by_hand(&p, stream.lend(), data.len() as u64);
+        let mut at = 0;
+        for len in [192 << 10, 1000]
+            .into_iter()
+            .chain(core::iter::repeat(100_000))
+        {
+            if at == data.len() {
+                break;
+            }
+            let end = (at + len).min(data.len());
+            let c = stream
+                .lend_bytes(log.state(), at as u64, &data[at..end])
+                .unwrap();
+            sink.data(c).unwrap();
+            at = end;
+        }
+        sink.end_region().unwrap();
+        sink.finish().unwrap();
+        assert_eq!(sink.direct_writes(), 1);
+        assert!(out_file(&p) == data);
+        let (got, want) = spans_and_file(&p);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got, want);
+    }
+
+    /// A sink asked for 4 MiB pieces writes at most a span at once (D-180):
+    /// its piece is capped there, so a stage of 3 MiB and more (every byte
+    /// staged behind a first one that is not a block) is written in 1 MiB
+    /// pieces, each crossing at most one span's end, and every span matches
+    /// the file.
+    #[test]
+    fn test_a_sink_asked_for_larger_pieces_writes_at_most_a_span() {
+        let (p, _s, log, stream) = by_hand(954);
+        let mut o = FileSinkOptions::default();
+        o.store.max_io = 8 << 20;
+        o.store.background_io = 4 << 20;
+        let data: Vec<u8> = (0..3 * SPAN as usize + 5000)
+            .map(|i| (i % 233) as u8)
+            .collect();
+        let mut sink = begun_by_hand_with(&p, stream.lend(), data.len() as u64, o);
+        assert_eq!(sink.piece as u64, SPAN);
+        let mut at = 0;
+        for len in core::iter::once(1000).chain(core::iter::repeat(100_000)) {
+            if at == data.len() {
+                break;
+            }
+            let end = (at + len).min(data.len());
+            let c = stream
+                .lend_bytes(log.state(), at as u64, &data[at..end])
+                .unwrap();
+            sink.data(c).unwrap();
+            at = end;
+        }
+        sink.end_region().unwrap();
+        sink.finish().unwrap();
+        assert_eq!(sink.direct_writes(), 0);
+        assert!(out_file(&p) == data);
+        let (got, want) = spans_and_file(&p);
+        assert_eq!(got.len(), 4);
+        assert_eq!(got, want);
+    }
+
+    /// A staged write that comes back short fails its region, though its
+    /// parts (taken from the source bytes) would fit: a file is never
+    /// shorter than its writes say.
+    #[test]
+    fn test_a_short_staged_write_fails_its_region() {
+        let (p, _s, log, stream) = by_hand(955);
+        let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        let mut sink = begun_by_hand(&p, stream.lend(), data.len() as u64);
+        p.with_world(|w| {
+            let n = w.writes();
+            w.faults_mut().short_write = Some(n + 1);
+        });
+        let c = stream.lend_bytes(log.state(), 0, &data).unwrap();
+        sink.data(c).unwrap();
+        assert!(sink.end_region().is_err());
+        assert!(sink.finish().is_err());
+    }
+
+    /// A due write's parts: from the digest, else from the buffer; a digest
+    /// out of a CRC's range falls back to the buffer; neither fails; in a
+    /// debug build a digest that disagrees with the buffer fails too.
+    #[test]
+    fn test_a_due_write_s_parts_come_from_its_digest_or_its_buffer() {
+        fn crc(b: &[u8]) -> u64 {
+            u64::from(crc32c(b))
+        }
+        fn wide(b: &[u8]) -> u64 {
+            u64::from(crc32c(b)) | (1 << 40)
+        }
+        fn wrong(b: &[u8]) -> u64 {
+            u64::from(crc32c(b) ^ 1)
+        }
+        let pool = BufPool::new(&PoolConfig::uniform(4096, 4096, 4096, 2)).unwrap();
+        let mut b = pool.take(4096).unwrap();
+        assert!(b.set_len(4096));
+        for (i, x) in b.as_mut_slice().iter_mut().enumerate() {
+            *x = (i % 199) as u8;
+        }
+        let want = Parts {
+            cut: 1000,
+            len: 4096,
+            head: crc32c(&b.as_slice()[..1000]),
+            tail: crc32c(&b.as_slice()[1000..]),
+        };
+        let d = |f| Some(Digest::new(f, 1000).apply(b.as_slice()));
+        assert_eq!(due_parts(1000, 4096, d(crc), Some(&b)), Some(want));
+        assert_eq!(due_parts(1000, 4096, d(crc), None), Some(want));
+        assert_eq!(due_parts(1000, 4096, None, Some(&b)), Some(want));
+        assert_eq!(due_parts(1000, 4096, d(wide), Some(&b)), Some(want));
+        assert_eq!(due_parts(1000, 4096, d(wide), None), None);
+        assert_eq!(due_parts(1000, 4096, None, None), None);
+        let checked = due_parts(1000, 4096, d(wrong), Some(&b));
+        assert_eq!(checked.is_none(), cfg!(debug_assertions));
+    }
+
+    /// A region whose writes, all done, do not cover its length in the
+    /// spans joined (a write that added nothing) fails at its end instead
+    /// of recording spans short of its file.
+    #[test]
+    fn test_a_region_whose_spans_fall_short_fails_at_its_end() {
+        let (p, _s, log, stream) = by_hand(953);
+        let data: Vec<u8> = (0..3 * 4096u32).map(|i| (i % 241) as u8).collect();
+        let mut sink = begun_by_hand(&p, stream.lend(), data.len() as u64);
+        let c = stream.lend_bytes(log.state(), 0, &data).unwrap();
+        sink.data(c).unwrap();
+        sink.settle_writes().unwrap();
+        // What the writes joined, lost.
+        sink.writes.as_ref().unwrap().borrow_mut().spans = Spans::default();
+        assert!(sink.end_region().is_err());
+        assert!(sink.finish().is_err());
     }
 
     /// `settle` waits until a write from a chunk's own buffer completes:
@@ -1704,6 +2189,7 @@ mod tests {
             pending: VecDeque::new(),
             free: Vec::new(),
             done_to: 0,
+            spans: Spans::default(),
             failed: None,
             wait_failed: None,
             next_tag: 0,
@@ -1715,7 +2201,7 @@ mod tests {
         for i in 0..3u64 {
             let mut b = pool.take(4096).unwrap();
             assert!(b.set_len(4096));
-            w.submit(&f, i * 4096, b, None, None).unwrap();
+            w.submit(&f, i * 4096, b, None, None, Sum::None).unwrap();
         }
         w.wait_all().unwrap();
         assert_eq!(w.done_to, 4096);

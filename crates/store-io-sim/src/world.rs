@@ -449,6 +449,12 @@ pub struct World {
     waits: u64,
     /// `Queue::reap` calls still to complete nothing ([`World::hold_reaps`]).
     held_reaps: u64,
+    /// Queues report no digests (D-180): the caller's own path.
+    no_digests: bool,
+    /// Every digest reported is wrong (a backend's fault).
+    digest_fault: bool,
+    /// Digests reported so far.
+    digests: u64,
     write_submits: u64,
     lock_calls: u64,
     pub(crate) submit_probe: SubmitProbe,
@@ -502,6 +508,9 @@ impl World {
             clock_ns: 0,
             waits: 0,
             held_reaps: 0,
+            no_digests: false,
+            digest_fault: false,
+            digests: 0,
             write_submits: 0,
             lock_calls: 0,
             submit_probe: SubmitProbe::default(),
@@ -741,6 +750,52 @@ impl World {
     /// still held; 0 clears it.
     pub fn hold_reaps(&mut self, n: u64) {
         self.held_reaps = n;
+    }
+
+    /// Whether queues apply the digests asked of them
+    /// (`Queue::submit_digested`, D-180) at completion, as a backend's worker
+    /// would (the default), or report none, as an inline backend does.
+    pub fn set_digests(&mut self, on: bool) {
+        self.no_digests = !on;
+    }
+
+    /// Makes every digest reported from now on wrong (its values' low bit
+    /// flipped): a backend that lies, which only a reader's check can catch.
+    pub fn set_digest_fault(&mut self, on: bool) {
+        self.digest_fault = on;
+    }
+
+    /// Digests the queues have reported.
+    #[must_use]
+    pub fn digests(&self) -> u64 {
+        self.digests
+    }
+
+    /// `digest` over an operation's transferred bytes, as a backend's
+    /// worker reports it (contract 6), counted; none when digests are off,
+    /// for a failure, or for a flush. Wrong under the digest fault.
+    pub(crate) fn digest(
+        &mut self,
+        digest: Option<store_io_platform::Digest>,
+        c: &store_io_platform::Completion,
+    ) -> Option<store_io_platform::Digested> {
+        let d = digest.filter(|_| !self.no_digests)?;
+        let (Some(b), Ok(n)) = (c.buf.as_ref(), c.result) else {
+            return None;
+        };
+        let bytes = b.as_slice().get(..n)?;
+        self.digests += 1;
+        if self.digest_fault {
+            // A digest over other bytes: the first one flipped.
+            let mut other = bytes.to_vec();
+            if let Some(x) = other.first_mut() {
+                *x ^= 1;
+            } else {
+                other.push(1);
+            }
+            return Some(d.apply(&other));
+        }
+        Some(d.apply(bytes))
     }
 
     /// Whether this `Queue::reap` is held back (and one fewer is).

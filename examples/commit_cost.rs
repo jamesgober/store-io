@@ -155,7 +155,7 @@ fn main() {
         "S store",
         "R raw file",
         "C raw on container",
-        "B raw, pool buf per op",
+        "F store, RWF_DSYNC proto",
         "K raw, held pool buf",
         "D raw RWF_DSYNC",
     ];
@@ -165,6 +165,7 @@ fn main() {
     // next, the last to the return.
     let mut seg = [0f64; NM + 1];
     let mut seg_n = 0u64;
+    let mut addrs = std::collections::BTreeSet::new();
     let mut run = |which: usize, until: Instant| -> (u64, Duration, [f64; 5]) {
         let mut n = 0u64;
         let mut ph = [0f64; 5];
@@ -172,6 +173,20 @@ fn main() {
         while Instant::now() < until {
             let a = Instant::now();
             let m = match which {
+                3 => {
+                    // F: the prototype fast path (one RWF_DSYNC write, no barrier).
+                    let slot = i_x[3] % half;
+                    src[..8].copy_from_slice(&i_x[3].to_le_bytes());
+                    g3_probe::clear();
+                    g3_probe::set_fast(true);
+                    let _ = pages
+                        .write_durable(pages.pos(slot * K4 as u64).unwrap(), &src)
+                        .unwrap();
+                    g3_probe::set_fast(false);
+                    i_x[3] += 1;
+                    let m = g3_probe::marks();
+                    [m[8].unwrap(), m[9].unwrap(), m[9].unwrap(), m[9].unwrap()]
+                }
                 0 => {
                     let slot = i_s % half;
                     src[..8].copy_from_slice(&i_s.to_le_bytes());
@@ -189,6 +204,7 @@ fn main() {
                     }
                     seg[NM] += ns(m[NM - 1], b);
                     seg_n += 1;
+                    let _ = addrs.insert(g3_probe::noted());
                     [m[8], m[9], m[13], m[14]]
                 }
                 _ => {
@@ -199,7 +215,7 @@ fn main() {
                         (&rf, (i % slots) * K4 as u64)
                     };
                     src[..8].copy_from_slice(&i.to_le_bytes());
-                    let mut tb = (which == 3).then(|| sub.take_buf(K4).unwrap());
+                    let mut tb = (which == 99).then(|| sub.take_buf(K4).unwrap());
                     let buf: &mut [u8] = match tb.as_mut() {
                         Some(b) => b.as_mut_slice(),
                         None => &mut *bufs[which],
@@ -277,6 +293,11 @@ fn main() {
         "store segments ns/op (to mark k; {NM} is the return), one mark costs {cal:.0} ns: {}",
         segs.join(" ")
     );
+    println!(
+        "store buffers used: {} distinct (first {:x?})",
+        addrs.len(),
+        addrs.iter().take(4).collect::<Vec<_>>()
+    );
     let med = |v: &[f64]| {
         let mut v = v.to_vec();
         v.sort_by(f64::total_cmp);
@@ -340,6 +361,12 @@ fn main() {
         .zip(&sides[1].means)
         .map(|(a, b)| a - b)
         .collect();
+    let d_fd: Vec<f64> = sides[3]
+        .means
+        .iter()
+        .zip(&sides[5].means)
+        .map(|(a, b)| a - b)
+        .collect();
     let d_sd: Vec<f64> = sides[0]
         .means
         .iter()
@@ -347,10 +374,12 @@ fn main() {
         .map(|(a, b)| a - b)
         .collect();
     println!(
-        "paired medians: D-R {:.3} us, S-D {:.3} us; rate D/R {:.3}",
+        "paired medians: D-R {:.3} us, S-D {:.3} us, F-D {:.3} us; rate D/R {:.3}, F/D {:.3}",
         med(&d_dr),
         med(&d_sd),
-        ms[1] / ms[5]
+        med(&d_fd),
+        ms[1] / ms[5],
+        ms[5] / ms[3]
     );
     let d_sm: Vec<f64> = sides[0]
         .means

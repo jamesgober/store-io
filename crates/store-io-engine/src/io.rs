@@ -419,6 +419,7 @@ where
         let mut buf = self.take(padded, c)?;
         store_io_core::g3_probe::mark(4);
         let dst = buf.as_mut_capacity();
+        store_io_core::g3_probe::note(dst.as_ptr() as usize);
         dst[..data.len()].copy_from_slice(data);
         store_io_core::g3_probe::mark(5);
         dst[data.len()..padded].fill(0);
@@ -464,7 +465,7 @@ where
             file: &self.inner.file,
             offset: r.map.locate(offset, padded as u64),
             buf,
-            dsync: self.inner.policy.dsync,
+            dsync: self.inner.policy.dsync || store_io_core::g3_probe::fast(),
         };
         // One span for the write, however it goes (as `Self::pump`'s).
         let _timed = obs.span(Stage::Write);

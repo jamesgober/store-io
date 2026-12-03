@@ -949,6 +949,10 @@ where
         store_io_core::g3_probe::mark(1);
         let t = self.write(pos, data)?;
         store_io_core::g3_probe::mark(12);
+        if store_io_core::g3_probe::fast() {
+            let s = &self.store;
+            return Ok(s.receipt(&self.state, t.start, t.end, 0, false, false));
+        }
         let r = self.sync_through_from(&t, entry);
         store_io_core::g3_probe::mark(15);
         r

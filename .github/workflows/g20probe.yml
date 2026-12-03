@@ -12,12 +12,14 @@ jobs:
       matrix:
         n: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
-        run: cargo build --release --example g20_probe
+        run: |
+          cargo build --release --example g20_probe
+          cargo build --release --manifest-path harness/Cargo.toml
       - name: A memory-backed device with a write-back cache
         run: |
           set -eux
@@ -40,3 +42,10 @@ jobs:
           for i in 1 2; do rm -rf /mnt/gates/g20-store; target/release/examples/g20_probe /mnt/gates 9 4; done
           sudo apt-get install -y -qq fio >/dev/null 2>&1 || true
           fio --name=q1 --filename=/mnt/gates/fio.dat --size=256M --rw=read --bs=1M --direct=1 --ioengine=psync --time_based --runtime=3 --group_reporting 2>/dev/null | grep -E "READ:" || true
+          rm -f /mnt/gates/fio.dat
+          mkdir -p "$RUNNER_TEMP/g1" "$RUNNER_TEMP/g2"
+          G20_ONLY=1 harness/target/release/store-io-harness gates --secs 3 --tier uring --settle 0 --dir /mnt/gates --out "$RUNNER_TEMP/g1" 2>&1 | grep -E "G20_ONLY alternated" || true
+          harness/target/release/store-io-harness gates --secs 3 --tier uring --settle 0 --dir /mnt/gates --out "$RUNNER_TEMP/g2" >/dev/null 2>&1 || true
+          grep -oE "alternated with fio \(store-io first[^|]*Read stream[^|]*" "$RUNNER_TEMP"/g2/*-gates.md || true
+          sed -n '/^| gate |/,/^$/p' "$RUNNER_TEMP"/g2/*-gates.md | grep -E "^\| (G3|G7|G20) " | cut -c1-200 || true
+          target/release/examples/g20_probe /mnt/gates 9 4

@@ -248,6 +248,23 @@ pub fn run(ctx: &Ctx) -> Section {
         "G7 and G20 are measured in 10 alternated rounds (`paired`), store-io first in half of them, against fio's best sequential read in the same round: PASS when the worse of the median per-round ratio and the pooled ratio (the two sides' medians) reaches the gate; NOT RESOLVABLE when it does not but the median's interval (2nd smallest to 2nd largest ratio, ~98%) does; FAIL when the interval is below the gate.".to_owned(),
         "The latency gates (+2 µs, +5 µs) are far below the spread of a virtual disk's flush (milliseconds): on such a disk they are expected to be NOT RESOLVABLE; certified results need bare metal (dev/TODO.md).".to_owned(),
     ];
+    // Probe (exp/g20 only): G20 alone in a fresh harness process.
+    if std::env::var_os("G20_ONLY").is_some() {
+        let file = ctx.path("gates-fio");
+        fio::lay_out(&file, SPAN).unwrap();
+        let aio = format!("--ioengine={}", fio::engine());
+        let sync = format!("--ioengine={}", fio::sync_engine());
+        let mut best = || {
+            let q8 = fio::job(&file, SPAN, &[aio.as_str(), "--rw=read", "--bs=1m", "--iodepth=8"], "read", ctx.secs, ctx.warmup)?;
+            let q1 = fio::job(&file, SPAN, &[sync.as_str(), "--rw=read", "--bs=1m"], "read", ctx.secs, ctx.warmup)?;
+            Ok((q8.bytes_per_s / 1e6, q1.bytes_per_s / 1e6))
+        };
+        let g20 = gates_g20::stream(ctx, &mut best);
+        for n in &g20.notes {
+            eprintln!("G20_ONLY {n}");
+        }
+        std::process::exit(0);
+    }
     // Each inner workload idles first, as the top-level ones do.
     let l1 = lone::run(ctx);
     ctx.settle("gates: concurrent");

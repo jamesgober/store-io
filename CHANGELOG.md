@@ -13,6 +13,12 @@
 
 ### Added
 
+- Platform: **`Owner::Pool`**, a queue used by one thread whose operations
+  run on the backend's worker threads where it has them, never inside the
+  caller's own calls (D-178). The Linux and macOS backends give it the
+  submit pool on either tier, never a ring; Windows and the simulator take
+  it as `Owner::Thread`. `Owner` is `#[non_exhaustive]`, so the variant
+  adds to the API without breaking it.
 - Engine and facade: **`ScanOptions` and `scan_with`** on append and
   page regions: a scan of class `Background` (the default, what `scan`
   does: `background_io` pieces, each admitted while the device's commits
@@ -27,6 +33,21 @@
 
 ### Changed
 
+- Engine: **on a RAM-backed device, an export's reads and its
+  `FileSink`'s writes run on the platform's worker threads** (V6f2b,
+  D-178): the export stream's queue (its source device RAM-backed) and
+  `FileSink`'s (its target's) are `Owner::Pool`, which changes the Linux
+  io_uring tier only (the synchronous tier and macOS pooled these queues
+  already). There a read or write completes inside its submit, so one
+  thread had paid every copy in turn; on the pool they overlap. A real
+  device keeps its ring, its whole depth in flight from one thread. On
+  CI's memory-backed device the export to `FileSink` went from 51 to 60%
+  of fio reading and writing at once (its lower side) to 75 to 88% on
+  three EPYC 9V74 runners; a Xeon 8573C runner, where the export was
+  already at 80%, stayed there. Such a pooled export stream keeps its
+  depth (D-177's one-at-a-time rule is for a stream's own ring), and the
+  pool's size (`t3_pool_threads`) bounds it. A read stream outside an
+  export, and `StoreSink`, keep their queues.
 - Engine: **a read stream reads one at a time when its reads complete
   inline** (D-177). It keeps up to its depth of reads in flight, but once
   each of its last `depth` reads completed by the first reap after its own

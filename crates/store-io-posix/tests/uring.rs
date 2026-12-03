@@ -405,6 +405,86 @@ fn test_only_queues_with_several_operations_in_flight_get_a_ring() {
     }
 }
 
+/// A queue whose operations go to the worker threads (`Owner::Pool`,
+/// D-178) runs on the submit pool on the io_uring tier too, never a ring,
+/// even registered; its writes and reads land where they were aimed.
+#[test]
+fn test_a_pooled_queue_runs_on_the_submit_pool_on_either_tier() {
+    let Some(f) = fixture(8) else { return };
+    let lone =
+        f.p.queue(QueueConfig {
+            depth: 8,
+            owner: Owner::Pool,
+            ..QueueConfig::default()
+        })
+        .unwrap();
+    assert!(
+        lone.workers().is_some(),
+        "not parallel: on the submit pool too"
+    );
+    drop(lone);
+    let q = queue(&f.p, Owner::Pool, 8);
+    assert!(q.workers().is_some(), "on the submit pool");
+    assert!(
+        format!("{:?}", q.waker()).contains("pooled"),
+        "{:?}",
+        q.waker()
+    );
+    let r =
+        f.p.queue_registered(
+            QueueConfig {
+                depth: 8,
+                parallel: true,
+                owner: Owner::Pool,
+                ..QueueConfig::default()
+            },
+            &f.file,
+        )
+        .unwrap();
+    assert!(r.workers().is_some(), "registered: on the submit pool too");
+    drop(r);
+    f.p.allocate(&f.file, 4 * BLOCK as u64).unwrap();
+    let mut q = q;
+    for i in 0..4u64 {
+        let buf = filled(&f.pool, BLOCK, 0x40 + i as u8);
+        q.submit(
+            IoOp::Write {
+                file: &f.file,
+                offset: i * BLOCK as u64,
+                buf,
+                dsync: false,
+            },
+            i,
+        )
+        .unwrap();
+    }
+    let mut done = 0;
+    while done < 4 {
+        let c = one(&mut q);
+        assert_eq!(c.result, Ok(BLOCK));
+        done += 1;
+    }
+    for i in 0..4u64 {
+        let buf = f.pool.take(BLOCK).unwrap();
+        q.submit(
+            IoOp::Read {
+                file: &f.file,
+                offset: i * BLOCK as u64,
+                buf,
+            },
+            10 + i,
+        )
+        .unwrap();
+        let c = one(&mut q);
+        assert_eq!(c.result, Ok(BLOCK));
+        let b = c.buf.unwrap();
+        assert!(
+            b.as_slice()[..BLOCK].iter().all(|&x| x == 0x40 + i as u8),
+            "block {i}"
+        );
+    }
+}
+
 /// A thread-owned ring with the file registered (D-078): a read goes through
 /// the direct descriptor (the file's read-only twin), a write never does (it
 /// stays on the file's own descriptor, D-107), and the bytes are exactly

@@ -468,6 +468,8 @@ pub struct World {
     range_allocations: u64,
     gap_fill_bytes: u64,
     queues: u64,
+    /// Each queue made, by whose it is.
+    queue_owners: Vec<store_io_platform::Owner>,
     set_lens: u64,
     allocated: u64,
     trace: Vec<TraceEvent>,
@@ -514,6 +516,7 @@ impl World {
             range_allocations: 0,
             gap_fill_bytes: 0,
             queues: 0,
+            queue_owners: Vec::new(),
             set_lens: 0,
             allocated: 0,
             trace: Vec::new(),
@@ -814,9 +817,17 @@ impl World {
         self.queues
     }
 
-    /// Counts a queue made.
-    pub(crate) fn queue_made(&mut self) {
+    /// Counts a queue made, and records whose it is.
+    pub(crate) fn queue_made(&mut self, owner: store_io_platform::Owner) {
         self.queues += 1;
+        self.queue_owners.push(owner);
+    }
+
+    /// Each queue made so far, by whose it is ([`store_io_platform::Owner`]),
+    /// in the order made.
+    #[must_use]
+    pub fn queue_owners(&self) -> &[store_io_platform::Owner] {
+        &self.queue_owners
     }
 
     /// Reads completed so far, successful or not (misaligned ones excepted:

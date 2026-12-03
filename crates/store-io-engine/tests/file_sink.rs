@@ -14,7 +14,7 @@ use store_io_engine::{
 };
 use store_io_format::crc32c::crc32c;
 use store_io_format::exportinfo::{self, SPAN};
-use store_io_platform::Platform;
+use store_io_platform::{Owner, Platform};
 use store_io_sim::{SimConfig, SimPlatform};
 
 const DIR: &str = "/db";
@@ -285,6 +285,51 @@ fn export(
     sink: &mut dyn ExportSink,
 ) -> Result<ExportReport, Box<ExportError>> {
     s.export(sink)
+}
+
+/// An export's queues copy in bulk on the platform's worker threads
+/// (`Owner::Pool`, D-178) on a RAM-backed device, its stream's and its
+/// `FileSink`'s; on any other device, and for an ordinary read stream, the
+/// caller's own (`Owner::Thread`).
+#[test]
+fn test_an_export_s_queues_are_pooled_only_on_a_ram_backed_device() {
+    let probe = SimPlatform::new(SimConfig::volatile(3071));
+    let mut ram = Store::create(probe, Path::new(DIR), opts())
+        .unwrap()
+        .report()
+        .evidence
+        .clone();
+    ram.device.bus = store_io_core::evidence::Bus::Ram;
+    for (seed, evidence, want) in [(3072, None, Owner::Thread), (3073, Some(ram), Owner::Pool)] {
+        let p = SimPlatform::new(SimConfig {
+            evidence,
+            ..SimConfig::volatile(seed)
+        });
+        let mut o = opts();
+        o.trust.override_refusal = true;
+        let s = Store::create(p.clone(), Path::new(DIR), o).unwrap();
+        let data = page(&s, "pages", 8 * B, 1);
+        out_dir(&p);
+        let before = p.with_world(|w| w.queue_owners().len());
+        let mut fs = sink(&p);
+        let r = export(&s, &mut fs).unwrap();
+        assert!(r.complete);
+        drop(fs);
+        let made: Vec<Owner> = p.with_world(|w| w.queue_owners()[before..].to_vec());
+        let bulk = made.iter().filter(|o| **o == want).count();
+        assert!(bulk >= 2, "{want:?}: the stream's and the sink's: {made:?}");
+        if want == Owner::Pool {
+            assert_eq!(bulk, 2, "only the export's two: {made:?}");
+        }
+        assert_eq!(media(&p, "region-00000.data").as_deref(), Some(&data[..]));
+        let pages = s.provision_page_region("more", 4 * B).unwrap();
+        let before = p.with_world(|w| w.queue_owners().len());
+        for c in pages.read_stream(0..4 * B).unwrap() {
+            drop(c.unwrap());
+        }
+        let made: Vec<Owner> = p.with_world(|w| w.queue_owners()[before..].to_vec());
+        assert_eq!(made, vec![Owner::Thread], "a read stream's");
+    }
 }
 
 /// Every region's bytes in its own file, exactly its stream length, and a

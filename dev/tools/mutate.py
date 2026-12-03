@@ -2150,9 +2150,16 @@ M = [
  (FILE_SINK_SRC, '                if buf.is_some() {', '                if false {', FILE_SINK_LIB),
  (STREAM_SRC, '        debug_assert!(self.lent > 0, "a buffer lost that was not lent");\n        self.lent = self.lent.saturating_sub(1);', '        debug_assert!(self.lent > 0, "a buffer lost that was not lent");', STREAM_UNIT_T),
  # D-177: a read stream reads one at a time when its reads complete inline.
- (STREAM_SRC, '        if self.inline >= depth {', '        if false {', STREAM_UNIT_T),
+ (STREAM_SRC, '        if self.inline >= depth && !self.pooled {', '        if self.inline >= depth && !self.pooled && false {', STREAM_UNIT_T),
  (STREAM_SRC, '                self.inline = 0;\n                self.window = depth;', '                self.inline = 0;', STREAM_UNIT_T),
  (STREAM_SRC, '        let window = self.window.clamp(1, self.depth()) as u64;', '        let window = self.depth() as u64;', STREAM_UNIT_T),
+ # V6f2b (D-178): an export's queues on the platform's worker threads.
+ ('crates/store-io-posix/src/lib.rs', '            let pooled = cfg.owner == Owner::Pool;', '            let pooled = cfg.owner == Owner::Pool && false;', ["-p", "store-io-posix", "--test", "uring"]),
+ (FILE_SINK_SRC, '                owner: crate::submitter::bulk_owner(&ev),', '                owner: store_io_platform::Owner::Thread,', FILE_SINK_T),
+ (STREAM_SRC, '            crate::submitter::bulk_owner(&self.inner.report.evidence)\n        } else {', '            store_io_platform::Owner::Thread\n        } else {', FILE_SINK_T),
+ ('crates/store-io-engine/src/submitter/mod.rs', '    if ev.device.bus == store_io_core::evidence::Bus::Ram {', '    if ev.device.bus == store_io_core::evidence::Bus::Ram && false {', FILE_SINK_T),
+ (STREAM_SRC, '        if self.inline >= depth && !self.pooled {', '        if self.inline >= depth && (!self.pooled || true) {', STREAM_UNIT_T),
+ ('crates/store-io-posix/src/lib.rs', '            if cfg.parallel || pooled {', '            if cfg.parallel {', ["-p", "store-io-posix", "--test", "uring"]),
 ]
 
 def kill_stuck_tests():

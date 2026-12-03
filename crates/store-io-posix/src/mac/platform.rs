@@ -260,7 +260,8 @@ impl Platform for PosixPlatform {
     }
 
     fn queue(&self, cfg: QueueConfig) -> RawResult<PosixQueue> {
-        if cfg.parallel {
+        // A pooled queue (`Owner::Pool`, D-178) on the submit pool too.
+        if cfg.parallel || cfg.owner == store_io_platform::Owner::Pool {
             Ok(PosixQueue::pooled(cfg, self.submit_pool(cfg.pool_threads)?))
         } else {
             Ok(PosixQueue::new(cfg))

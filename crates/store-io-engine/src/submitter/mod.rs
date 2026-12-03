@@ -179,11 +179,17 @@ where
     /// A queue of `depth` operations for one thread alone (a `Submitter`'s,
     /// a read stream's).
     pub(crate) fn thread_queue(&self, depth: u32) -> Result<P::Queue, Error> {
+        self.thread_queue_of(depth, Owner::Thread)
+    }
+
+    /// As [`Self::thread_queue`], owned as `owner` says ([`Owner::Pool`]: a
+    /// bulk copy's, its operations on the platform's worker threads).
+    pub(crate) fn thread_queue_of(&self, depth: u32, owner: Owner) -> Result<P::Queue, Error> {
         let qcfg = QueueConfig {
             depth,
             parallel: true,
             pool_threads: self.inner.opts.t3_pool_threads,
-            owner: Owner::Thread,
+            owner,
         };
         let inner = &*self.inner;
         // The file outlives the queue: a registering backend keeps its own
@@ -1181,5 +1187,20 @@ where
             self.store.wake_frontiers();
         }
         self.store.unregister_submitter(self.id);
+    }
+}
+
+/// The queue owner for a bulk copy's reads or writes (an export's stream,
+/// a `FileSink`) on a device with evidence `ev` (D-178): on a RAM-backed
+/// device, whose reads and writes complete inside their submit, the
+/// platform's worker threads ([`Owner::Pool`]), so the copies leave the
+/// caller's thread and overlap; on any other device the caller's own queue
+/// ([`Owner::Thread`]): a ring keeps the whole depth in flight from one
+/// thread, where the pool would hold it to its threads.
+pub(crate) fn bulk_owner(ev: &store_io_core::evidence::Evidence) -> Owner {
+    if ev.device.bus == store_io_core::evidence::Bus::Ram {
+        Owner::Pool
+    } else {
+        Owner::Thread
     }
 }

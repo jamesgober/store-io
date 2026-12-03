@@ -1,9 +1,11 @@
 //! The POSIX queue. Inline (Linux's synchronous tier, T3, and every lone
 //! operation on macOS), each operation is one system call made inside
 //! `submit`, and its completion is pushed into a fixed ready ring; pooled
-//! (`QueueConfig::parallel`, D-096), `submit` hands the operation to the
-//! platform's submit pool and its completion arrives in the queue's inbox.
-//! On Linux's io_uring tier the queue is a ring (`crate::uring::queue`).
+//! (`QueueConfig::parallel`, D-096, or `Owner::Pool` on either tier,
+//! D-178), `submit` hands the operation to the platform's submit pool and
+//! its completion arrives in the queue's inbox. On Linux's io_uring tier
+//! any other queue that keeps several operations in flight is a ring
+//! (`crate::uring::queue`).
 //! The system calls themselves are the OS's (`sys::write_data`,
 //! `read_data`, `flush_data`).
 
@@ -36,7 +38,8 @@ use crate::uring::ring::Flavour;
 /// Holding no completion, it also performs an operation directly
 /// (`Queue::perform`): the same system call and checks, no completion.
 ///
-/// **Pooled** ([`QueueConfig::parallel`]): `submit` makes the same checks,
+/// **Pooled** ([`QueueConfig::parallel`], or [`store_io_platform::Owner::Pool`]
+/// on either tier): `submit` makes the same checks,
 /// then queues the operation on the platform's submit pool and returns; the
 /// operations run concurrently on the pool's workers and complete in any
 /// order, and `wait` blocks, untimed, until enough of them have completed. A
@@ -51,7 +54,8 @@ use crate::uring::ring::Flavour;
 ///
 /// **io_uring** (Linux, a platform on `LinuxTier::Uring`), for a queue
 /// that keeps several operations in flight (`parallel`, or
-/// [`store_io_platform::Owner::Thread`]): each read and write is submitted
+/// [`store_io_platform::Owner::Thread`]), unless it is of
+/// [`store_io_platform::Owner::Pool`] (pooled): each read and write is submitted
 /// to a ring without blocking and completes asynchronously. A queue for one
 /// thread gets a ring only that thread may use (any other gets `EXDEV`); a
 /// parallel shared queue gets a ring any thread may use, one at a time. A

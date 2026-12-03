@@ -819,7 +819,7 @@ impl Platform for SimPlatform {
 
     fn queue(&self, cfg: QueueConfig) -> RawResult<SimQueue> {
         let mut w = lock(&self.world);
-        w.queue_made();
+        w.queue_made(cfg.owner);
         Ok(SimQueue {
             _live: w.live(),
             world: Arc::clone(&self.world),

@@ -69,7 +69,7 @@ use store_io_format::crc32c::crc32c_append;
 use store_io_format::exportinfo::{self, InfoHeader, RegionRecord, SPAN};
 use store_io_format::meta::{RegionKind, RegionName};
 use store_io_format::meta2::max_object;
-use store_io_platform::{FileName, IoOp, Owner, Platform, Queue, QueueConfig, RawResult};
+use store_io_platform::{FileName, IoOp, Platform, Queue, QueueConfig, RawResult};
 
 use crate::call::{self, CallState};
 use crate::exec::{Lane, LaneMark, owned_lane};
@@ -854,11 +854,14 @@ impl<P: Platform> FileSink<P> {
             .queue(QueueConfig {
                 depth: DEPTH as u32,
                 // Several writes in flight before a wait (the Linux
-                // backend otherwise performs each inside `submit`), on
-                // the sink's one thread.
+                // backend otherwise performs each inside `submit`); on a
+                // RAM-backed target on the platform's worker threads
+                // (D-178: a write there completes inside its submit, so
+                // its copy then leaves the export's thread, which reads
+                // meanwhile).
                 parallel: true,
                 pool_threads: self.opts.store.t3_pool_threads,
-                owner: Owner::Thread,
+                owner: crate::submitter::bulk_owner(&ev),
             })
             .map_err(|raw| io(Op::Queue, raw))?;
         let writes = Rc::new(RefCell::new(Writes {

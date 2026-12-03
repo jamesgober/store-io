@@ -78,9 +78,11 @@ pub struct StoreOptions {
     pub queue_depth: u32,
     /// Worker threads for the platform's submit pool, which runs the
     /// independent operations of a page batch or a large read concurrently
-    /// on the Linux synchronous tier (D-051, D-096); 0 = one per CPU, at most
-    /// 32. The pool is shared by every store on the platform and sized by the
-    /// first store that uses it (at most 256); other backends ignore this.
+    /// on the Linux synchronous tier (D-051, D-096), and an export's reads
+    /// and `FileSink`'s writes on a RAM-backed device on either tier
+    /// (D-178); 0 = one per CPU, at most 32. The pool is shared by every
+    /// store on the platform and sized by the first store that uses it (at
+    /// most 256); other backends ignore this.
     pub t3_pool_threads: u32,
     /// How far, in bytes, a new append may start ahead of the oldest
     /// incomplete one on the same region, in blocks: rounded down to a power

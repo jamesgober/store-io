@@ -33,7 +33,9 @@
 //!   write is followed by one `fdatasync`;
 //! - runs the operations of a parallel queue (`QueueConfig::parallel`) on a
 //!   bounded pool of worker threads, started on first use and parked untimed
-//!   while idle (D-051, D-096); every other queue stays inline;
+//!   while idle (D-051, D-096), on the io_uring tier only those of a queue of
+//!   `Owner::Pool` (D-178); every other queue stays inline (or, on that
+//!   tier, gets a ring);
 //! - gathers `Evidence` from statfs, statx, `/proc/self/mountinfo`, the ext4
 //!   effective options, inode flags, the sysfs block tree, NVMe Identify (when
 //!   the device node can be opened) and the DMI tables. Every sysfs, procfs
@@ -648,7 +650,10 @@ mod platform {
             // blocking call's lane) does it inline with one system call on
             // the io_uring tier too: a ring round trip for a lone operation
             // costs more than the call (D-104), and buys nothing.
-            let ring = cfg.parallel || cfg.owner == Owner::Thread;
+            // A pooled queue (`Owner::Pool`) runs on the submit pool on
+            // either tier (D-178).
+            let pooled = cfg.owner == Owner::Pool;
+            let ring = !pooled && (cfg.parallel || cfg.owner == Owner::Thread);
             if self.tier == LinuxTier::Uring && ring {
                 let owned = cfg.owner == Owner::Thread;
                 let asked = reg.is_some();
@@ -674,7 +679,7 @@ mod platform {
                     }
                 }
             }
-            if cfg.parallel {
+            if cfg.parallel || pooled {
                 Ok(PosixQueue::pooled(cfg, self.submit_pool(cfg.pool_threads)?))
             } else {
                 Ok(PosixQueue::new(cfg))

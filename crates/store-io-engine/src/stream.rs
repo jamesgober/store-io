@@ -439,6 +439,10 @@ where
     /// reads in a row that completed inline.
     window: usize,
     inline: usize,
+    /// Its reads run on the platform's worker threads (D-178): it keeps its
+    /// depth whatever they complete by (each read, one at a time, would be
+    /// a hop to a worker and back).
+    pooled: bool,
     /// The current part's next read, and the block-aligned end of its span.
     next: u64,
     end: u64,
@@ -649,6 +653,7 @@ where
             lend: 0,
             window: 0,
             inline: 0,
+            pooled: false,
             next,
             end,
             req: 0,
@@ -710,7 +715,16 @@ where
                 (depth, bufs.len() - 1 - depth, bufs)
             }
         };
-        let queue = self.thread_queue(depth as u32)?;
+        // An export's stream copies in bulk beside its sink's writes: on a
+        // RAM-backed device its reads on the platform's worker threads
+        // (D-178).
+        let owner = if open {
+            crate::submitter::bulk_owner(&self.inner.report.evidence)
+        } else {
+            store_io_platform::Owner::Thread
+        };
+        let queue = self.thread_queue_of(depth as u32, owner)?;
+        s.pooled = owner == store_io_platform::Owner::Pool;
         let mark = Arc::new(LaneMark::new());
         s.lane = Some(owned_lane(queue, &mark, depth));
         s.mark = Some(self.register_submitter(&mark));
@@ -1147,7 +1161,7 @@ where
                 self.window = depth;
             }
         }
-        if self.inline >= depth {
+        if self.inline >= depth && !self.pooled {
             self.window = 1;
         }
     }
@@ -1929,6 +1943,46 @@ mod collect_tests {
         p.with_world(|w| w.hold_reaps(0));
         assert!(back == data);
         assert!(most > 1, "{most} in flight");
+    }
+
+    /// An export's stream on a RAM-backed device (its reads on the
+    /// platform's worker threads, D-178) keeps its depth however its reads
+    /// complete: each read, one at a time, would be a hop to a worker.
+    #[test]
+    fn test_a_pooled_export_stream_keeps_its_depth() {
+        let probe = SimPlatform::new(SimConfig::volatile(80));
+        let mut ram = Store::create(probe, Path::new("/s"), StoreOptions::default())
+            .unwrap()
+            .report()
+            .evidence
+            .clone();
+        ram.device.bus = store_io_core::evidence::Bus::Ram;
+        let p = SimPlatform::new(SimConfig {
+            evidence: Some(ram),
+            ..SimConfig::volatile(81)
+        });
+        let mut o = StoreOptions {
+            max_io: 128 << 10,
+            ..StoreOptions::default()
+        };
+        o.trust.override_refusal = true;
+        let s = Store::create(p.clone(), Path::new("/s"), o).unwrap();
+        let log = s.provision_append_region("log", LEN as u64).unwrap();
+        let data: Vec<u8> = (0..LEN).map(|i| (i % 251) as u8).collect();
+        let t = log.append(&data).unwrap();
+        let _receipt = log.sync_through(&t).unwrap();
+        p.with_world(|w| w.advance_clock_ns(10_000_000_000));
+        let stream = s.export_stream(None, None).unwrap();
+        stream
+            .add_part(log.state(), 0..LEN as u64, Locator::Map)
+            .unwrap();
+        let depth = stream.window().1;
+        let mut back = Vec::new();
+        while back.len() < LEN {
+            back.extend_from_slice(stream.pull().unwrap().unwrap().bytes());
+        }
+        assert!(back == data);
+        assert_eq!(stream.window().0, depth, "pooled: its depth kept");
     }
 
     /// One read that does not complete inline, after many that did: the

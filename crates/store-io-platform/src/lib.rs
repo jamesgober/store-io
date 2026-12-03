@@ -169,16 +169,19 @@ pub struct QueueConfig {
     /// on worker threads. `false` (the default) keeps every operation on the
     /// calling thread: the Linux backend then performs each inside `submit`
     /// on either tier, since a caller that waits for every operation gains
-    /// nothing from a ring (D-104).
+    /// nothing from a ring (D-104); a queue of [`Owner::Pool`] runs on the
+    /// worker threads whatever this says.
     pub parallel: bool,
     /// Worker threads for the backend's shared pool, used only if this queue
     /// is the one that starts it (0 = the backend's default; a backend may
     /// cap it). A pool already running is never resized; the backend reports
     /// its size.
     pub pool_threads: u32,
-    /// Who uses the queue: one thread for its whole life, or any thread that
-    /// borrows it (D-081, D-083). A backend may set the queue up differently
-    /// for each (a thread-owned io_uring ring); others ignore it.
+    /// Who uses the queue: one thread for its whole life, any thread that
+    /// borrows it (D-081, D-083), or one thread whose operations run on the
+    /// backend's worker threads (D-178). A backend may set the queue up
+    /// differently for each (a thread-owned io_uring ring, the submit pool);
+    /// others ignore it.
     pub owner: Owner,
 }
 
@@ -202,6 +205,14 @@ pub enum Owner {
     Shared,
     /// Used by one thread for its whole life (an engine-layer submitter).
     Thread,
+    /// Used by one thread for its whole life, its operations run on the
+    /// backend's worker threads where it has them, never inside the
+    /// caller's own calls (a bulk copy's queue, D-178: where a read or
+    /// write completes inside its submit, a memory-backed device's, its
+    /// copy then leaves the caller's thread, so a copy's reads and writes
+    /// overlap). A backend without worker threads takes it as
+    /// [`Owner::Thread`].
+    Pool,
 }
 
 /// Which kernel interface the Linux backend's queues use (D-082). Other

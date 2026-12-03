@@ -447,6 +447,10 @@ where
                 fill(slot.as_mut_capacity(), data, padded);
                 store_io_buf::g3_stamp::stamp(18);
                 fill(core::hint::black_box(slot.as_mut_capacity()), core::hint::black_box(data), padded);
+                store_io_buf::g3_stamp::stamp(2);
+                store_io_buf::g3_stamp::copy_to_scratch(data);
+                store_io_buf::g3_stamp::stamp(19);
+                store_io_buf::g3_stamp::note("store", slot.as_mut_capacity().as_ptr() as usize, data.as_ptr() as usize);
                 let _fits = slot.set_len(padded);
                 Via::Direct(slot, None)
             }

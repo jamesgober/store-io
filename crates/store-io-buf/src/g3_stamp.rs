@@ -64,3 +64,37 @@ pub fn take() -> Vec<(u64, u64)> {
         .map(|i| (SUM.with(|s| s[i].replace(0)), CNT.with(|c| c[i].replace(0))))
         .collect()
 }
+
+thread_local! {
+    static SCRATCH: Cell<usize> = const { Cell::new(0) };
+}
+static NOTED: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
+
+/// Prints the copy's addresses once (probe 12).
+pub fn note(what: &str, dst: usize, src: usize) {
+    if NOTED[usize::from(what == "store")].swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    println!(
+        "{what}: dst {dst:#x} src {src:#x} dst%4096 {} src%4096 {} (dst-src)%4096 {}",
+        dst % 4096,
+        src % 4096,
+        dst.wrapping_sub(src) % 4096
+    );
+}
+
+/// Copies `data` into a heap buffer of this thread's (probe 12).
+#[inline(never)]
+pub fn copy_to_scratch(data: &[u8]) {
+    let p = SCRATCH.with(|s| {
+        if s.get() == 0 {
+            let l = std::alloc::Layout::from_size_align(16384, 4096).unwrap();
+            // SAFETY: non-zero size; leaked for the thread's life.
+            s.set(unsafe { std::alloc::alloc_zeroed(l) } as usize);
+        }
+        s.get()
+    });
+    // SAFETY: `p` is a live 16 KiB allocation; `data` is at most 16 KiB here.
+    let dst = unsafe { core::slice::from_raw_parts_mut(p as *mut u8, data.len()) };
+    dst.copy_from_slice(core::hint::black_box(data));
+}

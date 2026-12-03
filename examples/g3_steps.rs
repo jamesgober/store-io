@@ -23,7 +23,7 @@ const K4: usize = 4096;
 const SPAN: u64 = 256 << 20;
 const O_DIRECT: i32 = 0o40000;
 
-const STEPS: [(usize, &str); 19] = [
+const STEPS: [(usize, &str); 20] = [
     (0, "write_entry (clock)"),
     (1, "write: pass, ready, check, ctx"),
     (15, "thread_hint"),
@@ -31,6 +31,7 @@ const STEPS: [(usize, &str); 19] = [
     (17, "read source lines"),
     (18, "copy into slot (first)"),
     (2, "copy into slot (again, probe only)"),
+    (19, "copy into heap scratch (probe only)"),
     (3, "before_issue + note_commit"),
     (4, "pwrite (perform_write)"),
     (5, "settle performed + sample"),
@@ -92,6 +93,8 @@ fn main() {
                 st::begin();
                 rbuf.copy_from_slice(&src);
                 st::stamp(12);
+                st::note("raw", rbuf.as_ptr() as usize, src.as_ptr() as usize);
+                st::begin();
                 rf.write_at(rbuf, (k % slots) * K4 as u64).unwrap();
                 st::stamp(13);
                 rf.sync_data().unwrap();

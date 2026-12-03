@@ -18,7 +18,8 @@ use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use store_io_platform::OsError;
 use store_io_platform::{
-    Completion, CompletionBuf, Digest, IoBuf, IoOp, Queue, QueueConfig, RawResult, Rejected, Wake,
+    Completion, CompletionBuf, Digest, IoBuf, IoOp, Performed, Queue, QueueConfig, RawResult,
+    Rejected, Wake,
 };
 
 use crate::file::PosixFile;
@@ -517,6 +518,47 @@ impl Queue for PosixQueue {
             return Ok(Err(op));
         }
         Ok(Ok(check(op, PosixFile::raw)?.perform()))
+    }
+
+    /// `perform`'s checks (`check`) and `Work::perform`'s system call, from
+    /// the borrowed `data`.
+    fn perform_write(
+        &mut self,
+        file: &PosixFile,
+        offset: u64,
+        data: &[u8],
+        dsync: bool,
+    ) -> Option<Performed> {
+        if !self.performs() {
+            return None;
+        }
+        if !file.is_writable() {
+            return Some(Performed::Refused(Some(sys::errno(libc::EBADF))));
+        }
+        let Ok(offset) = libc::off_t::try_from(offset) else {
+            return Some(Performed::Refused(Some(sys::errno(libc::EINVAL))));
+        };
+        Some(Performed::Done(sys::write_data(
+            file.raw(),
+            data.as_ptr(),
+            data.len(),
+            offset,
+            dsync,
+            file.traits(),
+        )))
+    }
+
+    /// As [`Self::perform_write`], for a data flush.
+    fn perform_flush(&mut self, file: &PosixFile) -> Option<Performed> {
+        if !self.performs() {
+            return None;
+        }
+        if !file.is_writable() {
+            return Some(Performed::Refused(Some(sys::errno(libc::EBADF))));
+        }
+        Some(Performed::Done(
+            sys::flush_data(file.raw(), file.traits()).map(|()| 0),
+        ))
     }
 
     fn in_flight(&self) -> usize {

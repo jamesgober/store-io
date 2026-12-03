@@ -98,3 +98,9 @@ pub fn copy_to_scratch(data: &[u8]) {
     let dst = unsafe { core::slice::from_raw_parts_mut(p as *mut u8, data.len()) };
     dst.copy_from_slice(core::hint::black_box(data));
 }
+
+/// Copies `data` into `dst` out of line (probe 13).
+#[inline(never)]
+pub fn copy_into(dst: &mut [u8], data: &[u8]) {
+    dst[..data.len()].copy_from_slice(core::hint::black_box(data));
+}

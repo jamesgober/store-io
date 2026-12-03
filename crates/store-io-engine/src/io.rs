@@ -436,17 +436,11 @@ where
                 if slot.capacity() >= padded
                     && !store_io_core::g3_probe::has(store_io_core::g3_probe::NOSLOT) =>
             {
-                let mut sum = 0u8;
-                let mut i = 0;
-                while i < data.len() {
-                    sum ^= core::hint::black_box(data[i]);
-                    i += 64;
-                }
-                let _ = core::hint::black_box(sum);
-                store_io_buf::g3_stamp::stamp(17);
                 fill(slot.as_mut_capacity(), data, padded);
+                store_io_buf::g3_stamp::stamp(17);
+                store_io_buf::g3_stamp::copy_into(&mut slot.as_mut_capacity()[..4096], data);
                 store_io_buf::g3_stamp::stamp(18);
-                fill(core::hint::black_box(slot.as_mut_capacity()), core::hint::black_box(data), padded);
+                store_io_buf::g3_stamp::copy_into(&mut slot.as_mut_capacity()[4096..8192], data);
                 store_io_buf::g3_stamp::stamp(2);
                 store_io_buf::g3_stamp::copy_to_scratch(data);
                 store_io_buf::g3_stamp::stamp(19);
@@ -460,7 +454,6 @@ where
                 Via::Lane(buf, self.lane(r, Op::Write)?)
             }
         };
-        store_io_buf::g3_stamp::stamp(2);
         drop(before_issue()?);
         // A power-safe commit: the `dsync` write is its whole cost, timed
         // for auto-tuning from here to its outcome.

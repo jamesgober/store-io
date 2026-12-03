@@ -1,0 +1,235 @@
+//! Probe (not committed): where a QD1 4 KiB durable write's cost over the
+//! raw primitive goes. Alternates, in rounds, three sides:
+//! S: `PageRegion::write_durable` (pages in the region's first half);
+//! R: memcpy + pwrite + fdatasync on a raw O_DIRECT file of its own;
+//! C: the same raw loop on the store's container file (a second O_DIRECT
+//!    descriptor), at the region's second-half pages (found by a marker).
+//! Per side: mean latency per op (median over rounds) and the thread's user
+//! and system CPU per op (from /proc/thread-self/stat over all rounds).
+//! Usage: commit_cost DIR ROUNDS BURST_MS
+#![allow(unused_results,
+    clippy::unwrap_used,
+    clippy::print_stdout,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation
+)]
+
+use std::alloc::{Layout, alloc_zeroed};
+use std::fs::{File, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use store_io::{Store, StoreOptions};
+
+const K4: usize = 4096;
+const SPAN: u64 = 256 << 20;
+const O_DIRECT: i32 = 0o40000;
+
+struct Aligned(&'static mut [u8]);
+fn aligned(n: usize) -> Aligned {
+    let l = Layout::from_size_align(n, 4096).unwrap();
+    // SAFETY: non-zero size; leaked for the process's life.
+    Aligned(unsafe { std::slice::from_raw_parts_mut(alloc_zeroed(l), n) })
+}
+
+/// (utime, stime) of this thread, in clock ticks.
+fn ticks() -> (u64, u64) {
+    let mut s = String::new();
+    File::open("/proc/thread-self/stat")
+        .unwrap()
+        .read_to_string(&mut s)
+        .unwrap();
+    let after = &s[s.rfind(')').unwrap() + 2..];
+    let f: Vec<&str> = after.split(' ').collect();
+    // Fields 14 and 15 (1-based) are the 12th and 13th after the comm.
+    (f[11].parse().unwrap(), f[12].parse().unwrap())
+}
+
+#[derive(Default)]
+struct Side {
+    means: Vec<f64>,
+    ops: u64,
+    user: u64,
+    sys: u64,
+    /// Before the write, the write, between, the flush, after (ns sums).
+    ph: [f64; 5],
+}
+
+fn ns(a: Instant, b: Instant) -> f64 {
+    b.saturating_duration_since(a).as_nanos() as f64
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let dir = Path::new(&a[1]);
+    let rounds: usize = a[2].parse().unwrap();
+    let burst = Duration::from_millis(a[3].parse().unwrap());
+    let mut o = StoreOptions::default();
+    o.trust.override_refusal = true;
+    let sdir = dir.join("cc-store");
+    let store = Store::create(&sdir, o).unwrap();
+    println!("{}", store.report().decision.label);
+    let pages = store.provision_page_region("g1", SPAN).unwrap();
+    let slots = SPAN / K4 as u64;
+    let half = slots / 2;
+    // Find the region's offset in the container: a marker at page `half`.
+    let marker: Vec<u8> = (0..K4).map(|i| (i as u8) ^ 0xA5 ^ ((i >> 8) as u8)).collect();
+    let _ = pages
+        .write_durable(pages.pos(half * K4 as u64).unwrap(), &marker)
+        .unwrap();
+    let cpath = sdir.join(store_io::CONTAINER);
+    let cf = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(O_DIRECT)
+        .open(&cpath)
+        .unwrap();
+    let clen = cf.metadata().unwrap().len();
+    let scan = aligned(1 << 20);
+    let mut base = None;
+    let mut at = 0u64;
+    'find: while at < clen {
+        let n = cf.read_at(scan.0, at).unwrap();
+        for k in (0..n).step_by(K4) {
+            if scan.0[k..k + K4] == marker[..] {
+                base = Some(at + k as u64 - half * K4 as u64);
+                break 'find;
+            }
+        }
+        at += 1 << 20;
+    }
+    let base = base.expect("marker found");
+    println!("region data at container offset {base}");
+    // The raw file, made as the harness makes it.
+    let rpath = dir.join("cc-raw.dat");
+    {
+        let f = File::create(&rpath).unwrap();
+        f.set_len(SPAN).unwrap();
+    }
+    let rf = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(O_DIRECT)
+        .open(&rpath)
+        .unwrap();
+    let zero = aligned(1 << 20);
+    let mut at = 0;
+    while at < SPAN {
+        rf.write_at(zero.0, at).unwrap();
+        at += 1 << 20;
+    }
+    rf.sync_all().unwrap();
+
+    let mut src = vec![0u8; K4];
+    let buf = aligned(K4).0;
+    let (mut i_s, mut i_r, mut i_c) = (0u64, 0u64, 0u64);
+    let mut sides: [Side; 3] = Default::default();
+    let names = ["S store", "R raw file", "C raw on container"];
+    let mut run = |which: usize, until: Instant| -> (u64, Duration, [f64; 5]) {
+        let mut n = 0u64;
+        let mut ph = [0f64; 5];
+        let t0 = Instant::now();
+        while Instant::now() < until {
+            let a = Instant::now();
+            let m = match which {
+                0 => {
+                    let slot = i_s % half;
+                    src[..8].copy_from_slice(&i_s.to_le_bytes());
+                    let _ = pages
+                        .write_durable(pages.pos(slot * K4 as u64).unwrap(), &src)
+                        .unwrap();
+                    i_s += 1;
+                    let m = store_io_posix::g3_probe::marks();
+                    [m[0].unwrap(), m[1].unwrap(), m[2].unwrap(), m[3].unwrap()]
+                }
+                _ => {
+                    let (f, off) = if which == 1 {
+                        (&rf, (i_r % slots) * K4 as u64)
+                    } else {
+                        (&cf, base + (half + 1 + i_c % (half - 1)) * K4 as u64)
+                    };
+                    let i = if which == 1 { i_r } else { i_c };
+                    src[..8].copy_from_slice(&i.to_le_bytes());
+                    buf.copy_from_slice(&src);
+                    let m0 = Instant::now();
+                    f.write_at(buf, off).unwrap();
+                    let m1 = Instant::now();
+                    let m2 = Instant::now();
+                    f.sync_data().unwrap();
+                    let m3 = Instant::now();
+                    if which == 1 {
+                        i_r += 1;
+                    } else {
+                        i_c += 1;
+                    }
+                    [m0, m1, m2, m3]
+                }
+            };
+            let b = Instant::now();
+            ph[0] += ns(a, m[0]);
+            ph[1] += ns(m[0], m[1]);
+            ph[2] += ns(m[1], m[2]);
+            ph[3] += ns(m[2], m[3]);
+            ph[4] += ns(m[3], b);
+            n += 1;
+        }
+        (n, t0.elapsed(), ph)
+    };
+    // Warm-up.
+    for w in 0..3 {
+        let _ = run(w, Instant::now() + Duration::from_millis(300));
+    }
+    for r in 0..rounds {
+        for k in 0..3 {
+            let which = (k + r) % 3;
+            let (u0, s0) = ticks();
+            let (n, d, ph) = run(which, Instant::now() + burst);
+            let (u1, s1) = ticks();
+            let side = &mut sides[which];
+            for k in 0..5 {
+                side.ph[k] += ph[k];
+            }
+            side.means.push(d.as_secs_f64() * 1e6 / n as f64);
+            side.ops += n;
+            side.user += u1 - u0;
+            side.sys += s1 - s0;
+        }
+    }
+    let med = |v: &[f64]| {
+        let mut v = v.to_vec();
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let ms: Vec<f64> = sides.iter().map(|s| med(&s.means)).collect();
+    for (k, s) in sides.iter().enumerate() {
+        let tick_us = 1e6 / 100.0;
+        println!(
+            "{:<20} mean {:.3} us/op (median of {} rounds); cpu user {:.3} sys {:.3} us/op over {} ops",
+            names[k],
+            ms[k],
+            s.means.len(),
+            s.user as f64 * tick_us / s.ops as f64,
+            s.sys as f64 * tick_us / s.ops as f64,
+            s.ops
+        );
+        let p: Vec<String> = s.ph.iter().map(|x| format!("{:.3}", x / 1e3 / s.ops as f64)).collect();
+        println!("    phases us/op: before {} | write {} | between {} | flush {} | after {}", p[0], p[1], p[2], p[3], p[4]);
+    }
+    // Per-round paired differences.
+    let d_sr: Vec<f64> = sides[0].means.iter().zip(&sides[1].means).map(|(a, b)| a - b).collect();
+    let d_sc: Vec<f64> = sides[0].means.iter().zip(&sides[2].means).map(|(a, b)| a - b).collect();
+    let d_cr: Vec<f64> = sides[2].means.iter().zip(&sides[1].means).map(|(a, b)| a - b).collect();
+    println!(
+        "paired medians: S-R {:.3} us, S-C {:.3} us, C-R {:.3} us; rate S/R {:.3}",
+        med(&d_sr),
+        med(&d_sc),
+        med(&d_cr),
+        ms[1] / ms[0]
+    );
+    drop(pages);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&sdir);
+    let _ = std::fs::remove_file(&rpath);
+}

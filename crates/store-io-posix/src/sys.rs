@@ -360,7 +360,9 @@ pub(crate) fn write_data(
 ) -> RawResult<usize> {
     let bdev = traits.bdev;
     let flags: c_int = if dsync && !bdev { libc::RWF_DSYNC } else { 0 };
+    crate::g3_probe::mark(0);
     let mut result = pwritev2(fd, ptr, len, offset, flags);
+    crate::g3_probe::mark(1);
     if dsync && bdev && result == Ok(len) {
         result = fdatasync(fd).map(|()| len);
     }
@@ -383,7 +385,10 @@ pub(crate) fn read_data(
 /// and a device cache flush.
 #[inline]
 pub(crate) fn flush_data(fd: RawFd, _traits: FileTraits) -> RawResult<()> {
-    fdatasync(fd)
+    crate::g3_probe::mark(2);
+    let r = fdatasync(fd);
+    crate::g3_probe::mark(3);
+    r
 }
 
 /// `pwritev2(2)` of one buffer at `offset` with the given `RWF_*` flags.

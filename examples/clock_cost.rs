@@ -1,5 +1,5 @@
 //! Probe (not committed): the cost of a clock read, fine and coarse.
-#![allow(clippy::unwrap_used, clippy::print_stdout, clippy::cast_precision_loss)]
+#![allow(unused_results, clippy::unwrap_used, clippy::print_stdout, clippy::cast_precision_loss)]
 
 use std::time::Instant;
 

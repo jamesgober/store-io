@@ -660,3 +660,54 @@ mod fake {
         }
     }
 }
+
+#[cfg(all(test, not(miri), not(loom)))]
+mod fork_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{Params, Rings, setup};
+
+    /// The `VmFlags` of the mapping holding `addr` (`/proc/self/smaps`).
+    fn vm_flags(addr: usize) -> Vec<String> {
+        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        let mut inside = false;
+        for line in smaps.lines() {
+            let first = line.split_whitespace().next().unwrap_or("");
+            if let Some((a, b)) = first.split_once('-') {
+                if let (Ok(a), Ok(b)) = (usize::from_str_radix(a, 16), usize::from_str_radix(b, 16))
+                {
+                    inside = a <= addr && addr < b;
+                    continue;
+                }
+            }
+            if inside {
+                if let Some(v) = line.strip_prefix("VmFlags:") {
+                    return v.split_whitespace().map(str::to_owned).collect();
+                }
+            }
+        }
+        panic!("no mapping holds {addr:#x}");
+    }
+
+    /// Every region of a real ring is `MADV_DONTFORK` (`dc`): a forked
+    /// child must not share the rings, or its copy would race this
+    /// process's indices. Where the kernel refuses io_uring, nothing to
+    /// check (see `uring::skip`).
+    #[test]
+    fn test_every_ring_region_is_not_inherited_by_a_fork() {
+        if crate::uring::skip() {
+            return;
+        }
+        let mut p = Params::default();
+        let fd = setup(8, &mut p).unwrap();
+        let rings = Rings::new(&fd, &p).unwrap();
+        let mut regions = vec![("sq", rings._sq.ptr), ("sqes", rings._sqes.ptr)];
+        if let Some(cq) = rings._cq.as_ref() {
+            regions.push(("cq", cq.ptr));
+        }
+        for (name, ptr) in regions {
+            let flags = vm_flags(ptr.as_ptr() as usize);
+            assert!(flags.iter().any(|f| f == "dc"), "{name}: {flags:?}");
+        }
+    }
+}

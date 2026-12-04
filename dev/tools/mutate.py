@@ -2398,6 +2398,9 @@ M = [
  ('crates/store-io-posix/src/pool.rs', '            old = s.replace((generation, Arc::downgrade(&mine)));', '            old = s.replace((generation, Weak::new()));', ["-p", "store-io-posix", "--test", "pool"]),
  ('crates/store-io-posix/src/pool.rs', '    if !handlers_in_place() {', '    if handlers_in_place() {', ["-p", "store-io-posix", "--test", "pool"]),
  ('crates/store-io-posix/src/pool.rs', '        Err(state) => state == REGISTERED,', '        Err(state) => state != REGISTERED,', ["-p", "store-io-posix", "--test", "pool"]),
+    # V6t: ring and arena memory is not inherited by a fork's child.
+ ('crates/store-io-posix/src/uring/sys.rs', '        let _ignored = unsafe { libc::madvise(p, len, libc::MADV_DONTFORK) };', '        let _ignored = unsafe { libc::madvise(p, len, libc::MADV_NORMAL) };', ["-p", "store-io-posix", "--lib", "uring::sys::fork_tests"]),
+ ('crates/store-io-buf/src/arena.rs', '        let _advice_status = unsafe { libc::madvise(p, len, libc::MADV_DONTFORK) };', '        let _advice_status = unsafe { libc::madvise(p, len, libc::MADV_NORMAL) };', ARENA_ALIGN),
 ]
 
 def kill_stuck_tests():

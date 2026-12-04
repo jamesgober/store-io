@@ -21,6 +21,7 @@ Usage: python3 dev/tools/mutate.py [index ...]
        python3 dev/tools/mutate.py --only-platform   (only the entries that run only on this system)
 """
 import os
+import re
 import subprocess
 import time
 import sys
@@ -2263,7 +2264,7 @@ M = [
  (EXPORT_SRC, '                if i < named.unwrap_or(report.regions) {', '                if i < named.unwrap_or(report.regions) && false {', ['-p', 'store-io-engine', '--lib', 'store_sink::']),
  (EXPORT_SRC, '                    clamp(report);\n                    return Err(Stop::from(not_written(', '                    return Err(Stop::from(not_written(', ['-p', 'store-io-engine', '--lib', 'store_sink::']),
  (FILE_SINK_SRC, '                if let Some(c) = &self.call {\n                    c.region_written(self.id);\n                }\n', '', FILE_SINK_T),
- (STORE_SINK_SRC, '                if let Some(c) = &self.call {\n                    c.region_ended(self.id);\n                }\n', '', STORE_SINK_T),
+ (STORE_SINK_SRC, '                if let Some(c) = &self.call {\n                    c.region_ended(self.id);\n', '                if let Some(c) = self.call.as_ref().filter(|_| false) {\n                    c.region_ended(self.id);\n', STORE_SINK_T),
  ('crates/store-io-engine/src/provision2.rs', '        let rest = buf.as_slice()[now as usize..len as usize].to_vec();', '        let rest = buf.as_slice()[(now as usize).min(0)..len as usize].to_vec();', RESTORE_T),
  (STORE_SINK_SRC, '        check_header(header)?;\n        self.header = Some(header.clone());', '        self.header = Some(header.clone());\n        check_header(header)?;', STORE_SINK_T),
  (EXPORT_SRC, '                    report.regions = i;', '                    report.regions = i.max(report.regions);', STORE_SINK_T),
@@ -2599,6 +2600,8 @@ def main():
                     time.sleep(2)
                 if built.returncode != 0:
                     out = built.stdout + built.stderr
+                    # Without the colour codes a terminal-forced cargo prints.
+                    out = re.sub(r"\x1b\[[0-9;]*m", "", out)
                     first = next((l for l in out.splitlines() if l.startswith("error")), "")
                     why = f"compile error ({first[:120]})"
                     killed = False

@@ -621,6 +621,25 @@ mod platform {
             alloc::range_state(file, offset, len)
         }
 
+        fn shared_bytes(&self, file: &PosixFile, offset: u64, len: u64) -> RawResult<Option<u64>> {
+            alloc::shared_bytes(file, offset, len)
+        }
+
+        fn clone_range(
+            &self,
+            from: &PosixFile,
+            from_offset: u64,
+            to: &PosixFile,
+            to_offset: u64,
+            len: u64,
+        ) -> Option<RawResult<()>> {
+            Some(alloc::clone_range(from, from_offset, to, to_offset, len))
+        }
+
+        fn unshare_range(&self, file: &PosixFile, offset: u64, len: u64) -> Option<RawResult<()>> {
+            Some(alloc::unshare_range(file, offset, len))
+        }
+
         fn flush_all(&self, file: &PosixFile) -> RawResult<()> {
             sys::fsync(file.raw())
         }

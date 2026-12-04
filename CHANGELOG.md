@@ -22,16 +22,35 @@
 - Platform: provided methods **`Platform::clone_range`**,
   **`Platform::unshare_range`** (`None` where the platform has no such
   call) and **`Platform::shared_bytes`** (`Ok(None)` where it cannot
-  tell). No platform implements them yet; Linux follows.
+  tell). Linux implements them: `FICLONERANGE`, `fallocate` with
+  `FALLOC_FL_UNSHARE_RANGE`, and the bytes in extents FIEMAP marks
+  shared (`None` past the walk's bound, with no extent map, or on a
+  file system not known to mark every shared extent, such as a network
+  or FUSE one; there `range_state` reports `shared` unknown unless an
+  extent is marked). A clone or an unshare into a read-only handle is
+  refused `EBADF`, a range past either file's end `EINVAL` (a length of
+  0 included), and one of no bytes inside does nothing.
+- Core: **`errno::is_clone_unsupported`**: whether a clone's error means
+  the files cannot share blocks (no clone in the file system, or two file
+  systems: `EXDEV`, `ENOTTY`, `EOPNOTSUPP`, and the macOS and Windows
+  codes), so a copy may fill instead; `EINVAL` and every other code is a
+  failure.
+- Conformance: the scenario **`range_clone`**: a clone shares bytes, a
+  write into the target leaves the source's, an unshare keeps the
+  target's with nothing shared; a misaligned clone, one past the
+  target's end or one into a read-only handle fails, and the target
+  keeps its size. A platform or file system with no clone passes with
+  nothing more to check.
 - Simulator: **shared blocks** (`World::set_shared_blocks`): a range
   clone shares the source's blocks with the target, a write, unshare,
   punch or truncation into a shared range takes it out (a write or an
-  unshare needing space first, `ENOSPC` included), and a clone or a break of sharing is
-  durable at its file's `flush_all`, so a crash before it undoes it. A
-  write into a range whose sharing changed and has not settled is not
-  durable at once even on a power-safe device; a `dsync` write leaves the
-  sharing for good at once. The model may over-report sharing after a
-  crash, never under-report it. `range_state` reports `shared`.
+  unshare needing space first, `ENOSPC` included), and a clone or a
+  break of sharing is durable at its file's `flush_all`, so a crash
+  before it undoes it. A write into a range whose sharing changed and
+  has not settled is not durable at once even on a power-safe device; a
+  `dsync` write leaves the sharing for good at once. The model may
+  over-report sharing after a crash, never under-report it.
+  `range_state` reports `shared`.
 
 ## [0.6.1] - 2026-12-04
 

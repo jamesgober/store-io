@@ -256,6 +256,29 @@ pub(crate) fn fallocate(
     check(unsafe { libc::fallocate(fd, mode, offset, len) })
 }
 
+/// `ioctl(FICLONERANGE)` on `dest`: `len` bytes of `src` at `src_offset`
+/// shared into `dest` at `dest_offset`. `len` is never 0 here (0 asks for
+/// everything to the source's end).
+pub(crate) fn clone_range(
+    src: RawFd,
+    src_offset: u64,
+    dest: RawFd,
+    dest_offset: u64,
+    len: u64,
+) -> RawResult<()> {
+    debug_assert!(len > 0);
+    let arg = libc::file_clone_range {
+        src_fd: i64::from(src),
+        src_offset,
+        src_length: len,
+        dest_offset,
+    };
+    // SAFETY: FICLONERANGE (ioctl_ficlonerange(2)) reads one `struct
+    // file_clone_range` through the pointer and writes nothing back; `arg`
+    // lives across the call.
+    check(unsafe { libc::ioctl(dest, libc::FICLONERANGE, &raw const arg) })
+}
+
 /// `uname(2)` release string (for example `6.6.87.2-microsoft-standard-WSL2`).
 pub(crate) fn kernel_release() -> Option<String> {
     let mut u = MaybeUninit::<libc::utsname>::zeroed();

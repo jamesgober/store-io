@@ -223,6 +223,13 @@ CONF_SIM_T = ["-p", "store-io-conformance"]
 CONF_NATIVE_T = ["-p", "store-io", "--test", "conformance"]
 SIM_MODEL_T = ["-p", "store-io-sim", "--test", "model"]
 SIM_SHARE_T = ["-p", "store-io-sim", "--test", "share"]
+ERRNO_T = ["-p", "store-io-core", "--lib", "errno::"]
+# The core table of errno codes for Linux compiles only there: tagged
+# Linux by naming the POSIX package (its lib holds no errno:: tests).
+ERRNO_LINUX_T = ["-p", "store-io-core", "-p", "store-io-posix", "--lib", "errno::"]
+# The Linux space module's own tests (Linux only: it names the POSIX
+# package).
+ALLOC_LINUX_T = ["-p", "store-io-posix", "--lib", "alloc::"]
 EXPORT_SRC = "crates/store-io-engine/src/export.rs"
 EXPORT_T = ["-p", "store-io-engine", "--test", "export"]
 FILE_SINK_SRC = "crates/store-io-engine/src/file_sink.rs"
@@ -762,7 +769,7 @@ M = [
  # its bounds
  ('crates/store-io-posix/src/alloc.rs', '    if end > size(file)? {\n        return Err(sys::errno(libc::EINVAL));\n    }\n    if len == 0 {', '    if end > size(file)? && false {\n        return Err(sys::errno(libc::EINVAL));\n    }\n    if len == 0 {', POSIX),
  ('crates/store-io-posix/src/alloc.rs', '    sys::fallocate(file.raw(), libc::FALLOC_FL_KEEP_SIZE, off, l)\n}', '    sys::fallocate(file.raw(), libc::FALLOC_FL_KEEP_SIZE, off + 4096, l)\n}', POSIX),
- ('crates/store-io-posix/src/alloc.rs', '    if len == 0 {\n        return Ok(());\n    }\n    let off', '    if len == 0 && false {\n        return Ok(());\n    }\n    let off', POSIX),
+ ('crates/store-io-posix/src/alloc.rs', '    if end > size(file)? {\n        return Err(sys::errno(libc::EINVAL));\n    }\n    if len == 0 {\n        return Ok(());\n    }\n    let off', '    if end > size(file)? {\n        return Err(sys::errno(libc::EINVAL));\n    }\n    if len == 0 && false {\n        return Ok(());\n    }\n    let off', POSIX),
  ('crates/store-io-sim/src/world.rs', '        unmark(&mut f.holes, asked.0, asked.0.saturating_add(len as u64));', '        let _ = asked;', ENGINE),
  ('crates/store-io-sim/src/world.rs', '        if hole {\n            mark(&mut f.holes, s as u64, e as u64);', '        if hole && false {\n            mark(&mut f.holes, s as u64, e as u64);', ENGINE),
  ('crates/store-io-sim/src/world.rs', '        if end > f.visible.len() as u64 {\n            return Err(EINVAL);\n        }\n        Ok(())', '        if end > f.visible.len() as u64 && false {\n            return Err(EINVAL);\n        }\n        Ok(())', ENGINE),
@@ -2459,6 +2466,35 @@ M = [
  ('crates/store-io-sim/src/world.rs', '            if *by == file && *s <= start && *e >= end && *seq == self.share_seq {', '            if *by == file && *s <= start && *e >= end && *seq <= self.share_seq {', SIM_SHARE_T),
     # V7a sixth review: a crash of the sharing files' own device.
  ('crates/store-io-sim/src/world.rs', '        self.replay_shares(|f| on_d.contains(&f));', '        self.replay_shares(|f| on_d.contains(&f) && false);', SIM_SHARE_T),
+    # V7b (D-198): which errors mean "no clone here"; Linux clone and
+    # unshare refuse a read-only handle, do nothing for no bytes and
+    # refuse a range past a file's end; only the file systems known to
+    # mark every shared extent are trusted when none is marked (ext4, the
+    # test directory's under $HOME, among them); the conformance scenario
+    # catches a simulator that misreports sharing. (The FIEMAP shared count and the
+    # FICLONERANGE arguments need a file system that shares blocks: V7f's
+    # XFS job.)
+ ('crates/store-io-core/src/errno.rs', '        OsErrorSource::Win32 => matches!(raw.code, 1 | 17 | 50),', '        OsErrorSource::Win32 => matches!(raw.code, 1 | 17),', ERRNO_T),
+ ('crates/store-io-core/src/errno.rs', '        OsErrorSource::Sim => matches!(raw.code, 18 | 95),', '        OsErrorSource::Sim => matches!(raw.code, 95),', ERRNO_T),
+ ('crates/store-io-core/src/errno.rs', '0xC000_0010 | 0xC000_00BB | 0xC000_00D4', '0xC000_0010 | 0xC000_00BB', ERRNO_T),
+ ('crates/store-io-core/src/errno.rs', '    matches!(code, 18 | 25 | 95)', '    matches!(code, 18 | 25)', ERRNO_LINUX_T),
+ ('crates/store-io-posix/src/alloc.rs', '    if !to.is_writable() {', '    if !to.is_writable() && false {', POSIX_LINUX_T),
+ ('crates/store-io-posix/src/alloc.rs', '    if len == 0 {\n        return Ok(());\n    }\n    sys::clone_range(', '    if len == 0 && false {\n        return Ok(());\n    }\n    sys::clone_range(', POSIX_LINUX_T),
+ ('crates/store-io-posix/src/alloc.rs', '    if !inside(from, from_offset)? || !inside(to, to_offset)? {', '    if !inside(to, to_offset)? {', POSIX_LINUX_T),
+ ('crates/store-io-posix/src/alloc.rs', '    if !inside(from, from_offset)? || !inside(to, to_offset)? {', '    if !inside(from, from_offset)? {', POSIX_LINUX_T),
+ ('crates/store-io-posix/src/alloc.rs', '    if !file.is_writable() {\n        return Err(sys::errno(libc::EBADF));\n    }\n    let s = size(file)?;', '    if !file.is_writable() && false {\n        return Err(sys::errno(libc::EBADF));\n    }\n    let s = size(file)?;', POSIX_LINUX_T),
+ ('crates/store-io-posix/src/alloc.rs', '    if offset.checked_add(len).is_none_or(|e| e > s) {\n        return Err(sys::errno(libc::EINVAL));\n    }\n    if len == 0 {\n        return Ok(());\n    }\n', '    if offset.checked_add(len).is_none_or(|e| e > s) {\n        return Err(sys::errno(libc::EINVAL));\n    }\n    if len == 0 && false {\n        return Ok(());\n    }\n', POSIX_LINUX_T),
+ ('crates/store-io-posix/src/alloc.rs', '    } else if marks {', '    } else if marks || true {', ALLOC_LINUX_T),
+ ('crates/store-io-posix/src/alloc.rs', '    (shared, marks.then_some(bytes))', '    (shared, Some(bytes))', ALLOC_LINUX_T),
+ ('crates/store-io-posix/src/probe/fs.rs', '    matches!(\n        magic,\n        XFS_SUPER_MAGIC', '    magic == FUSE_SUPER_MAGIC || matches!(\n        magic,\n        XFS_SUPER_MAGIC', LINUX_PROBE),
+ ('crates/store-io-posix/src/probe/fs.rs', '        XFS_SUPER_MAGIC\n            | BTRFS_SUPER_MAGIC', '        BTRFS_SUPER_MAGIC', LINUX_PROBE),
+ ('crates/store-io-posix/src/alloc.rs', '    if offset.checked_add(len).is_none_or(|e| e > s) {', '    if offset.checked_add(len).is_none_or(|e| e > s.max(u64::MAX)) {', POSIX_LINUX_T),
+ ('crates/store-io-posix/src/probe/fs.rs', '            | EXT4_SUPER_MAGIC\n            | F2FS', '            | F2FS', LINUX_PROBE),
+ ('crates/store-io-posix/src/alloc.rs', '            shared_bytes: Some(0),\n        });\n    }', '            shared_bytes: Some(1),\n        });\n    }', POSIX_LINUX_T),
+ ('crates/store-io-sim/src/platform.rs', '        } else if w.shared_bytes_of(file.id, offset, len) > 0 {', '        } else if w.shared_bytes_of(file.id, offset, len) > u64::MAX - 1 {', CONF_SIM_T),
+ ('crates/store-io-sim/src/platform.rs', '        Ok(Some(w.shared_bytes_of(file.id, offset, len)))', '        Ok(Some(w.shared_bytes_of(file.id, offset, len) / 2))', CONF_SIM_T),
+ ('crates/store-io-sim/src/platform.rs', '            to.check(&w, true)?;', '            to.check(&w, false)?;', CONF_SIM_T),
+ ('crates/store-io-sim/src/platform.rs', '            w.unshare_range(file.id, offset, len)', '            w.unshare_range(file.id, offset, len.min(0))', CONF_SIM_T),
 ]
 
 def kill_stuck_tests():

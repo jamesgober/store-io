@@ -949,8 +949,12 @@ pub trait Platform: Send + Sync + 'static {
     /// The bytes of `[offset, offset + len)` whose blocks the file shares
     /// with another file (a reflink clone), from the same extent map
     /// [`Self::range_state`] reads (PLANNING R5.7). `Ok(None)` where the
-    /// platform has no such count (the default) or the extent map could
-    /// not be read whole: never read as "none shared".
+    /// platform has no such count (the default), the extent map could not
+    /// be read whole, or the file system does not mark shared extents:
+    /// never read as "none shared". A file system may count a whole
+    /// extent shared while any part of it is (btrfs): a count can be
+    /// high, never low. It holds as the map was read: a clone or snapshot
+    /// by another process can share blocks after.
     ///
     /// # Errors
     ///
@@ -964,16 +968,27 @@ pub trait Platform: Send + Sync + 'static {
     /// blocks until either writes them (PLANNING R5.7: Linux
     /// `FICLONERANGE`, Windows ReFS `FSCTL_DUPLICATE_EXTENTS_TO_FILE`).
     /// Offsets and length are multiples of the file system's block, and
-    /// the target range lies inside `to`. The bytes are `from`'s as they
-    /// read now; the target's new mapping is durable after a flush of
-    /// `to` ([`Self::flush_all`]). Never a copy: `None` where the platform
-    /// has no range clone (the default; macOS clones whole files only).
+    /// both ranges lie inside their files (else an error: a clone never
+    /// grows `to`, as long as the caller keeps both sizes still during the
+    /// call). A length of 0 inside both does nothing. The bytes are
+    /// `from`'s as they read now; the target's new mapping is durable
+    /// after a flush of `to` ([`Self::flush_all`]). Never a copy: `None`
+    /// where the platform has no range clone (the default; macOS clones
+    /// whole files only).
+    ///
+    /// Left to the platform, so a caller relies on none of them: a clone
+    /// inside one file, one of a range already shared with `to` (the
+    /// simulator refuses both, Linux allows them), whether an empty
+    /// request's alignment is checked, and which error comes first when
+    /// several apply.
     ///
     /// # Errors
     ///
     /// `Some(Err)`: the raw error; a file system that cannot share blocks,
     /// or two files on different file systems, as the platform reports
-    /// them (Linux `EOPNOTSUPP`, `EXDEV`; Windows `ERROR_NOT_SUPPORTED`).
+    /// them (Linux `EOPNOTSUPP`, `ENOTTY`, `EXDEV`; Windows
+    /// `ERROR_NOT_SUPPORTED`: [`store_io_core::errno::is_clone_unsupported`]);
+    /// a `to` opened read-only (Linux `EBADF`).
     fn clone_range(
         &self,
         _from: &Self::File,
@@ -988,9 +1003,11 @@ pub trait Platform: Send + Sync + 'static {
     /// Gives `[offset, offset + len)` blocks of its own where it shares
     /// them with another file, the bytes unchanged (Linux
     /// `FALLOC_FL_UNSHARE_RANGE`): later writes there overwrite in place.
-    /// It allocates, so it can fail for want of space; the new mapping is
-    /// durable after [`Self::flush_all`]. `None` where the platform has no
-    /// such call (the default).
+    /// The range lies inside the file (else an error); a length of 0
+    /// inside it does nothing. It allocates (on Linux the range's holes
+    /// too), so it can fail for want of space; the new mapping is durable
+    /// after [`Self::flush_all`]. `None` where the platform has no such
+    /// call (the default).
     ///
     /// # Errors
     ///

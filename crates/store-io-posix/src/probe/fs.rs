@@ -34,6 +34,27 @@ const V9FS_MAGIC: u64 = 0x0102_1997;
 const NTFS_SB_MAGIC: u64 = 0x5346_544E;
 const HFS_SUPER_MAGIC: u64 = 0x4244;
 const HFSPLUS_SUPER_MAGIC: u64 = 0x482B;
+const OCFS2_SUPER_MAGIC: u64 = 0x7461_636F;
+
+/// Whether FIEMAP on a file system of this statfs magic (low 32 bits)
+/// marks every shared extent `FIEMAP_EXTENT_SHARED`, so an extent without
+/// it is the file's own: the file systems that clone and mark (XFS,
+/// btrfs, OCFS2), and local ones that never share blocks. Elsewhere (a
+/// network or FUSE file system, one not known here) the flag's absence
+/// says nothing.
+pub(crate) fn marks_shared_extents(magic: u64) -> bool {
+    matches!(
+        magic,
+        XFS_SUPER_MAGIC
+            | BTRFS_SUPER_MAGIC
+            | OCFS2_SUPER_MAGIC
+            | EXT4_SUPER_MAGIC
+            | F2FS_SUPER_MAGIC
+            | EXFAT_SUPER_MAGIC
+            | MSDOS_SUPER_MAGIC
+            | TMPFS_MAGIC
+    )
+}
 
 /// Maps a statfs magic (low 32 bits) and, when known, the mountinfo
 /// filesystem type to a kind. The type wins where it is more specific than
@@ -418,6 +439,41 @@ mod tests {
         assert_eq!(fs_kind(0, None), FsKind::Other);
         // Sign-extended 32-bit magics from a `long` f_type still match.
         assert_eq!(fs_kind(0xFFFF_FFFF_FF53_4D42, None), FsKind::Network);
+    }
+
+    #[test]
+    fn test_only_file_systems_that_mark_every_shared_extent_are_trusted() {
+        for m in [
+            XFS_SUPER_MAGIC,
+            BTRFS_SUPER_MAGIC,
+            OCFS2_SUPER_MAGIC,
+            EXT4_SUPER_MAGIC,
+            F2FS_SUPER_MAGIC,
+            EXFAT_SUPER_MAGIC,
+            MSDOS_SUPER_MAGIC,
+            TMPFS_MAGIC,
+        ] {
+            assert!(marks_shared_extents(m), "{m:#x}");
+        }
+        // They may share blocks without marking them (or pass FIEMAP
+        // through to one that does not), or are not known here.
+        for m in [
+            FUSE_SUPER_MAGIC,
+            NFS_SUPER_MAGIC,
+            SMB_SUPER_MAGIC,
+            SMB2_SUPER_MAGIC,
+            CIFS_SUPER_MAGIC,
+            CEPH_SUPER_MAGIC,
+            OVERLAYFS_SUPER_MAGIC,
+            ZFS_SUPER_MAGIC,
+            BCACHEFS_STATFS_MAGIC,
+            V9FS_MAGIC,
+            NTFS_SB_MAGIC,
+            0,
+            0xDEAD_BEEF,
+        ] {
+            assert!(!marks_shared_extents(m), "{m:#x}");
+        }
     }
 
     #[test]

@@ -453,14 +453,180 @@ fn test_read_only_handle_cannot_write_allocate_or_flush_data() {
     assert_eq!(bytes.len(), 8192);
 }
 
+/// Whether the file system at `path` marks every shared extent, so that
+/// FIEMAP with none marked means none shared: XFS, btrfs, OCFS2, ext4,
+/// F2FS, exFAT, FAT, tmpfs (kept here apart from the crate's list, so a
+/// change to either is caught). Elsewhere (overlayfs over XFS in a
+/// container, which passes clones and FIEMAP through) `shared` stays
+/// unknown unless an extent is marked, and the count is `None`.
+fn marks_shared(path: &Path) -> bool {
+    let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    // SAFETY: an all-zero statfs is a valid value of a plain C struct.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: statfs(2) with a NUL-terminated path and a live out-pointer.
+    assert_eq!(unsafe { libc::statfs(c.as_ptr(), &raw mut st) }, 0);
+    let magic = (st.f_type as u64) & 0xFFFF_FFFF;
+    matches!(
+        magic,
+        0x5846_5342
+            | 0x9123_683E
+            | 0x7461_636F
+            | 0xEF53
+            | 0xF2F5_2010
+            | 0x2011_BAB0
+            | 0x4D44
+            | 0x0102_1994
+    )
+}
+
+/// A range clone where the test directory's file system has one (XFS with
+/// reflink, btrfs): the target reads the source's bytes and FIEMAP counts
+/// them shared until an unshare. Elsewhere (ext4) it is refused as
+/// unsupported, and FIEMAP counts nothing shared (tmpfs has no FIEMAP: no
+/// count).
+#[test]
+fn test_a_range_clone_shares_where_the_file_system_can() {
+    use store_io_core::errno::is_clone_unsupported;
+    let (t, p, dir, src, pool, mut q) = setup();
+    let len = 1u64 << 20;
+    p.allocate(&src, len).unwrap();
+    for i in 0..16u64 {
+        assert_eq!(
+            write(&mut q, &src, &pool, i * 65536, 65536, 0x5a, false),
+            Ok(65536)
+        );
+    }
+    p.flush_all(&src).unwrap();
+    let dst = p.create_file(&dir, &name("clone")).unwrap();
+    p.allocate(&dst, len).unwrap();
+    // A length of 0 does nothing (FICLONERANGE would read it as "to the end").
+    p.clone_range(&src, 0, &dst, 0, 0).unwrap().unwrap();
+    let before = p.shared_bytes(&dst, 0, len).unwrap();
+    match p.clone_range(&src, 0, &dst, 0, len).unwrap() {
+        Err(e) => {
+            assert!(is_clone_unsupported(e), "{e:?} in {}", t.path().display());
+            assert!(before.is_none_or(|n| n == 0));
+            assert_eq!(p.shared_bytes(&src, 0, len).unwrap(), before);
+            let u = p.unshare_range(&dst, 0, len).unwrap();
+            assert!(
+                u.is_ok() || u.is_err_and(|e| e.code == libc::EOPNOTSUPP || e.code == libc::EINVAL),
+                "{u:?}"
+            );
+        }
+        Ok(()) => {
+            p.flush_all(&dst).unwrap();
+            let marks = marks_shared(t.path());
+            let n = p.shared_bytes(&dst, 0, len).unwrap();
+            assert_eq!(n, marks.then_some(len));
+            // Where FIEMAP may be missing (ZFS block cloning, NFS 4.2),
+            // never "no".
+            let shared = p.range_state(&dst, 0, len).unwrap().shared;
+            if marks {
+                assert_eq!(shared, Tri::Yes);
+            } else {
+                assert_ne!(shared, Tri::No);
+            }
+            // btrfs clones but has no unshare.
+            match p.unshare_range(&dst, 0, len).unwrap() {
+                Err(e) => assert_eq!(e.code, libc::EOPNOTSUPP, "{e:?}"),
+                Ok(()) => {
+                    p.flush_all(&dst).unwrap();
+                    assert_eq!(p.shared_bytes(&dst, 0, len).unwrap(), marks.then_some(0));
+                    assert_eq!(p.shared_bytes(&src, 0, len).unwrap(), marks.then_some(0));
+                    assert_ne!(p.range_state(&dst, 0, len).unwrap().shared, Tri::Yes);
+                }
+            }
+        }
+    }
+    // A read-only target is refused before the call.
+    let ro = p
+        .open_file(&dir, &name("clone"), FileMode::ReadOnly)
+        .unwrap();
+    assert_eq!(
+        p.clone_range(&src, 0, &ro, 0, 4096)
+            .unwrap()
+            .unwrap_err()
+            .code,
+        libc::EBADF
+    );
+    assert_eq!(
+        p.unshare_range(&ro, 0, 4096).unwrap().unwrap_err().code,
+        libc::EBADF
+    );
+    // Even with nothing to do.
+    assert_eq!(
+        p.clone_range(&src, 0, &ro, 0, 0).unwrap().unwrap_err().code,
+        libc::EBADF
+    );
+    assert_eq!(
+        p.unshare_range(&ro, 0, 0).unwrap().unwrap_err().code,
+        libc::EBADF
+    );
+    // Past either file's end: refused (FICLONERANGE would grow the target).
+    assert_eq!(
+        p.clone_range(&src, 0, &dst, len, 65536)
+            .unwrap()
+            .unwrap_err()
+            .code,
+        libc::EINVAL
+    );
+    assert_eq!(
+        p.clone_range(&src, len, &dst, 0, 65536)
+            .unwrap()
+            .unwrap_err()
+            .code,
+        libc::EINVAL
+    );
+    assert_eq!(
+        p.unshare_range(&dst, len - 4096, 8192)
+            .unwrap()
+            .unwrap_err()
+            .code,
+        libc::EINVAL
+    );
+    // Even with nothing to do.
+    assert_eq!(
+        p.clone_range(&src, 0, &dst, len + 4096, 0)
+            .unwrap()
+            .unwrap_err()
+            .code,
+        libc::EINVAL
+    );
+    assert_eq!(
+        p.clone_range(&src, len + 4096, &dst, 0, 0)
+            .unwrap()
+            .unwrap_err()
+            .code,
+        libc::EINVAL
+    );
+    assert_eq!(
+        p.unshare_range(&dst, len + 4096, 0)
+            .unwrap()
+            .unwrap_err()
+            .code,
+        libc::EINVAL
+    );
+    assert_eq!(p.size(&dst).unwrap(), len);
+    // A length of 0 inside the file does nothing (fallocate would refuse
+    // it).
+    p.unshare_range(&dst, 0, 0).unwrap().unwrap();
+    assert_eq!(p.shared_bytes(&src, 0, 0).unwrap(), Some(0));
+}
+
 #[test]
 fn test_fiemap_reports_unwritten_until_a_direct_fill() {
-    let (_t, p, _dir, file, pool, mut q) = setup();
+    let (t, p, _dir, file, pool, mut q) = setup();
     let len = 1u64 << 20;
+    // Nothing shared: "no" where the file system marks shared extents.
+    let none = if marks_shared(t.path()) {
+        Tri::No
+    } else {
+        Tri::Unknown
+    };
     p.allocate(&file, len).unwrap();
     let s = p.range_state(&file, 0, len).unwrap();
     assert_eq!(s.unwritten, Tri::Yes, "{s:?}");
-    assert_eq!(s.shared, Tri::No);
+    assert_eq!(s.shared, none);
     for i in 0..16u64 {
         assert_eq!(
             write(&mut q, &file, &pool, i * 65536, 65536, 0x77, false),
@@ -471,7 +637,7 @@ fn test_fiemap_reports_unwritten_until_a_direct_fill() {
     assert_eq!(drain(&mut q)[0].1, Ok(0));
     let s = p.range_state(&file, 0, len).unwrap();
     assert_eq!(s.unwritten, Tri::No, "{s:?}");
-    assert_eq!(s.shared, Tri::No);
+    assert_eq!(s.shared, none);
     assert_eq!(s.valid_data, Tri::Unknown);
     // A sub-range inside the written area is written too.
     let s = p.range_state(&file, 65536, 4096).unwrap();

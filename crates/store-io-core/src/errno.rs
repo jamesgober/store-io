@@ -148,6 +148,44 @@ pub fn is_unsupported(raw: OsError) -> bool {
     }
 }
 
+/// Whether a range clone's error means the files cannot share blocks at
+/// all: the file system has no clone (Linux `EOPNOTSUPP`, or `ENOTTY` from
+/// one without the call; macOS `ENOTSUP`, `EOPNOTSUPP`; Windows
+/// `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED`, and as NTSTATUS
+/// `STATUS_INVALID_DEVICE_REQUEST`, `STATUS_NOT_SUPPORTED`), or the two
+/// files are on different file systems (`EXDEV`; `ERROR_NOT_SAME_DEVICE`,
+/// `STATUS_NOT_SAME_DEVICE`). A copy may then fill instead. Any other
+/// code, `EINVAL` (a misaligned request) included, is a failure.
+#[must_use]
+pub fn is_clone_unsupported(raw: OsError) -> bool {
+    match raw.source {
+        OsErrorSource::Errno => errno_clone_unsupported(raw.code),
+        OsErrorSource::Win32 => matches!(raw.code, 1 | 17 | 50),
+        OsErrorSource::NtStatus => {
+            matches!(raw.code as u32, 0xC000_0010 | 0xC000_00BB | 0xC000_00D4)
+        }
+        OsErrorSource::Sim => matches!(raw.code, 18 | 95),
+    }
+}
+
+/// Linux: EXDEV = 18, ENOTTY = 25, EOPNOTSUPP = 95.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn errno_clone_unsupported(code: i32) -> bool {
+    matches!(code, 18 | 25 | 95)
+}
+
+/// macOS: EXDEV = 18, ENOTTY = 25, ENOTSUP = 45, EOPNOTSUPP = 102.
+#[cfg(target_vendor = "apple")]
+fn errno_clone_unsupported(code: i32) -> bool {
+    matches!(code, 18 | 25 | 45 | 102)
+}
+
+/// Elsewhere: EXDEV = 18, ENOTTY = 25.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn errno_clone_unsupported(code: i32) -> bool {
+    matches!(code, 18 | 25)
+}
+
 // Errno numbers differ between systems (and between Linux architectures:
 // these are the asm-generic numbers of x86, Arm and RISC-V), so each table
 // is compiled for its own system. Elsewhere only the numbers every Unix
@@ -282,6 +320,48 @@ mod tests {
             code,
             source: OsErrorSource::Win32,
         }
+    }
+
+    #[test]
+    fn test_a_clone_is_unsupported_only_for_no_clone_or_another_file_system() {
+        let sim = |code| OsError {
+            code,
+            source: OsErrorSource::Sim,
+        };
+        for code in [18, 25] {
+            assert!(is_clone_unsupported(errno(code)), "{code}");
+        }
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            assert!(is_clone_unsupported(errno(95)));
+        }
+        if cfg!(target_vendor = "apple") {
+            assert!(is_clone_unsupported(errno(45)));
+            assert!(is_clone_unsupported(errno(102)));
+        }
+        // A misaligned request, a bad handle, out of space, I/O: failures.
+        for code in [22, 9, 28, 5, 1] {
+            assert!(!is_clone_unsupported(errno(code)), "{code}");
+        }
+        for code in [1, 17, 50] {
+            assert!(is_clone_unsupported(win(code)), "{code}");
+        }
+        for code in [5, 87, 112] {
+            assert!(!is_clone_unsupported(win(code)), "{code}");
+        }
+        assert!(is_clone_unsupported(sim(95)) && is_clone_unsupported(sim(18)));
+        let nt = |code: u32| OsError {
+            code: code as i32,
+            source: OsErrorSource::NtStatus,
+        };
+        // STATUS_INVALID_DEVICE_REQUEST, STATUS_NOT_SUPPORTED,
+        // STATUS_NOT_SAME_DEVICE; STATUS_ACCESS_DENIED, STATUS_DISK_FULL.
+        for code in [0xC000_0010, 0xC000_00BB, 0xC000_00D4] {
+            assert!(is_clone_unsupported(nt(code)), "{code:#x}");
+        }
+        for code in [0xC000_0022, 0xC000_007F] {
+            assert!(!is_clone_unsupported(nt(code)), "{code:#x}");
+        }
+        assert!(!is_clone_unsupported(sim(22)) && !is_clone_unsupported(sim(28)));
     }
 
     #[test]

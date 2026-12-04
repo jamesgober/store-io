@@ -19,3 +19,14 @@ fn test_the_simulator_conforms() {
         assert_eq!(report.outcomes.len(), Suite::<SimPlatform>::names().len());
     }
 }
+
+#[test]
+fn test_the_simulator_with_shared_blocks_conforms() {
+    let p = SimPlatform::new(SimConfig::volatile(3));
+    p.with_world(|w| w.set_shared_blocks(true));
+    let _root = p.open_dir(Path::new("/conformance"), true).unwrap();
+    let report = Suite::new(&p, "/conformance", Trust::default()).run();
+    assert!(report.passed(), "\n{report}");
+    assert!(p.with_world(|w| w.clones()) >= 1);
+    assert!(p.with_world(|w| w.unshares()) >= 1);
+}

@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use store_io_buf::{BufPool, IoBuf, PoolConfig};
 use store_io_core::class::Missing;
 use store_io_core::decide::Trust;
-use store_io_core::errno::{is_already_exists, is_not_found};
+use store_io_core::errno::{is_already_exists, is_clone_unsupported, is_not_found};
 use store_io_core::error::{Error, OsError, OsErrorSource};
 use store_io_core::evidence::Tri;
 use store_io_engine::{CONTAINER, Directory, ScanItem, Store, StoreOptions};
@@ -269,6 +269,10 @@ where
             (
                 "allocate_range allocates inside the file and keeps its size and bytes",
                 allocate_range_keeps_size,
+            ),
+            (
+                "a range clone shares bytes, a write or an unshare makes them private",
+                range_clone,
             ),
             (
                 "the probe reports alignment and lists what it could not read",
@@ -993,6 +997,117 @@ fn allocate_range_keeps_size<P: Platform>(c: &Ctx<'_, P>) -> Check {
     check!(
         c.p.allocate_range(&r, 0, BLOCK as u64).is_err(),
         "allocate_range on a read-only handle succeeded"
+    );
+    Ok(())
+}
+
+/// A range clone, where the platform and file system have one (PLANNING
+/// R5.7): the target reads the source's bytes, both report them shared,
+/// a write into the target leaves the source's bytes, and an unshare
+/// keeps the target's bytes with nothing shared. A platform with no
+/// clone or unshare, or a file system that cannot share blocks, passes
+/// with nothing more to check; a misaligned clone, one past the
+/// target's end or one into a read-only handle fails everywhere it
+/// exists. Ranges are 64 KiB aligned (a file system's block may be that
+/// large), and shared counts are checked as bounds a file system that
+/// marks whole extents shared (btrfs) also meets.
+fn range_clone<P: Platform>(c: &Ctx<'_, P>) -> Check {
+    // 64 KiB: the largest block a file system may clone by.
+    const U: usize = 16 * BLOCK;
+    let u = U as u64;
+    let dir = c.dir()?;
+    let src = c.file(&dir, "ca", 4 * u)?;
+    let dst = c.file(&dir, "cb", 4 * u)?;
+    let mut q = c.queue(4)?;
+    let data = pattern(11, 4 * U);
+    let _w = write_one(&mut q, &src, 0, c.buf(&data[..2 * U])?, false)?;
+    let _w = write_one(&mut q, &src, 2 * u, c.buf(&data[2 * U..])?, false)?;
+    ok(c.p.flush_all(&src), "flush_all")?;
+    // src[U, 3U) into dst[2U, 4U).
+    let Some(r) = c.p.clone_range(&src, u, &dst, 2 * u, 2 * u) else {
+        return Ok(());
+    };
+    match r {
+        Err(e) if is_clone_unsupported(e) => return Ok(()),
+        r => ok(r, "clone_range")?,
+    }
+    ok(c.p.flush_all(&dst), "flush_all the target")?;
+    let (r, back) = read_one(&mut q, &dst, 2 * u, c.buf(&[0; 2 * U])?)?;
+    check!(
+        r == Ok(2 * U) && back.is_some_and(|b| b.as_slice() == &data[U..3 * U]),
+        "the target does not read the source's bytes"
+    );
+    let st = ok(c.p.range_state(&dst, 2 * u, 2 * u), "range_state")?;
+    check!(
+        st.shared != Tri::No,
+        "a cloned range reports no shared extent"
+    );
+    let n = ok(c.p.shared_bytes(&dst, 0, 4 * u), "shared_bytes")?;
+    let cloned = 2 * u;
+    check!(
+        n.is_none_or(|n| n >= cloned),
+        "the target reports {n:?} shared bytes, fewer than the {cloned} cloned"
+    );
+    // A write into the target: the source keeps its bytes, and the rest
+    // of the clone stays shared (at most one 64 KiB block left it).
+    let r = write_one(&mut q, &dst, 2 * u, c.buf(&pattern(12, BLOCK))?, false)?;
+    check!(r == Ok(BLOCK), "a write into a shared range: {r:?}");
+    ok(c.p.flush_all(&dst), "flush_all the target")?;
+    let (r, back) = read_one(&mut q, &src, u, c.buf(&[0; BLOCK])?)?;
+    check!(
+        r == Ok(BLOCK) && back.is_some_and(|b| b.as_slice() == &data[U..U + BLOCK]),
+        "a write into the target changed the source"
+    );
+    let n = ok(c.p.shared_bytes(&src, 0, 4 * u), "shared_bytes")?;
+    check!(
+        n.is_none_or(|n| n >= u),
+        "after a write the source reports {n:?} shared bytes"
+    );
+    match c.p.unshare_range(&dst, 0, 4 * u) {
+        None => {}
+        Some(Err(e)) if is_clone_unsupported(e) => {}
+        Some(r) => {
+            ok(r, "unshare_range")?;
+            ok(c.p.flush_all(&dst), "flush_all after unshare")?;
+            let n = ok(c.p.shared_bytes(&dst, 0, 4 * u), "shared_bytes")?;
+            check!(
+                n.is_none_or(|n| n == 0),
+                "unshared, {n:?} bytes still shared"
+            );
+            let st = ok(c.p.range_state(&dst, 0, 4 * u), "range_state")?;
+            check!(st.shared != Tri::Yes, "unshared, a shared extent remains");
+            const REST: usize = 2 * U - BLOCK;
+            let (r, back) = read_one(&mut q, &dst, 2 * u + BLOCK as u64, c.buf(&[0; REST])?)?;
+            check!(
+                r == Ok(REST) && back.is_some_and(|b| b.as_slice() == &data[U + BLOCK..3 * U]),
+                "unshare changed the target's bytes"
+            );
+        }
+    }
+    check!(
+        c.p.clone_range(&src, 1, &dst, 0, u)
+            .is_some_and(|r| r.is_err()),
+        "a misaligned clone succeeded"
+    );
+    check!(
+        c.p.clone_range(&src, 0, &dst, 4 * u, u)
+            .is_some_and(|r| r.is_err()),
+        "a clone past the target's end succeeded"
+    );
+    let ro = ok(
+        c.p.open_file(&dir, &name("cb")?, FileMode::ReadOnly),
+        "open read-only",
+    )?;
+    check!(
+        c.p.clone_range(&src, 0, &ro, 0, u)
+            .is_some_and(|r| r.is_err()),
+        "a clone into a read-only handle succeeded"
+    );
+    // A refused clone never grew the target.
+    let len = ok(c.p.size(&dst), "size")?;
+    check!(
+        len == 4 * u,
+        "the target is {len} bytes after refused clones"
     );
     Ok(())
 }

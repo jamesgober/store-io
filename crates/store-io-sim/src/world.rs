@@ -42,6 +42,7 @@ use store_io_core::evidence::Evidence;
 
 use crate::fault::{FaultPlan, FlushFailure};
 use crate::rng::Rng;
+use crate::share::{self, Share};
 
 /// Simulated EIO.
 pub const EIO: OsError = OsError {
@@ -71,6 +72,11 @@ pub const EWOULDBLOCK: OsError = OsError {
 /// Simulated EBADF (handle invalidated by a crash, or read-only).
 pub const EBADF: OsError = OsError {
     code: 9,
+    source: OsErrorSource::Sim,
+};
+/// Simulated EXDEV (two files on different devices).
+pub const EXDEV: OsError = OsError {
+    code: 18,
     source: OsErrorSource::Sim,
 };
 /// Simulated EROFS (a read-write open on read-only media).
@@ -315,6 +321,49 @@ struct DirState {
     device: usize,
 }
 
+/// A change to the shared ranges that a crash before its file's
+/// `flush_all` undoes, numbered in the order the changes were made.
+#[derive(Debug, Clone)]
+enum PendingShare {
+    /// `target` took `len` bytes at `offset` by a clone of the pairs'
+    /// range (its settled bytes are what it reads when settled). `data`
+    /// is what the range holds without the writes cached since: what a
+    /// lost cached write there reverts to.
+    Made {
+        target: FileId,
+        offset: u64,
+        len: u64,
+        pairs: Vec<Share>,
+        data: Vec<u8>,
+    },
+    /// `by` took `[start, end)` out of its pairs (a write, an unshare, a
+    /// punch or a truncation).
+    Broke {
+        by: FileId,
+        start: u64,
+        end: u64,
+        seq: u64,
+    },
+}
+
+impl PendingShare {
+    fn file(&self) -> FileId {
+        match self {
+            Self::Made { target, .. } => *target,
+            Self::Broke { by, .. } => *by,
+        }
+    }
+
+    /// Whether it changes a part of `[s, e)` of `file`.
+    fn touches(&self, file: FileId, s: u64, e: u64) -> bool {
+        let (a, b) = match self {
+            Self::Made { offset, len, .. } => (*offset, offset + len),
+            Self::Broke { start, end, .. } => (*start, *end),
+        };
+        self.file() == file && a < e && b > s
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CachedWrite {
     seq: u64,
@@ -484,6 +533,21 @@ pub struct World {
     queue_owners: Vec<store_io_platform::Owner>,
     set_lens: u64,
     allocated: u64,
+    /// The file system shares blocks ([`World::set_shared_blocks`]).
+    shared_blocks: bool,
+    /// The extent map cannot be read ([`World::set_shared_map_unreadable`]).
+    shared_map_unreadable: bool,
+    /// The ranges files share as they are now.
+    shares: Vec<Share>,
+    /// The ranges files share as a crash would leave them.
+    durable_shares: Vec<Share>,
+    /// Clones and breaks not yet made durable by their file's
+    /// `flush_all`, in order.
+    pending_shares: Vec<PendingShare>,
+    /// The number of the last change to the sharing.
+    share_seq: u64,
+    clones: u64,
+    unshares: u64,
     trace: Vec<TraceEvent>,
     /// This world's open handles ([`Live`]).
     live: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -537,6 +601,14 @@ impl World {
             queue_owners: Vec::new(),
             set_lens: 0,
             allocated: 0,
+            shared_blocks: false,
+            shared_map_unreadable: false,
+            shares: Vec::new(),
+            durable_shares: Vec::new(),
+            pending_shares: Vec::new(),
+            share_seq: 0,
+            clones: 0,
+            unshares: 0,
             trace: Vec::new(),
             live: std::sync::Arc::default(),
         }
@@ -1265,6 +1337,7 @@ impl World {
             unmark(&mut f.holes, len, u64::MAX);
             f.valid_data = f.valid_data.min(len);
         }
+        self.break_shares(file, len, u64::MAX, false);
         Ok(())
     }
 
@@ -1299,6 +1372,7 @@ impl World {
         }
         if hole {
             mark(&mut f.holes, s as u64, e as u64);
+            self.break_shares(file, s as u64, e as u64, false);
         }
         Ok(())
     }
@@ -1386,6 +1460,7 @@ impl World {
         if self.cfg.faults.lying_flush {
             return Ok(());
         }
+        self.settle_shares(file);
         self.persist_through(u64::MAX, file);
         let f = self.files.get_mut(&file).ok_or(EBADF)?;
         f.durable_len = f.visible.len() as u64;
@@ -1463,7 +1538,35 @@ impl World {
             len = (len / 2) / lb * lb;
         }
         let data = &data[..len];
-        let durable_now = dsync || self.device_config(file).kind == DeviceKind::PowerSafe;
+        // A write into blocks shared with another file allocates new ones
+        // first: out of space, nothing is written. Only the bytes it
+        // transfers leave the sharing (a short write's rest stays shared),
+        // and the new mapping is durable by a flush whatever the device,
+        // so such a write is never durable at once without `dsync`; nor
+        // is one into a range shared on media or changed by a clone or an
+        // unshare not yet settled (a crash brings that mapping back). The
+        // sharing asked is any a crash could leave, not only today's; the
+        // space charged is today's (a block already its own is rewritten
+        // in place).
+        let moved_end = offset.saturating_add(len as u64);
+        let shared = self.maybe_shared(file, offset, moved_end);
+        if shared > 0 {
+            let today = share::bytes(&self.shares, file, offset, moved_end);
+            if let Err(e) = self.charge(today) {
+                self.trace.push(TraceEvent::Write {
+                    file,
+                    offset,
+                    len: 0,
+                    err: e.code,
+                });
+                return Err(e);
+            }
+            self.break_shares(file, offset, moved_end, dsync);
+        }
+        // (A write that broke sharing just now left such a change.)
+        let durable_now = dsync
+            || (self.device_config(file).kind == DeviceKind::PowerSafe
+                && !self.sharing_unsettled(file, offset, moved_end));
         let f = self.files.get_mut(&file).ok_or(EBADF)?;
         let end = usize::try_from(target)
             .ok()
@@ -1476,6 +1579,10 @@ impl World {
         }
         let start = end - len;
         f.visible[start..end].copy_from_slice(data);
+        if durable_now {
+            self.under_clones(file, target, data);
+        }
+        let f = self.files.get_mut(&file).ok_or(EBADF)?;
         // Where the write was asked to go (a misdirected one lands
         // elsewhere, but its own range is what the file system marks).
         unmark(&mut f.holes, asked.0, asked.0.saturating_add(len as u64));
@@ -1629,11 +1736,33 @@ impl World {
         self.cache = kept;
         self.cached_bytes = self.cache.iter().map(|w| w.data.len()).sum();
         for w in lost {
+            // Inside a clone not settled, the bytes under a lost write are
+            // the clone's (the latest one's), not media's.
+            let clones: Vec<(u64, &[u8])> = self
+                .pending_shares
+                .iter()
+                .rev()
+                .filter_map(|p| match p {
+                    PendingShare::Made {
+                        target,
+                        offset,
+                        data,
+                        ..
+                    } if *target == w.file => Some((*offset, data.as_slice())),
+                    _ => None,
+                })
+                .collect();
             if let Some(f) = self.files.get_mut(&w.file) {
                 let s = w.offset as usize;
                 let e = s + w.data.len();
                 for i in s..e.min(f.visible.len()) {
-                    f.visible[i] = f.media.get(i).copied().unwrap_or(0);
+                    let under = clones.iter().find_map(|&(o, d)| {
+                        (i as u64)
+                            .checked_sub(o)
+                            .and_then(|k| d.get(k as usize))
+                            .copied()
+                    });
+                    f.visible[i] = under.unwrap_or_else(|| f.media.get(i).copied().unwrap_or(0));
                 }
             }
         }
@@ -1659,6 +1788,381 @@ impl World {
             }
             f.media[s..e].copy_from_slice(&w.data[..upto]);
         }
+        self.under_clones(w.file, w.offset, &w.data[..upto]);
+    }
+
+    /// Bytes now beneath any later cached write (durable, or persisted)
+    /// over `file`'s clones not yet settled: what a lost write reverts to.
+    fn under_clones(&mut self, file: FileId, at: u64, data: &[u8]) {
+        for p in &mut self.pending_shares {
+            if let PendingShare::Made {
+                target,
+                offset,
+                data: d,
+                ..
+            } = p
+            {
+                if *target == file {
+                    overlay(d, *offset, at, data);
+                }
+            }
+        }
+    }
+
+    // ----- shared blocks -------------------------------------------------------
+
+    /// The file system shares blocks between files (PLANNING R5.7):
+    /// `Platform::clone_range` and `unshare_range` perform, a write into a
+    /// shared range allocates new blocks first (counted against
+    /// `FaultPlan::capacity`, `ENOSPC` beyond it, nothing written), and
+    /// `range_state` and `shared_bytes` report the shared bytes. Off (the
+    /// default), neither call exists.
+    ///
+    /// A clone, and a file's taking a range out of sharing (a write, an
+    /// unshare, a punch, a truncation), are durable at that file's next
+    /// `flush_all` (a `dsync` write's at once); a crash before it undoes
+    /// them: a clone's target reads as it did, and its cached writes the
+    /// clone replaced are gone. A write into a shared range is never
+    /// durable at once without `dsync`, even on a power-safe device.
+    ///
+    /// The model may count bytes shared that a file system would not (never
+    /// the reverse): a data flush (`FlushData`) settles nothing; a
+    /// `TrimInPlace` release, a lost write and a file a directory no longer
+    /// names keep their pairs. A clone of a range already shared with its
+    /// target is refused (`EINVAL`): the pairs model two files.
+    pub fn set_shared_blocks(&mut self, on: bool) {
+        self.shared_blocks = on;
+    }
+
+    /// Whether the file system shares blocks ([`Self::set_shared_blocks`]).
+    #[must_use]
+    pub fn shares_blocks(&self) -> bool {
+        self.shared_blocks
+    }
+
+    /// The extent map cannot be read: `range_state` reports `shared` as
+    /// unknown and `shared_bytes` nothing (a FIEMAP error, or a file too
+    /// fragmented to walk).
+    pub fn set_shared_map_unreadable(&mut self, on: bool) {
+        self.shared_map_unreadable = on;
+    }
+
+    /// Whether the extent map cannot be read.
+    pub(crate) fn shared_map_unreadable(&self) -> bool {
+        self.shared_map_unreadable
+    }
+
+    /// The bytes of `[offset, offset + len)` of `file` shared with another
+    /// file now, whatever the extent map's state (for oracles).
+    #[must_use]
+    pub fn shared_bytes_of(&self, file: FileId, offset: u64, len: u64) -> u64 {
+        share::bytes(&self.shares, file, offset, offset.saturating_add(len))
+    }
+
+    /// Clones and breaks of sharing not yet settled by their file's
+    /// `flush_all` (for tests: one per change to the sharing, a rewrite
+    /// of a range its own last break covers adding none).
+    #[must_use]
+    pub fn pending_share_changes(&self) -> usize {
+        self.pending_shares.len()
+    }
+
+    /// Range clones performed so far.
+    #[must_use]
+    pub fn clones(&self) -> u64 {
+        self.clones
+    }
+
+    /// Range unshares performed so far.
+    #[must_use]
+    pub fn unshares(&self) -> u64 {
+        self.unshares
+    }
+
+    /// Counts `bytes` of new blocks against the capacity.
+    fn charge(&mut self, bytes: u64) -> Result<(), OsError> {
+        if let Some(cap) = self.cfg.faults.capacity {
+            if self.allocated.saturating_add(bytes) > cap {
+                return Err(ENOSPC);
+            }
+        }
+        self.allocated += bytes;
+        Ok(())
+    }
+
+    /// `file` takes `[start, end)` out of every pair: for good at once when
+    /// `durable` (clones not yet settled included), else at its next
+    /// `flush_all`.
+    fn break_shares(&mut self, file: FileId, start: u64, end: u64, durable: bool) {
+        if self.maybe_shared(file, start, end) == 0 {
+            return;
+        }
+        let _removed = share::split(&mut self.shares, file, start, end, u64::MAX);
+        if durable {
+            let _gone = share::split(&mut self.durable_shares, file, start, end, u64::MAX);
+            for p in &mut self.pending_shares {
+                if let PendingShare::Made { pairs, .. } = p {
+                    let _cut = share::split(pairs, file, start, end, u64::MAX);
+                }
+            }
+            return;
+        }
+        // A rewrite right after its own break, nothing numbered since:
+        // that break cuts the same pairs, so the pending changes stay one
+        // per change to the sharing.
+        if let Some(PendingShare::Broke {
+            by,
+            start: s,
+            end: e,
+            seq,
+        }) = self.pending_shares.last()
+        {
+            if *by == file && *s <= start && *e >= end && *seq == self.share_seq {
+                return;
+            }
+        }
+        // Pending: settled, it cuts the pairs made before it, settled or
+        // not, and none made after it (`settle_shares`).
+        self.share_seq += 1;
+        self.pending_shares.push(PendingShare::Broke {
+            by: file,
+            start,
+            end,
+            seq: self.share_seq,
+        });
+    }
+
+    /// `Platform::clone_range`: `len` bytes of `from` at `from_offset`
+    /// shared into `to` at `to_offset`.
+    pub(crate) fn clone_range(
+        &mut self,
+        from: FileId,
+        from_offset: u64,
+        to: FileId,
+        to_offset: u64,
+        len: u64,
+    ) -> Result<(), OsError> {
+        let src = self.files.get(&from).ok_or(EBADF)?;
+        let dst = self.files.get(&to).ok_or(EBADF)?;
+        if src.device != dst.device {
+            return Err(EXDEV);
+        }
+        let lb = u64::from(self.cfg.logical_block.max(1));
+        // One file's own ranges are refused here: the engine never clones
+        // inside a file, and the pairs model two files.
+        if from == to || from_offset % lb != 0 || to_offset % lb != 0 || len % lb != 0 {
+            return Err(EINVAL);
+        }
+        let (s, e) = range(from_offset, len, src.visible.len()).ok_or(EINVAL)?;
+        let _inside = range(to_offset, len, dst.visible.len()).ok_or(EINVAL)?;
+        if len == 0 {
+            return Ok(());
+        }
+        if share::shared_with(&self.shares, from, from_offset, from_offset + len, to) {
+            return Err(EINVAL);
+        }
+        let data = src.visible[s..e].to_vec();
+        // The target's old blocks leave whatever pairs they were in, and
+        // its cached writes there are superseded.
+        let end = to_offset + len;
+        self.break_shares(to, to_offset, end, false);
+        self.drop_cached(to, to_offset, end);
+        self.share_seq += 1;
+        let pairs = share::cloned(
+            &self.shares,
+            from,
+            from_offset,
+            to,
+            to_offset,
+            len,
+            self.share_seq,
+        );
+        self.shares.extend_from_slice(&pairs);
+        // Pairs a change not yet settled took out of today's sharing come
+        // back with a crash before it: the clone shares with those files
+        // too, as of their pair (that change, settled, cuts them).
+        let mut pairs = pairs;
+        let gone: Vec<Share> = self.unsettled_pairs().copied().collect();
+        pairs.extend(share::third(
+            &gone,
+            from,
+            from_offset,
+            to,
+            to_offset,
+            len,
+            self.share_seq,
+        ));
+        let f = self.files.get_mut(&to).ok_or(EBADF)?;
+        let (ts, te) = range(to_offset, len, f.visible.len()).ok_or(EINVAL)?;
+        f.visible[ts..te].copy_from_slice(&data);
+        unmark(&mut f.holes, to_offset, end);
+        f.valid_data = f.valid_data.max(end);
+        self.pending_shares.push(PendingShare::Made {
+            target: to,
+            offset: to_offset,
+            len,
+            pairs,
+            data,
+        });
+        self.clones += 1;
+        Ok(())
+    }
+
+    /// `Platform::unshare_range`: `[offset, offset + len)` of `file` takes
+    /// blocks of its own where it shares them, its bytes unchanged.
+    pub(crate) fn unshare_range(
+        &mut self,
+        file: FileId,
+        offset: u64,
+        len: u64,
+    ) -> Result<(), OsError> {
+        let f = self.files.get(&file).ok_or(EBADF)?;
+        let _inside = range(offset, len, f.visible.len()).ok_or(EINVAL)?;
+        let end = offset + len;
+        let shared = share::bytes(&self.shares, file, offset, end);
+        self.charge(shared)?;
+        self.break_shares(file, offset, end, false);
+        self.unshares += 1;
+        Ok(())
+    }
+
+    /// `flush_all(file)` makes `file`'s clones and breaks durable, in
+    /// order; a clone's bytes reach its media.
+    ///
+    /// A settled clone's range reaches media as the target reads it now
+    /// (the flush persists every later write of it anyway). A settled
+    /// break also cuts the pairs of other files' clones still pending from
+    /// before it (settled or not), so a clone settled later cannot bring
+    /// the range back, and none made after it.
+    fn settle_shares(&mut self, file: FileId) {
+        let mut pending = std::mem::take(&mut self.pending_shares);
+        let mut i = 0;
+        while i < pending.len() {
+            if pending[i].file() != file {
+                i += 1;
+                continue;
+            }
+            match pending.remove(i) {
+                PendingShare::Made {
+                    target,
+                    offset,
+                    len,
+                    pairs,
+                    data: _,
+                } => {
+                    // What is left of the range (a truncation may have cut
+                    // it; its own change settles after this one).
+                    if let Some(f) = self.files.get_mut(&target) {
+                        let s = usize::try_from(offset).unwrap_or(usize::MAX);
+                        let e = usize::try_from(offset.saturating_add(len))
+                            .unwrap_or(usize::MAX)
+                            .min(f.visible.len());
+                        if s < e {
+                            if f.media.len() < e {
+                                f.media.resize(e, 0);
+                            }
+                            f.media[s..e].copy_from_slice(&f.visible[s..e]);
+                        }
+                    }
+                    self.durable_shares.extend(pairs);
+                }
+                PendingShare::Broke {
+                    by,
+                    start,
+                    end,
+                    seq,
+                } => {
+                    let _gone = share::split(&mut self.durable_shares, by, start, end, seq);
+                    // Every clone not settled: one queued after it may
+                    // give `by` a side as old as its source pair's
+                    // (`share::third`); a side `by` took after the break
+                    // is numbered later and stays.
+                    for other in &mut pending {
+                        if let PendingShare::Made { pairs, .. } = other {
+                            let _cut = share::split(pairs, by, start, end, seq);
+                        }
+                    }
+                }
+            }
+        }
+        self.pending_shares = pending;
+    }
+
+    /// Drops `file`'s cached writes over `[s, e)`, keeping their parts
+    /// outside it.
+    fn drop_cached(&mut self, file: FileId, s: u64, e: u64) {
+        let mut kept = Vec::with_capacity(self.cache.len());
+        for w in std::mem::take(&mut self.cache) {
+            let ws = w.offset;
+            let we = ws + w.data.len() as u64;
+            if w.file != file || we <= s || ws >= e {
+                kept.push(w);
+                continue;
+            }
+            if ws < s {
+                kept.push(CachedWrite {
+                    data: w.data[..(s - ws) as usize].to_vec(),
+                    ..w.clone()
+                });
+            }
+            if we > e {
+                kept.push(CachedWrite {
+                    offset: e,
+                    data: w.data[(e - ws) as usize..].to_vec(),
+                    ..w
+                });
+            }
+        }
+        self.cache = kept;
+        self.cached_bytes = self.cache.iter().map(|w| w.data.len()).sum();
+    }
+
+    /// After a crash of the files `lost` names: their pending changes go
+    /// and their pairs are the durable ones; the other files' pairs stay
+    /// as they are (a pair's two files are on one device).
+    fn replay_shares(&mut self, lost: impl Fn(FileId) -> bool) {
+        self.pending_shares.retain(|p| !lost(p.file()));
+        self.shares.retain(|sh| !lost(sh.a));
+        self.shares
+            .extend(self.durable_shares.iter().filter(|sh| lost(sh.a)).copied());
+    }
+
+    /// The pairs a crash could bring back that today's sharing may lack:
+    /// the durable ones and those of clones not yet settled.
+    fn unsettled_pairs(&self) -> impl Iterator<Item = &Share> {
+        self.durable_shares.iter().chain(
+            self.pending_shares
+                .iter()
+                .filter_map(|p| match p {
+                    PendingShare::Made { pairs, .. } => Some(pairs.as_slice()),
+                    PendingShare::Broke { .. } => None,
+                })
+                .flatten(),
+        )
+    }
+
+    /// The bytes of `[s, e)` of `file` shared today or by a pair a crash
+    /// could bring back.
+    fn maybe_shared(&self, file: FileId, s: u64, e: u64) -> u64 {
+        if self.shares.is_empty()
+            && self.durable_shares.is_empty()
+            && self.pending_shares.is_empty()
+        {
+            return 0;
+        }
+        let all: Vec<Share> = self
+            .shares
+            .iter()
+            .chain(self.unsettled_pairs())
+            .copied()
+            .collect();
+        share::bytes(&all, file, s, e)
+    }
+
+    /// Whether `[s, e)` of `file` has a change to its sharing not yet
+    /// settled (a range shared on media and not now has one: the break).
+    fn sharing_unsettled(&self, file: FileId, s: u64, e: u64) -> bool {
+        self.pending_shares.iter().any(|p| p.touches(file, s, e))
     }
 
     // ----- crash ---------------------------------------------------------------
@@ -1689,6 +2193,7 @@ impl World {
         for d in self.dirs.values_mut() {
             d.entries = d.durable.clone();
         }
+        self.replay_shares(|_| true);
         self.locks.clear();
         self.powered_off = false;
         self.epoch += 1;
@@ -1735,6 +2240,13 @@ impl World {
             dir.entries = dir.durable.clone();
         }
         self.lost_through[d] = self.opens;
+        let on_d: Vec<FileId> = self
+            .files
+            .iter()
+            .filter(|(_, f)| f.device == d)
+            .map(|(&id, _)| id)
+            .collect();
+        self.replay_shares(|f| on_d.contains(&f));
         self.trace.push(TraceEvent::Crash);
     }
 
@@ -1862,6 +2374,20 @@ fn revert(
         unmark(&mut f.holes, s, e.min(f.durable_len));
     }
     f.valid_data = f.valid_data.min(f.durable_len);
+}
+
+/// Writes `data`, landing at `at` of a file, into `dst`, which holds the
+/// file's bytes from `dst_at`: the overlapping part only.
+fn overlay(dst: &mut [u8], dst_at: u64, at: u64, data: &[u8]) {
+    let s = at.max(dst_at);
+    let e = at
+        .saturating_add(data.len() as u64)
+        .min(dst_at.saturating_add(dst.len() as u64));
+    if s < e {
+        let (d, w) = ((s - dst_at) as usize, (s - at) as usize);
+        let n = (e - s) as usize;
+        dst[d..d + n].copy_from_slice(&data[w..w + n]);
+    }
 }
 
 fn range(offset: u64, len: u64, file_len: usize) -> Option<(usize, usize)> {

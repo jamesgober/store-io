@@ -13,6 +13,7 @@
 pub mod fault;
 pub mod platform;
 pub mod rng;
+mod share;
 pub mod world;
 
 pub use fault::{FaultPlan, FlushFailure};

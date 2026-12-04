@@ -11,6 +11,28 @@
 
 ## [Unreleased]
 
+### Added
+
+- Core: **`evidence::SharedExtents`** and **`decide::decide_shared`**
+  (D-198): whether a store's blocks may be shared with another file (a
+  range clone). Sharing that may exist adds an allocating layer and caps
+  the class at `FlushRequired`; it never raises one. `decide` is
+  `decide_shared` with `SharedExtents::NotAsked`, unchanged.
+  `Capability::Clone`.
+- Platform: provided methods **`Platform::clone_range`**,
+  **`Platform::unshare_range`** (`None` where the platform has no such
+  call) and **`Platform::shared_bytes`** (`Ok(None)` where it cannot
+  tell). No platform implements them yet; Linux follows.
+- Simulator: **shared blocks** (`World::set_shared_blocks`): a range
+  clone shares the source's blocks with the target, a write, unshare,
+  punch or truncation into a shared range takes it out (a write or an
+  unshare needing space first, `ENOSPC` included), and a clone or a break of sharing is
+  durable at its file's `flush_all`, so a crash before it undoes it. A
+  write into a range whose sharing changed and has not settled is not
+  durable at once even on a power-safe device; a `dsync` write leaves the
+  sharing for good at once. The model may over-report sharing after a
+  crash, never under-report it. `range_state` reports `shared`.
+
 ## [0.6.1] - 2026-12-04
 
 ### Added

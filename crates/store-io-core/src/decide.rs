@@ -28,7 +28,9 @@
 //! Operating-system cache toggles, vendor tables and timings never promote.
 
 use crate::class::{CertId, DurabilityClass, MissingSet, Reason, ReasonSet, ReceiptLabel};
-use crate::evidence::{Bus, Evidence, FsKind, OsCacheMode, PlatformKind, StackLayer, Tri};
+use crate::evidence::{
+    Bus, Evidence, FsKind, OsCacheMode, PlatformKind, SharedExtents, StackLayer, Tri,
+};
 
 /// Caller-supplied trust inputs. Every field is an explicit, reported choice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -82,9 +84,27 @@ impl ClassDecision {
     }
 }
 
-/// Decides the durability class of a path from its evidence.
+/// Decides the durability class of a path from its evidence: as
+/// [`decide_shared`] with sharing not asked.
 #[must_use]
 pub fn decide(ev: &Evidence, trust: &Trust) -> ClassDecision {
+    decide_shared(ev, trust, SharedExtents::NotAsked)
+}
+
+/// Decides the durability class of a path from its evidence and what a
+/// writable open found of its container's shared blocks (PLANNING R5.7).
+///
+/// A container that may share blocks ([`SharedExtents::may_share`]) is
+/// an allocating layer: the class is at most `FlushRequired`, and where
+/// the store is allowed on its evidence `AllocatingLayer` is among the
+/// reasons (a refusal or an attestation reports its own), since a write into a shared block allocates (its
+/// new mapping is made durable by the flush). When sharing alone keeps
+/// the class from `PowerSafe`, the class is `FlushRequired` under the
+/// same label (a certificate's, or the evidence's), not the check of
+/// whether flushes reach the device, which could refuse the store and so
+/// leave it never unshared.
+#[must_use]
+pub fn decide_shared(ev: &Evidence, trust: &Trust, shared: SharedExtents) -> ClassDecision {
     let unsafe_r = unsafe_reasons(ev);
     let unverified_r = unverified_reasons(ev);
     let missing = ev.missing;
@@ -120,13 +140,17 @@ pub fn decide(ev: &Evidence, trust: &Trust) -> ClassDecision {
         )
     }) || ev.fs.cow == Tri::Yes;
     let cache_layer = ev.stack.contains(&StackLayer::WriteBackCache);
-    if allocating {
+    let sharing = shared.may_share();
+    if allocating || sharing {
         reasons.insert(Reason::AllocatingLayer);
     }
     if cache_layer {
         reasons.insert(Reason::CacheLayer);
     }
-    let ps_blocked = allocating || cache_layer || ev.platform == PlatformKind::MacOs;
+    let ps_blocked_other = allocating || cache_layer || ev.platform == PlatformKind::MacOs;
+    let ps_blocked = ps_blocked_other || sharing;
+    // Sharing alone keeps the class from PowerSafe: FlushRequired.
+    let only_sharing = sharing && !ps_blocked_other;
 
     if let Some(id) = trust.certificate {
         if !ps_blocked && d.backup_failed != Tri::Yes {
@@ -138,6 +162,29 @@ pub fn decide(ev: &Evidence, trust: &Trust) -> ClassDecision {
                 false,
             );
         }
+        // Where the certificate alone would have made it PowerSafe.
+        if only_sharing && d.backup_failed != Tri::Yes {
+            return allowed(
+                DurabilityClass::FlushRequired,
+                ReceiptLabel::Certified(id),
+                reasons,
+                missing,
+                false,
+            );
+        }
+    }
+    if d.cache_present == Tri::No && only_sharing {
+        if d.backup_failed == Tri::Yes {
+            reasons.insert(Reason::BackupFailed);
+        }
+        // Still a power-safe candidate where its health could not be read.
+        return allowed(
+            DurabilityClass::FlushRequired,
+            ReceiptLabel::Evidence,
+            reasons,
+            missing,
+            d.backup_failed == Tri::Unknown,
+        );
     }
     if d.cache_present == Tri::No && !ps_blocked {
         return match d.backup_failed {
@@ -609,6 +656,150 @@ mod tests {
             let mut ev = base.clone();
             f(&mut ev);
             assert!(rank(class(&ev).0) <= before);
+        }
+    }
+
+    /// Lower is weaker: Unsafe, Unverified, FlushRequired, PowerSafe.
+    fn rank_of(c: DurabilityClass) -> u8 {
+        match c {
+            DurabilityClass::Unsafe => 0,
+            DurabilityClass::Unverified => 1,
+            DurabilityClass::FlushRequired => 2,
+            DurabilityClass::PowerSafe => 3,
+        }
+    }
+
+    const SHARING: [SharedExtents; 3] = [
+        SharedExtents::Yes,
+        SharedExtents::Unknown,
+        SharedExtents::Undetectable,
+    ];
+
+    #[test]
+    fn test_decide_is_decide_shared_not_asked_and_no_sharing_changes_nothing() {
+        let cert = Trust {
+            certificate: Some(CertId(4)),
+            ..Trust::default()
+        };
+        for ev in [consumer_linux(), plp_linux()] {
+            for t in [Trust::default(), cert] {
+                let d = decide(&ev, &t);
+                for s in [SharedExtents::NotAsked, SharedExtents::No] {
+                    assert_eq!(decide_shared(&ev, &t, s), d);
+                }
+                assert!(!d.reasons.contains(Reason::AllocatingLayer));
+            }
+        }
+    }
+
+    #[test]
+    fn test_shared_extents_cap_a_power_safe_device_at_flush_required() {
+        // A PLP drive the OS writes through: PowerSafe, and not a device
+        // whose flushes the evidence shows reaching it, so without the
+        // sharing path the store would be refused and never unshared.
+        let ev = plp_linux();
+        assert_eq!(class(&ev).0, DurabilityClass::PowerSafe);
+        assert!(!flushes_reach_device(&ev));
+        for s in SHARING {
+            assert!(s.may_share());
+            let d = decide_shared(&ev, &Trust::default(), s);
+            assert_eq!(d.class, DurabilityClass::FlushRequired, "{s:?}");
+            assert_eq!(d.label, ReceiptLabel::Evidence);
+            assert_eq!(d.durable_open, DurableOpen::Allowed);
+            assert!(d.reasons.contains(Reason::AllocatingLayer));
+            assert!(!d.reasons.contains(Reason::BackupFailed));
+            assert!(!d.power_safe_candidate);
+        }
+        let mut unread = plp_linux();
+        unread.device.backup_failed = Tri::Unknown;
+        assert!(decide(&unread, &Trust::default()).power_safe_candidate);
+        let d = decide_shared(&unread, &Trust::default(), SharedExtents::Yes);
+        assert_eq!(d.class, DurabilityClass::FlushRequired);
+        assert!(d.power_safe_candidate, "still a candidate, health unread");
+        let mut failed = plp_linux();
+        failed.device.backup_failed = Tri::Yes;
+        let d = decide_shared(&failed, &Trust::default(), SharedExtents::Yes);
+        assert_eq!(d.class, DurabilityClass::FlushRequired);
+        assert!(d.reasons.contains(Reason::AllocatingLayer));
+        assert!(d.reasons.contains(Reason::BackupFailed));
+    }
+
+    #[test]
+    fn test_shared_extents_under_a_certificate_keep_its_label() {
+        let mut ev = consumer_linux();
+        ev.device.cache_present = Tri::Unknown;
+        let t = Trust {
+            certificate: Some(CertId(3)),
+            ..Trust::default()
+        };
+        for s in SHARING {
+            let d = decide_shared(&ev, &t, s);
+            assert_eq!(d.class, DurabilityClass::FlushRequired);
+            assert_eq!(d.label, ReceiptLabel::Certified(CertId(3)));
+            assert!(d.reasons.contains(Reason::AllocatingLayer));
+        }
+        // A failed backup: the certificate would not have made it
+        // PowerSafe, so sharing changes nothing but its reason.
+        ev.device.backup_failed = Tri::Yes;
+        ev.device.os_cache_mode = OsCacheMode::WriteThrough;
+        let d = decide(&ev, &t);
+        let s = decide_shared(&ev, &t, SharedExtents::Yes);
+        assert_eq!(d.class, DurabilityClass::Unverified);
+        assert_eq!((s.class, s.label), (d.class, d.label));
+    }
+
+    #[test]
+    fn test_shared_extents_beside_another_layer_keep_todays_path() {
+        let cert = Trust {
+            certificate: Some(CertId(5)),
+            ..Trust::default()
+        };
+        for edit in [
+            (|e: &mut Evidence| e.stack.push(StackLayer::Thin)) as fn(&mut Evidence),
+            |e| e.stack.push(StackLayer::WriteBackCache),
+            |e| e.fs.cow = Tri::Yes,
+        ] {
+            let mut ev = plp_linux();
+            edit(&mut ev);
+            for t in [Trust::default(), cert] {
+                let d = decide(&ev, &t);
+                let s = decide_shared(&ev, &t, SharedExtents::Yes);
+                assert_eq!((s.class, s.label), (d.class, d.label));
+                assert!(s.reasons.contains(Reason::AllocatingLayer));
+            }
+        }
+    }
+
+    #[test]
+    fn test_sharing_never_raises_the_class() {
+        let cert = Trust {
+            certificate: Some(CertId(6)),
+            ..Trust::default()
+        };
+        for base in [consumer_linux(), plp_linux()] {
+            for cache in [Tri::Yes, Tri::No, Tri::Unknown] {
+                for backup in [Tri::Yes, Tri::No, Tri::Unknown] {
+                    for mode in [OsCacheMode::WriteBack, OsCacheMode::WriteThrough] {
+                        let mut ev = base.clone();
+                        ev.device.cache_present = cache;
+                        ev.device.backup_failed = backup;
+                        ev.device.os_cache_mode = mode;
+                        for t in [Trust::default(), cert] {
+                            let d = decide(&ev, &t);
+                            for s in SHARING {
+                                let x = decide_shared(&ev, &t, s);
+                                assert!(
+                                    rank_of(x.class) <= rank_of(d.class),
+                                    "{cache:?} {backup:?} {mode:?} {s:?}: {:?} over {:?}",
+                                    x.class,
+                                    d.class
+                                );
+                                assert_ne!(x.class, DurabilityClass::PowerSafe);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

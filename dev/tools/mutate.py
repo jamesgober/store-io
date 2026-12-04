@@ -222,6 +222,7 @@ EXPORTINFO_T = ["-p", "store-io-format", "--lib", "exportinfo"]
 CONF_SIM_T = ["-p", "store-io-conformance"]
 CONF_NATIVE_T = ["-p", "store-io", "--test", "conformance"]
 SIM_MODEL_T = ["-p", "store-io-sim", "--test", "model"]
+SIM_SHARE_T = ["-p", "store-io-sim", "--test", "share"]
 EXPORT_SRC = "crates/store-io-engine/src/export.rs"
 EXPORT_T = ["-p", "store-io-engine", "--test", "export"]
 FILE_SINK_SRC = "crates/store-io-engine/src/file_sink.rs"
@@ -1317,7 +1318,7 @@ M = [
  (SIMW, '        w.seq <= cover\n            && (w.file == file\n                || (self.cfg.share_flushes && self.device_of(w.file) == self.device_of(file)))', '        w.seq <= cover\n            && (w.file == file)', MODEL),
  (SIMP, '        } else if w.handle_lost(self.id, self.opened) {\n            Err(EIO)\n        } else {', '        } else if w.handle_lost(self.id, self.opened) && false {\n            Err(EIO)\n        } else {', MODEL),
  (SIMP, '            } else if w.powered_off() || w.handle_lost(file, opened) {\n                Err(EIO)\n            } else if !aligned(w, offset, buf.as_slice()) {\n                Err(EINVAL)', '            } else if w.powered_off() || w.handle_lost(file, opened) && false {\n                Err(EIO)\n            } else if !aligned(w, offset, buf.as_slice()) {\n                Err(EINVAL)', MODEL),
- (SIMW, '        let durable_now = dsync || self.device_config(file).kind == DeviceKind::PowerSafe;', '        let durable_now = dsync || self.cfg.device == DeviceKind::PowerSafe;', MODEL),
+ (SIMW, '            || (self.device_config(file).kind == DeviceKind::PowerSafe', '            || (self.cfg.device == DeviceKind::PowerSafe', MODEL),
  (SIMW, '            .partition(|w| device(self, w.file) == d);', '            .partition(|w| device(self, w.file) == d || true);', MODEL),
  (SIMW, '        self.lost_through[d] = self.opens;', '        self.lost_through[d] = 0;', MODEL),
  (SIMW, '        (self.id << 16) | self.device_of(file) as u64', '        (self.id & 0) | self.device_of(file) as u64', MODEL),
@@ -2401,6 +2402,63 @@ M = [
     # V6t: ring and arena memory is not inherited by a fork's child.
  ('crates/store-io-posix/src/uring/sys.rs', '        let _ignored = unsafe { libc::madvise(p, len, libc::MADV_DONTFORK) };', '        let _ignored = unsafe { libc::madvise(p, len, libc::MADV_NORMAL) };', ["-p", "store-io-posix", "--lib", "uring::sys::fork_tests"]),
  ('crates/store-io-buf/src/arena.rs', '        let _advice_status = unsafe { libc::madvise(p, len, libc::MADV_DONTFORK) };', '        let _advice_status = unsafe { libc::madvise(p, len, libc::MADV_NORMAL) };', ARENA_ALIGN),
+    # V7a (D-198): sharing caps the class; the simulator's shared blocks.
+ ('crates/store-io-core/src/decide.rs', '    let sharing = shared.may_share();', '    let sharing = shared.may_share() && false;', DECIDE),
+ ('crates/store-io-core/src/evidence.rs', '        matches!(self, Self::Yes | Self::Unknown | Self::Undetectable)', '        matches!(self, Self::Yes)', DECIDE),
+ ('crates/store-io-core/src/decide.rs', '    let only_sharing = sharing && !ps_blocked_other;', '    let only_sharing = sharing;', DECIDE),
+ ('crates/store-io-core/src/decide.rs', '        if only_sharing && d.backup_failed != Tri::Yes {', '        if only_sharing {', DECIDE),
+ ('crates/store-io-core/src/decide.rs', '    if d.cache_present == Tri::No && only_sharing {', '    if only_sharing {', DECIDE),
+ ('crates/store-io-sim/src/world.rs', '            self.break_shares(file, offset, moved_end, dsync);', '            let _ = moved_end;', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '            if let Err(e) = self.charge(today) {', '            if let Err(e) = self.charge(today.min(0)) {', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '        self.charge(shared)?;\n        self.break_shares(file, offset, end, false);', '        self.charge(shared.min(0))?;\n        self.break_shares(file, offset, end, false);', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '        self.settle_shares(file);\n', '        self.settle_shares(FileId::MAX);\n', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '        self.replay_shares(|_| true);\n', '', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '        self.drop_cached(to, to_offset, end);', '        self.drop_cached(to, to_offset, to_offset);', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '            self.break_shares(file, s as u64, e as u64, false);\n', '', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '        self.break_shares(file, len, u64::MAX, false);\n', '', SIM_SHARE_T),
+ ('crates/store-io-sim/src/share.rs', '        if other == to {\n            continue;\n        }\n        out.push', '        if other == to || true {\n            continue;\n        }\n        out.push', SIM_SHARE_T),
+ ('crates/store-io-sim/src/share.rs', '        let s = s.max(reach);', '        let s = s.max(reach.min(off));', ["-p", "store-io-sim", "--lib", "share::tests"]),
+ ('crates/store-io-sim/src/platform.rs', '        let shared = if w.shared_map_unreadable() {\n            Tri::Unknown', '        let shared = if w.shared_map_unreadable() {\n            Tri::No', SIM_SHARE_T),
+    # V7a review: a shared write needs a flush; a short write; the target
+    # already sharing the range; a settled break cuts older clones; breaks
+    # only where something is shared; a candidate kept.
+ ('crates/store-io-sim/src/world.rs', '        let moved_end = offset.saturating_add(len as u64);', '        let moved_end = asked.1;', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '        if share::shared_with(&self.shares, from, from_offset, from_offset + len, to) {', '        if share::shared_with(&self.shares, from, from_offset, from_offset + len, to) && false {', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '                            let _cut = share::split(pairs, by, start, end, seq);', '                            let _cut = pairs.len();', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '        if self.maybe_shared(file, start, end) == 0 {', '        if self.maybe_shared(file, start, end) == 0 && false {', SIM_SHARE_T),
+ ('crates/store-io-core/src/decide.rs', '            d.backup_failed == Tri::Unknown,', '            false,', DECIDE),
+    # V7a second review: a settled change cuts only pairs made before it;
+    # a device crash keeps other devices' pairs; a write after a change not
+    # settled needs a flush; a durable write cuts unsettled clones; a lost
+    # write reverts to the clone's bytes; a truncated clone settles its rest.
+ ('crates/store-io-sim/src/share.rs', '        if e <= off || s >= end || sh.seq_of(file) >= before {', '        if e <= off || s >= end || before == 0 {', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '                    let _gone = share::split(&mut self.durable_shares, by, start, end, seq);', '                    let _gone = share::split(&mut self.durable_shares, by, start, end, u64::MAX);', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '        self.shares.retain(|sh| !lost(sh.a));', '        self.shares.clear();', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '        self.pending_shares.iter().any(|p| p.touches(file, s, e))', '        self.pending_shares.iter().any(|p| p.touches(file, s, e) && false)', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '                && !self.sharing_unsettled(file, offset, moved_end));', '                && !self.sharing_unsettled(file, offset, offset));', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '        self.file() == file && a < e && b > s', '        self.file() == file && (a < e || b > s)', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '                    let _cut = share::split(pairs, file, start, end, u64::MAX);', '                    let _cut = pairs.len();', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '            self.under_clones(file, target, data);', '            self.under_clones(file, target, &data[..0]);', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '                    f.visible[i] = under.unwrap_or_else(', '                    f.visible[i] = under.filter(|_| false).unwrap_or_else(', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '                            .min(f.visible.len());', '                            .min(usize::MAX);', SIM_SHARE_T),
+    # V7a third review: a clone shares with what a crash restores; a write
+    # asks every pair a crash could leave; a data flush updates the bytes
+    # beneath an unsettled clone; a derived pair keeps its source's number.
+ ('crates/store-io-sim/src/world.rs', '            len,\n            self.share_seq,\n        ));', '            0,\n            self.share_seq,\n        ));', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '            .chain(self.unsettled_pairs())', '            .chain(self.unsettled_pairs().take(0))', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '        self.under_clones(w.file, w.offset, &w.data[..upto]);', '        self.under_clones(w.file, w.offset, &w.data[..0]);', SIM_SHARE_T),
+ ('crates/store-io-sim/src/share.rs', '            a_seq: part.seq_of(other),', '            a_seq: u64::MAX,', SIM_SHARE_T),
+    # V7a fourth review: a rewrite charges today's sharing only and adds no
+    # second break; a settled break cuts clones queued after it too.
+ ('crates/store-io-sim/src/world.rs', '            if let Err(e) = self.charge(today) {', '            if let Err(e) = self.charge(shared.max(today)) {', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '            if *by == file && *s <= start && *e >= end && *seq == self.share_seq {', '            if *by == file && *s <= start && *e >= end && *seq <= self.share_seq && false {', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '                    for other in &mut pending {', '                    for other in &mut pending[..i] {', SIM_SHARE_T),
+    # V7a fifth review: each side of a pair keeps its own number; a
+    # rewrite coalesces only with nothing numbered since its break.
+ ('crates/store-io-sim/src/share.rs', '            a_seq: part.seq_of(other),\n            b_seq: seq,', '            a_seq: part.seq_of(other),\n            b_seq: seq.min(0),', SIM_SHARE_T),
+ ('crates/store-io-sim/src/world.rs', '            if *by == file && *s <= start && *e >= end && *seq == self.share_seq {', '            if *by == file && *s <= start && *e >= end && *seq <= self.share_seq {', SIM_SHARE_T),
+    # V7a sixth review: a crash of the sharing files' own device.
+ ('crates/store-io-sim/src/world.rs', '        self.replay_shares(|f| on_d.contains(&f));', '        self.replay_shares(|f| on_d.contains(&f) && false);', SIM_SHARE_T),
 ]
 
 def kill_stuck_tests():

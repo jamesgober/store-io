@@ -946,6 +946,59 @@ pub trait Platform: Send + Sync + 'static {
     /// The raw error.
     fn range_state(&self, file: &Self::File, offset: u64, len: u64) -> RawResult<RangeState>;
 
+    /// The bytes of `[offset, offset + len)` whose blocks the file shares
+    /// with another file (a reflink clone), from the same extent map
+    /// [`Self::range_state`] reads (PLANNING R5.7). `Ok(None)` where the
+    /// platform has no such count (the default) or the extent map could
+    /// not be read whole: never read as "none shared".
+    ///
+    /// # Errors
+    ///
+    /// The raw error.
+    fn shared_bytes(&self, _file: &Self::File, _offset: u64, _len: u64) -> RawResult<Option<u64>> {
+        Ok(None)
+    }
+
+    /// Shares `len` bytes of `from` at `from_offset` into `to` at
+    /// `to_offset` without copying them: both files then name the same
+    /// blocks until either writes them (PLANNING R5.7: Linux
+    /// `FICLONERANGE`, Windows ReFS `FSCTL_DUPLICATE_EXTENTS_TO_FILE`).
+    /// Offsets and length are multiples of the file system's block, and
+    /// the target range lies inside `to`. The bytes are `from`'s as they
+    /// read now; the target's new mapping is durable after a flush of
+    /// `to` ([`Self::flush_all`]). Never a copy: `None` where the platform
+    /// has no range clone (the default; macOS clones whole files only).
+    ///
+    /// # Errors
+    ///
+    /// `Some(Err)`: the raw error; a file system that cannot share blocks,
+    /// or two files on different file systems, as the platform reports
+    /// them (Linux `EOPNOTSUPP`, `EXDEV`; Windows `ERROR_NOT_SUPPORTED`).
+    fn clone_range(
+        &self,
+        _from: &Self::File,
+        _from_offset: u64,
+        _to: &Self::File,
+        _to_offset: u64,
+        _len: u64,
+    ) -> Option<RawResult<()>> {
+        None
+    }
+
+    /// Gives `[offset, offset + len)` blocks of its own where it shares
+    /// them with another file, the bytes unchanged (Linux
+    /// `FALLOC_FL_UNSHARE_RANGE`): later writes there overwrite in place.
+    /// It allocates, so it can fail for want of space; the new mapping is
+    /// durable after [`Self::flush_all`]. `None` where the platform has no
+    /// such call (the default).
+    ///
+    /// # Errors
+    ///
+    /// `Some(Err)`: the raw error; out of space as the platform's ENOSPC.
+    fn unshare_range(&self, _file: &Self::File, _offset: u64, _len: u64) -> Option<RawResult<()>> {
+        None
+    }
+
     /// Makes data and metadata durable (fsync / FlushFileBuffers / F_FULLFSYNC).
     ///
     /// # Errors

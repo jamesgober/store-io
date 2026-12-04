@@ -280,6 +280,8 @@ pub enum Capability {
     TrimInPlace,
     /// Unsharing cloned extents.
     Unshare,
+    /// Sharing a range's blocks with another file (a reflink clone).
+    Clone,
     /// Atomic (untorn) writes of the requested size.
     AtomicWrite,
     /// The operation on this platform.

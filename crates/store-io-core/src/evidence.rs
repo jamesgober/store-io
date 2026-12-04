@@ -187,6 +187,44 @@ pub enum FsKind {
     Other,
 }
 
+/// Whether a store's container shares blocks with another file (a
+/// reflink clone, PLANNING R5.7), as a writable open found it.
+///
+/// A write into a shared block allocates a new one: it is durable after
+/// its flush, but it is not an overwrite in place, and it can fail for
+/// want of space inside a provisioned region. [`decide_shared`] reads
+/// every value but `NotAsked` and `No` as "may share".
+///
+/// [`decide_shared`]: crate::decide::decide_shared
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SharedExtents {
+    /// Not looked for: a create, a read-only open, a file system that
+    /// copies on write anyway, a platform with no extent map. Demotes
+    /// nothing.
+    #[default]
+    NotAsked,
+    /// The extent map was read whole and no extent is shared.
+    No,
+    /// Some extent is shared.
+    Yes,
+    /// The extent map could not be read whole (an error, or a file too
+    /// fragmented for the walk's bound): never read as "none shared".
+    Unknown,
+    /// The file system can share blocks but reports no extent map to
+    /// ask.
+    Undetectable,
+}
+
+impl SharedExtents {
+    /// Whether a write may find a shared block: `Yes`, `Unknown` or
+    /// `Undetectable`.
+    #[must_use]
+    pub fn may_share(self) -> bool {
+        matches!(self, Self::Yes | Self::Unknown | Self::Undetectable)
+    }
+}
+
 /// Mount and file attributes that change durability.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FsFacts {

@@ -837,9 +837,16 @@ impl Platform for SimPlatform {
         let w = lock(&self.world);
         file.check(&w, false)?;
         let unwritten = w.unwritten(file.id, offset, len)?;
+        let shared = if w.shared_map_unreadable() {
+            Tri::Unknown
+        } else if w.shared_bytes_of(file.id, offset, len) > 0 {
+            Tri::Yes
+        } else {
+            Tri::No
+        };
         Ok(RangeState {
             unwritten: if unwritten { Tri::Yes } else { Tri::No },
-            shared: Tri::No,
+            shared,
             cached_pages: Some(if w.cached_pages() {
                 len.div_ceil(4096)
             } else {
@@ -851,6 +858,47 @@ impl Platform for SimPlatform {
                 Tri::Yes
             },
         })
+    }
+
+    fn shared_bytes(&self, file: &SimFile, offset: u64, len: u64) -> RawResult<Option<u64>> {
+        let w = lock(&self.world);
+        file.check(&w, false)?;
+        if !w.shares_blocks() || w.shared_map_unreadable() {
+            return Ok(None);
+        }
+        Ok(Some(w.shared_bytes_of(file.id, offset, len)))
+    }
+
+    fn clone_range(
+        &self,
+        from: &SimFile,
+        from_offset: u64,
+        to: &SimFile,
+        to_offset: u64,
+        len: u64,
+    ) -> Option<RawResult<()>> {
+        if !lock(&self.world).shares_blocks() {
+            return None;
+        }
+        Some((|| {
+            step(&self.world)?;
+            let mut w = lock(&self.world);
+            from.check(&w, false)?;
+            to.check(&w, true)?;
+            w.clone_range(from.id, from_offset, to.id, to_offset, len)
+        })())
+    }
+
+    fn unshare_range(&self, file: &SimFile, offset: u64, len: u64) -> Option<RawResult<()>> {
+        if !lock(&self.world).shares_blocks() {
+            return None;
+        }
+        Some((|| {
+            step(&self.world)?;
+            let mut w = lock(&self.world);
+            file.check(&w, true)?;
+            w.unshare_range(file.id, offset, len)
+        })())
     }
 
     fn flush_all(&self, file: &SimFile) -> RawResult<()> {

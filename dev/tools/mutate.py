@@ -230,6 +230,9 @@ ERRNO_LINUX_T = ["-p", "store-io-core", "-p", "store-io-posix", "--lib", "errno:
 # The Linux space module's own tests (Linux only: it names the POSIX
 # package).
 ALLOC_LINUX_T = ["-p", "store-io-posix", "--lib", "alloc::"]
+# The open's own tests (its sharing check), and the store-level ones.
+OPEN_LIB_T = ["-p", "store-io-engine", "--lib", "open::"]
+SHARED_T = ["-p", "store-io-engine", "--test", "shared"]
 EXPORT_SRC = "crates/store-io-engine/src/export.rs"
 EXPORT_T = ["-p", "store-io-engine", "--test", "export"]
 FILE_SINK_SRC = "crates/store-io-engine/src/file_sink.rs"
@@ -2495,6 +2498,19 @@ M = [
  ('crates/store-io-sim/src/platform.rs', '        Ok(Some(w.shared_bytes_of(file.id, offset, len)))', '        Ok(Some(w.shared_bytes_of(file.id, offset, len) / 2))', CONF_SIM_T),
  ('crates/store-io-sim/src/platform.rs', '            to.check(&w, true)?;', '            to.check(&w, false)?;', CONF_SIM_T),
  ('crates/store-io-sim/src/platform.rs', '            w.unshare_range(file.id, offset, len)', '            w.unshare_range(file.id, offset, len.min(0))', CONF_SIM_T),
+    # V7c (D-198): a writable open asks whether the container shares
+    # blocks, only where they may be shared and are not copied anyway;
+    # sharing found, or an answer it cannot read, caps the class.
+ ('crates/store-io-engine/src/open.rs', '    if ev.fs.cow == Tri::Yes || !may_share_blocks(ev.fs.kind) {', '    if ev.fs.cow == Tri::No || !may_share_blocks(ev.fs.kind) {', OPEN_LIB_T),
+ ('crates/store-io-engine/src/open.rs', '    if ev.fs.cow == Tri::Yes || !may_share_blocks(ev.fs.kind) {', '    if ev.fs.cow == Tri::Yes || !may_share_blocks(FsKind::Sim) {', OPEN_LIB_T),
+ ('crates/store-io-engine/src/open.rs', '        Ok(Tri::No) => (SharedExtents::No, Some(0)),', '        Ok(Tri::No) => (SharedExtents::No, None),', OPEN_LIB_T),
+ ('crates/store-io-engine/src/open.rs', '            SharedExtents::Yes,\n            platform.shared_bytes(', '            SharedExtents::No,\n            platform.shared_bytes(', OPEN_LIB_T),
+ ('crates/store-io-engine/src/open.rs', '            platform.shared_bytes(file, 0, len).ok().flatten(),', '            platform.shared_bytes(file, 0, len).ok().flatten().map(|n| n / 2),', OPEN_LIB_T),
+ ('crates/store-io-engine/src/open.rs', '        Ok(Tri::Unknown) | Err(_) => (SharedExtents::Unknown, None),', '        Ok(Tri::Unknown) | Err(_) => (SharedExtents::No, None),', OPEN_LIB_T),
+ ('crates/store-io-engine/src/open.rs', '            | FsKind::Ext4\n            | FsKind::Ntfs\n', '            | FsKind::Ntfs\n', OPEN_LIB_T),
+ ('crates/store-io-engine/src/open.rs', '            (shared, shared_bytes) = container_sharing(&platform, &file, &evidence, container_len);', '            (shared, shared_bytes) = container_sharing(&platform, &file, &evidence, container_len.min(0));', SHARED_T),
+ ('crates/store-io-engine/src/open.rs', '            decision = decide_shared(&evidence, &opts.trust, shared);', '            decision = decide_shared(&evidence, &opts.trust, SharedExtents::NotAsked);', SHARED_T),
+ ('crates/store-io-engine/src/report.rs', '        if self.shared != store_io_core::evidence::SharedExtents::NotAsked {', '        if self.shared == store_io_core::evidence::SharedExtents::NotAsked {', SHARED_T),
 ]
 
 def kill_stuck_tests():

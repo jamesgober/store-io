@@ -41,6 +41,16 @@
   target's end or one into a read-only handle fails, and the target
   keeps its size. A platform or file system with no clone passes with
   nothing more to check.
+- Engine: **`StoreReport::shared`** and **`StoreReport::shared_bytes`**
+  (D-198): whether the container shares blocks with another file (a
+  reflink copy, a range clone), as a writable open read its extent
+  map, and the bytes shared where the platform counts them. Asked only
+  of a store that opens, on a file system that can share blocks and
+  does not copy on write anyway; a create, a read-only open, a raw
+  device, ext4, NTFS, ntfs3, F2FS, FAT, HFS and tmpfs are `NotAsked`. An
+  extent map that cannot be read whole, or an error reading it, is
+  `Unknown` and never fails the open. The report prints a `shared
+  blocks` line when asked.
 - Simulator: **shared blocks** (`World::set_shared_blocks`): a range
   clone shares the source's blocks with the target, a write, unshare,
   punch or truncation into a shared range takes it out (a write or an
@@ -51,6 +61,18 @@
   `dsync` write leaves the sharing for good at once. The model may
   over-report sharing after a crash, never under-report it.
   `range_state` reports `shared`.
+
+### Changed
+
+- Engine: a writable open of a power-safe store on XFS whose container
+  shares blocks with another file (a reflink copy) now opens
+  `FlushRequired` (D-198): an overwrite of a shared block allocates, so
+  the write is not durable on completion, and so does one whose extent
+  map cannot be read whole (an error, the walk's bound). A container
+  that shares nothing keeps its class. Every other file system that may
+  share blocks and does not copy on write (ReFS, network, FUSE,
+  overlay, one not recognised) is `Unverified` or `Unsafe` already:
+  unchanged.
 
 ## [0.6.1] - 2026-12-04
 

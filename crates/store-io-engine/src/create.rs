@@ -319,6 +319,8 @@ where
                 format: store_io_format::slot::FORMAT_2,
                 metadata: MetadataReport::default(),
                 flushes_in_flight: 1,
+                shared: store_io_core::evidence::SharedExtents::NotAsked,
+                shared_bytes: None,
             };
             return Ok((
                 meta,
@@ -379,6 +381,8 @@ where
             format: store_io_format::slot::FORMAT_1,
             metadata: MetadataReport::default(),
             flushes_in_flight: 1,
+            shared: store_io_core::evidence::SharedExtents::NotAsked,
+            shared_bytes: None,
         };
         let meta = Meta {
             volume: vmeta,

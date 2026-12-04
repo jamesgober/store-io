@@ -199,20 +199,23 @@ pub enum FsKind {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SharedExtents {
-    /// Not looked for: a create, a read-only open, a file system that
-    /// copies on write anyway, a platform with no extent map. Demotes
-    /// nothing.
+    /// Not looked for: a create, a read-only open, a store refused
+    /// anyway, a file system that copies on write anyway or never shares
+    /// a file's blocks. Demotes nothing.
     #[default]
     NotAsked,
     /// The extent map was read whole and no extent is shared.
     No,
     /// Some extent is shared.
     Yes,
-    /// The extent map could not be read whole (an error, or a file too
-    /// fragmented for the walk's bound): never read as "none shared".
+    /// The extent map could not be read whole (an error, a file too
+    /// fragmented for the walk's bound, a platform or file system with no
+    /// map to read or one that does not mark shared extents): never read
+    /// as "none shared". The engine reports every unreadable map so.
     Unknown,
     /// The file system can share blocks but reports no extent map to
-    /// ask.
+    /// ask. Not reported by the engine today (it says `Unknown`); a
+    /// caller's own evidence may use it, and it demotes as `Unknown` does.
     Undetectable,
 }
 

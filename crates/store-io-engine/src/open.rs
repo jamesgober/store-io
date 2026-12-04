@@ -5,8 +5,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use store_io_buf::BufPool;
-use store_io_core::decide::decide;
+use store_io_core::decide::decide_shared;
 use store_io_core::error::{Error, ErrorContext, Named, NotWrittenCause, Op, OsError};
+use store_io_core::evidence::{Evidence, FsKind, SharedExtents, Tri};
 use store_io_core::id::{Generation, RegionId, VolumeId};
 use store_io_core::observe::Observer;
 use store_io_format::meta::{
@@ -102,9 +103,16 @@ where
                 }
             }
         })?;
-        let decision = decide(&evidence, &opts.trust);
+        let container_len = platform.size(&file).map_err(|e| io(Op::Open, e))?;
+        let mut decision = decide_shared(&evidence, &opts.trust, SharedExtents::NotAsked);
+        let (mut shared, mut shared_bytes) = (SharedExtents::NotAsked, None);
         if !read_only {
             refuse(&decision)?;
+            // Whether the container shares blocks (D-198), asked only of a
+            // store that opens: sharing lowers a class to `FlushRequired`
+            // at most and never refuses an open (core's decide tests).
+            (shared, shared_bytes) = container_sharing(&platform, &file, &evidence, container_len);
+            decision = decide_shared(&evidence, &opts.trust, shared);
             // Drain a dead owner's completed-but-unflushed writes before
             // reading any slot (a later write to the other slot could
             // otherwise lose both copies at the next power cut).
@@ -142,7 +150,6 @@ where
             flush_slots(&platform, &opts)
         };
         let queues = make_queues(&platform, &opts, lanes)?;
-        let container_len = platform.size(&file).map_err(|e| io(Op::Open, e))?;
         // Geometry is in the volume record; the record's own location depends
         // on it, so try every legal block size.
         let boot_pool = make_pool(&evidence, &Layout::v1(16, 16), &opts, false)?;
@@ -200,6 +207,8 @@ where
                     format: store_io_format::slot::FORMAT_2,
                     metadata: opened.report,
                     flushes_in_flight: 1,
+                    shared,
+                    shared_bytes,
                 };
                 return Ok(Self::assemble(
                     platform,
@@ -339,6 +348,8 @@ where
             format: store_io_format::slot::FORMAT_1,
             metadata: MetadataReport::default(),
             flushes_in_flight: 1,
+            shared,
+            shared_bytes,
         };
         Ok(Self::assemble(
             platform,
@@ -678,6 +689,48 @@ fn find_volume<Q: Queue>(
 /// Source of [`Inner::epoch`].
 static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// Whether a writable open's container shares blocks with another file
+/// (D-198), and how many bytes where the platform counts them. Asked only
+/// where the file system can share blocks and does not copy on write
+/// anyway (there an overwrite may allocate already, and the class says
+/// so). An extent map that cannot be read whole, or an error reading it,
+/// is `Unknown`, never "none shared", and never fails the open.
+fn container_sharing<P: Platform>(
+    platform: &P,
+    file: &P::File,
+    ev: &Evidence,
+    len: u64,
+) -> (SharedExtents, Option<u64>) {
+    if ev.fs.cow == Tri::Yes || !may_share_blocks(ev.fs.kind) {
+        return (SharedExtents::NotAsked, None);
+    }
+    match platform.range_state(file, 0, len).map(|st| st.shared) {
+        Ok(Tri::No) => (SharedExtents::No, Some(0)),
+        Ok(Tri::Yes) => (
+            SharedExtents::Yes,
+            platform.shared_bytes(file, 0, len).ok().flatten(),
+        ),
+        Ok(Tri::Unknown) | Err(_) => (SharedExtents::Unknown, None),
+    }
+}
+
+/// Whether a file system of this kind may share a file's blocks with
+/// another's (reflink, block cloning). The kinds that never do are listed;
+/// any other, a new one or one not recognised included, is asked.
+fn may_share_blocks(kind: FsKind) -> bool {
+    !matches!(
+        kind,
+        FsKind::Raw
+            | FsKind::Ext4
+            | FsKind::Ntfs
+            | FsKind::Ntfs3
+            | FsKind::Hfs
+            | FsKind::F2fs
+            | FsKind::Tmpfs
+            | FsKind::Fat
+    )
+}
+
 fn not_found_or(op: Op, raw: OsError, what: Named) -> Error {
     if store_io_core::errno::is_not_found(raw) {
         Error::NotFound { what }
@@ -730,3 +783,118 @@ fn header_verifies(b: &[u8]) -> bool {
 /// A direct write slot's buffer (V6i): pieces up to a 16 KiB page, the
 /// common database page and log block sizes, need no pool buffer.
 const WRITE_SLOT: usize = 16 << 10;
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::path::Path;
+
+    use store_io_sim::{CrashMode, SimConfig, SimPlatform};
+
+    use super::*;
+
+    /// A simulator that shares blocks, a 1 MiB file cloned whole into
+    /// another, and the file's probe evidence.
+    fn shared_file() -> (SimPlatform, <SimPlatform as Platform>::File, Evidence) {
+        let p = SimPlatform::new(SimConfig::power_safe(9));
+        p.with_world(|w| w.set_shared_blocks(true));
+        let d = p.open_dir(Path::new("/s"), true).unwrap();
+        let f = p.create_file(&d, &FileName::new("a").unwrap()).unwrap();
+        let g = p.create_file(&d, &FileName::new("b").unwrap()).unwrap();
+        p.allocate(&f, 1 << 20).unwrap();
+        p.allocate(&g, 1 << 20).unwrap();
+        p.clone_range(&f, 0, &g, 0, 1 << 20).unwrap().unwrap();
+        let ev = p.probe(&d, &f).unwrap();
+        (p, f, ev)
+    }
+
+    #[test]
+    fn test_sharing_is_asked_only_where_blocks_may_be_shared_and_not_copied_anyway() {
+        let (p, f, ev) = shared_file();
+        assert_eq!(
+            container_sharing(&p, &f, &ev, 1 << 20),
+            (SharedExtents::Yes, Some(1 << 20))
+        );
+        let mut cow = ev.clone();
+        cow.fs.cow = Tri::Yes;
+        assert_eq!(
+            container_sharing(&p, &f, &cow, 1 << 20),
+            (SharedExtents::NotAsked, None)
+        );
+        // Copy on write not known: asked.
+        let mut unknown = ev.clone();
+        unknown.fs.cow = Tri::Unknown;
+        assert_eq!(
+            container_sharing(&p, &f, &unknown, 1 << 20).0,
+            SharedExtents::Yes
+        );
+        for kind in [
+            FsKind::Raw,
+            FsKind::Ext4,
+            FsKind::Ntfs,
+            FsKind::Ntfs3,
+            FsKind::Hfs,
+            FsKind::F2fs,
+            FsKind::Tmpfs,
+            FsKind::Fat,
+        ] {
+            assert!(!may_share_blocks(kind), "{kind:?}");
+            let mut never = ev.clone();
+            never.fs.kind = kind;
+            assert_eq!(
+                container_sharing(&p, &f, &never, 1 << 20),
+                (SharedExtents::NotAsked, None),
+                "{kind:?}"
+            );
+        }
+        for kind in [
+            FsKind::Xfs,
+            FsKind::Refs,
+            FsKind::Apfs,
+            FsKind::Btrfs,
+            FsKind::Zfs,
+            FsKind::Bcachefs,
+            FsKind::Fuse,
+            FsKind::Network,
+            FsKind::Overlay,
+            FsKind::Passthrough,
+            FsKind::Sim,
+            FsKind::Other,
+        ] {
+            assert!(may_share_blocks(kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn test_an_unreadable_or_failing_extent_map_is_unknown() {
+        let (p, f, ev) = shared_file();
+        p.with_world(|w| w.set_shared_map_unreadable(true));
+        assert_eq!(
+            container_sharing(&p, &f, &ev, 1 << 20),
+            (SharedExtents::Unknown, None)
+        );
+        p.with_world(|w| w.set_shared_map_unreadable(false));
+        // A handle a crash left invalid: the read fails, never "none".
+        p.with_world(|w| w.crash(&CrashMode::LoseAll));
+        assert!(p.range_state(&f, 0, 1 << 20).is_err());
+        assert_eq!(
+            container_sharing(&p, &f, &ev, 1 << 20),
+            (SharedExtents::Unknown, None)
+        );
+    }
+
+    #[test]
+    fn test_nothing_shared_is_none_with_a_count_of_zero() {
+        let p = SimPlatform::new(SimConfig::power_safe(10));
+        p.with_world(|w| w.set_shared_blocks(true));
+        let d = p.open_dir(Path::new("/s"), true).unwrap();
+        let f = p.create_file(&d, &FileName::new("a").unwrap()).unwrap();
+        p.allocate(&f, 1 << 20).unwrap();
+        let ev = p.probe(&d, &f).unwrap();
+        assert_eq!(
+            container_sharing(&p, &f, &ev, 1 << 20),
+            (SharedExtents::No, Some(0))
+        );
+    }
+}

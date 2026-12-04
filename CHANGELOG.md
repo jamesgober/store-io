@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-04
+
 ### Added
 
 - Buffers: **`Arena::advise_huge`** (D-193): advises the whole 2 MiB
@@ -87,10 +89,10 @@
   and G20 are: PASS when the worse of the rounds' median ratio and the
   pooled ratio reaches 80%, NOT RESOLVABLE when only the median's
   interval does, FAIL otherwise; a G21 not measured fails. V6f's exit,
-  at least 80% in five consecutive CI runs: 24 consecutive runs on V6s
-  and V6t, 81% to 105% (EPYC 7763, 9V45, 9V74, Xeon 6975P-C). The
-  gates job also prints the report's anomalies, so a failure's cause
-  is in the log.
+  at least 80% in five consecutive CI runs: 36 consecutive runs on V6s,
+  V6t and V6f5, 81% to 108% (EPYC 7763, 9V45, 9V74, Xeon 6975P-C,
+  8573C). The gates job also prints the report's anomalies, so a
+  failure's cause is in the log.
 - Platform: **an export's reads and writes share one submit pool** (V6s,
   D-195): on Linux and macOS, queues of `Owner::Pool` at the default pool
   size (`t3_pool_threads` 0) run on one pool for the whole process, one
@@ -2960,7 +2962,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/jamesgober/store-io/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/jamesgober/store-io/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/jamesgober/store-io/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/jamesgober/store-io/compare/v0.4.1...v0.5.0

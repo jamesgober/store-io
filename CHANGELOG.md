@@ -51,6 +51,23 @@
   extent map that cannot be read whole, or an error reading it, is
   `Unknown` and never fails the open. The report prints a `shared
   blocks` line when asked.
+- Engine: **`Store::unshare`** and **`UnshareReport`** (D-198, V7d): gives
+  the container blocks of its own where it shares them, in pieces of a
+  background call (a fill's: its piece while the device group paces,
+  larger while commits are quiet, at most 1 MiB), skipping pieces whose
+  map reads nothing shared (an unshare allocates a piece's holes). Each
+  piece's map is read again and the piece admitted and unshared under
+  the metadata lock, so a release's punched extents are not allocated
+  again. Once an unshare was tried, one full flush makes it durable,
+  also when a piece failed (a failed unshare may have done part of its
+  piece), and the map is read again. The bytes never change: a failure
+  part way (out of space included) poisons nothing; a poison set by
+  another operation stops it before its next piece or its flush, and it
+  returns `Poisoned`. The class stays until the next open.
+  `NotAsked` (nothing done) where the file system never shares blocks
+  or copies on write anyway; `Unsupported { Unshare }` where it has no
+  unshare. `SharedExtents` and `UnshareReport` are re-exported by
+  `store-io`.
 - Simulator: **shared blocks** (`World::set_shared_blocks`): a range
   clone shares the source's blocks with the target, a write, unshare,
   punch or truncation into a shared range takes it out (a write or an
@@ -60,7 +77,9 @@
   has not settled is not durable at once even on a power-safe device; a
   `dsync` write leaves the sharing for good at once. The model may
   over-report sharing after a crash, never under-report it.
-  `range_state` reports `shared`.
+  `range_state` reports `shared`. `World::set_unshare_error` makes every
+  unshare fail with an errno; `World::range_states` counts extent-map
+  reads.
 
 ### Changed
 

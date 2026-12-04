@@ -233,6 +233,7 @@ ALLOC_LINUX_T = ["-p", "store-io-posix", "--lib", "alloc::"]
 # The open's own tests (its sharing check), and the store-level ones.
 OPEN_LIB_T = ["-p", "store-io-engine", "--lib", "open::"]
 SHARED_T = ["-p", "store-io-engine", "--test", "shared"]
+UNSHARE_RACE_T = ["-p", "store-io-engine", "--test", "unshare_race"]
 EXPORT_SRC = "crates/store-io-engine/src/export.rs"
 EXPORT_T = ["-p", "store-io-engine", "--test", "export"]
 FILE_SINK_SRC = "crates/store-io-engine/src/file_sink.rs"
@@ -2511,6 +2512,37 @@ M = [
  ('crates/store-io-engine/src/open.rs', '            (shared, shared_bytes) = container_sharing(&platform, &file, &evidence, container_len);', '            (shared, shared_bytes) = container_sharing(&platform, &file, &evidence, container_len.min(0));', SHARED_T),
  ('crates/store-io-engine/src/open.rs', '            decision = decide_shared(&evidence, &opts.trust, shared);', '            decision = decide_shared(&evidence, &opts.trust, SharedExtents::NotAsked);', SHARED_T),
  ('crates/store-io-engine/src/report.rs', '        if self.shared != store_io_core::evidence::SharedExtents::NotAsked {', '        if self.shared == store_io_core::evidence::SharedExtents::NotAsked {', SHARED_T),
+    # V7d (D-198): Store::unshare refuses a reader and a poisoned store,
+    # also one poisoned part way or after its last piece (no piece and no
+    # flush follows), does nothing (not even a flush) where nothing is
+    # shared or the file system is not asked, unshares only the pieces
+    # that share or cannot be read, reads a piece again under the
+    # metadata lock (a punched piece is left alone, a piece the first
+    # read finds unshared is not locked), grows its pieces while commits
+    # are quiet up to 1 MiB, maps the platform's refusals, flushes once an
+    # unshare was tried (also a failed one, never when none was) and
+    # reads the map again. (The lock itself is not observable in one
+    # thread.)
+ ('crates/store-io-engine/src/unshare.rs', '        self.ready()?;\n        let inner = &self.inner;\n        let ev', '        let _ = self.ready();\n        let inner = &self.inner;\n        let ev', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '                if let Some(first) = inner.domain.poisoned() {\n                    return Err(Error::Poisoned { first });\n                }\n                if self.shared_in', '                if let Some(first) = inner.domain.poisoned().filter(|_| false) {\n                    return Err(Error::Poisoned { first });\n                }\n                if self.shared_in', UNSHARE_RACE_T),
+ ('crates/store-io-engine/src/unshare.rs', '            if let Some(first) = inner.domain.poisoned() {\n                return Err(Error::Poisoned { first });\n            }\n            self.flush_all', '            if let Some(first) = inner.domain.poisoned().filter(|_| false) {\n                return Err(Error::Poisoned { first });\n            }\n            self.flush_all', UNSHARE_RACE_T),
+ ('crates/store-io-engine/src/unshare.rs', '        if matches!(before, SharedExtents::NotAsked | SharedExtents::No) {', '        if matches!(before, SharedExtents::NotAsked) {', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '        if matches!(before, SharedExtents::NotAsked | SharedExtents::No) {', '        if matches!(before, SharedExtents::No) {', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '            if self.shared_in(at, n) != Tri::No {\n                crate::test_hook', '            if self.shared_in(at, n) != Tri::No || true {\n                crate::test_hook', UNSHARE_RACE_T),
+ ('crates/store-io-engine/src/unshare.rs', '            if self.shared_in(at, n) != Tri::No {\n                crate::test_hook', '            if self.shared_in(at, n) == Tri::Yes {\n                crate::test_hook', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '                if self.shared_in(at, n) != Tri::No {\n                    let _held', '                if true {\n                    let _held', UNSHARE_RACE_T),
+ ('crates/store-io-engine/src/unshare.rs', '                p.lone_piece(usize::try_from(most).unwrap_or(usize::MAX)) as u64', '                p.lone_piece(usize::try_from(most).unwrap_or(usize::MAX)).min(p.piece()) as u64', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '        let most = (self.chunk() as u64).min(1 << 20).max(block);', '        let most = (self.chunk() as u64).min(1 << 30).max(block);', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '                        None => return Err(unsupported),', '                        None => return Err(Error::Unsupported { what: Capability::Clone }),', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '                        Some(Err(raw)) if is_clone_unsupported(raw) => return Err(unsupported),', '                        Some(Err(raw)) if is_clone_unsupported(raw) && false => return Err(unsupported),', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '                            return Err(space_err(Op::Allocate, raw, 0));', '                            return Err(space_err(Op::Release, raw, 0));', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '                            *tried = true;\n                            return Err(space_err', '                            return Err(space_err', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '                            *tried = true;\n                            *unshared += n;', '                            *unshared += n;', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '                            *unshared += n;', '                            *unshared += n.min(0);', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '            self.flush_all_accounted()?;', '            if false {\n                self.flush_all_accounted()?;\n            }', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '        if tried {', '        if true {', UNSHARE_RACE_T),
+ ('crates/store-io-engine/src/unshare.rs', '        ran?;', '        let _ = ran;', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '        let (after, bytes) = container_sharing(&inner.platform, &inner.file, ev, len);\n        Ok(UnshareReport {', '        let (after, bytes) = (before, bytes);\n        Ok(UnshareReport {', SHARED_T),
 ]
 
 def kill_stuck_tests():

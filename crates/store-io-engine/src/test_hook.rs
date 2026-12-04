@@ -74,6 +74,13 @@ pub enum Step {
     /// A copy's or an export's plan has read every region's header, each
     /// lock taken alone, and is about to take the metadata lock.
     PlanHeaders,
+    /// `Store::unshare`, a piece's extent map read as shared or unreadable,
+    /// before it takes the metadata lock (its poison check, the second
+    /// read and its admission come under it).
+    UnsharePiece,
+    /// `Store::unshare`, an unshare tried, before its poison check and its
+    /// flush.
+    UnshareFlush,
 }
 
 #[cfg(feature = "sim-hooks")]

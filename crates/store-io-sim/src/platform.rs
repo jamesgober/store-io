@@ -834,8 +834,9 @@ impl Platform for SimPlatform {
     }
 
     fn range_state(&self, file: &SimFile, offset: u64, len: u64) -> RawResult<RangeState> {
-        let w = lock(&self.world);
+        let mut w = lock(&self.world);
         file.check(&w, false)?;
+        w.count_range_state();
         let unwritten = w.unwritten(file.id, offset, len)?;
         let shared = if w.shared_map_unreadable() {
             Tri::Unknown

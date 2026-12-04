@@ -537,6 +537,10 @@ pub struct World {
     shared_blocks: bool,
     /// The extent map cannot be read ([`World::set_shared_map_unreadable`]).
     shared_map_unreadable: bool,
+    /// Extent-map reads so far ([`World::range_states`]).
+    range_states: u64,
+    /// Every unshare fails with this code ([`World::set_unshare_error`]).
+    unshare_error: Option<i32>,
     /// The ranges files share as they are now.
     shares: Vec<Share>,
     /// The ranges files share as a crash would leave them.
@@ -603,6 +607,8 @@ impl World {
             allocated: 0,
             shared_blocks: false,
             shared_map_unreadable: false,
+            range_states: 0,
+            unshare_error: None,
             shares: Vec::new(),
             durable_shares: Vec::new(),
             pending_shares: Vec::new(),
@@ -1852,6 +1858,14 @@ impl World {
         self.shared_map_unreadable
     }
 
+    /// Every unshare of a range inside an open file fails with `code`
+    /// (`EOPNOTSUPP`, 95, for a file system that clones but cannot unshare,
+    /// as btrfs), nothing changed;
+    /// `None` again for the model's own unshare.
+    pub fn set_unshare_error(&mut self, code: Option<i32>) {
+        self.unshare_error = code;
+    }
+
     /// The bytes of `[offset, offset + len)` of `file` shared with another
     /// file now, whatever the extent map's state (for oracles).
     #[must_use]
@@ -1877,6 +1891,17 @@ impl World {
     #[must_use]
     pub fn unshares(&self) -> u64 {
         self.unshares
+    }
+
+    /// Extent-map reads (`Platform::range_state` calls on an open file)
+    /// so far.
+    #[must_use]
+    pub fn range_states(&self) -> u64 {
+        self.range_states
+    }
+
+    pub(crate) fn count_range_state(&mut self) {
+        self.range_states += 1;
     }
 
     /// Counts `bytes` of new blocks against the capacity.
@@ -2018,6 +2043,12 @@ impl World {
     ) -> Result<(), OsError> {
         let f = self.files.get(&file).ok_or(EBADF)?;
         let _inside = range(offset, len, f.visible.len()).ok_or(EINVAL)?;
+        if let Some(code) = self.unshare_error {
+            return Err(OsError {
+                code,
+                source: OsErrorSource::Sim,
+            });
+        }
         let end = offset + len;
         let shared = share::bytes(&self.shares, file, offset, end);
         self.charge(shared)?;

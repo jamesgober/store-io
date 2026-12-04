@@ -91,6 +91,7 @@ mod test_hook;
 // V3f3, by its own tests until then (the expectation then fails, and goes).
 #[cfg_attr(not(test), expect(dead_code))]
 mod tune;
+mod unshare;
 mod v2;
 
 pub use batch::{AppendBatch, PageBatch};
@@ -122,3 +123,4 @@ pub use store_io_format::meta::{FillPattern, RegionKind};
 pub use store_sink::{StoreSink, StoreSinkOptions};
 pub use stream::{Chunk, ReadStream, StreamOptions, StreamRange};
 pub use submitter::{MAX_DEPTH, Submitter};
+pub use unshare::UnshareReport;

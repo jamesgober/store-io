@@ -695,7 +695,7 @@ static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1
 /// anyway (there an overwrite may allocate already, and the class says
 /// so). An extent map that cannot be read whole, or an error reading it,
 /// is `Unknown`, never "none shared", and never fails the open.
-fn container_sharing<P: Platform>(
+pub(crate) fn container_sharing<P: Platform>(
     platform: &P,
     file: &P::File,
     ev: &Evidence,

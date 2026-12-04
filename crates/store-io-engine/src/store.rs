@@ -166,8 +166,8 @@ pub struct StoreOptions {
     /// what it uses.
     pub background_io: u32,
     /// Background pieces in flight per background call while the device's
-    /// commits are not active: 1 to 64; default 8. Stores of one device take
-    /// the smallest.
+    /// commits are not active: 1 to 64; default 16 (4 MiB of 256 KiB
+    /// pieces, D-194). Stores of one device take the smallest.
     pub background_unpaced: u32,
     /// Pace background work while the device's commits are active (default
     /// `true`): one piece in flight per background call. Off for
@@ -221,7 +221,7 @@ impl Default for StoreOptions {
             container_format: store_io_format::slot::FORMAT_2,
             region_defaults: None,
             background_io: 256 << 10,
-            background_unpaced: 8,
+            background_unpaced: 16,
             background_autotune: false,
             background_depth_max: 8,
             background_pacing: true,

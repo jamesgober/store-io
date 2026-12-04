@@ -82,6 +82,21 @@
 
 ### Changed
 
+- Engine: **a background call may keep 16 pieces in flight while commits
+  are quiet** (V6r, D-194): `background_unpaced` now defaults to 16 (4 MiB
+  of 256 KiB pieces), up from 8. An export's source stream and its sink's
+  writes (8 each at their default depths) are pieces of one call, so 8
+  left them waiting on each other; an export to a `FileSink` on CI's
+  memory-backed device is 3 to 6.5% faster (twelve runners, faster in 8
+  to 12 of 12 paired rounds; 32 gained nothing more). Parts with a depth
+  of their own keep it (a `Background` scan 8, a read stream its
+  `depth`), so they are unchanged; a background `Submitter` deeper than 8
+  may now keep up to 16 pieces in flight, and a copy's fill piece below
+  1 MiB (a `background_io` under 64 KiB) doubles. While commits are
+  active pacing is unchanged (one piece per call, the auto-tuned budget
+  at most `background_depth_max`, still 8); a commit arriving after a
+  quiet spell may find up to 4 MiB of a call's pieces ahead of it rather
+  than 2 MiB. Set `background_unpaced` to 8 for the old depth.
 - Buffers: **bulk I/O buffers on transparent huge pages on Linux** (V6q,
   D-193). On Linux 6.1 or later with 4 KiB base pages and 2 MiB
   transparent huge pages, every arena of 2 MiB or more (a pool's, a

@@ -2,9 +2,10 @@
 //! work. Two stores on one device (so pacing per store instead of per
 //! device would fail): store C makes commit-class 4 KiB durable writes at
 //! QD1 (`PageRegion::write_durable`), store B runs **one** background
-//! `Submitter` (`IoClass::Background`, depth 8: what `background_unpaced`
-//! lets it keep in flight unpaced, so the negative control reaches the
-//! shape the device was calibrated against) writing 256 KiB pieces.
+//! `Submitter` (`IoClass::Background`, depth 8: the shape the device is
+//! calibrated against, so the negative control reaches it; the default
+//! `background_unpaced` was 8 then and is 16 since D-194, which changes
+//! nothing paced) writing 256 KiB pieces.
 //!
 //! **G19** (`--g19-part main`): 12 alternated rounds of (idle, loaded,
 //! idle): the background writer stopped and drained, then writing, then
@@ -75,7 +76,7 @@ const LIMIT: f64 = 2.0;
 const RATE: f64 = 0.5;
 /// The background writer's piece, its operations' size.
 const PIECE: usize = 256 << 10;
-/// The background submitter's depth (`background_unpaced`'s default).
+/// The background submitter's depth: the calibrated shape's (D-194).
 const DEPTH: u32 = 8;
 /// The commit store's page region.
 const COMMIT_SPAN: u64 = 64 << 20;

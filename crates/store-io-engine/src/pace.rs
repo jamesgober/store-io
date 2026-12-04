@@ -357,6 +357,15 @@ mod tests {
     use crate::store::container_name;
     use crate::{Store, StoreOptions};
 
+    /// The options these tests use: a cap of 8 pieces unpaced (their
+    /// counts are of it; the default is 16, D-194).
+    fn opts8() -> StoreOptions {
+        StoreOptions {
+            background_unpaced: 8,
+            ..StoreOptions::default()
+        }
+    }
+
     /// Runs `f` with `sample` taken at every submission; returns the
     /// samples and the writes submitted meanwhile.
     fn sampled(
@@ -385,7 +394,7 @@ mod tests {
             Path::new(dir),
             StoreOptions {
                 container_format: format,
-                ..StoreOptions::default()
+                ..opts8()
             },
             &container_name().unwrap(),
             IoClass::Background,
@@ -409,7 +418,7 @@ mod tests {
         for (seed, format) in [(45, FORMAT_1), (46, FORMAT_2)] {
             let p = SimPlatform::new(SimConfig::volatile(seed));
             // A store of the same device, whose group the samples read.
-            let w = Store::create(p.clone(), Path::new("/w"), StoreOptions::default()).unwrap();
+            let w = Store::create(p.clone(), Path::new("/w"), opts8()).unwrap();
             // The probe holds a clone: it is dropped under the world's lock,
             // where the store's last handle could not close.
             let w2 = w.clone();
@@ -431,7 +440,7 @@ mod tests {
     #[test]
     fn test_a_scan_takes_capped_buffers() {
         let p = SimPlatform::new(SimConfig::volatile(52));
-        let s = Store::create(p.clone(), Path::new("/s"), StoreOptions::default()).unwrap();
+        let s = Store::create(p.clone(), Path::new("/s"), opts8()).unwrap();
         let log = s.provision_append_region("log", 1 << 20).unwrap();
         let t = log.append(&[9u8; 1 << 20]).unwrap();
         let _receipt = log.sync_through(&t).unwrap();
@@ -459,7 +468,7 @@ mod tests {
     #[test]
     fn test_a_clone_is_the_same_call() {
         let p = SimPlatform::new(SimConfig::volatile(53));
-        let s = Store::create(p.clone(), Path::new("/s"), StoreOptions::default()).unwrap();
+        let s = Store::create(p.clone(), Path::new("/s"), opts8()).unwrap();
         let a = s.inner.domain.new_pace().unwrap();
         assert!(a.same_call(&a.clone()));
         assert!(!a.same_call(&s.inner.domain.new_pace().unwrap()));
@@ -471,7 +480,7 @@ mod tests {
     #[test]
     fn test_a_second_part_leaves_the_first_a_piece() {
         let p = SimPlatform::new(SimConfig::volatile(57));
-        let s = Store::create(p.clone(), Path::new("/s"), StoreOptions::default()).unwrap();
+        let s = Store::create(p.clone(), Path::new("/s"), opts8()).unwrap();
         p.with_world(|w| w.advance_clock_ns(10_000_000_000));
         assert!(!s.qos().active);
         let first = s.inner.domain.new_pace().unwrap();
@@ -565,7 +574,7 @@ mod tests {
     /// A store whose device's commits are quiet, and a new call on it.
     fn quiet(seed: u64) -> (SimPlatform, Store<SimPlatform>, crate::pace::Pace) {
         let p = SimPlatform::new(SimConfig::volatile(seed));
-        let s = Store::create(p.clone(), Path::new("/s"), StoreOptions::default()).unwrap();
+        let s = Store::create(p.clone(), Path::new("/s"), opts8()).unwrap();
         p.with_world(|w| w.advance_clock_ns(10_000_000_000));
         assert!(!s.qos().active);
         let pace = s.inner.domain.new_pace().unwrap();

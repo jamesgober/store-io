@@ -73,7 +73,7 @@ pub(crate) struct QosOptions {
     /// 256 KiB).
     pub(crate) background_io: u32,
     /// Pieces per issuer while commits are not active (`background_unpaced`,
-    /// default 8).
+    /// default 16).
     pub(crate) background_unpaced: u32,
     /// Auto-tuning of the group's budget (`background_autotune`, default
     /// off; V3f).
@@ -88,7 +88,7 @@ impl Default for QosOptions {
             pacing: true,
             commit_quiet_ns: 5_000_000_000,
             background_io: 256 << 10,
-            background_unpaced: 8,
+            background_unpaced: 16,
             autotune: false,
             depth_max: 8,
         }
@@ -1441,8 +1441,17 @@ mod tests {
         }
     }
 
+    /// The options these tests join with: a cap of 8 pieces unpaced (their
+    /// counts are of it; the default is 16, D-194).
+    fn opts8() -> QosOptions {
+        QosOptions {
+            background_unpaced: 8,
+            ..QosOptions::default()
+        }
+    }
+
     fn join(r: &'static Registry, p: &Placement, c: &Clock) -> Arc<Qos> {
-        r.join(0, p, QosOptions::default(), c())
+        r.join(0, p, opts8(), c())
     }
 
     fn named(n: u32, serial: &str) -> Placement {

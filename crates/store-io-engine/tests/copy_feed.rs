@@ -29,6 +29,16 @@ const SECOND: u64 = 1_000_000_000;
 /// The source's region: 16 of the reader's 256 KiB reads, twice its feed
 /// (8 pieces).
 const LEN: usize = 4 << 20;
+/// The options of every store here: a cap of 8 pieces unpaced (the
+/// unpaced bound below counts the reader's 7 and the fill's one; the
+/// default is 16, D-194).
+fn opts() -> StoreOptions {
+    StoreOptions {
+        background_unpaced: 8,
+        ..StoreOptions::default()
+    }
+}
+
 /// The copy's reader thread.
 const READER: &str = "store-io-copy";
 
@@ -137,7 +147,7 @@ fn byte_at(i: usize) -> u8 {
 
 /// `/a` with one region of `LEN` bytes, durable; closed.
 fn source(p: &SimPlatform) {
-    let a = Store::create(p.clone(), Path::new("/a"), StoreOptions::default()).unwrap();
+    let a = Store::create(p.clone(), Path::new("/a"), opts()).unwrap();
     let log = a.provision_append_region("log", LEN as u64).unwrap();
     let data: Vec<u8> = (0..LEN).map(byte_at).collect();
     let mut last = None;
@@ -167,7 +177,10 @@ fn copy_met(p: &SimPlatform, to: &str) -> Race {
         p.clone(),
         Path::new("/a"),
         Path::new(to),
-        CopyOptions::default(),
+        CopyOptions {
+            store: opts(),
+            ..CopyOptions::default()
+        },
     )
     .unwrap();
     p.with_world(|w| w.set_submit_probe(None));
@@ -176,7 +189,7 @@ fn copy_met(p: &SimPlatform, to: &str) -> Race {
 
 /// The copy at `to` holds the source's bytes.
 fn intact(p: &SimPlatform, to: &str) -> bool {
-    let s = Store::open_readonly(p.clone(), Path::new(to), StoreOptions::default()).unwrap();
+    let s = Store::open_readonly(p.clone(), Path::new(to), opts()).unwrap();
     let log = s.append_region("log").unwrap();
     let mut back = Vec::new();
     log.scan(0, |item| {
@@ -195,7 +208,7 @@ fn test_a_copy_s_reader_drains_before_it_blocks_on_a_full_feed() {
     source(&p);
     // A store of the device: the samples read its group (the original
     // kept here, so no hook or probe ever drops its last handle).
-    let w = Store::create(p.clone(), Path::new("/w"), StoreOptions::default()).unwrap();
+    let w = Store::create(p.clone(), Path::new("/w"), opts()).unwrap();
     *SAMPLE.lock().unwrap() = Some(w.clone());
     test_hook::install(Some(hook as fn(_)));
 

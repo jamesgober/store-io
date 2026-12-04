@@ -401,12 +401,13 @@ fn test_a_background_submitter_runs_unpaced_while_commits_are_quiet() {
     let log = a.provision_append_region("log", 4 << 20).unwrap();
     let mut sub = background(&a);
     advance(&p, 6 * SECOND);
-    for t in 0..8 {
+    // `background_unpaced`'s default, 16 (D-194).
+    for t in 0..16 {
         sub.append(&log, sub.take_buf(4096).unwrap(), WriteMode::Plain, t)
             .unwrap();
     }
-    let ninth = sub.append(&log, sub.take_buf(4096).unwrap(), WriteMode::Plain, 9);
-    assert!(is_paced(&ninth), "background_unpaced bounds it: {ninth:?}");
+    let next = sub.append(&log, sub.take_buf(4096).unwrap(), WriteMode::Plain, 16);
+    assert!(is_paced(&next), "background_unpaced bounds it: {next:?}");
     let _done = drain(&mut sub);
 }
 

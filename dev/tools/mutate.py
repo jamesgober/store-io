@@ -1795,6 +1795,9 @@ M = [
  ("crates/store-io-engine/src/store.rs", '    let ok = io >= 4096\n        && io % 4096 == 0', '    let ok = io >= 4096\n        && (io % 4096 == 0 || true)', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        && io <= 256 << 10', '        && io <= 512 << 10', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        && (1..=64).contains(&opts.background_unpaced)', '        && (0..=65).contains(&opts.background_unpaced)', QOS_STORE_T),
+ # D-194: the default unpaced depth (a background submitter's 17th piece is
+ # its first refused).
+ ("crates/store-io-engine/src/store.rs", '            background_unpaced: 16,', '            background_unpaced: 8,', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        && opts.commit_quiet >= std::time::Duration::from_millis(1);', '        && opts.commit_quiet >= std::time::Duration::ZERO;', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '    if ev.fs.kind == store_io_core::evidence::FsKind::Tmpfs {', '    if ev.fs.kind == store_io_core::evidence::FsKind::Tmpfs && false {', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        pacing: opts.background_pacing,', '        pacing: true,', QOS_STORE_T),

@@ -20,6 +20,10 @@ pub struct ClassSpec {
     pub count: u32,
 }
 
+/// The smallest buffer class put on huge pages where they are taken
+/// ([`Arena::advise_huge`], D-193): bulk transfers.
+pub(crate) const BULK: usize = 64 << 10;
+
 /// Pool configuration. Every field is an explicit choice reported by the
 /// owning store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,6 +248,18 @@ impl BufPool {
         let protection = if cfg.sensitive {
             arena.protect_sensitive()
         } else {
+            // The buffers of bulk transfers on huge pages where they are
+            // taken (D-193): from the first class of `BULK` or more.
+            // Smaller classes (a commit's pages) keep small pages: their
+            // first use faults in 4 KiB, never a 2 MiB page, and stays
+            // resident as little. Never a sensitive pool's (locked, wiped).
+            if let Some(from) = classes
+                .iter()
+                .find(|c| c.size >= BULK)
+                .map(|c| offset + c.base)
+            {
+                let _advised = arena.advise_huge(from);
+            }
             Protection::default()
         };
         Ok(Self {
@@ -634,6 +650,51 @@ mod loom_tests {
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
+
+    /// A pool's bulk classes are advised huge where huge pages are taken,
+    /// from the first whole 2 MiB page of its first class of `BULK` or
+    /// more; its smaller classes, and a sensitive pool, never.
+    #[cfg(all(target_os = "linux", not(miri)))]
+    #[test]
+    fn test_only_a_pool_s_bulk_classes_are_advised_huge() {
+        use crate::arena::huge_tests::advised;
+        const HUGE: usize = 2 << 20;
+        let mut cfg = PoolConfig::uniform(4096, 4096, 256 << 10, 1);
+        cfg.classes = vec![
+            ClassSpec {
+                size: 4096,
+                count: 64,
+            },
+            ClassSpec {
+                size: 32 << 10,
+                count: 64,
+            },
+            ClassSpec {
+                size: 256 << 10,
+                count: 32,
+            },
+        ];
+        let p = BufPool::new(&cfg).unwrap_or_else(|e| panic!("{e}"));
+        let base = p.inner.arena.base().as_ptr() as usize + p.inner.offset;
+        let bulk = base + p.inner.classes[2].base;
+        let small_end = bulk;
+        let first_whole = bulk.next_multiple_of(HUGE);
+        let end = base + p.inner.classes[2].base + 32 * (256 << 10);
+        let taken = crate::arena::huge_tests::huge_taken();
+        for at in [base, base + 4096 * 64, small_end - 1] {
+            assert!(!advised(at), "small class byte {:#x}", at - base);
+        }
+        assert!(
+            first_whole + HUGE <= end,
+            "the test's bulk class spans a whole page"
+        );
+        assert_eq!(advised(first_whole), taken);
+        assert_eq!(advised(end - (end % HUGE) - 1), taken);
+        cfg.sensitive = true;
+        let s = BufPool::new(&cfg).unwrap_or_else(|e| panic!("{e}"));
+        let sb = s.inner.arena.base().as_ptr() as usize + s.inner.offset + s.inner.classes[2].base;
+        assert!(!advised(sb.next_multiple_of(HUGE)));
+    }
 
     #[test]
     fn test_take_capped_stops_at_half_a_class_and_frees_on_drop() {

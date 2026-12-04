@@ -61,6 +61,17 @@ FORMAT = ["-p", "store-io-format"]
 # "wide"), and are reported skipped elsewhere.
 CRC_WIDE = ["-p", "store-io-format", "--lib", "crc32c::wide_tests"]
 CRC_SRC = "crates/store-io-format/src/crc32c.rs"
+# The I/O arenas' huge-page mapping and the pools' advice (D-193): their
+# entries run only on a Linux host that takes huge pages (`platform_of`:
+# "huge", `huge_host`), and the alignment's and head trim's only where the
+# kernel does not place large mappings on 2 MiB itself ("huge-unplaced":
+# there they are equivalent); reported skipped elsewhere.
+ARENA_HUGE = ["-p", "store-io-buf", "--lib", "arena::huge_tests"]
+ARENA_ALIGN = ["-p", "store-io-buf", "--lib", "arena::huge_tests::test_an_arena_is_aligned"]
+ARENA_RELEASE = ["-p", "store-io-buf", "--lib", "arena::huge_tests::test_large_arenas_release"]
+ARENA_SRC = "crates/store-io-buf/src/arena.rs"
+POOL_HUGE = ["-p", "store-io-buf", "--lib", "pool::tests::test_only_a_pool_s_bulk_classes_are_advised_huge"]
+POOL_SRC = "crates/store-io-buf/src/pool.rs"
 SLOT = "crates/store-io-format/src/slot.rs"
 META2 = "crates/store-io-format/src/meta2.rs"
 JUDGE = "crates/store-io-format/src/judge.rs"
@@ -2329,6 +2340,21 @@ M = [
  ('crates/store-io-platform/src/lib.rs', 'bytes.split_at(self.cut.min(bytes.len()))', 'bytes.split_at(self.cut.min(bytes.len()) / 2)', ["-p", "store-io-platform"]),
  ('crates/store-io-format/src/crc32c.rs', '    mult_mod_p(x_pow_8n_u64(len_b), crc_a) ^ crc_b\n', '    mult_mod_p(x_pow_8n_u64(len_b), crc_a) ^ crc_b ^ 1\n', ["-p", "store-io-format", "--lib", "crc32c"]),
  ('crates/store-io-format/src/crc32c.rs', '    while k < 67 {', '    while k < 64 {', ["-p", "store-io-format", "--lib", "crc32c"]),
+ # D-193: the arenas' huge-page mapping and the pools' advice. Not entered:
+ # `huge_ok`'s check in `advise_huge` (a host that takes huge pages passes it
+ # either way).
+ (ARENA_SRC, '    pub(super) fn map(len: usize) -> Result<NonNull<u8>, ArenaError> {\n        #[cfg(target_os = "linux")]\n        if len >= HUGE && huge_ok() {', '    pub(super) fn map(len: usize) -> Result<NonNull<u8>, ArenaError> {\n        #[cfg(target_os = "linux")]\n        if len >= HUGE && !huge_ok() {', ARENA_ALIGN),
+ (ARENA_SRC, '                let ok = page_size() == 4096 && kernel_at_least(6, 1) && thp_pages_huge();', '                let ok = page_size() == 4096 && kernel_at_least(6, 99) && thp_pages_huge();', ARENA_HUGE),
+ (ARENA_SRC, '                let ok = page_size() == 4096 && kernel_at_least(6, 1) && thp_pages_huge();', '                let ok = page_size() != 4096 && kernel_at_least(6, 1) && thp_pages_huge();', ARENA_HUGE),
+ (ARENA_SRC, '.is_ok_and(|s| s.trim().parse::<usize>() == Ok(HUGE))', '.is_ok_and(|s| s.trim().parse::<usize>() != Ok(HUGE))', ARENA_HUGE),
+ (ARENA_SRC, '        (a, b) >= (major, minor)', '        (a, b) > (major, minor)', ARENA_HUGE),
+ (ARENA_SRC, '        let head = (p as usize).next_multiple_of(HUGE) - p as usize;', '        let head = (p as usize).next_multiple_of(4096) - p as usize;', ARENA_ALIGN),
+ (ARENA_SRC, 'libc::madvise(first.cast(), end - start, libc::MADV_HUGEPAGE)', 'libc::madvise(first.cast(), end - start, libc::MADV_NORMAL)', ARENA_HUGE),
+ (ARENA_SRC, '                .and_then(|a| a.checked_next_multiple_of(HUGE)),', '                .and_then(|a| a.checked_next_multiple_of(4096)),', ARENA_HUGE),
+ (ARENA_SRC, '            at.checked_add(len).map(|e| e / HUGE * HUGE),', '            at.checked_add(len),', ARENA_HUGE),
+ (ARENA_SRC, '            if head > 0 {\n                let _head_status', '            if head > 0 && false {\n                let _head_status', ARENA_RELEASE),
+ (ARENA_SRC, '            if tail > 0 {\n                let _tail_status', '            if tail > 0 && false {\n                let _tail_status', ARENA_HUGE),
+ (POOL_SRC, '                .find(|c| c.size >= BULK)', '                .find(|c| c.size >= BULK / 16)', POOL_HUGE),
  # D-192: the 512-bit CRC-32C path. Its loop bound and the length it
  # starts at only choose how much the `crc32` streams finish, so their
  # mutants are equivalent; so is the dispatch's choice of path.
@@ -2391,10 +2417,16 @@ def check_names():
 
 def platform_of(f, pkgs):
     """The system an entry's mutation can only run on (a `sys.platform`
-    prefix; "wide", a CPU running the 512-bit CRC path: `wide_cpu`), or
-    None for any."""
+    prefix; "wide", a CPU running the 512-bit CRC path: `wide_cpu`;
+    "huge" and "huge-unplaced", a Linux host taking huge pages:
+    `huge_host`), or None for any."""
     if "crc32c::wide_tests" in pkgs:
         return "wide"
+    if any(k.startswith(("arena::huge_tests::test_an_arena_is_aligned",
+                         "arena::huge_tests::test_large_arenas_release")) for k in pkgs):
+        return "huge-unplaced"
+    if any(k.startswith(("arena::huge_tests", "pool::tests::test_only_a_pool")) for k in pkgs):
+        return "huge"
     if f.startswith("crates/store-io-posix/src/mac/"):
         return "darwin"
     if f.startswith("crates/store-io-win/"):
@@ -2426,6 +2458,29 @@ def wide_cpu():
             sys.exit(f"wide_cpu: the report test failed:\n{r.stdout}{r.stderr}")
         _WIDE.append("crc32c wide: yes" in r.stdout)
     return _WIDE[0]
+
+
+_HUGE = []
+
+
+def huge_host():
+    """(Whether this Linux host takes huge pages, whether its kernel
+    places large anonymous mappings on 2 MiB itself), from the arena's
+    report test: asked once, at the first such entry, before its mutant
+    is written."""
+    if not _HUGE:
+        try:
+            r = subprocess.run(["cargo", "test", "-q"] + ARENA_HUGE[:3]
+                               + ["arena::huge_tests::report_huge", "--", "--exact",
+                                  "--ignored", "--nocapture"],
+                               cwd=ROOT, capture_output=True, text=True, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            sys.exit("huge_host: the report test timed out")
+        if r.returncode != 0:
+            # A build that failed says nothing of the host: never a skip.
+            sys.exit(f"huge_host: the report test failed:\n{r.stdout}{r.stderr}")
+        _HUGE.append(("huge taken: yes" in r.stdout, "kernel places: yes" in r.stdout))
+    return _HUGE[0]
 
 
 def pkgs_of(entry):
@@ -2507,6 +2562,17 @@ def main():
         if need == "wide":
             if not wide_cpu():
                 print(f"[{i}] {f}: skipped (no 512-bit CRC path here)", flush=True)
+                skipped.append(i)
+                continue
+        elif need in ("huge", "huge-unplaced"):
+            if not sys.platform.startswith("linux"):
+                print(f"[{i}] {f}: skipped (linux only)", flush=True)
+                skipped.append(i)
+                continue
+            taken, places = huge_host()
+            if not taken or (need == "huge-unplaced" and places):
+                why = "no huge pages here" if not taken else "the kernel aligns itself"
+                print(f"[{i}] {f}: skipped ({why})", flush=True)
                 skipped.append(i)
                 continue
         elif need and not sys.platform.startswith(need):

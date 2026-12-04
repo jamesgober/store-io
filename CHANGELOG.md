@@ -13,6 +13,10 @@
 
 ### Added
 
+- Buffers: **`Arena::advise_huge`** (D-193): advises the whole 2 MiB
+  pages of an arena at or past a byte `MADV_HUGEPAGE`, where huge pages
+  are taken (Linux 6.1 or later, 4 KiB base pages, 2 MiB transparent huge
+  pages); elsewhere it advises nothing and returns `false`.
 - Buffers: **`BufPool::slots`, `Slots` and `Slot`** (D-185): a fixed set
   of aligned buffers, each behind a busy mark a thread claims with one
   compare-and-swap (`Slots::claim`, `claim_from`), with the pool's
@@ -78,6 +82,26 @@
 
 ### Changed
 
+- Buffers: **bulk I/O buffers on transparent huge pages on Linux** (V6q,
+  D-193). On Linux 6.1 or later with 4 KiB base pages and 2 MiB
+  transparent huge pages, every arena of 2 MiB or more (a pool's, a
+  store's write slots) is mapped 2 MiB-aligned, and a pool advises
+  `MADV_HUGEPAGE` the whole 2 MiB pages from its first class of 64 KiB or
+  more (a store's buffers of 64 KiB and up, an export's stream and sink
+  buffers). The kernel backs them with huge pages when its THP mode is
+  `madvise` (Ubuntu's default) or `always`, and with ordinary pages
+  otherwise. A direct transfer through such a buffer is handled as one
+  large folio rather than many small pages, and copies through it miss the
+  TLB less: an export to a `FileSink` on CI's memory-backed device 1.1 to
+  10% faster (six runners). Smaller classes, sensitive pools (locked in
+  RAM) and a store's write slots are not advised (under THP `always` the
+  alignment can still let the kernel give them huge pages); earlier
+  kernels (6.1 fixed a huge page collapsing under a direct I/O) and other
+  systems are unchanged. The bytes are the same. Costs: a first use in an
+  advised page may fault in a whole zeroed 2 MiB page, after a compaction
+  where THP defrag is `madvise`, and a 2 MiB page touched anywhere is
+  resident whole, so resident memory of the bulk classes can grow to their
+  mapped size sooner.
 - Format: **CRC-32C 1.2 to 2.2 times as fast on x86-64 CPUs with AVX-512
   and VPCLMULQDQ** (V6p, D-192), for 512 bytes and longer: carry-less
   multiplication folding over four 512-bit registers, 256 bytes a step,

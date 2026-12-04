@@ -82,6 +82,15 @@
 
 ### Changed
 
+- Harness: **G21 is gated at 80%** (V6f5, D-197): the export to a
+  `FileSink` against each round's min(fio read, fio write), judged as G7
+  and G20 are: PASS when the worse of the rounds' median ratio and the
+  pooled ratio reaches 80%, NOT RESOLVABLE when only the median's
+  interval does, FAIL otherwise; a G21 not measured fails. V6f's exit,
+  at least 80% in five consecutive CI runs: 24 consecutive runs on V6s
+  and V6t, 81% to 105% (EPYC 7763, 9V45, 9V74, Xeon 6975P-C). The
+  gates job also prints the report's anomalies, so a failure's cause
+  is in the log.
 - Platform: **an export's reads and writes share one submit pool** (V6s,
   D-195): on Linux and macOS, queues of `Owner::Pool` at the default pool
   size (`t3_pool_threads` 0) run on one pool for the whole process, one
@@ -319,14 +328,22 @@
   and G20 are; the `StoreSink` export and the fresh-file write run after
   the rounds and the last export's check, so the fresh file's removal
   never comes just before a timed export and a published figure's failure
-  (noted) never leaves the gated one unchecked. G21 stays reported until
-  V6f gates it at 80%; an integrity failure in it fails the run as before.
+  (noted) never leaves the gated one unchecked. G21 was reported until
+  V6f5 gated it at 80% (above); an integrity failure in it fails the run
+  as before.
 - CI: the Windows test jobs' limit is 60 minutes (the 1.85 job's three
   test passes take 12 to 15 minutes each since V6; 45 cut one short at
   the third, every test that ran passing); the other legs keep 45.
 
 ### Fixed
 
+- Harness: **a caller-batch point's warm-up leaves room to measure**
+  (D-197): on a target with room for a known number of operations (an
+  append region, fsys's journal cap) the warm-up ends at its time or at
+  half of them, noted on the point. At N 100 and 1000 of 4096 B a commit
+  appends 0.39 and 3.9 MiB into a region of at most 2 GiB, which a device
+  writing above 7.2 GB/s filled within the 0.3 s warm-up, leaving no
+  measured commit: G16 failed once that way on a CI runner (EPYC 9V45).
 - Engine: a region's data area past its bytes, restored by an import or a
   `StoreSink` from a stream whose length is not a multiple of 8, held the
   keyed pattern shifted by that remainder rather than the format's own

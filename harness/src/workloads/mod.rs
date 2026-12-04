@@ -276,6 +276,9 @@ pub struct Run {
     pub capacity_stop: bool,
     /// Whether the point ended at its operation cap.
     pub op_cap_stop: bool,
+    /// Whether the warm-up ended at half the target's room, before its
+    /// time ([`time_boxed_room`]).
+    pub warm_room_stop: bool,
     /// Counter deltas over the measured window.
     pub delta: Delta,
 }
@@ -318,12 +321,43 @@ pub fn time_boxed_capped(
     ctx: &Ctx,
     max_ops: u64,
     snap: &dyn Fn() -> Snap,
+    op: impl FnMut(u64) -> Result<Step, String>,
+) -> Result<Run, String> {
+    time_boxed_room(ctx, max_ops, u64::MAX, snap, op)
+}
+
+/// As [`time_boxed_capped`], on a target with room for `room` operations
+/// (it answers [`Step::Full`] after them): the warm-up ends at its time or
+/// after half of them, whichever comes first, so a fast device cannot fill
+/// the target before the measured phase and leave a point measuring
+/// nothing.
+///
+/// # Errors
+///
+/// As [`time_boxed`].
+pub fn time_boxed_room(
+    ctx: &Ctx,
+    max_ops: u64,
+    room: u64,
+    snap: &dyn Fn() -> Snap,
+    op: impl FnMut(u64) -> Result<Step, String>,
+) -> Result<Run, String> {
+    boxed(ctx.warmup, ctx.secs, max_ops, room, snap, op)
+}
+
+/// [`time_boxed_room`] with its warm-up and measured seconds given.
+fn boxed(
+    warmup: f64,
+    secs: f64,
+    max_ops: u64,
+    room: u64,
+    snap: &dyn Fn() -> Snap,
     mut op: impl FnMut(u64) -> Result<Step, String>,
 ) -> Result<Run, String> {
     let mut i = 0u64;
     let mut capacity_stop = false;
-    let warm_end = Instant::now() + Duration::from_secs_f64(ctx.warmup);
-    while Instant::now() < warm_end {
+    let warm_end = Instant::now() + Duration::from_secs_f64(warmup);
+    while i < room / 2 && Instant::now() < warm_end {
         match op(i)? {
             Step::Op(_) => i += 1,
             Step::Full => {
@@ -332,9 +366,10 @@ pub fn time_boxed_capped(
             }
         }
     }
+    let warm_room_stop = !capacity_stop && i >= room / 2;
     let before = snap();
     let start = Instant::now();
-    let end = start + Duration::from_secs_f64(ctx.secs);
+    let end = start + Duration::from_secs_f64(secs);
     let mut lat = Samples::with_capacity(1 << 14);
     let mut last = start;
     let warm_ops = i;
@@ -368,6 +403,7 @@ pub fn time_boxed_capped(
         window: last - start,
         capacity_stop,
         op_cap_stop,
+        warm_room_stop,
         delta: Delta::between(&before, &after),
     })
 }
@@ -544,6 +580,12 @@ pub fn record_run(p: &mut Point, run: &Run, rate_name: &'static str) {
     record_delta(p, &run.delta, run.ops);
     p.metric("window_s", Some(run.window.as_secs_f64()));
     p.metric("ops_total_incl_warmup", Some(run.total_ops as f64));
+    if run.warm_room_stop {
+        p.notes.push(format!(
+            "warm-up cut short at half the target's room: {} ops",
+            run.total_ops - run.ops
+        ));
+    }
     if run.capacity_stop {
         p.notes.push(format!(
             "ended early at region capacity: {} measured ops in {:.2} s",
@@ -726,4 +768,47 @@ pub fn lat_cells(p: &Point) -> Vec<String> {
         .iter()
         .map(|k| p.cell(k, 1))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A target with room for `room` operations: each takes 1 us, then
+    /// it is full.
+    fn target(room: u64) -> impl FnMut(u64) -> Result<Step, String> {
+        move |i| {
+            Ok(if i < room {
+                Step::Op(Duration::from_micros(1))
+            } else {
+                Step::Full
+            })
+        }
+    }
+
+    /// A warm-up far longer than the target's room ends at half of it, so
+    /// the measured phase has the other half (it ended at capacity, not
+    /// in an error); without a room the warm-up uses the whole target and
+    /// the point measures nothing.
+    #[test]
+    fn test_the_warm_up_leaves_half_the_room_to_measure() {
+        let run = boxed(30.0, 30.0, u64::MAX, 512, &Snap::default, target(512))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((run.total_ops, run.ops), (512, 256));
+        assert!(run.capacity_stop && !run.op_cap_stop && run.warm_room_stop);
+        let none = boxed(0.05, 30.0, u64::MAX, u64::MAX, &Snap::default, target(512));
+        assert!(none.is_err());
+    }
+
+    /// The measured phase still ends at `max_ops` within the room.
+    #[test]
+    fn test_the_measured_phase_still_ends_at_its_cap() {
+        let run = boxed(30.0, 30.0, 100, 512, &Snap::default, target(512))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((run.total_ops, run.ops), (356, 100));
+        assert!(run.op_cap_stop && !run.capacity_stop && run.warm_room_stop);
+        let timed = boxed(0.0, 30.0, 100, 512, &Snap::default, target(512))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!timed.warm_room_stop);
+    }
 }

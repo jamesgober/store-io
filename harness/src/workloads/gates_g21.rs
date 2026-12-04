@@ -19,9 +19,12 @@
 //! writing a fresh file alone (its file's removal never just before a
 //! timed export).
 //!
-//! **Reported, gated at 80% from V6f (D-172)**: a store-io that has not
-//! met it is no failure yet; an integrity failure is (the point's check
-//! fails, and with it the run's integrity line, which CI requires).
+//! **Gated at 80%** (D-172; from V6f5, D-197), by G1's rule on the
+//! rounds' ratios: PASS when the worse of their median and the pooled
+//! ratio reaches it, NOT RESOLVABLE when only the median's interval
+//! does, FAIL otherwise (`paired::judge`). A point not measured fails;
+//! an integrity failure also fails the run's integrity line, which CI
+//! requires.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -32,7 +35,7 @@ use store_io_engine::{
     ImportSource, StoreSink, StoreSinkOptions,
 };
 
-use super::gates::{Row, Verdict, f};
+use super::gates::{Row, f};
 use super::paired::{self, median};
 use super::stamp::{self, BLOCK};
 use super::{Ctx, remove, sioerr, with_store};
@@ -195,14 +198,18 @@ pub fn export(
     })
 }
 
-/// G21's row (D-172): reported, the 80% it is gated at from V6f in its
-/// text (an integrity failure still fails the run: the point's check, and
-/// with it the report's integrity line, which CI requires); the export
+/// G21's gate (D-172, D-197): the export at least this share of each
+/// round's lower fio side, by G1's rule on the rounds' ratios.
+pub(super) const GATE: f64 = 0.8;
+
+/// G21's row (D-172, D-197): judged against [`GATE`] (an integrity
+/// failure also fails the report's integrity line, which CI requires);
+/// the export
 /// against each round's min(fio read, fio write), fio's write rate counting
 /// its end fsync, with the rounds' ratio, its interval and the pooled one,
 /// and fio writing a fresh file alone beside it. A point that did not
 /// complete, or whose bytes did not check out, is reported as not
-/// measured, with why.
+/// measured, with why, and fails.
 pub(super) fn row(g21: &Point) -> Row {
     let v = |k: &str| if g21.usable() { g21.get(k) } else { None };
     let export = v("mb_per_s");
@@ -241,9 +248,15 @@ pub(super) fn row(g21: &Point) -> Row {
     };
     Row {
         id: "G21",
-        gate: "Export to FileSink against min(fio read, fio write), fio reading one file and writing another on the same device at once (QD8, 1 MiB; its write rate counts its end fsync), 10 alternated rounds (G1's rule on their ratios): reported, gated at 80% from V6f; fio writing a fresh file alone published beside it",
+        gate: "Export to FileSink against min(fio read, fio write), fio reading one file and writing another on the same device at once (QD8, 1 MiB; its write rate counts its end fsync), 10 alternated rounds (G1's rule on their ratios): gated at 80%; fio writing a fresh file alone published beside it",
         measured,
-        verdict: Verdict::Reported,
+        verdict: paired::judge(
+            v("ratio"),
+            v("ratio_lo"),
+            v("ratio_hi"),
+            v("pooled_ratio"),
+            GATE,
+        ),
     }
 }
 
@@ -440,9 +453,15 @@ fn range(v: &[f64], m: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::gates::Verdict;
     use super::*;
 
     fn point(verify: Verify) -> Point {
+        point_with(verify, [0.70, 0.66, 0.74, 0.699])
+    }
+
+    /// A point with these ratios: median, interval low and high, pooled.
+    fn point_with(verify: Verify, [ratio, lo, hi, pooled]: [f64; 4]) -> Point {
         let mut p = Point::new(System::StoreIo, "Store::export to FileSink");
         p.metric("mb_per_s", Some(2300.0));
         p.metric("fio_read_mb_per_s", Some(4800.0));
@@ -450,24 +469,26 @@ mod tests {
         p.metric("fio_min_mb_per_s", Some(3290.0));
         p.metric("fio_fresh_mb_per_s", Some(6600.0));
         p.metric("spread", Some(0.04));
-        p.metric("ratio", Some(0.70));
-        p.metric("ratio_lo", Some(0.66));
-        p.metric("ratio_hi", Some(0.74));
-        p.metric("pooled_ratio", Some(0.699));
+        p.metric("ratio", Some(ratio));
+        p.metric("ratio_lo", Some(lo));
+        p.metric("ratio_hi", Some(hi));
+        p.metric("pooled_ratio", Some(pooled));
         p.metric("store_sink_mb_per_s", Some(1540.0));
         p.verify = verify;
         p
     }
 
-    /// The row is computed from the point: reported, the export against
-    /// each round's lower fio side (the ratio, its interval, the pooled
-    /// one), and the 80% it is gated at from V6f in its text.
+    /// The row is computed from the point: the export against each
+    /// round's lower fio side (the ratio, its interval, the pooled one),
+    /// judged against the 80% its text names; 70% fails.
     #[test]
-    fn test_g21_s_row_is_reported_with_each_baseline() {
+    fn test_g21_s_row_is_judged_with_each_baseline() {
         let r = row(&point(Verify::Passed("checked".to_owned())));
         assert_eq!(r.id, "G21");
-        assert!(r.verdict == Verdict::Reported);
-        assert!(r.gate.contains("gated at 80% from V6f"), "{}", r.gate);
+        assert!(r.verdict == Verdict::Fail);
+        let named = format!("gated at {:.0}%;", GATE * 100.0);
+        assert!(r.gate.contains(&named), "{}", r.gate);
+        assert!(r.gate.contains("gated at 80%;"), "{}", r.gate);
         assert!(
             r.measured
                 .contains("2300 MB/s, against each round's min(fio read, fio write)"),
@@ -499,7 +520,28 @@ mod tests {
     #[test]
     fn test_g21_s_row_without_a_measurement_is_reported_as_not_measured() {
         let r = row(&point(Verify::Failed("a region's words".to_owned())));
-        assert!(r.verdict == Verdict::Reported);
+        assert!(r.verdict == Verdict::Fail);
         assert_eq!(r.measured, "not measured: a region's words");
+    }
+
+    /// The verdict of a measured point with these ratios.
+    fn judged(ratio: f64, lo: f64, hi: f64, pooled: f64) -> Verdict {
+        let p = point_with(
+            Verify::Passed("checked".to_owned()),
+            [ratio, lo, hi, pooled],
+        );
+        row(&p).verdict
+    }
+
+    /// G1's rule at 80%: the worse of the median and the pooled ratio
+    /// decides a PASS (80% itself passes); the median's interval
+    /// reaching 80% alone is NOT RESOLVABLE; below it, FAIL.
+    #[test]
+    fn test_g21_s_verdict_is_g1_s_rule_at_80_percent() {
+        assert!(judged(0.85, 0.80, 0.90, 0.84) == Verdict::Pass);
+        assert!(judged(0.80, 0.78, 0.83, 0.80) == Verdict::Pass);
+        assert!(judged(0.85, 0.78, 0.90, 0.79) == Verdict::NotResolvable);
+        assert!(judged(0.79, 0.76, 0.82, 0.81) == Verdict::NotResolvable);
+        assert!(judged(0.75, 0.72, 0.79, 0.75) == Verdict::Fail);
     }
 }

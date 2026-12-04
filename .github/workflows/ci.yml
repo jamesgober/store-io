@@ -384,6 +384,9 @@ jobs:
           # G7's, G20's and G21's rounds, side by side, and what each
           # publishes after them (the report's notes).
           grep -oE "alternated with [^|]*|after the rounds[^|]*" "$f" || true
+          # The report's anomalies (errors, failed checks), so a failure's
+          # cause is in the log, not only in the artifact.
+          sed -n '/^## Anomalies/,/^## /p' "$f" | sed '1d;$d'
           grep -q "every measurement completed and every integrity check passed" "$f"
           if grep -E '^\| G[0-9a-z]+ \|.*\| FAIL \|$' "$f"; then exit 1; fi
           # A gate that never ran leaves no row: G20 (the read stream) must have one.

@@ -716,8 +716,8 @@ pub fn run(ctx: &Ctx) -> Section {
         ),
         verdict: paired::judge(g20r, g20lo, g20hi, g20p, 0.9),
     });
-    // G21: an export to `FileSink`, reported, gated at 80% from V6f
-    // (D-172): against each round's min(fio read, fio write), fio's write
+    // G21: an export to `FileSink`, gated at 80% (D-172, D-197):
+    // against each round's min(fio read, fio write), fio's write
     // rate counting its end fsync (D-174), with fio writing a fresh file
     // alone beside it.
     rows.push(gates_g21::row(&g21));

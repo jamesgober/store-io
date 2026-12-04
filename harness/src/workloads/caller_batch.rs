@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use super::{
     Ctx, Rec, Run, Snap, Step, fserr, ioerr, region_bytes, remove, sioerr, time_boxed_capped,
-    verify_appends,
+    time_boxed_room, verify_appends,
 };
 use crate::aligned::AlignedBuf;
 use crate::fsys_cmp::{self, Journal};
@@ -228,7 +228,8 @@ fn store_unbatched(
     let mut bufs: Vec<Vec<u8>> = (0..n).map(|_| vec![0u8; size]).collect();
     let mut recs = Vec::new();
     let mut offs = vec![0u64; n];
-    let run = time_boxed_capped(ctx, MAX_COMMITS, &|| Snap::store(store), |c| {
+    let room = (wal.len() - wal.tail()) / need;
+    let run = time_boxed_room(ctx, MAX_COMMITS, room, &|| Snap::store(store), |c| {
         if wal.tail() + need > wal.len() {
             return Ok(Step::Full);
         }
@@ -282,7 +283,8 @@ fn store_batched(
     let mut recs = Vec::new();
     let mut rel = vec![0u64; n];
     let mut short = 0u64;
-    let run = time_boxed_capped(ctx, MAX_COMMITS, &|| Snap::store(store), |c| {
+    let room = (wal.len() - wal.tail()) / need;
+    let run = time_boxed_room(ctx, MAX_COMMITS, room, &|| Snap::store(store), |c| {
         if wal.tail() + need > wal.len() {
             return Ok(Step::Full);
         }
@@ -447,7 +449,7 @@ fn fsys_point(ctx: &Ctx, n: usize, size: usize, batch: bool) -> Point {
         // at store-io's region capacity (where store-io's own window is
         // cut), so a fast machine cannot fill the device.
         let cap = (REGION_CAP / (n * size) as u64).max(1);
-        let run = time_boxed_capped(ctx, MAX_COMMITS, &Snap::os, |c| {
+        let run = time_boxed_room(ctx, MAX_COMMITS, cap, &Snap::os, |c| {
             if c >= cap {
                 return Ok(Step::Full);
             }

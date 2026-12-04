@@ -2348,7 +2348,7 @@ M = [
  # `huge_ok`'s check in `advise_huge` (a host that takes huge pages passes it
  # either way).
  (ARENA_SRC, '    pub(super) fn map(len: usize) -> Result<NonNull<u8>, ArenaError> {\n        #[cfg(target_os = "linux")]\n        if len >= HUGE && huge_ok() {', '    pub(super) fn map(len: usize) -> Result<NonNull<u8>, ArenaError> {\n        #[cfg(target_os = "linux")]\n        if len >= HUGE && !huge_ok() {', ARENA_ALIGN),
- (ARENA_SRC, '                let ok = page_size() == 4096 && kernel_at_least(6, 1) && thp_pages_huge();', '                let ok = page_size() == 4096 && kernel_at_least(6, 99) && thp_pages_huge();', ARENA_HUGE),
+ (ARENA_SRC, '                let ok = page_size() == 4096 && kernel_at_least(6, 1) && thp_pages_huge();', '                let ok = page_size() == 4096 && kernel_at_least(99, 0) && thp_pages_huge();', ARENA_HUGE),
  (ARENA_SRC, '                let ok = page_size() == 4096 && kernel_at_least(6, 1) && thp_pages_huge();', '                let ok = page_size() != 4096 && kernel_at_least(6, 1) && thp_pages_huge();', ARENA_HUGE),
  (ARENA_SRC, '.is_ok_and(|s| s.trim().parse::<usize>() == Ok(HUGE))', '.is_ok_and(|s| s.trim().parse::<usize>() != Ok(HUGE))', ARENA_HUGE),
  (ARENA_SRC, '        (a, b) >= (major, minor)', '        (a, b) > (major, minor)', ARENA_HUGE),

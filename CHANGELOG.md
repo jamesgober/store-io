@@ -78,6 +78,17 @@
 
 ### Changed
 
+- Format: **CRC-32C 1.2 to 2.2 times as fast on x86-64 CPUs with AVX-512
+  and VPCLMULQDQ** (V6p, D-192), for 512 bytes and longer: carry-less
+  multiplication folding over four 512-bit registers, 256 bytes a step,
+  reduced by the `crc32` instruction (locally 48 GB/s from memory and 87
+  GB/s in cache, against 30 to 40). The CPU is detected at run time and
+  the result is the same bit for bit; shorter data and other CPUs keep
+  their paths as before. Built by Rust 1.89 or later (its intrinsics): the
+  format crate's new build script sets the cfg `store_io_vpclmul` from the
+  compiler's version, so the MSRV stays 1.85. On an export to a
+  `FileSink`, whose span CRCs run on the export's thread on the io_uring
+  tier, throughput rose 1.3 to 4% on six CI runners.
 - Engine: **a durable write on an inline queue costs less** (V6g, D-183).
   A blocking write of one piece (`write_durable`, `write` and a dependent
   write) and a barrier's device flush (also the metadata slot's) go to the

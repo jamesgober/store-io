@@ -4,8 +4,14 @@
 //! final XOR 0xFFFFFFFF, reflected input and output. Check value: the CRC of
 //! the ASCII bytes `123456789` is `0xE306_9283`.
 //!
-//! Three implementations compute identical results:
+//! Four implementations compute identical results:
 //!
+//! - **x86-64 with AVX-512 and VPCLMULQDQ** (D-192), 512 bytes and longer:
+//!   carry-less multiplication folding, sixteen 128-bit lanes in four
+//!   512-bit registers, 256 bytes a step, reduced to 32 bits by the `crc32`
+//!   instruction: about twice the rate of the three streams below. Built
+//!   by Rust 1.89 or later only (its intrinsics; `build.rs` sets the cfg
+//!   `store_io_vpclmul`).
 //! - **x86-64 with SSE4.2**: the `crc32` instruction on three interleaved
 //!   streams, recombined with precomputed "shift by N zero bytes" tables
 //!   (Mark Adler's method). Three independent streams hide the instruction's
@@ -90,6 +96,12 @@ pub fn crc32c_combine(crc_a: u32, crc_b: u32, len_b: u64) -> u32 {
 fn update(reg: u32, data: &[u8]) -> u32 {
     #[cfg(target_arch = "x86_64")]
     {
+        #[cfg(store_io_vpclmul)]
+        if data.len() >= wide::MIN && wide::available() {
+            // SAFETY: `wide::available` detected every feature `wide::update`
+            // is compiled for on this CPU, its only precondition.
+            return unsafe { wide::update(reg, data) };
+        }
         if std::arch::is_x86_feature_detected!("sse4.2") {
             // SAFETY: the `sse4.2` target feature was detected on this CPU just
             // above, which is the only precondition of `x86::update`.
@@ -309,6 +321,140 @@ mod x86 {
     }
 
     interleaved_update!("sse4.2", crc64, crc8);
+}
+
+/// Carry-less multiplication folding on 512-bit registers (D-192).
+///
+/// The data's polynomial is folded 256 bytes a step: each of its sixteen
+/// 128-bit lanes (four per register) is moved one step ahead, multiplied by
+/// x^2048 modulo P, and the next 256 bytes added. A lane's two 64-bit halves
+/// are multiplied apart (VPCLMULQDQ): with its low half (the earlier bytes)
+/// by x^(n + 32) mod P and its high half by x^(n - 32) mod P, each reflected
+/// and shifted left one bit, the 33-bit constants of [`k`], their product is
+/// the lane moved `n` bits ahead in 128 bits, its terms of degree 127 and
+/// above none. At the end the four registers fold into one (by 192, 128 and
+/// 64 bytes), its four lanes into one (by 48, 32 and 16 bytes), and that
+/// lane's 16 bytes, a message of their own, are reduced to the register by
+/// the `crc32` instruction from 0; the bytes past the last whole step (at
+/// most 255) go to the `crc32` streams. The initial register is added to
+/// the first four bytes (the CRC is linear in it).
+#[cfg(all(target_arch = "x86_64", store_io_vpclmul))]
+// Built by Rust 1.89 or later only (`build.rs`): its intrinsics are stable
+// from there.
+#[clippy::msrv = "1.89"]
+mod wide {
+    use std::arch::x86_64::{
+        __m128i, __m512i, _mm_clmulepi64_si128, _mm_crc32_u64, _mm_cvtsi32_si128,
+        _mm_cvtsi128_si64, _mm_extract_epi64, _mm_set_epi64x, _mm_xor_si128,
+        _mm512_clmulepi64_epi128, _mm512_extracti32x4_epi32, _mm512_loadu_si512, _mm512_set_epi64,
+        _mm512_xor_si512, _mm512_zextsi128_si512,
+    };
+
+    /// The shortest data folded: below it the `crc32` streams are as fast
+    /// or faster (D-192).
+    pub(super) const MIN: usize = 512;
+
+    /// A step: each register's next 64 bytes, four registers.
+    const STEP: usize = 256;
+
+    /// The multipliers moving a lane `bits` ahead: x^(bits + 32) mod P for
+    /// its low half, x^(bits - 32) mod P for its high half, reflected and
+    /// shifted left one bit.
+    #[allow(clippy::cast_possible_wrap)]
+    const fn k(bits: usize) -> (i64, i64) {
+        let lo = (super::x_pow_8n((bits + 32) / 8) as u64) << 1;
+        let hi = (super::x_pow_8n((bits - 32) / 8) as u64) << 1;
+        (lo as i64, hi as i64)
+    }
+
+    /// A lane moved one step ahead.
+    const AHEAD: (i64, i64) = k(8 * STEP);
+    /// Registers 0, 1 and 2 moved to register 3's place.
+    const REGS: [(i64, i64); 3] = [k(8 * 192), k(8 * 128), k(8 * 64)];
+    /// The last register's lanes 0, 1 and 2 moved to lane 3's place.
+    const LANES: [(i64, i64); 3] = [k(8 * 48), k(8 * 32), k(8 * 16)];
+
+    /// Whether this CPU runs [`update`].
+    pub(super) fn available() -> bool {
+        std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("vpclmulqdq")
+            && std::arch::is_x86_feature_detected!("pclmulqdq")
+            && std::arch::is_x86_feature_detected!("sse4.2")
+    }
+
+    /// `c` in each of a register's four lanes.
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    fn splat(c: (i64, i64)) -> __m512i {
+        _mm512_set_epi64(c.1, c.0, c.1, c.0, c.1, c.0, c.1, c.0)
+    }
+
+    /// Each lane of `x` moved ahead by the multipliers `k` holds.
+    #[inline]
+    #[target_feature(enable = "avx512f,vpclmulqdq")]
+    fn ahead(x: __m512i, k: __m512i) -> __m512i {
+        _mm512_xor_si512(
+            _mm512_clmulepi64_epi128::<0x00>(x, k),
+            _mm512_clmulepi64_epi128::<0x11>(x, k),
+        )
+    }
+
+    /// One lane moved ahead by `c`.
+    #[inline]
+    #[target_feature(enable = "pclmulqdq,sse2")]
+    fn ahead_one(x: __m128i, c: (i64, i64)) -> __m128i {
+        let k = _mm_set_epi64x(c.1, c.0);
+        _mm_xor_si128(
+            _mm_clmulepi64_si128::<0x00>(x, k),
+            _mm_clmulepi64_si128::<0x11>(x, k),
+        )
+    }
+
+    /// Updates a raw CRC register with `data` (any length: shorter than
+    /// [`MIN`] goes to the `crc32` streams).
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX-512F, VPCLMULQDQ, PCLMULQDQ and SSE4.2
+    /// ([`available`]).
+    #[target_feature(enable = "avx512f,vpclmulqdq,pclmulqdq,sse4.2")]
+    #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+    pub(super) unsafe fn update(reg: u32, data: &[u8]) -> u32 {
+        if data.len() < MIN {
+            // SAFETY: SSE4.2 is enabled here and required of callers.
+            return unsafe { super::x86::update(reg, data) };
+        }
+        let load = |at: usize| {
+            let bytes = &data[at..at + 64];
+            // SAFETY: `bytes` is 64 bytes, the load's width; it has no
+            // alignment requirement. AVX-512F is enabled here.
+            unsafe { _mm512_loadu_si512(bytes.as_ptr().cast()) }
+        };
+        let (mut a, mut b, mut c, mut d) = (load(0), load(64), load(128), load(192));
+        a = _mm512_xor_si512(a, _mm512_zextsi128_si512(_mm_cvtsi32_si128(reg as i32)));
+        let k = splat(AHEAD);
+        let mut at = STEP;
+        while data.len() - at >= STEP {
+            a = _mm512_xor_si512(ahead(a, k), load(at));
+            b = _mm512_xor_si512(ahead(b, k), load(at + 64));
+            c = _mm512_xor_si512(ahead(c, k), load(at + 128));
+            d = _mm512_xor_si512(ahead(d, k), load(at + 192));
+            at += STEP;
+        }
+        d = _mm512_xor_si512(d, ahead(a, splat(REGS[0])));
+        d = _mm512_xor_si512(d, ahead(b, splat(REGS[1])));
+        d = _mm512_xor_si512(d, ahead(c, splat(REGS[2])));
+        let mut lane = _mm512_extracti32x4_epi32::<3>(d);
+        lane = _mm_xor_si128(lane, ahead_one(_mm512_extracti32x4_epi32::<0>(d), LANES[0]));
+        lane = _mm_xor_si128(lane, ahead_one(_mm512_extracti32x4_epi32::<1>(d), LANES[1]));
+        lane = _mm_xor_si128(lane, ahead_one(_mm512_extracti32x4_epi32::<2>(d), LANES[2]));
+        let lo = _mm_cvtsi128_si64(lane) as u64;
+        let hi = _mm_extract_epi64::<1>(lane) as u64;
+        // The `crc32` instruction zero-extends a 32-bit result.
+        let r = _mm_crc32_u64(_mm_crc32_u64(0, lo), hi) as u32;
+        // SAFETY: SSE4.2 is enabled here and required of callers.
+        unsafe { super::x86::update(r, &data[at..]) }
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -580,6 +726,86 @@ mod tests {
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             assert_eq!(shift(&SHIFT_SHORT, reg), via_zeros);
             let _ = via_zeros;
+        }
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64", store_io_vpclmul))]
+mod wide_tests {
+    use super::{portable, wide};
+
+    fn data(len: usize) -> Vec<u8> {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        (0..len)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect()
+    }
+
+    /// Whether this CPU runs the 512-bit path, for `dev/tools/mutate.py`
+    /// (which skips its entries elsewhere).
+    #[test]
+    #[ignore = "a report, run on its own"]
+    #[allow(clippy::print_stdout)]
+    fn report_wide() {
+        println!(
+            "crc32c wide: {}",
+            if wide::available() { "yes" } else { "no" }
+        );
+    }
+
+    /// The 512-bit path against the portable tables (themselves checked
+    /// against the bitwise definition): every length to past three steps
+    /// beyond `MIN`, at several alignments and initial registers, and long
+    /// lengths around whole steps; nothing on a CPU without it.
+    #[test]
+    fn test_wide_matches_portable_for_every_length() {
+        if !wide::available() {
+            return;
+        }
+        let buf = data((1 << 20) + 300);
+        for (off, reg) in [(0, 0u32), (1, !0), (7, 0xDEAD_BEEF), (63, 0x0123_4567)] {
+            for len in 0..=wide::MIN + 3 * 256 + 64 {
+                let s = &buf[off..off + len];
+                // SAFETY: `available` was true above.
+                let got = unsafe { wide::update(reg, s) };
+                assert_eq!(got, portable::update(reg, s), "off {off} len {len}");
+            }
+        }
+        for len in [
+            4095,
+            4096,
+            4097,
+            65_536 + 13,
+            1 << 20,
+            (1 << 20) + 255,
+            (1 << 20) + 256,
+        ] {
+            let s = &buf[3..3 + len];
+            // SAFETY: as above.
+            let got = unsafe { wide::update(0x5A5A_5A5A, s) };
+            assert_eq!(got, portable::update(0x5A5A_5A5A, s), "len {len}");
+        }
+    }
+
+    /// Through the public functions too: a CRC appended in parts that
+    /// take either path equals the whole's.
+    #[test]
+    fn test_wide_parts_append_to_the_whole() {
+        let buf = data(3 * 4096 + 77);
+        let whole = super::crc32c(&buf);
+        assert_eq!(whole, !portable::update(!0, &buf));
+        for cut in [0, 1, 511, 512, 513, 4096, 8191, 3 * 4096] {
+            let (a, b) = buf.split_at(cut);
+            assert_eq!(
+                super::crc32c_append(super::crc32c(a), b),
+                whole,
+                "cut {cut}"
+            );
         }
     }
 }

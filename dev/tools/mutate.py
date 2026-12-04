@@ -11,7 +11,9 @@ survivor, and one that does not compile is invalid; either fails the run.
 Entries that can only run on one system are skipped elsewhere and reported
 as skipped: the macOS backend's (`crates/store-io-posix/src/mac/`), the
 Windows backend's (`crates/store-io-win/`), and the Linux backend's (its
-packages Linux-only).
+packages Linux-only). The 512-bit CRC-32C path's (`CRC_WIDE`) run only
+where the format crate builds that path and the CPU has AVX-512 and
+VPCLMULQDQ, and are reported skipped elsewhere.
 
 Usage: python3 dev/tools/mutate.py [index ...]
        python3 dev/tools/mutate.py --shard K/N   (entries whose index is K mod N)
@@ -54,6 +56,11 @@ LOOM = {"RUSTFLAGS": "--cfg loom", "LOOM_MAX_PREEMPTIONS": "3",
 STACK = "crates/store-io-buf/src/stack.rs"
 # The format crate's own tests (slot, pair and payload codecs).
 FORMAT = ["-p", "store-io-format"]
+# The 512-bit CRC-32C path's tests (D-192): its entries run only where the
+# path is built and the CPU has AVX-512 and VPCLMULQDQ (`platform_of`:
+# "wide"), and are reported skipped elsewhere.
+CRC_WIDE = ["-p", "store-io-format", "--lib", "crc32c::wide_tests"]
+CRC_SRC = "crates/store-io-format/src/crc32c.rs"
 SLOT = "crates/store-io-format/src/slot.rs"
 META2 = "crates/store-io-format/src/meta2.rs"
 JUDGE = "crates/store-io-format/src/judge.rs"
@@ -2322,6 +2329,31 @@ M = [
  ('crates/store-io-platform/src/lib.rs', 'bytes.split_at(self.cut.min(bytes.len()))', 'bytes.split_at(self.cut.min(bytes.len()) / 2)', ["-p", "store-io-platform"]),
  ('crates/store-io-format/src/crc32c.rs', '    mult_mod_p(x_pow_8n_u64(len_b), crc_a) ^ crc_b\n', '    mult_mod_p(x_pow_8n_u64(len_b), crc_a) ^ crc_b ^ 1\n', ["-p", "store-io-format", "--lib", "crc32c"]),
  ('crates/store-io-format/src/crc32c.rs', '    while k < 67 {', '    while k < 64 {', ["-p", "store-io-format", "--lib", "crc32c"]),
+ # D-192: the 512-bit CRC-32C path. Its loop bound and the length it
+ # starts at only choose how much the `crc32` streams finish, so their
+ # mutants are equivalent; so is the dispatch's choice of path.
+ (CRC_SRC, '    const AHEAD: (i64, i64) = k(8 * STEP);', '    const AHEAD: (i64, i64) = k(8 * STEP + 8);', CRC_WIDE),
+ (CRC_SRC, '[k(8 * 192), k(8 * 128), k(8 * 64)]', '[k(8 * 128), k(8 * 128), k(8 * 64)]', CRC_WIDE),
+ (CRC_SRC, '[k(8 * 192), k(8 * 128), k(8 * 64)]', '[k(8 * 192), k(8 * 192), k(8 * 64)]', CRC_WIDE),
+ (CRC_SRC, '[k(8 * 192), k(8 * 128), k(8 * 64)]', '[k(8 * 192), k(8 * 128), k(8 * 128)]', CRC_WIDE),
+ (CRC_SRC, '[k(8 * 48), k(8 * 32), k(8 * 16)]', '[k(8 * 32), k(8 * 32), k(8 * 16)]', CRC_WIDE),
+ (CRC_SRC, '[k(8 * 48), k(8 * 32), k(8 * 16)]', '[k(8 * 48), k(8 * 48), k(8 * 16)]', CRC_WIDE),
+ (CRC_SRC, '[k(8 * 48), k(8 * 32), k(8 * 16)]', '[k(8 * 48), k(8 * 32), k(8 * 32)]', CRC_WIDE),
+ (CRC_SRC, '        let lo = (super::x_pow_8n((bits + 32) / 8) as u64) << 1;', '        let lo = (super::x_pow_8n((bits + 40) / 8) as u64) << 1;', CRC_WIDE),
+ (CRC_SRC, '        let hi = (super::x_pow_8n((bits - 32) / 8) as u64) << 1;', '        let hi = (super::x_pow_8n((bits - 24) / 8) as u64) << 1;', CRC_WIDE),
+ (CRC_SRC, '        _mm512_set_epi64(c.1, c.0, c.1, c.0, c.1, c.0, c.1, c.0)', '        _mm512_set_epi64(c.0, c.1, c.1, c.0, c.1, c.0, c.1, c.0)', CRC_WIDE),
+ (CRC_SRC, '            _mm512_clmulepi64_epi128::<0x11>(x, k),', '            _mm512_clmulepi64_epi128::<0x10>(x, k),', CRC_WIDE),
+ (CRC_SRC, '        let k = _mm_set_epi64x(c.1, c.0);', '        let k = _mm_set_epi64x(c.0, c.1);', CRC_WIDE),
+ (CRC_SRC, '            _mm_clmulepi64_si128::<0x11>(x, k),', '            _mm_clmulepi64_si128::<0x01>(x, k),', CRC_WIDE),
+ (CRC_SRC, '        if data.len() < MIN {\n            // SAFETY: SSE4.2 is enabled here and required of callers.', '        if data.len() < MIN && false {\n            // SAFETY: SSE4.2 is enabled here and required of callers.', CRC_WIDE),
+ (CRC_SRC, '_mm_cvtsi32_si128(reg as i32)', '_mm_cvtsi32_si128(0)', CRC_WIDE),
+ (CRC_SRC, '            b = _mm512_xor_si512(ahead(b, k), load(at + 64));', '            b = _mm512_xor_si512(ahead(b, k), load(at + 128));', CRC_WIDE),
+ (CRC_SRC, '        d = _mm512_xor_si512(d, ahead(a, splat(REGS[0])));', '        d = _mm512_xor_si512(d, ahead(b, splat(REGS[0])));', CRC_WIDE),
+ (CRC_SRC, '        let mut lane = _mm512_extracti32x4_epi32::<3>(d);', '        let mut lane = _mm512_extracti32x4_epi32::<2>(d);', CRC_WIDE),
+ (CRC_SRC, 'ahead_one(_mm512_extracti32x4_epi32::<1>(d), LANES[1])', 'ahead_one(_mm512_extracti32x4_epi32::<0>(d), LANES[1])', CRC_WIDE),
+ (CRC_SRC, '        let hi = _mm_extract_epi64::<1>(lane) as u64;', '        let hi = _mm_extract_epi64::<0>(lane) as u64;', CRC_WIDE),
+ (CRC_SRC, '        let r = _mm_crc32_u64(_mm_crc32_u64(0, lo), hi) as u32;', '        let r = _mm_crc32_u64(_mm_crc32_u64(0, hi), lo) as u32;', CRC_WIDE),
+ (CRC_SRC, '        unsafe { super::x86::update(r, &data[at..]) }', '        unsafe { super::x86::update(r, &data[data.len()..]) }', CRC_WIDE),
  ('crates/store-io-sim/src/world.rs', '        let d = digest.filter(|_| !self.no_digests)?;', '        let d = digest?;', FILE_SINK_T),
  ('crates/store-io-posix/src/pool.rs', '    b.as_slice().get(..*n).map(|bytes| d.apply(bytes))', '    b.as_slice().get(..b.as_slice().len().max(*n)).map(|bytes| d.apply(bytes))', ["--test", "conformance"]),
  ('crates/store-io-posix/src/pool.rs', '        let digested = digested(digest, buf.as_ref(), &result);', '        let digested = digested(digest.filter(|_| false), buf.as_ref(), &result);', ["-p", "store-io-posix", "--test", "pool"]),
@@ -2359,7 +2391,10 @@ def check_names():
 
 def platform_of(f, pkgs):
     """The system an entry's mutation can only run on (a `sys.platform`
-    prefix), or None for any."""
+    prefix; "wide", a CPU running the 512-bit CRC path: `wide_cpu`), or
+    None for any."""
+    if "crc32c::wide_tests" in pkgs:
+        return "wide"
     if f.startswith("crates/store-io-posix/src/mac/"):
         return "darwin"
     if f.startswith("crates/store-io-win/"):
@@ -2369,6 +2404,28 @@ def platform_of(f, pkgs):
     if f.startswith("crates/store-io-posix/") or any(k in LINUX_ONLY for k in pkgs):
         return "linux"
     return None
+
+
+_WIDE = []
+
+
+def wide_cpu():
+    """Whether this build has the 512-bit CRC-32C path and this CPU runs
+    it (its report test says so): asked once, at the first such entry,
+    before its mutant is written."""
+    if not _WIDE:
+        try:
+            r = subprocess.run(["cargo", "test", "-q"] + CRC_WIDE[:3]
+                               + ["crc32c::wide_tests::report_wide", "--", "--exact",
+                                  "--ignored", "--nocapture"],
+                               cwd=ROOT, capture_output=True, text=True, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            sys.exit("wide_cpu: the report test timed out")
+        if r.returncode != 0:
+            # A build that failed says nothing of the CPU: never a skip.
+            sys.exit(f"wide_cpu: the report test failed:\n{r.stdout}{r.stderr}")
+        _WIDE.append("crc32c wide: yes" in r.stdout)
+    return _WIDE[0]
 
 
 def pkgs_of(entry):
@@ -2447,7 +2504,12 @@ def main():
         # After the pattern check, so a stale entry is reported everywhere.
         needs = {platform_of(pf, pkgs) for pf, _, _ in parts_of(entry)} - {None}
         need = next(iter(needs), None)
-        if need and not sys.platform.startswith(need):
+        if need == "wide":
+            if not wide_cpu():
+                print(f"[{i}] {f}: skipped (no 512-bit CRC path here)", flush=True)
+                skipped.append(i)
+                continue
+        elif need and not sys.platform.startswith(need):
             print(f"[{i}] {f}: skipped ({need} only)", flush=True)
             skipped.append(i)
             continue

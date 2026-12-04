@@ -36,7 +36,9 @@ type Volumes = HashMap<(libc::dev_t, String), Arc<FlushState>>;
 /// refused `F_FULLFSYNC` (a store opened there despite its class). A queue
 /// whose caller runs one operation at a time does it inline; a parallel queue
 /// (`QueueConfig::parallel`) runs on a bounded pool of worker threads,
-/// started on first use and parked untimed while idle (D-096).
+/// started on first use and parked untimed while idle (D-096); a queue of
+/// `Owner::Pool` at the default size runs on one pool for the whole
+/// process (D-195).
 ///
 /// Clones are handles to the same platform: they share the retry counter,
 /// the submit pool and the volumes' flush states.
@@ -45,6 +47,10 @@ pub struct PosixPlatform {
     eintr_retries: Arc<AtomicU64>,
     /// The submit pool, started by the first parallel queue (D-096).
     pool: Arc<Mutex<Option<Arc<SubmitPool>>>>,
+    /// The process's pool for this platform's queues of `Owner::Pool` at
+    /// the default size (D-195), kept once taken, so a store's exports
+    /// reuse its workers rather than starting them each time.
+    bulk: Arc<Mutex<crate::pool::Kept>>,
     /// Each volume's flush state (D-133), by device number and what is
     /// mounted (a device number alone may be reused by another volume
     /// after an unmount): one for each volume, so an answer met through any
@@ -60,8 +66,10 @@ impl PosixPlatform {
         Self::default()
     }
 
-    /// Worker threads in the submit pool, or `None` before the first
-    /// parallel queue starts it.
+    /// Worker threads in the platform's own submit pool, or `None` before
+    /// the first parallel queue starts it. Queues of `Owner::Pool` at the
+    /// default size run on the process's pool (D-195), which this does not
+    /// report.
     #[must_use]
     pub fn pool_threads(&self) -> Option<usize> {
         self.pool
@@ -90,6 +98,25 @@ impl PosixPlatform {
         };
         let p = Arc::new(SubmitPool::start(n)?);
         *slot = Some(Arc::clone(&p));
+        Ok(p)
+    }
+
+    /// The process's pool for a queue of `Owner::Pool` at the default
+    /// size (D-195), taken once and kept for this fork generation; `None`
+    /// where it is not shared (the fork handlers are not in place).
+    fn bulk_pool(&self) -> RawResult<Option<Arc<SubmitPool>>> {
+        let mut slot = self.bulk.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = crate::pool::generation();
+        if let Some((_, p)) = slot.as_ref().filter(|(g, _)| *g == now) {
+            return Ok(Some(Arc::clone(p)));
+        }
+        // One kept from before a fork has no workers in this process: never
+        // dropped (its drop would join threads that are not here).
+        if let Some((_, stale)) = slot.take() {
+            core::mem::forget(stale);
+        }
+        let p = crate::pool::shared()?;
+        *slot = p.as_ref().map(|p| (now, Arc::clone(p)));
         Ok(p)
     }
 
@@ -280,8 +307,17 @@ impl Platform for PosixPlatform {
     }
 
     fn queue(&self, cfg: QueueConfig) -> RawResult<PosixQueue> {
-        // A pooled queue (`Owner::Pool`, D-178) on the submit pool too.
-        if cfg.parallel || cfg.owner == store_io_platform::Owner::Pool {
+        // A pooled queue (`Owner::Pool`, D-178) on the submit pool too: at
+        // the default size the process's, whichever platform asks (D-195).
+        let pooled = cfg.owner == store_io_platform::Owner::Pool;
+        let bulk = if pooled && cfg.pool_threads == 0 {
+            self.bulk_pool()?
+        } else {
+            None
+        };
+        if let Some(p) = bulk {
+            Ok(PosixQueue::pooled(cfg, p))
+        } else if cfg.parallel || pooled {
             Ok(PosixQueue::pooled(cfg, self.submit_pool(cfg.pool_threads)?))
         } else {
             Ok(PosixQueue::new(cfg))

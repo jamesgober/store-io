@@ -82,6 +82,24 @@
 
 ### Changed
 
+- Platform: **an export's reads and writes share one submit pool** (V6s,
+  D-195): on Linux and macOS, queues of `Owner::Pool` at the default pool
+  size (`t3_pool_threads` 0) run on one pool for the whole process, one
+  worker per CPU (at most 32), whichever platform they are on. Those are
+  an export's stream and the writes of a `FileSink` or `StoreSink` on a
+  RAM-backed device (D-178); the source store and the sink each have a
+  platform, so they ran a pool each, twice the CPUs in workers. Sharing
+  one, an export to a `FileSink` on CI's memory-backed device is 5 to
+  7.6% faster (twelve runners, faster in 9 to 12 of 12 paired rounds; a
+  pool each of half the CPUs gained 2 to 4.7%). Concurrent exports in one
+  process share its workers too. Every other pooled queue (page batches,
+  large reads, submitters) keeps its platform's own pool, so a store on a
+  stalled device never holds another store's workers; a size given keeps
+  the bulk queues on the platform's own pool too. A platform keeps the
+  process's pool once it has one, and the pool stops with the last
+  platform or queue holding it. A queue made in a child after `fork()`
+  never takes a pool started before it (a `pthread_atfork` handler marks
+  each fork); where the handler cannot be registered, nothing is shared.
 - Engine: **a background call may keep 16 pieces in flight while commits
   are quiet** (V6r, D-194): `background_unpaced` now defaults to 16 (4 MiB
   of 256 KiB pieces), up from 8. An export's source stream and its sink's

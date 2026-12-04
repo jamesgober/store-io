@@ -84,7 +84,10 @@ pub struct StoreOptions {
     /// and `FileSink`'s writes on a RAM-backed device on either tier
     /// (D-178); 0 = one per CPU, at most 32. The pool is shared by every
     /// store on the platform and sized by the first store that uses it (at
-    /// most 256); other backends ignore this.
+    /// most 256). At 0, an export's reads and the writes of a `FileSink` or
+    /// `StoreSink` on a RAM-backed device run on one pool for the whole
+    /// process instead, so a source and its sink share its workers
+    /// (D-195). Other backends ignore this.
     pub t3_pool_threads: u32,
     /// How far, in bytes, a new append may start ahead of the oldest
     /// incomplete one on the same region, in blocks: rounded down to a power

@@ -2324,7 +2324,7 @@ M = [
  (STREAM_SRC, '            crate::submitter::bulk_owner(&self.inner.report.evidence)\n        } else {', '            store_io_platform::Owner::Thread\n        } else {', FILE_SINK_T),
  ('crates/store-io-engine/src/submitter/mod.rs', '    if ev.device.bus == store_io_core::evidence::Bus::Ram {', '    if ev.device.bus == store_io_core::evidence::Bus::Ram && false {', FILE_SINK_T),
  (STREAM_SRC, '        if self.inline >= depth && !self.pooled {', '        if self.inline >= depth && (!self.pooled || true) {', STREAM_UNIT_T),
- ('crates/store-io-posix/src/lib.rs', '            if cfg.parallel || pooled {', '            if cfg.parallel {', ["-p", "store-io-posix", "--test", "uring"]),
+ ('crates/store-io-posix/src/lib.rs', '            } else if cfg.parallel || pooled {', '            } else if cfg.parallel {', ["-p", "store-io-posix", "--test", "pool"]),
  # V6f2c (D-180): the span CRCs taken where the bytes are written.
  (FILE_SINK_SRC, '    usize::try_from(left).map_or(len, |l| l.min(len))', '    usize::try_from(left).map_or(len, |_l| len)', FILE_SINK_LIB),
  (FILE_SINK_SRC, '            crc32c_combine(self.crc, crc, len)', '            crc32c_combine(self.crc, crc, len / 2)', FILE_SINK_LIB),
@@ -2387,6 +2387,17 @@ M = [
  ('crates/store-io-sim/src/world.rs', '        let d = digest.filter(|_| !self.no_digests)?;', '        let d = digest?;', FILE_SINK_T),
  ('crates/store-io-posix/src/pool.rs', '    b.as_slice().get(..*n).map(|bytes| d.apply(bytes))', '    b.as_slice().get(..b.as_slice().len().max(*n)).map(|bytes| d.apply(bytes))', ["--test", "conformance"]),
  ('crates/store-io-posix/src/pool.rs', '        let digested = digested(digest, buf.as_ref(), &result);', '        let digested = digested(digest.filter(|_| false), buf.as_ref(), &result);', ["-p", "store-io-posix", "--test", "pool"]),
+    # V6s (D-195): queues of Owner::Pool at the default size on the
+    # process's pool, kept with the fork generation that started it.
+ ('crates/store-io-posix/src/lib.rs', '            let bulk = if pooled && cfg.pool_threads == 0 {', '            let bulk = if pooled && cfg.pool_threads == 1 {', ["-p", "store-io-posix", "--test", "pool"]),
+ ('crates/store-io-posix/src/lib.rs', '            let bulk = if pooled && cfg.pool_threads == 0 {', '            let bulk = if pooled {', ["-p", "store-io-posix", "--test", "pool"]),
+ ('crates/store-io-posix/src/lib.rs', '            *slot = p.as_ref().map(|p| (now, Arc::clone(p)));', '            *slot = None;', ["-p", "store-io-posix", "--test", "pool"]),
+ ('crates/store-io-posix/src/lib.rs', '            if let Some((_, p)) = slot.as_ref().filter(|(g, _)| *g == now) {', '            if let Some((_, p)) = slot.as_ref() {', ["-p", "store-io-posix", "--test", "pool"]),
+ ('crates/store-io-posix/src/pool.rs', '        .filter(|(g, _)| *g == FORKS.load(Ordering::Relaxed))', '        .filter(|_| true)', ["-p", "store-io-posix", "--test", "pool"]),
+ ('crates/store-io-posix/src/pool.rs', '    let _ = FORKS.fetch_add(1, Ordering::Relaxed);', '    let _ = FORKS.load(Ordering::Relaxed);', ["-p", "store-io-posix", "--test", "pool"]),
+ ('crates/store-io-posix/src/pool.rs', '            old = s.replace((generation, Arc::downgrade(&mine)));', '            old = s.replace((generation, Weak::new()));', ["-p", "store-io-posix", "--test", "pool"]),
+ ('crates/store-io-posix/src/pool.rs', '    if !handlers_in_place() {', '    if handlers_in_place() {', ["-p", "store-io-posix", "--test", "pool"]),
+ ('crates/store-io-posix/src/pool.rs', '        Err(state) => state == REGISTERED,', '        Err(state) => state != REGISTERED,', ["-p", "store-io-posix", "--test", "pool"]),
 ]
 
 def kill_stuck_tests():

@@ -34,7 +34,8 @@
 //! - runs the operations of a parallel queue (`QueueConfig::parallel`) on a
 //!   bounded pool of worker threads, started on first use and parked untimed
 //!   while idle (D-051, D-096), on the io_uring tier only those of a queue of
-//!   `Owner::Pool` (D-178); every other queue stays inline (or, on that
+//!   `Owner::Pool` (D-178), which at the default size run on one pool for
+//!   the whole process (D-195); every other queue stays inline (or, on that
 //!   tier, gets a ring);
 //! - gathers `Evidence` from statfs, statx, `/proc/self/mountinfo`, the ext4
 //!   effective options, inode flags, the sysfs block tree, NVMe Identify (when
@@ -189,6 +190,10 @@ mod platform {
         /// Parallel queues hold it too: its workers stop once the last
         /// reference, platform or queue, is gone.
         pool: Arc<Mutex<Option<Arc<SubmitPool>>>>,
+        /// The process's pool for this platform's queues of `Owner::Pool` at
+        /// the default size (D-195), kept once taken, so a store's exports
+        /// reuse its workers rather than starting them each time.
+        bulk: Arc<Mutex<crate::pool::Kept>>,
         /// `Sync` or `Uring` (never `Auto`: resolved at construction).
         tier: LinuxTier,
         /// Why `tier` was chosen.
@@ -297,6 +302,7 @@ mod platform {
                 eintr_retries: Arc::new(AtomicU64::new(0)),
                 eagain_retries: Arc::new(AtomicU64::new(0)),
                 pool: Arc::new(Mutex::new(None)),
+                bulk: Arc::new(Mutex::new(None)),
                 tier: LinuxTier::Sync,
                 reason: Arc::from("synchronous by default (PosixPlatform::new)"),
                 auto: false,
@@ -354,10 +360,11 @@ mod platform {
             self.tier
         }
 
-        /// Worker threads in the submit pool, or `None` before the first
-        /// parallel queue starts it. Its size is fixed by that first queue
-        /// (`QueueConfig::pool_threads`, at most 256; else one per CPU up to
-        /// 32).
+        /// Worker threads in the platform's own submit pool, or `None` before
+        /// the first parallel queue starts it. Its size is fixed by that first
+        /// queue (`QueueConfig::pool_threads`, at most 256; else one per CPU
+        /// up to 32). Queues of `Owner::Pool` at the default size run on the
+        /// process's pool (D-195), which this does not report.
         #[must_use]
         pub fn pool_threads(&self) -> Option<usize> {
             self.pool
@@ -380,6 +387,25 @@ mod platform {
             };
             let p = Arc::new(SubmitPool::start(n)?);
             *slot = Some(Arc::clone(&p));
+            Ok(p)
+        }
+
+        /// The process's pool for a queue of `Owner::Pool` at the default
+        /// size (D-195), taken once and kept for this fork generation; `None`
+        /// where it is not shared (the fork handlers are not in place).
+        fn bulk_pool(&self) -> RawResult<Option<Arc<SubmitPool>>> {
+            let mut slot = self.bulk.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = crate::pool::generation();
+            if let Some((_, p)) = slot.as_ref().filter(|(g, _)| *g == now) {
+                return Ok(Some(Arc::clone(p)));
+            }
+            // One kept from before a fork has no workers in this process: never
+            // dropped (its drop would join threads that are not here).
+            if let Some((_, stale)) = slot.take() {
+                core::mem::forget(stale);
+            }
+            let p = crate::pool::shared()?;
+            *slot = p.as_ref().map(|p| (now, Arc::clone(p)));
             Ok(p)
         }
 
@@ -703,7 +729,16 @@ mod platform {
                     }
                 }
             }
-            if cfg.parallel || pooled {
+            let bulk = if pooled && cfg.pool_threads == 0 {
+                self.bulk_pool()?
+            } else {
+                None
+            };
+            if let Some(p) = bulk {
+                // An export's bulk queue: the process's pool, whichever
+                // platform asks (D-195).
+                Ok(PosixQueue::pooled(cfg, p))
+            } else if cfg.parallel || pooled {
                 Ok(PosixQueue::pooled(cfg, self.submit_pool(cfg.pool_threads)?))
             } else {
                 Ok(PosixQueue::new(cfg))

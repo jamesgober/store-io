@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use store_io_buf::{BufPool, PoolConfig};
 use store_io_platform::{
-    CompletionBuf, Digest, FileMode, FileName, IoOp, Platform, Queue, QueueConfig,
+    CompletionBuf, Digest, FileMode, FileName, IoOp, Owner, Platform, Queue, QueueConfig,
 };
 use store_io_posix::{PosixDir, PosixFile, PosixPlatform, PosixQueue};
 
@@ -50,6 +50,16 @@ fn parallel(depth: u32, threads: u32) -> QueueConfig {
     }
 }
 
+/// A queue of `Owner::Pool` (an export's bulk queue, D-178).
+fn bulk(depth: u32, threads: u32) -> QueueConfig {
+    QueueConfig {
+        depth,
+        pool_threads: threads,
+        owner: Owner::Pool,
+        ..QueueConfig::default()
+    }
+}
+
 /// Live threads in this process named like a pool worker.
 fn pool_workers() -> usize {
     std::fs::read_dir("/proc/self/task")
@@ -57,6 +67,21 @@ fn pool_workers() -> usize {
         .filter_map(|t| std::fs::read_to_string(t.ok()?.path().join("comm")).ok())
         .filter(|comm| comm.starts_with("sio-t3-"))
         .count()
+}
+
+/// The thread ids of this process's pool workers.
+fn worker_tids() -> std::collections::BTreeSet<String> {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|t| {
+            let dir = t.ok()?.path();
+            let comm = std::fs::read_to_string(dir.join("comm")).ok()?;
+            if !comm.starts_with("sio-t3-") {
+                return None;
+            }
+            Some(dir.file_name()?.to_string_lossy().into_owned())
+        })
+        .collect()
 }
 
 /// The blocked-signal masks (`SigBlk`, hex) of the pool's worker threads.
@@ -415,4 +440,169 @@ fn test_submit_pool() {
     drop(q);
     drop(p);
     assert_eq!(workers_settle(0), 0);
+
+    // Queues of `Owner::Pool` at the default size run on one pool for the
+    // whole process (D-195): two platforms' run on one worker per CPU in
+    // all, not each, and neither platform's own pool starts. A parallel
+    // queue keeps its platform's own pool beside it, and an `Owner::Pool`
+    // queue of a size given its platform's. The process's pool runs while
+    // any queue holds it and stops with the last.
+    let cpus = std::thread::available_parallelism().map_or(4, |n| n.get().min(32));
+    let a = PosixPlatform::new();
+    let b = PosixPlatform::new();
+    let qa = a.queue(bulk(4, 0)).unwrap();
+    let mut qb = b.queue(bulk(4, 0)).unwrap();
+    assert_eq!((qa.workers(), qb.workers()), (Some(cpus), Some(cpus)));
+    assert_eq!(
+        workers_settle(cpus),
+        cpus,
+        "a pool for each platform's bulk queue"
+    );
+    assert_eq!((a.pool_threads(), b.pool_threads()), (None, None));
+    let qp = a.queue(parallel(4, 0)).unwrap();
+    assert_eq!((a.pool_threads(), qp.workers()), (Some(cpus), Some(cpus)));
+    assert_eq!(workers_settle(2 * cpus), 2 * cpus);
+    let own = PosixPlatform::new();
+    let qo = own.queue(bulk(4, 2)).unwrap();
+    assert_eq!((own.pool_threads(), qo.workers()), (Some(2), Some(2)));
+    assert_eq!(workers_settle(2 * cpus + 2), 2 * cpus + 2);
+    drop(qo);
+    drop(own);
+    drop(qp);
+    drop(qa);
+    drop(a);
+    assert_eq!(workers_settle(cpus), cpus);
+    let dir = b.open_dir(&t.0, false).unwrap();
+    let f = b.create_file(&dir, &name("shared")).unwrap();
+    b.allocate(&f, (4 * MIB) as u64).unwrap();
+    submit_runs(&mut qb, &f, &pool, 4, MIB);
+    let mut out = CompletionBuf::with_capacity(4);
+    let mut got = 0;
+    while got < 4 {
+        got += qb.wait(4 - got, &mut out).unwrap();
+    }
+    assert!(out.drain().all(|c| c.result == Ok(MIB)));
+    drop(qb);
+    drop(f);
+    verify_runs(&b, &dir, "shared", &pool, 4, MIB);
+    drop(dir);
+    drop(b);
+    assert_eq!(workers_settle(0), 0, "the shared pool outlived its users");
+
+    // A platform keeps the process's pool once it has it: its next bulk
+    // queue, after the first is gone, runs on the same workers (a store's
+    // exports do not start them each time).
+    let c = PosixPlatform::new();
+    let first = c.queue(bulk(4, 0)).unwrap();
+    assert_eq!(workers_settle(cpus), cpus);
+    let tids = worker_tids();
+    drop(first);
+    let second = c.queue(bulk(4, 0)).unwrap();
+    assert_eq!(
+        worker_tids(),
+        tids,
+        "the platform let the process's pool go"
+    );
+    drop(second);
+    drop(c);
+    assert_eq!(workers_settle(0), 0);
+
+    // Platforms racing to take the process's pool end with one: a pool
+    // started by a thread that lost the race is stopped, and that thread
+    // takes the winner's.
+    let start = std::sync::Barrier::new(8);
+    let made = std::sync::Barrier::new(9);
+    let done = std::sync::Barrier::new(9);
+    // Every racer reaches every barrier, and the checks follow the scope,
+    // so a failure fails the test rather than hanging it.
+    let (seen, made_all) = std::thread::scope(|scope| {
+        let racers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    let p = PosixPlatform::new();
+                    start.wait();
+                    let q = p.queue(bulk(4, 0));
+                    made.wait();
+                    done.wait();
+                    q.is_ok()
+                })
+            })
+            .collect();
+        made.wait();
+        let seen = workers_settle(cpus);
+        done.wait();
+        let made_all = racers.into_iter().all(|r| r.join().unwrap_or(false));
+        (seen, made_all)
+    });
+    assert!(made_all, "a racing platform's bulk queue failed");
+    assert_eq!(seen, cpus, "racing platforms, several pools");
+    assert_eq!(workers_settle(0), 0);
+
+    // A bulk queue made in a child after `fork()` starts the child's own
+    // pool: the parent's has no workers there, so a write through it would
+    // never complete.
+    let parent = PosixPlatform::new();
+    let held = parent.queue(bulk(4, 0)).unwrap();
+    assert_eq!(workers_settle(cpus), cpus);
+    // In the child, a write through a platform of its own, then one
+    // through the parent's, which kept the parent's pool.
+    let child_write = || {
+        // The parent's buffers are not in the child (`MADV_DONTFORK`).
+        let mine = BufPool::new(&PoolConfig::uniform(4096, 4096, MIB, 1)).unwrap();
+        let own = PosixPlatform::new();
+        for (p, file) in [(&own, "forked"), (&parent, "forked-parent")] {
+            let dir = p.open_dir(&t.0, false).unwrap();
+            let f = p.create_file(&dir, &name(file)).unwrap();
+            p.allocate(&f, MIB as u64).unwrap();
+            let mut q = p.queue(bulk(1, 0)).unwrap();
+            submit_runs(&mut q, &f, &mine, 1, MIB);
+            let mut out = CompletionBuf::with_capacity(1);
+            assert_eq!(q.wait(1, &mut out).unwrap(), 1);
+            assert!(out.drain().all(|c| c.result == Ok(MIB)));
+        }
+    };
+    // SAFETY: test-only; the child runs the write and leaves with `_exit`,
+    // never returning into the test harness.
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "fork failed");
+    if pid == 0 {
+        let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(child_write)).is_ok();
+        // SAFETY: ends the child at once, without running the parent's
+        // exit handlers or destructors.
+        unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+    }
+    let mut status = 0;
+    let mut exited = false;
+    for _ in 0..2000 {
+        // SAFETY: waits on our own child, writing its status to a local.
+        let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if r == pid {
+            exited = true;
+            break;
+        }
+        assert_eq!(r, 0, "waitpid");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if !exited {
+        // SAFETY: ends and reaps our own child, which is stuck.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, &mut status, 0);
+        }
+    }
+    assert!(exited, "the child's pooled write never completed in 20 s");
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "the child's write failed: status {status:#x}"
+    );
+    drop(held);
+    drop(parent);
+    assert_eq!(workers_settle(0), 0);
+    for file in ["forked", "forked-parent"] {
+        let back = std::fs::read(t.0.join(file)).unwrap();
+        assert!(
+            back.iter().all(|&x| x == byte_of(0)),
+            "the child's write to {file}"
+        );
+    }
 }

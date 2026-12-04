@@ -183,7 +183,8 @@ pub struct QueueConfig {
     /// Worker threads for the backend's shared pool, used only if this queue
     /// is the one that starts it (0 = the backend's default; a backend may
     /// cap it). A pool already running is never resized; the backend reports
-    /// its size.
+    /// its size. A backend may run every queue of [`Owner::Pool`] at 0 on
+    /// one pool for the process (the POSIX backend does, D-195).
     pub pool_threads: u32,
     /// Who uses the queue: one thread for its whole life, any thread that
     /// borrows it (D-081, D-083), or one thread whose operations run on the
@@ -635,8 +636,9 @@ pub trait Queue {
     fn waker(&self) -> Self::Waker;
 
     /// Worker threads that run this queue's operations concurrently, when
-    /// the backend runs them on a pool ([`QueueConfig::parallel`]); `None`
-    /// when they run inside `submit` or in the kernel.
+    /// the backend runs them on a pool ([`QueueConfig::parallel`],
+    /// [`Owner::Pool`]): the size of the pool it runs on, which other queues
+    /// may share; `None` when they run inside `submit` or in the kernel.
     fn workers(&self) -> Option<usize> {
         None
     }

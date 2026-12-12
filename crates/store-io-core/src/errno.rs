@@ -185,6 +185,19 @@ pub fn is_clone_refused(raw: OsError) -> bool {
         }
 }
 
+/// Whether an error means two names (a rename's directories, a clone's
+/// files) are on different file systems: `EXDEV` (18 on every system
+/// store-io supports), Windows `ERROR_NOT_SAME_DEVICE`, and as NTSTATUS
+/// `STATUS_NOT_SAME_DEVICE`.
+#[must_use]
+pub fn is_cross_device(raw: OsError) -> bool {
+    match raw.source {
+        OsErrorSource::Errno | OsErrorSource::Sim => raw.code == 18,
+        OsErrorSource::Win32 => raw.code == 17,
+        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_00D4,
+    }
+}
+
 /// Linux: EXDEV = 18, ENOTTY = 25, EOPNOTSUPP = 95.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn errno_clone_unsupported(code: i32) -> bool {
@@ -379,6 +392,25 @@ mod tests {
             assert!(!is_clone_unsupported(nt(code)), "{code:#x}");
         }
         assert!(!is_clone_unsupported(sim(22)) && !is_clone_unsupported(sim(28)));
+    }
+
+    #[test]
+    fn test_cross_device_is_exdev_and_not_same_device_only() {
+        let sim = |code| OsError {
+            code,
+            source: OsErrorSource::Sim,
+        };
+        let nt = |code: u32| OsError {
+            code: code as i32,
+            source: OsErrorSource::NtStatus,
+        };
+        assert!(is_cross_device(errno(18)) && is_cross_device(sim(18)));
+        assert!(is_cross_device(win(17)) && is_cross_device(nt(0xC000_00D4)));
+        for code in [17, 19, 2, 1, 95] {
+            assert!(!is_cross_device(errno(code)), "{code}");
+        }
+        assert!(!is_cross_device(win(18)) && !is_cross_device(sim(17)));
+        assert!(!is_cross_device(nt(0xC000_0010)));
     }
 
     #[test]

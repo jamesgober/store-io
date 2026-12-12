@@ -94,6 +94,18 @@ impl Platform for WinPlatform {
         dir.rename_noreplace(to, file)
     }
 
+    /// Renames by the open `file` (Windows renames by handle).
+    fn rename_across(
+        &self,
+        _from_dir: &WinDir,
+        _from: &FileName,
+        to_dir: &WinDir,
+        to: &FileName,
+        file: &WinFile,
+    ) -> Option<RawResult<()>> {
+        to_dir.rename_into(to, file)
+    }
+
     fn unlink(&self, dir: &WinDir, name: &FileName) -> RawResult<()> {
         dir.unlink(name)
     }

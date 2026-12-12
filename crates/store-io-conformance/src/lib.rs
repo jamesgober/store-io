@@ -275,6 +275,10 @@ where
                 range_clone,
             ),
             (
+                "a rename across directories replaces the name and keeps the replaced file's readers",
+                rename_across,
+            ),
+            (
                 "the probe reports alignment and lists what it could not read",
                 probe_is_honest,
             ),
@@ -999,6 +1003,61 @@ fn allocate_range_keeps_size<P: Platform>(c: &Ctx<'_, P>) -> Check {
         "allocate_range on a read-only handle succeeded"
     );
     Ok(())
+}
+
+/// A file renamed from one directory over a file in another: the name
+/// then holds the renamed file (its identity and bytes), the old name is
+/// gone, and a reader of the replaced file keeps reading its bytes. A
+/// platform with no such rename passes with nothing more to check.
+fn rename_across<P: Platform>(c: &Ctx<'_, P>) -> Check {
+    let _root = c.dir()?;
+    let from = ok(c.p.open_dir(&c.path.join("from"), true), "open_dir from")?;
+    let to = ok(c.p.open_dir(&c.path.join("to"), true), "open_dir to")?;
+    let mut q = c.queue(4)?;
+    let f = c.file(&from, "f", BLOCK as u64)?;
+    let g = c.file(&to, "g", BLOCK as u64)?;
+    let _x = write_one(&mut q, &f, 0, c.buf(&pattern(12, BLOCK))?, false)?;
+    let _y = write_one(&mut q, &g, 0, c.buf(&pattern(13, BLOCK))?, false)?;
+    ok(c.p.flush_all(&f), "flush f")?;
+    ok(c.p.flush_all(&g), "flush g")?;
+    drop(g);
+    let reader = ok(
+        c.p.open_file(&to, &name("g")?, FileMode::ReadOnly),
+        "open g",
+    )?;
+    let id = ok(c.p.file_identity(&f), "file_identity f")?;
+    let Some(r) = c.p.rename_across(&from, &name("f")?, &to, &name("g")?, &f) else {
+        return Ok(());
+    };
+    ok(r, "rename_across")?;
+    ok(c.p.sync_dir(&to), "sync_dir to")?;
+    ok(c.p.sync_dir(&from), "sync_dir from")?;
+    check!(
+        ok(c.p.path_identity(&to, &name("g")?), "path_identity g")? == id,
+        "the name does not hold the renamed file"
+    );
+    match c.p.open_file(&from, &name("f")?, FileMode::ReadOnly) {
+        Ok(_) => return Err("the renamed name still exists".into()),
+        Err(e) => check!(is_not_found(e), "old name: {e}"),
+    }
+    let (r, back) = read_one(&mut q, &reader, 0, c.buf(&[0; BLOCK])?)?;
+    check!(
+        r == Ok(BLOCK) && back.is_some_and(|x| x.as_slice() == pattern(13, BLOCK).as_slice()),
+        "a reader of the replaced file lost its bytes"
+    );
+    drop((reader, f));
+    let now = ok(
+        c.p.open_file(&to, &name("g")?, FileMode::ReadOnly),
+        "open g again",
+    )?;
+    let (r, back) = read_one(&mut q, &now, 0, c.buf(&[0; BLOCK])?)?;
+    check!(
+        r == Ok(BLOCK) && back.is_some_and(|x| x.as_slice() == pattern(12, BLOCK).as_slice()),
+        "the name does not hold the renamed file's bytes"
+    );
+    drop(now);
+    ok(c.p.unlink(&to, &name("g")?), "unlink g")?;
+    ok(c.p.sync_dir(&to), "sync_dir after unlink")
 }
 
 /// A range clone, where the platform and file system have one (PLANNING

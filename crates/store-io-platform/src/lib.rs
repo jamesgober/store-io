@@ -726,6 +726,46 @@ pub trait Platform: Send + Sync + 'static {
         file: &Self::File,
     ) -> RawResult<()>;
 
+    /// Renames `from` in `from_dir` to `to` in `to_dir`, atomically
+    /// replacing a file named `to` (PLANNING R5.7's swap): POSIX
+    /// `renameat`; Windows a POSIX-semantics rename by the open `file`,
+    /// `from`'s, opened [`FileMode::ReadWrite`] (a read-only handle cannot
+    /// rename there), under which open handles of the replaced file keep
+    /// working. Windows renames the handle's file wherever it now is, so a
+    /// call repeated after a rename that happened renames it over its own
+    /// name, where POSIX finds no `from`. Both directories on one file
+    /// system, else the platform's cross-device error
+    /// ([`store_io_core::errno::is_cross_device`]).
+    ///
+    /// Neither directory is synced: the rename is durable once both are
+    /// ([`Self::sync_dir`]), `to_dir` first. On a file system that makes
+    /// each directory durable alone (the simulator), a crash after only
+    /// `to_dir`'s sync leaves the file under both names, and after only
+    /// `from_dir`'s under neither (`to` naming the replaced file); one
+    /// that commits the rename whole (ext4, XFS, NTFS) leaves it under one
+    /// name. Where both names are already the one file, the outcome is the
+    /// platform's (POSIX does nothing; Windows and a case-insensitive
+    /// macOS volume may not): a caller does not rename then, it compares
+    /// identities ([`Self::path_identity`]) and unlinks the name it no
+    /// longer wants. `None` where the platform has no such rename (the
+    /// default; on Windows a volume without POSIX-semantics renames, whose
+    /// legacy rename fails while the replaced file is open).
+    ///
+    /// # Errors
+    ///
+    /// `Some(Err)`: the raw error; after a failure the file may be under
+    /// either name (the caller treats it as durability-unknown).
+    fn rename_across(
+        &self,
+        _from_dir: &Self::Dir,
+        _from: &FileName,
+        _to_dir: &Self::Dir,
+        _to: &FileName,
+        _file: &Self::File,
+    ) -> Option<RawResult<()>> {
+        None
+    }
+
     /// Removes a file.
     ///
     /// # Errors

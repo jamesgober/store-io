@@ -1250,6 +1250,41 @@ impl World {
         Ok(())
     }
 
+    /// `from` in `from_dir` renamed over `to` in `to_dir` (`EXDEV` if
+    /// the file and `to_dir` are on different devices; nothing done when
+    /// both names are already the one file, as POSIX `rename`). Each
+    /// directory's entry is durable at its own sync: a crash between the
+    /// two syncs leaves the file under both names (`to_dir` synced) or
+    /// under neither (`from_dir` synced), and before both neither's change.
+    pub(crate) fn rename_across(
+        &mut self,
+        from_dir: &PathBuf,
+        from: &str,
+        to_dir: &PathBuf,
+        to: &str,
+    ) -> Result<(), OsError> {
+        if self.cfg.faults.read_only_media {
+            return Err(EROFS);
+        }
+        let id = self.lookup(from_dir, from)?;
+        let to_device = self.dirs.get(to_dir).ok_or(ENOENT)?.device;
+        if self.files.get(&id).ok_or(ENOENT)?.device != to_device {
+            return Err(EXDEV);
+        }
+        if self.lookup(to_dir, to) == Ok(id) {
+            return Ok(());
+        }
+        let _from = self
+            .dirs
+            .get_mut(from_dir)
+            .ok_or(ENOENT)?
+            .entries
+            .remove(from);
+        let d = self.dirs.get_mut(to_dir).ok_or(ENOENT)?;
+        let _replaced = d.entries.insert(to.to_owned(), id);
+        Ok(())
+    }
+
     pub(crate) fn unlink(&mut self, dir: &PathBuf, name: &str) -> Result<(), OsError> {
         if self.cfg.faults.read_only_media {
             return Err(EROFS);

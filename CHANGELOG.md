@@ -25,6 +25,24 @@
   version, length and CRC-32C checked before any field, every reserved
   byte and unknown flag zero, so a stamp that decodes has one encoding.
   Fuzz target `source_stamp`, with seeds.
+- Platform: provided method **`Platform::rename_across`** (V8c1): a file
+  renamed from one directory over a name in another, atomically, both on
+  one file system, durable once both directories are synced; `None`
+  where the platform has none (the default). Linux and macOS `renameat`;
+  Windows a POSIX-semantics rename by the open handle (open handles of
+  the replaced file keep working; a volume without such renames is
+  `None`). The simulator makes each directory's entry durable at its own
+  sync, so a crash between the two syncs leaves the file under both
+  names (the target directory synced first) or neither, renames one name
+  of a file over another of it as POSIX does (not at all), and refuses a
+  read-only or stale handle as Windows would.
+- Core: **`errno::is_cross_device`**: `EXDEV`, Windows
+  `ERROR_NOT_SAME_DEVICE`, `STATUS_NOT_SAME_DEVICE`.
+- Conformance: the scenario **`rename_across`**: the name holds the
+  renamed file (its identity and bytes), the old name is gone, and a
+  reader of the replaced file keeps its bytes; a platform without the
+  rename passes with nothing more to check (the native backends are
+  tested to have it).
 - Core: **`NotWrittenCause::SwapPending`**: a copy or an import into a
   directory holding a source stamp and no store (a swap out of it not
   finished, or a copy moved away without its stamp).

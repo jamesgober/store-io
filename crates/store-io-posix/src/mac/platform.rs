@@ -182,6 +182,17 @@ impl Platform for PosixPlatform {
         dir.rename_noreplace(from, to)
     }
 
+    fn rename_across(
+        &self,
+        from_dir: &PosixDir,
+        from: &FileName,
+        to_dir: &PosixDir,
+        to: &FileName,
+        _file: &PosixFile,
+    ) -> Option<RawResult<()>> {
+        Some(from_dir.rename_across(from, to_dir, to))
+    }
+
     fn unlink(&self, dir: &PosixDir, name: &FileName) -> RawResult<()> {
         dir.unlink(name)
     }

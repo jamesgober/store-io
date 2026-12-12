@@ -2690,6 +2690,22 @@ M = [
  (TARGET_SRC, '        platform\n            .sync_dir(&self.dir)\n            .map_err(|raw| io(Op::SyncDir, raw))\n    }', '        Ok(())\n    }', COPYT),
  (TARGET_SRC, '                let stamp = platform.unlink(&self.dir, &self.stamp).is_ok();\n', '                let stamp = false;\n', COPYT),
  (TARGET_SRC, '            platform\n                .sync_dir(&dir)\n                .map_err(|raw| io(Op::SyncDir, raw))?;\n        }', '        }', STAMPT),
+ # V8c1: Platform::rename_across (POSIX renameat across two directories,
+ # Windows a POSIX-semantics rename by handle, the simulator each
+ # directory durable alone and a same-file rename a no-op) and
+ # errno::is_cross_device.
+ ("crates/store-io-core/src/errno.rs", '        OsErrorSource::Errno | OsErrorSource::Sim => raw.code == 18,', '        OsErrorSource::Errno | OsErrorSource::Sim => raw.code == 17,', ["-p", "store-io-core", "--lib", "errno::"]),
+ ("crates/store-io-core/src/errno.rs", '        OsErrorSource::Win32 => raw.code == 17,', '        OsErrorSource::Win32 => raw.code == 18,', ["-p", "store-io-core", "--lib", "errno::"]),
+ ("crates/store-io-core/src/errno.rs", '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_00D4,', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0010,', ["-p", "store-io-core", "--lib", "errno::"]),
+ ("crates/store-io-posix/src/posix.rs", 'libc::renameat(from_dir, from.as_ptr(), to_dir, to.as_ptr())', 'libc::renameat(to_dir, from.as_ptr(), from_dir, to.as_ptr())', ROOT_CONFORMANCE),
+ ("crates/store-io-posix/src/lib.rs", '            Some(from_dir.rename_across(from, to_dir, to))', '            Some(from_dir.rename_across(from, to_dir, to)).filter(|_| false)', ROOT_CONFORMANCE),
+ ("crates/store-io-posix/src/mac/platform.rs", '        Some(from_dir.rename_across(from, to_dir, to))', '        Some(from_dir.rename_across(from, to_dir, to)).filter(|_| false)', ROOT_CONFORMANCE),
+ ("crates/store-io-win/src/dir.rs", '            FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS,\n        );\n        match sys::set_file_info(file.handle(), FileRenameInfoEx, &ex) {\n            Err(e) if sys::is_unsupported(e) => None,', '            FILE_RENAME_FLAG_POSIX_SEMANTICS,\n        );\n        match sys::set_file_info(file.handle(), FileRenameInfoEx, &ex) {\n            Err(e) if sys::is_unsupported(e) => None,', ROOT_CONFORMANCE),
+ ("crates/store-io-win/src/platform.rs", '        to_dir.rename_into(to, file)', '        to_dir.rename_into(to, file).filter(|_| false)', ROOT_CONFORMANCE),
+ ("crates/store-io-sim/src/world.rs", '        if self.files.get(&id).ok_or(ENOENT)?.device != to_device {', '        if self.files.get(&id).ok_or(ENOENT)?.device != to_device && false {', SIM_MODEL_T),
+ ("crates/store-io-sim/src/world.rs", '        if self.lookup(to_dir, to) == Ok(id) {', '        if false && self.lookup(to_dir, to) == Ok(id) {', SIM_MODEL_T),
+ ("crates/store-io-sim/src/world.rs", '            .entries\n            .remove(from);\n        let d = self.dirs.get_mut(to_dir)', '            .entries\n            .get(from);\n        let d = self.dirs.get_mut(to_dir)', SIM_MODEL_T),
+ ("crates/store-io-sim/src/platform.rs", '            // As Windows: a handle that can rename (writable, live).\n            file.check(&w, true)?;\n', '            // As Windows: a handle that can rename (writable, live).\n            let _ = file;\n', SIM_MODEL_T),
 ]
 
 def kill_stuck_tests():

@@ -21,7 +21,7 @@ use store_io_platform::RawResult;
 
 pub(crate) use crate::posix::{
     SignalsBlocked, dup_cloexec, errno, flock, fstat, fsync, ftruncate, last_errno, lstat, mkdir,
-    openat, renameat, rmdir, unblock_fault_signals, unlinkat,
+    openat, renameat, renameat_across, rmdir, unblock_fault_signals, unlinkat,
 };
 use crate::posix::{check, owned};
 

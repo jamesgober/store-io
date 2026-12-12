@@ -75,6 +75,43 @@ fn test_the_io_uring_tier_conforms_on_shared_rings() {
     conforms_with(&p, "uring-shared", store_io_platform::Owner::Shared, true);
 }
 
+/// The scratch base: `$STORE_IO_TEST_DIR`, else `$HOME` on Linux (`/tmp`
+/// may be tmpfs), else the temporary directory.
+fn scratch_base() -> PathBuf {
+    std::env::var_os("STORE_IO_TEST_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|_| cfg!(target_os = "linux"))
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// The native backends rename across directories, as a swap needs (the
+/// suite's scenario passes on a platform without: here it must be there):
+/// Linux and macOS `renameat`, Windows a POSIX-semantics rename (NTFS).
+#[test]
+fn test_the_native_backend_renames_across_directories() {
+    use store_io_platform::{FileName, Platform};
+    let p = NativePlatform::new();
+    let root = scratch_base().join(format!(".store-io-rename-across-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let name = |s: &str| FileName::new(s).unwrap();
+    let (a, b) = (
+        p.open_dir(&root.join("a"), true).unwrap(),
+        p.open_dir(&root.join("b"), true).unwrap(),
+    );
+    let f = p.create_file(&a, &name("f")).unwrap();
+    drop(p.create_file(&b, &name("g")).unwrap());
+    let id = p.file_identity(&f).unwrap();
+    let r = p.rename_across(&a, &name("f"), &b, &name("g"), &f);
+    assert!(matches!(r, Some(Ok(()))), "{r:?}");
+    assert_eq!(p.path_identity(&b, &name("g")).unwrap(), id);
+    drop((f, a, b));
+    let _cleanup = std::fs::remove_dir_all(&root);
+}
+
 fn conforms(platform: &NativePlatform, label: &str) {
     conforms_as(platform, label, store_io_platform::Owner::Shared);
 }
@@ -89,15 +126,7 @@ fn conforms_with(
     owner: store_io_platform::Owner,
     parallel: bool,
 ) {
-    let base = std::env::var_os("STORE_IO_TEST_DIR")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|_| cfg!(target_os = "linux"))
-                .map(PathBuf::from)
-        })
-        .unwrap_or_else(std::env::temp_dir);
-    let root = base.join(format!(
+    let root = scratch_base().join(format!(
         ".store-io-conformance-{label}-{}",
         std::process::id()
     ));

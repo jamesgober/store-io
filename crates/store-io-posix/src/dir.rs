@@ -81,6 +81,21 @@ impl PosixDir {
         sys::renameat_noreplace(self.raw(), &name_cstring(from)?, &name_cstring(to)?)
     }
 
+    /// `renameat` of `from` here over `to` in `to_dir`.
+    pub(crate) fn rename_across(
+        &self,
+        from: &FileName,
+        to_dir: &PosixDir,
+        to: &FileName,
+    ) -> RawResult<()> {
+        sys::renameat_across(
+            self.raw(),
+            &name_cstring(from)?,
+            to_dir.raw(),
+            &name_cstring(to)?,
+        )
+    }
+
     /// `unlinkat` of `name`.
     pub(crate) fn unlink(&self, name: &FileName) -> RawResult<()> {
         sys::unlinkat(self.raw(), &name_cstring(name)?)

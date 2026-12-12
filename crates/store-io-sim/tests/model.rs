@@ -591,6 +591,14 @@ fn test_the_step_probe_runs_before_each_step_that_can_change_a_crash() {
     stepped("rename_noreplace", 1);
     p.rename_replace(&d, &name("h"), &name("g"), &g).unwrap();
     stepped("rename_replace", 1);
+    p.rename_across(&d, &name("g"), &_made, &name("g"), &g)
+        .unwrap()
+        .unwrap();
+    stepped("rename_across", 1);
+    p.rename_across(&_made, &name("g"), &d, &name("g"), &g)
+        .unwrap()
+        .unwrap();
+    stepped("rename_across back", 1);
     p.unlink(&d, &name("g")).unwrap();
     stepped("unlink", 1);
     p.sync_dir(&d).unwrap();
@@ -942,6 +950,102 @@ fn test_files_live_on_their_directorys_device() {
     p.with_world(|w| w.set_device_evidence(1, Some(ev)));
     assert!(p.device_identity(&db, &b).complete);
     assert!(!p.device_identity(&da, &a).complete);
+}
+
+/// A rename across directories: each directory's entry durable at its own
+/// sync (a crash between leaves the file under both names, a crash before
+/// either leaves it where it was), the replaced file gone with the name;
+/// refused `EXDEV` into a directory on another device, nothing renamed.
+#[test]
+fn test_a_rename_across_directories_is_durable_per_directory() {
+    let name = |s: &str| FileName::new(s).unwrap();
+    // A world of /a/f and /b/g, /other on another device: the platform,
+    // f's handle, and a rename of f over g.
+    let world = || {
+        let cfg = SimConfig::volatile(18).with_device(store_io_sim::DeviceKind::PowerSafe);
+        let p = SimPlatform::new(cfg);
+        p.with_world(|w| w.place("/other", 1));
+        let f = file_in(&p, "/a", "f");
+        let _g = file_in(&p, "/b", "g");
+        let _h = file_in(&p, "/other", "h");
+        (p, f)
+    };
+    let dir = |p: &SimPlatform, d: &str| p.open_dir(Path::new(d), false).unwrap();
+    let rename = |p: &SimPlatform, f: &SimFile| {
+        p.rename_across(&dir(p, "/a"), &name("f"), &dir(p, "/b"), &name("g"), f)
+            .unwrap()
+    };
+    let names = |p: &SimPlatform| {
+        p.with_world(|w| {
+            let at = |d: &str, n: &str| w.file_id(&PathBuf::from(d), n);
+            (at("/a", "f"), at("/b", "g"))
+        })
+    };
+
+    // Into another device: refused, nothing moved.
+    let (p, f) = world();
+    let (fa, gb) = names(&p);
+    let e = p
+        .rename_across(
+            &dir(&p, "/a"),
+            &name("f"),
+            &dir(&p, "/other"),
+            &name("h"),
+            &f,
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e, store_io_sim::world::EXDEV);
+    assert_eq!(names(&p), (fa, gb));
+    // Neither directory synced: where it was after a crash.
+    rename(&p, &f).unwrap();
+    assert_eq!(names(&p), (None, fa));
+    p.with_world(|w| w.crash(&CrashMode::LoseAll));
+    assert_eq!(names(&p), (fa, gb));
+
+    // The target directory synced alone: under both names; a rename of one
+    // name of a file over another of it does nothing.
+    let (p, f) = world();
+    let (fa, _) = names(&p);
+    rename(&p, &f).unwrap();
+    p.sync_dir(&dir(&p, "/b")).unwrap();
+    p.with_world(|w| w.crash(&CrashMode::LoseAll));
+    assert_eq!(names(&p), (fa, fa));
+    // f's handle died with the power: refused, as a read-only one is.
+    assert_eq!(rename(&p, &f).unwrap_err(), store_io_sim::world::EBADF);
+    let read_only = p
+        .open_file(&dir(&p, "/a"), &name("f"), FileMode::ReadOnly)
+        .unwrap();
+    assert_eq!(
+        rename(&p, &read_only).unwrap_err(),
+        store_io_sim::world::EBADF
+    );
+    let f = p
+        .open_file(&dir(&p, "/a"), &name("f"), FileMode::ReadWrite)
+        .unwrap();
+    rename(&p, &f).unwrap();
+    assert_eq!(names(&p), (fa, fa));
+
+    // The source directory synced alone: under neither name, the target
+    // name back on the replaced file.
+    let (p, f) = world();
+    let (_, gb) = names(&p);
+    rename(&p, &f).unwrap();
+    p.sync_dir(&dir(&p, "/a")).unwrap();
+    p.with_world(|w| w.crash(&CrashMode::LoseAll));
+    assert_eq!(names(&p), (None, gb));
+
+    // Both synced: renamed, the replaced file gone with its name.
+    let (p, f) = world();
+    let (fa, gb) = names(&p);
+    let id = p.file_identity(&f).unwrap();
+    rename(&p, &f).unwrap();
+    p.sync_dir(&dir(&p, "/b")).unwrap();
+    p.sync_dir(&dir(&p, "/a")).unwrap();
+    p.with_world(|w| w.crash(&CrashMode::LoseAll));
+    assert_eq!(names(&p), (None, fa));
+    assert_ne!(fa, gb);
+    assert_eq!(p.path_identity(&dir(&p, "/b"), &name("g")).unwrap(), id);
 }
 
 /// Losing one device loses its cached writes alone, and its live handles

@@ -16,7 +16,7 @@ use store_io_platform::RawResult;
 use crate::posix::check;
 pub(crate) use crate::posix::{
     SignalsBlocked, dup_cloexec, errno, flock, fstat, fsync, ftruncate, last_errno, lstat, mkdir,
-    openat, renameat, rmdir, unblock_fault_signals, unlinkat,
+    openat, renameat, renameat_across, rmdir, unblock_fault_signals, unlinkat,
 };
 
 // ----- data -----------------------------------------------------------------

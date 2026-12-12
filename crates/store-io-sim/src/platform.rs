@@ -690,6 +690,25 @@ impl Platform for SimPlatform {
         w.rename_noreplace(&dir.path, from.as_str(), to.as_str())
     }
 
+    fn rename_across(
+        &self,
+        from_dir: &SimDir,
+        from: &FileName,
+        to_dir: &SimDir,
+        to: &FileName,
+        file: &SimFile,
+    ) -> Option<RawResult<()>> {
+        Some((|| {
+            step(&self.world)?;
+            let mut w = lock(&self.world);
+            from_dir.check(&w)?;
+            to_dir.check(&w)?;
+            // As Windows: a handle that can rename (writable, live).
+            file.check(&w, true)?;
+            w.rename_across(&from_dir.path, from.as_str(), &to_dir.path, to.as_str())
+        })())
+    }
+
     fn unlink(&self, dir: &SimDir, name: &FileName) -> RawResult<()> {
         step(&self.world)?;
         let mut w = lock(&self.world);

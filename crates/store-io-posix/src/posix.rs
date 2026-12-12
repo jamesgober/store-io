@@ -255,6 +255,17 @@ pub(crate) fn renameat(dirfd: RawFd, from: &CStr, to: &CStr) -> RawResult<()> {
     check(unsafe { libc::renameat(dirfd, from.as_ptr(), dirfd, to.as_ptr()) })
 }
 
+/// `renameat(2)` of `from` in `from_dir` over `to` in `to_dir`.
+pub(crate) fn renameat_across(
+    from_dir: RawFd,
+    from: &CStr,
+    to_dir: RawFd,
+    to: &CStr,
+) -> RawResult<()> {
+    // SAFETY: renameat(2): both names are NUL-terminated and outlive the call.
+    check(unsafe { libc::renameat(from_dir, from.as_ptr(), to_dir, to.as_ptr()) })
+}
+
 /// `unlinkat(2)` of a file (no `AT_REMOVEDIR`).
 pub(crate) fn unlinkat(dirfd: RawFd, name: &CStr) -> RawResult<()> {
     // SAFETY: unlinkat(2): `name` is NUL-terminated and outlives the call.

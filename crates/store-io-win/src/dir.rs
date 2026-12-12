@@ -238,6 +238,21 @@ impl WinDir {
         }
     }
 
+    /// Renames the open `file` over `to` in this directory, from wherever
+    /// it is on this volume, with POSIX semantics only (open handles of the
+    /// replaced file keep working): `None` where the volume has none (the
+    /// legacy rename fails while the replaced file is open).
+    pub(crate) fn rename_into(&self, to: &FileName, file: &WinFile) -> Option<RawResult<()>> {
+        let ex = rename_record(
+            &self.child(to),
+            FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS,
+        );
+        match sys::set_file_info(file.handle(), FileRenameInfoEx, &ex) {
+            Err(e) if sys::is_unsupported(e) => None,
+            r => Some(r),
+        }
+    }
+
     /// Removes `name` with POSIX semantics (open handles keep working).
     pub(crate) fn unlink(&self, name: &FileName) -> RawResult<()> {
         let path = self.child(name);

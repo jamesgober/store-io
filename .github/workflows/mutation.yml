@@ -52,15 +52,16 @@ jobs:
   mutation:
     name: Mutation check (engine and simulator, shard ${{ matrix.shard }}/${{ matrix.total }})
     runs-on: ubuntu-latest
-    # The whole list takes about five hours on one runner: `total` shards of
-    # every `total`-th entry, each well inside the limit (`shard` lists
-    # 0 to total - 1).
+    # The whole list takes about thirteen hours on one runner: `total` shards
+    # of every `total`-th entry, each well inside the limit (`shard` lists
+    # 0 to total - 1). At four, the slowest shard of 1,957 entries ran 4h00m
+    # and was cut off: raise `total` before a shard nears three hours.
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        total: [4]
-        shard: [0, 1, 2, 3]
+        total: [6]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable

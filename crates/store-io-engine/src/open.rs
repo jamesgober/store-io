@@ -476,6 +476,7 @@ where
                 observer: Observer::new(),
                 seen: Mutex::new(crate::stats::Seen::default()),
                 submitters: Mutex::new(crate::stats::Submitters::default()),
+                closed: std::sync::atomic::AtomicBool::new(false),
                 flusher: std::sync::OnceLock::new(),
             }),
         }

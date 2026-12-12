@@ -1,16 +1,20 @@
 //! A new store's directory while a call builds it under a temporary name
 //! (`copy_store`, `import`): the copy lock held from before the directory
 //! is checked for a store until after the rename, a crashed build's
-//! temporary removed under it, and the rename into place that never
-//! replaces a store created meanwhile (D-116, R5.6).
+//! temporary (and a copy's source stamp beside it) removed under it, the
+//! source stamp written durably before the rename (R5.7, V8b), and the
+//! rename into place that never replaces a store created meanwhile (D-116,
+//! R5.6).
 
 use std::path::Path;
 
+use store_io_buf::BufPool;
 use store_io_core::errno::{is_already_exists, is_lock_held, is_not_found};
 use store_io_core::error::{Error, ErrorContext, Named, NotWrittenCause, Op};
-use store_io_platform::{FileMode, FileName, Platform};
+use store_io_platform::{FileMode, FileName, IoOp, Platform, QueueConfig};
 
 use crate::copy::{COPY_LOCK, COPYING};
+use crate::exec::{LaneMark, Ran, owned_lane, run};
 use crate::store::{CONTAINER, io};
 
 fn name(s: &str) -> Result<FileName, Error> {
@@ -28,6 +32,8 @@ pub(crate) struct TargetDir<P: Platform> {
     /// under.
     pub(crate) final_name: FileName,
     pub(crate) temp: FileName,
+    /// The source stamp's name (`store.sio.source`).
+    stamp: FileName,
     _lock_file: P::File,
     _lock: P::Lock,
 }
@@ -35,13 +41,17 @@ pub(crate) struct TargetDir<P: Platform> {
 impl<P: Platform> TargetDir<P> {
     /// Opens (creating) `to`, refuses it if it holds a container file,
     /// takes the copy lock, refuses again under it, and removes a crashed
-    /// build's temporary.
+    /// build's temporary, with a source stamp beside it. A stamp with no
+    /// temporary beside it (a swap out of `to` not finished, or a copy
+    /// moved away without it) is refused, never removed.
     ///
     /// # Errors
     ///
     /// `Io` if the directory cannot be made or opened, or whether it holds
     /// a store cannot be told; `AlreadyExists` if it holds one; `Locked`
-    /// while another copy or import into it runs.
+    /// while another copy or import into it runs; `NotWritten(SwapPending)`
+    /// if it holds a source stamp and no temporary (finish the swap, or
+    /// remove the stamp).
     pub(crate) fn open(platform: &P, to: &Path) -> Result<Self, Error> {
         let dir = platform
             .open_dir(to, true)
@@ -73,6 +83,33 @@ impl<P: Platform> TargetDir<P> {
             }
         })?;
         holds_store()?;
+        let stamp = name(store_io_format::stamp::FILE_NAME)?;
+        let exists = |n: &FileName| match platform.open_file(&dir, n, FileMode::ReadOnly) {
+            Ok(_) => Ok(true),
+            Err(raw) if is_not_found(raw) => Ok(false),
+            Err(raw) => Err(io(Op::Open, raw)),
+        };
+        if exists(&stamp)? {
+            // Written after the temporary store and before its rename: a
+            // crashed copy's has its temporary beside it. Alone, a swap
+            // renamed its copy away and owns it until it removes it.
+            if !exists(&temp)? {
+                return Err(Error::NotWritten {
+                    cause: NotWrittenCause::SwapPending,
+                    ctx: ErrorContext::default(),
+                });
+            }
+            // The stamp goes first, durably: a crash after it leaves a
+            // temporary alone (removed next time), never a stamp alone.
+            match platform.unlink(&dir, &stamp) {
+                Ok(()) => {}
+                Err(raw) if is_not_found(raw) => {}
+                Err(raw) => return Err(io(Op::Unlink, raw)),
+            }
+            platform
+                .sync_dir(&dir)
+                .map_err(|raw| io(Op::SyncDir, raw))?;
+        }
         match platform.unlink(&dir, &temp) {
             Ok(()) => {}
             Err(raw) if is_not_found(raw) => {}
@@ -82,9 +119,89 @@ impl<P: Platform> TargetDir<P> {
             dir,
             final_name,
             temp,
+            stamp,
             _lock_file: lock_file,
             _lock: lock,
         })
+    }
+
+    /// Writes a copy's source stamp beside its closed temporary store, so
+    /// it is durable before the rename (R5.7 step 1): created (never over
+    /// another: `open` removed a crashed copy's), written in one `block`
+    /// of the copy's `pool`, cut to the stamp's length and flushed with its
+    /// size, and the directory synced.
+    ///
+    /// # Errors
+    ///
+    /// `Io` if it cannot be created, its queue made, or it cannot be
+    /// written, cut or flushed, or the directory synced;
+    /// `DurabilityUnknown` for a short write; `NotWritten`
+    /// (`PoolExhausted`, `QueueFull`, `Interrupted`) if its write was not
+    /// made (the file created, empty). The next copy into the directory
+    /// removes what is left.
+    pub(crate) fn write_stamp(
+        &self,
+        platform: &P,
+        pool: &BufPool,
+        block: usize,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let file = platform
+            .create_file(&self.dir, &self.stamp)
+            .map_err(|raw| io(Op::Create, raw))?;
+        let mut buf = pool.take(block).map_err(|_| Error::NotWritten {
+            cause: NotWrittenCause::PoolExhausted,
+            ctx: ErrorContext::default(),
+        })?;
+        buf.as_mut_slice().fill(0);
+        buf.as_mut_slice()[..bytes.len()].copy_from_slice(bytes);
+        let queue = platform
+            .queue(QueueConfig {
+                depth: 1,
+                ..QueueConfig::default()
+            })
+            .map_err(|raw| io(Op::Queue, raw))?;
+        let mut lane = owned_lane(queue, &std::sync::Arc::new(LaneMark::new()), 1);
+        let op = IoOp::Write {
+            file: &file,
+            offset: 0,
+            buf,
+            dsync: false,
+        };
+        let ran = run(&mut lane, op).map_err(|(_b, raw)| Error::NotWritten {
+            cause: if raw.is_some() {
+                NotWrittenCause::Interrupted
+            } else {
+                NotWrittenCause::QueueFull
+            },
+            ctx: ErrorContext::default(),
+        })?;
+        match ran {
+            Ran::Done { result: Ok(n), .. } if n == block => {}
+            // A short write: what reached the file is unknown.
+            Ran::Done { result: Ok(_), .. } => {
+                return Err(Error::DurabilityUnknown {
+                    op: Op::Write,
+                    raw: None,
+                    ctx: ErrorContext::default(),
+                });
+            }
+            Ran::Done {
+                result: Err(raw), ..
+            }
+            | Ran::Abandoned(raw) => {
+                return Err(io(Op::Write, raw));
+            }
+        }
+        platform
+            .set_len(&file, bytes.len() as u64)
+            .map_err(|raw| io(Op::Allocate, raw))?;
+        platform
+            .flush_all(&file)
+            .map_err(|raw| io(Op::FlushAll, raw))?;
+        platform
+            .sync_dir(&self.dir)
+            .map_err(|raw| io(Op::SyncDir, raw))
     }
 
     /// Renames the closed temporary store into place (never replacing one
@@ -94,7 +211,8 @@ impl<P: Platform> TargetDir<P> {
     /// # Errors
     ///
     /// `Io` if the temporary cannot be opened; `AlreadyExists` if a store
-    /// appeared under the target name (the temporary removed, best effort);
+    /// appeared under the target name (the stamp and the temporary removed,
+    /// best effort);
     /// `DurabilityUnknown` if the rename or the directory sync after it
     /// failed (the store may or may not be in place).
     pub(crate) fn commit(&self, platform: &P) -> Result<(), Error> {
@@ -105,8 +223,11 @@ impl<P: Platform> TargetDir<P> {
             Ok(()) => {}
             Err(raw) if is_already_exists(raw) => {
                 drop(file);
-                // Best effort: the next copy or import removes it otherwise.
-                if platform.unlink(&self.dir, &self.temp).is_ok() {
+                // Best effort, the stamp first (it describes no store here):
+                // the next copy or import removes what is left.
+                let stamp = platform.unlink(&self.dir, &self.stamp).is_ok();
+                let temp = platform.unlink(&self.dir, &self.temp).is_ok();
+                if stamp || temp {
                     let _synced = platform.sync_dir(&self.dir);
                 }
                 return Err(Error::AlreadyExists { what: Named::Store });

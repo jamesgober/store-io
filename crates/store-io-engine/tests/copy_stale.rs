@@ -25,6 +25,7 @@ use store_io_core::error::{Error, NotWrittenCause};
 use store_io_core::id::RegionId;
 use store_io_engine::{CopyOptions, CopyReport, Store, StoreOptions, copy_store};
 use store_io_format::meta::{RegionKind, RegionState};
+use store_io_format::stamp::{self, Losses};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
 const B: u64 = 4096;
@@ -39,8 +40,10 @@ fn fresh(seed: u64) -> SimPlatform {
     p
 }
 
+/// A copy into `OTHER`; one that succeeds has left its source stamp,
+/// whose loss counts are the report's (`docs/FORMAT.md` Part IV).
 fn copy(p: &SimPlatform, accept: bool) -> Result<CopyReport, Error> {
-    copy_store(
+    let r = copy_store(
         p.clone(),
         Path::new(DIR),
         Path::new(OTHER),
@@ -48,7 +51,23 @@ fn copy(p: &SimPlatform, accept: bool) -> Result<CopyReport, Error> {
             store: opts(),
             accept_stale_pages: accept,
         },
-    )
+    )?;
+    let bytes = p.with_world(|w| {
+        w.media_of(&std::path::PathBuf::from(OTHER), stamp::FILE_NAME)
+            .expect("a stamp")
+            .to_vec()
+    });
+    let n = |v: usize| u32::try_from(v).unwrap();
+    let want = Losses {
+        omitted: n(r.omitted.len()),
+        lost_pages: n(r.lost_pages.len()),
+        stale_pages: n(r.stale_pages.len()),
+        full_copies: n(r.verified_up_to.len()),
+        superseded: n(r.superseded.len()),
+        shadow_rollbacks: 0,
+    };
+    assert_eq!(stamp::decode(&bytes).unwrap().losses, want, "{r:?}");
+    Ok(r)
 }
 
 /// `len` bytes of a pattern of `seed`, changing every 509 bytes (a byte
@@ -515,11 +534,13 @@ fn test_regions_two_given_up_commits_may_share_are_reported() {
 }
 
 /// A stale page's region is copied in full by writes the copy's one
-/// barrier makes durable (D-137: not as a fill): with the clean close's
-/// flush failing (best effort, unreported) and every cached write then
-/// lost, the copy put in place still holds every byte.
+/// barrier makes durable (D-137: not as a fill), before the clean close:
+/// with the clean close's flush failing (the copy fails, nothing put in
+/// place) and every cached write then lost, the temporary store still
+/// holds every byte of the full copy.
 #[test]
-fn test_a_full_copy_is_durable_without_the_clean_close() {
+fn test_a_full_copy_is_durable_before_the_clean_close() {
+    use store_io_platform::{FileMode, FileName, Platform};
     let setup = || {
         let p = fresh(1610);
         write_regions(&p, 0, &[region(0, RegionKind::Page, "p", BASE, CAP)]);
@@ -532,15 +553,27 @@ fn test_a_full_copy_is_durable_without_the_clean_close() {
     let (p, _) = setup();
     let before = flushes(&p);
     copy(&p, true).unwrap();
-    let last = flushes(&p) - before;
+    // The last two: the clean close's volume record, then the stamp.
+    let close = flushes(&p) - before - 1;
     let (p, data) = setup();
-    p.with_world(|w| w.faults_mut().fail_flush = Some(w.flushes() + last));
-    copy(&p, true).unwrap();
+    p.with_world(|w| w.faults_mut().fail_flush = Some(w.flushes() + close));
+    let e = copy(&p, true).unwrap_err();
     p.with_world(|w| {
         w.faults_mut().fail_flush = None;
         w.crash(&CrashMode::LoseAll);
     });
+    assert!(matches!(e, Error::DurabilityUnknown { .. }), "{e:?}");
+    // The temporary store, put in place by hand.
+    let dir = p.open_dir(Path::new(OTHER), false).unwrap();
+    let (temp, name) = (
+        FileName::new(store_io_engine::COPYING).unwrap(),
+        FileName::new(store_io_engine::CONTAINER).unwrap(),
+    );
+    let file = p.open_file(&dir, &temp, FileMode::ReadWrite).unwrap();
+    p.rename_noreplace(&dir, &temp, &name, &file).unwrap();
+    drop(file);
     let s = target(&p);
+    assert!(!s.report().metadata.clean_close);
     assert!(page_bytes(&s, "p") == data, "the full copy's bytes");
 }
 
@@ -587,7 +620,9 @@ fn test_a_full_copy_writes_in_background_pieces() {
     )
     .unwrap();
     p.with_world(|w| w.set_submit_probe(None));
-    let writes = p.with_world(|w| w.write_submits()) - before;
+    // Less the source stamp's one write (a file beside the store, not a
+    // piece of its I/O).
+    let writes = p.with_world(|w| w.write_submits()) - before - 1;
     // The copy's reads of the region's data (past its header pair): the
     // full copy's, each a piece of the call (the open's reads of the
     // metadata, its region headers included, are `Read` class, unpaced).

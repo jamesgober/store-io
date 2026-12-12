@@ -208,6 +208,11 @@ pub enum NotWrittenCause {
     /// reserved or written; reap the issuer's own completions and submit
     /// again.
     Paced,
+    /// The directory holds a copy's source stamp (`store.sio.source`) and
+    /// no store: a swap out of it has not finished (its copy already
+    /// renamed away), or a copy was moved away without its stamp. Nothing
+    /// was written. Finish the swap, or remove the stamp.
+    SwapPending,
 }
 
 impl fmt::Display for NotWrittenCause {
@@ -238,6 +243,9 @@ impl fmt::Display for NotWrittenCause {
             Self::NotPrefix => "a dependency on an append region is not a durable prefix",
             Self::SameDevice => "two copies are not on devices known to be distinct",
             Self::Paced => "background work paced while commits are active: reap and retry",
+            Self::SwapPending => {
+                "the directory holds a copy's source stamp and no store: finish the swap out of it, or remove store.sio.source"
+            }
         })
     }
 }

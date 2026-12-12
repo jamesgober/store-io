@@ -3,7 +3,7 @@
 //! (`open2`) and healing, and the clean close. Built beside format 1 (D-116
 //! makes format 1 read-only once creation switches, v0.5 E5).
 
-use store_io_core::error::{Capability, Error, ErrorContext, Op};
+use store_io_core::error::{Capability, Error, ErrorContext, NotWrittenCause, Op};
 use store_io_core::id::{RegionId, VolumeId};
 use store_io_format::judge::{self, PairVerdict, SlotVerdict, Standing};
 use store_io_format::meta::VolumeMeta;
@@ -1161,6 +1161,7 @@ impl<P: Platform> Drop for Inner<P> {
         // its expectation unknown (`frontier::note_open`), so the next open
         // fences off this one's receipts.
         if self.read_only
+            || self.closed.load(std::sync::atomic::Ordering::Acquire)
             || self.domain.poisoned().is_some()
             || self.meta.is_poisoned()
             || std::thread::panicking()
@@ -1189,6 +1190,90 @@ impl<P: Platform> Drop for Inner<P> {
             Err(_) => None,
         };
         crate::frontier::note_close(self.epoch, left);
+    }
+}
+
+/// A format-2 volume record after its clean close ([`Store::close_clean`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Closed {
+    /// The winning slot's object generation (the clean close's).
+    pub(crate) generation: u64,
+    /// The other slot's: valid, below it (0 if it is not valid, which a
+    /// clean close never leaves and the stamp's encoding refuses).
+    pub(crate) other_generation: u64,
+    /// The payload's owner generation.
+    pub(crate) owner_generation: u64,
+}
+
+impl<P: Platform> crate::Store<P> {
+    /// Format 2's clean close, written now and fallibly (`copy_store`'s
+    /// source stamp, V8b): the drop's best-effort one leaves a store not
+    /// closed cleanly unseen. Only for a writable, unpoisoned format-2
+    /// store held by this handle alone (so every write of it is done),
+    /// whose metadata lock no panic poisoned. It takes the store: nothing
+    /// writes it after, and its drop records nothing more (nor after a
+    /// failed close). A refusal drops the handle as any drop would (another
+    /// handle keeps the store; the last one's drop closes it as usual).
+    ///
+    /// # Errors
+    ///
+    /// `NotWritten(NotReady)` (before any I/O) for a read-only or format-1
+    /// store, one another handle shares, or one whose metadata lock is
+    /// poisoned; `Poisoned` for a poisoned one; the volume record write's
+    /// error; and `Corruption(Metadata)` if no slot wins after it.
+    pub(crate) fn close_clean(self) -> Result<Closed, Error> {
+        use std::sync::atomic::Ordering;
+        let inner = &self.inner;
+        let not_ready = || Error::NotWritten {
+            cause: NotWrittenCause::NotReady,
+            ctx: ErrorContext::default(),
+        };
+        if inner.read_only || std::sync::Arc::strong_count(inner) != 1 || inner.meta.is_poisoned() {
+            return Err(not_ready());
+        }
+        let mut meta = lock_meta(&inner.meta);
+        if meta.v2.is_none() {
+            return Err(not_ready());
+        }
+        // From here on the drop writes nothing: whatever this write leaves
+        // is what the store is.
+        inner.closed.store(true, Ordering::Release);
+        let mut q = inner.queues.get(0);
+        let closed = write_volume::<P>(
+            &mut q,
+            &inner.file,
+            &inner.pool,
+            &inner.layout,
+            inner.volume,
+            &inner.policy,
+            &inner.domain,
+            &mut meta,
+            inner.owner_generation,
+            true,
+        );
+        let left = closed
+            .as_ref()
+            .ok()
+            .and_then(|()| next_meta_seq_of(&meta).ok());
+        crate::frontier::note_close(inner.epoch, left);
+        closed?;
+        let report = &meta.volume_pair.report;
+        let (index, info) = report.winner_info().ok_or_else(corrupt)?;
+        let other = match index {
+            SlotIndex::A => &report.b,
+            SlotIndex::B => &report.a,
+        };
+        // The slot that won before this write: valid (0 otherwise, which
+        // the stamp's encoding refuses).
+        let other_generation = match other {
+            SlotStatus::Valid(o) => o.generation,
+            _ => 0,
+        };
+        Ok(Closed {
+            generation: info.generation,
+            other_generation,
+            owner_generation: meta.volume.owner_generation,
+        })
     }
 }
 

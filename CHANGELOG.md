@@ -25,6 +25,22 @@
   version, length and CRC-32C checked before any field, every reserved
   byte and unknown flag zero, so a stamp that decodes has one encoding.
   Fuzz target `source_stamp`, with seeds.
+- Core: **`NotWrittenCause::SwapPending`**: a copy or an import into a
+  directory holding a source stamp and no store (a swap out of it not
+  finished, or a copy moved away without its stamp).
+
+### Changed
+
+- Engine: **`copy_store` leaves its source stamp** (`store.sio.source`,
+  V8b) beside the copy, written durably before the rename: the source's
+  file identity and volume record as the copy read it, the copy's
+  volume slots as closed, and the report's loss counts. The copy's clean
+  close is now explicit and fallible: a close or a stamp that fails
+  fails the copy (before, a failed close left a whole copy that opened
+  as not closed cleanly). A leftover stamp beside a temporary store is
+  removed with it, the stamp first and durably; one alone refuses a copy
+  or an import into the directory (`SwapPending`). Built by
+  `copy_store_shared` too.
 
 ## [0.6.2] - 2026-12-12
 

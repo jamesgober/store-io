@@ -495,8 +495,9 @@ fn test_sizes_that_would_change_are_refused() {
 }
 
 /// A store created in the target directory while the copy runs is never
-/// replaced: the copy is refused, `AlreadyExists`, its temporary store
-/// removed, the other store whole.
+/// replaced: the copy is refused, `AlreadyExists`, its temporary store and
+/// its source stamp (which describes no store there) removed, the other
+/// store whole.
 #[test]
 fn test_a_store_created_meanwhile_is_kept() {
     let p = SimPlatform::new(SimConfig::volatile(1011));
@@ -527,6 +528,11 @@ fn test_a_store_created_meanwhile_is_kept() {
         [CONTAINER],
         "the copy's temporary store removed"
     );
+    let stamp = p.with_world(|w| {
+        w.media_of(&PathBuf::from(DIR), store_io_format::stamp::FILE_NAME)
+            .is_some()
+    });
+    assert!(!stamp, "the copy's stamp removed");
     let s = open(&p);
     assert_eq!(s.regions().len(), 1);
     let v = s.page_region("victim").unwrap();
@@ -554,7 +560,8 @@ fn after_a_failure(p: &SimPlatform, what: &str) -> bool {
 }
 
 /// Power fails at each write submission of a copy, and at its directory
-/// flush (after the rename).
+/// flush after the rename (its third: the temporary store's creation's,
+/// then its source stamp's, then the rename's).
 #[test]
 fn test_a_power_failure_at_any_point_of_a_copy() {
     let mut k = 1u64;
@@ -577,7 +584,7 @@ fn test_a_power_failure_at_any_point_of_a_copy() {
     // The directory flush after the rename fails: the rename may be lost.
     let p = SimPlatform::new(SimConfig::volatile(1006));
     drop(source(&p, 1));
-    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 2));
+    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 3));
     let e = copy(&p, OTHER, DIR);
     p.with_world(|w| w.faults_mut().fail_dir_sync = None);
     assert!(matches!(e, Err(Error::DurabilityUnknown { .. })), "{e:?}");
@@ -596,7 +603,7 @@ fn test_a_power_failure_at_any_point_of_a_copy() {
 fn test_a_writer_after_an_unflushed_rename_keeps_what_it_commits() {
     let p = SimPlatform::new(SimConfig::volatile(1031));
     drop(source(&p, 1));
-    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 2));
+    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 3));
     let e = copy(&p, OTHER, DIR);
     p.with_world(|w| w.faults_mut().fail_dir_sync = None);
     assert!(matches!(e, Err(Error::DurabilityUnknown { .. })), "{e:?}");
@@ -622,7 +629,7 @@ fn test_a_writer_after_an_unflushed_rename_keeps_what_it_commits() {
 fn test_an_open_whose_directory_flush_fails_writes_nothing() {
     let p = SimPlatform::new(SimConfig::volatile(1032));
     drop(source(&p, 1));
-    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 2));
+    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 3));
     let e = copy(&p, OTHER, DIR);
     assert!(matches!(e, Err(Error::DurabilityUnknown { .. })), "{e:?}");
     p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 1));
@@ -658,25 +665,36 @@ fn test_an_open_whose_directory_flush_fails_writes_nothing() {
     );
 }
 
-/// The clean close's flush fails (the close is best effort, silent): the
-/// copy's own barrier has already made every byte durable, so the renamed
-/// store holds the whole copy, opened as not closed cleanly.
+/// The copy's clean close fails (its flush), and so does its source
+/// stamp's: each fails the copy (a swap takes only a copy closed cleanly,
+/// stamped with what that close wrote), nothing is put in place, and the
+/// next copy removes the leftovers and runs.
 #[test]
-fn test_a_failed_clean_close_loses_nothing() {
+fn test_a_failed_clean_close_or_stamp_fails_the_copy() {
     let flushes = |p: &SimPlatform| p.with_world(|w| w.flushes());
     let p = SimPlatform::new(SimConfig::volatile(1008));
     drop(source(&p, 1));
     let before = flushes(&p);
     copy(&p, OTHER, DIR).unwrap();
+    // The last two: the clean close's volume record, then the stamp.
     let last = flushes(&p) - before;
-    let p = SimPlatform::new(SimConfig::volatile(1008));
-    drop(source(&p, 1));
-    p.with_world(|w| w.faults_mut().fail_flush = Some(w.flushes() + last));
-    copy(&p, OTHER, DIR).unwrap();
-    p.with_world(|w| w.faults_mut().fail_flush = None);
-    p.with_world(|w| w.crash(&CrashMode::Random));
-    assert!(!open(&p).report().metadata.clean_close);
-    assert!(after_a_failure(&p, "the clean close"), "the copy in place");
+    for (k, what, op) in [
+        (last - 1, "the clean close", Op::FlushData),
+        (last, "the stamp", Op::FlushAll),
+    ] {
+        let p = SimPlatform::new(SimConfig::volatile(1008));
+        drop(source(&p, 1));
+        p.with_world(|w| w.faults_mut().fail_flush = Some(w.flushes() + k));
+        let e = copy(&p, OTHER, DIR).unwrap_err();
+        p.with_world(|w| w.faults_mut().fail_flush = None);
+        let failed = match e {
+            Error::DurabilityUnknown { op, .. } | Error::Io { op, .. } => op,
+            ref e => panic!("{what}: {e:?}"),
+        };
+        assert_eq!(failed, op, "{what}: {e:?}");
+        assert_eq!(files(&p, DIR), [COPYING], "{what}: nothing in place");
+        assert!(!after_a_failure(&p, what), "{what}: nothing in place");
+    }
 }
 
 /// A copied region the device cannot read in part fails the copy with the

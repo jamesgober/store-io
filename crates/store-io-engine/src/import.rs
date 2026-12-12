@@ -148,7 +148,8 @@ fn sourced(call: &CallState, e: SinkError) -> Error {
 /// regions than the header counts; `NotWritten(Misaligned)` if the target's
 /// device needs larger blocks than the export's; `NoSpace` if the target's
 /// free space is short of the header's total (nothing written); as
-/// `copy_store` for the target directory (`AlreadyExists`, `Locked`, `Io`)
+/// `copy_store` for the target directory (`AlreadyExists`, `Locked`, `Io`,
+/// `NotWritten(SwapPending)`)
 /// and for building the store and its rename: `DurabilityUnknown` if the
 /// rename failed (the store may or may not be in place) or the directory
 /// sync after it did (the store is in place, visible under the target

@@ -16,10 +16,12 @@
 //! pattern and fill key (laid out anew, one extent each) and its data
 //! copied (an append or page region's as its fill, durable before its
 //! header, D-137; a stale page's full copies made durable by one barrier
-//! after them all), closed, and only then renamed into
-//! place by a rename that never replaces (a store created there meanwhile
-//! is kept, the copy refused): a crash leaves no store under the target
-//! name, or the whole copy.
+//! after them all), closed cleanly (a close that fails fails the copy),
+//! its source stamp written durably beside it (`store.sio.source`, R5.7,
+//! V8b: what a swap compares; `docs/FORMAT.md` Part IV), and only then
+//! renamed into place by a rename that never replaces (a store created
+//! there meanwhile is kept, the copy refused): a crash leaves no store
+//! under the target name, or the whole copy with its stamp.
 //!
 //! [`copy_store_shared`] (D-198, V7e) builds the same target, but where it
 //! can, each region's data area shares the source's blocks (a reflink range
@@ -37,7 +39,8 @@ use store_io_core::id::RegionId;
 use store_io_format::judge::Standing;
 use store_io_format::meta::{FillPattern, REGION_META_LEN, RegionKind, RegionMeta};
 use store_io_format::meta2::{FLAG_CAPPED, decode_region_header, max_object};
-use store_io_format::slot::FORMAT_2;
+use store_io_format::slot::{FORMAT_2, SlotIndex, SlotStatus};
+use store_io_format::stamp::{Losses, OtherSlot, SourceStamp};
 use store_io_platform::{IoOp, Platform};
 
 use crate::exec::{Ran, clear_stale, run};
@@ -47,7 +50,7 @@ use crate::settle::settle_read;
 use crate::target::TargetDir;
 
 use crate::slot_handle::committed_object;
-use crate::store::{LiveRegion, Meta, Store, StoreOptions, io, lock_meta};
+use crate::store::{LiveRegion, Meta, Store, StoreOptions, corrupt, io, lock_meta};
 use crate::{RegionOptions, ScanItem};
 
 /// The temporary name a copy's target is built under (no live store ever
@@ -484,8 +487,14 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// copied region's read errors as a scan's (`Corruption(MediaError)`
 /// naming the source's region and range, also for a read cut short),
 /// `NotWritten(PoolExhausted)` if the reader's pieces cannot be allocated;
-/// then any error of provisioning, reading or writing (the target left
-/// under its temporary name, removed by the next copy into `to`);
+/// then any error of provisioning, reading or writing, of the copy's
+/// clean close or of writing its source stamp (the target left under its
+/// temporary name, removed with any stamp by the next copy into `to`; a
+/// short write's `DurabilityUnknown` among them, the copy not in place);
+/// `NotWritten(SwapPending)` if `to` holds a source stamp and no
+/// temporary store (a swap out of `to` not finished, or a copy moved away
+/// without its stamp), before anything but the target directory and the
+/// copy lock's file is created;
 /// `DurabilityUnknown` if the rename or the directory flush after it
 /// failed: the copy, whole, may or may not be in place under the target
 /// name (open it, or copy again: `AlreadyExists` means it is).
@@ -550,6 +559,7 @@ where
 {
     let src = Store::open_readonly(platform.clone(), from, opts.store.clone())?;
     let plan = src.copy_plan(opts.accept_stale_pages)?;
+    let source = src.source_side()?;
     let whole = plan.whole(src.report().metadata.clean_close);
     let CopyPlan {
         facts,
@@ -610,9 +620,34 @@ where
         }
         shared_bytes = sharing.bytes;
         // One barrier for every byte not written as a fill (a stale page's
-        // full copies; the clean close is best effort and reports nothing).
+        // full copies).
         dst.flush_all_accounted()?;
-        // Closed here (the drop writes the clean-close record).
+        drop(reading);
+        // Closed cleanly now, or the copy fails: a swap takes only a copy
+        // closed cleanly, and its stamp holds what this close wrote. The
+        // close takes the store, so nothing writes it after.
+        let copy_volume = *dst.inner.volume.as_bytes();
+        let pool = dst.inner.pool.clone();
+        let stamp_block = 1usize << dst.inner.layout.log2_block;
+        let closed = dst.close_clean()?;
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let stamp = SourceStamp {
+            copy_volume,
+            copy_generation: closed.generation,
+            copy_other_generation: closed.other_generation,
+            copy_owner_generation: closed.owner_generation,
+            losses: Losses {
+                omitted: count(omitted.len()),
+                lost_pages: count(lost_pages.len()),
+                stale_pages: count(stale_pages.len()),
+                full_copies: count(verified_up_to.len()),
+                superseded: count(superseded.len()),
+                shadow_rollbacks: 0,
+            },
+            ..source
+        };
+        let bytes = stamp.encode().map_err(|_| corrupt())?;
+        target.write_stamp(&platform, &pool, stamp_block, &bytes)?;
     }
     // Into place: the rename is the commit of the copy, and never replaces
     // a store another process created meanwhile.
@@ -639,6 +674,55 @@ impl<P: Platform> Store<P>
 where
     P::Queue: Send,
 {
+    /// The source's side of a copy's stamp (V8b; `docs/FORMAT.md` Part IV),
+    /// from this read-only open: its container's file identity (of the
+    /// handle it locked), its volume id, and its volume record as read.
+    /// The other slot is never written only as the format's judgement has
+    /// it (slot B blank opposite a winner of generation 1); any other
+    /// status, a blank slot elsewhere among them, is damaged. The copy's
+    /// fields are placeholders the copy fills in.
+    ///
+    /// # Errors
+    ///
+    /// `Io(Open)` if the file identity cannot be read; `Corruption` if the
+    /// volume record has no winner (an open never leaves that).
+    fn source_side(&self) -> Result<SourceStamp, Error> {
+        let inner = &self.inner;
+        let file = inner
+            .platform
+            .file_identity(&inner.file)
+            .map_err(|raw| io(Op::Open, raw))?;
+        let meta = lock_meta(&inner.meta);
+        let report = &meta.volume_pair.report;
+        let (index, info) = report.winner_info().ok_or_else(corrupt)?;
+        let other = match index {
+            SlotIndex::A => &report.b,
+            SlotIndex::B => &report.a,
+        };
+        let source_other = match other {
+            SlotStatus::Valid(o) => OtherSlot::Valid {
+                generation: o.generation,
+            },
+            SlotStatus::Blank if index == SlotIndex::A && info.generation == 1 => OtherSlot::Blank,
+            _ => OtherSlot::Damaged,
+        };
+        Ok(SourceStamp {
+            copy_volume: [0; 16],
+            copy_generation: 0,
+            copy_other_generation: 0,
+            copy_owner_generation: 0,
+            source_volume: *inner.volume.as_bytes(),
+            source_file_volume: file.volume,
+            source_file_id: file.file,
+            source_clean: meta.v2.as_ref().is_some_and(|v2| v2.volume.clean_close),
+            source_meta_seq: info.meta_seq,
+            source_owner_generation: meta.volume.owner_generation,
+            source_generation: info.generation,
+            source_other,
+            losses: Losses::default(),
+        })
+    }
+
     /// The entries `copy_store` leaves out (`CopyReport::omitted`): format
     /// 2's holds (every unavailable or unknown-kind entry), else the
     /// unavailable regions (from the held metadata).
@@ -1678,5 +1762,72 @@ mod plan_tests {
         });
         rx.recv_timeout(std::time::Duration::from_secs(120))
             .expect("a plan deadlocked against a metadata operation (or panicked)");
+    }
+
+    /// `close_clean` (V8b) writes the clean close only for a writable,
+    /// unpoisoned format-2 store held by its caller alone, refusing anything
+    /// else before any I/O; after it the drop writes nothing more, and the
+    /// generations it returns are the volume record's.
+    #[test]
+    fn test_close_clean_refuses_all_but_a_lone_writable_format_2_store() {
+        use store_io_core::error::{Error, NotWrittenCause};
+        let not_ready = |r: Result<crate::v2::Closed, Error>, what: &str| {
+            assert!(
+                matches!(
+                    r,
+                    Err(Error::NotWritten {
+                        cause: NotWrittenCause::NotReady,
+                        ..
+                    })
+                ),
+                "{what}: {r:?}"
+            );
+        };
+        let p = SimPlatform::new(SimConfig::volatile(8201));
+        let writes = |p: &SimPlatform| p.with_world(|w| w.write_submits());
+        let s = Store::create(p.clone(), Path::new("/a"), StoreOptions::default()).unwrap();
+        let other = s.clone();
+        let before = writes(&p);
+        not_ready(s.close_clean(), "a second handle");
+        assert_eq!(writes(&p), before, "a second handle: no I/O");
+        // The close took the store, so `other` is alone; the drop, after
+        // it, writes nothing.
+        let closed = other.close_clean().unwrap();
+        assert_eq!(closed.other_generation + 1, closed.generation);
+        assert!(closed.owner_generation >= 1);
+        let ro = Store::open_readonly(p.clone(), Path::new("/a"), StoreOptions::default()).unwrap();
+        assert!(ro.report().metadata.clean_close);
+        let winner = {
+            let m = ro.inner.meta.lock().unwrap();
+            m.volume_pair.report.winner_info().unwrap().1.generation
+        };
+        assert_eq!(winner, closed.generation, "the drop wrote after the close");
+        not_ready(ro.close_clean(), "read-only");
+
+        let f1 = StoreOptions {
+            container_format: store_io_format::slot::FORMAT_1,
+            ..StoreOptions::default()
+        };
+        let s = Store::create(p.clone(), Path::new("/b"), f1).unwrap();
+        not_ready(s.close_clean(), "format 1");
+
+        // A panic while holding the metadata lock: what it held may be half
+        // changed, so it is not closed as clean.
+        let s = Store::create(p.clone(), Path::new("/d"), StoreOptions::default()).unwrap();
+        let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _meta = s.inner.meta.lock().unwrap();
+            panic!("while holding the metadata lock");
+        }));
+        assert!(held.is_err() && s.inner.meta.is_poisoned());
+        let before = writes(&p);
+        not_ready(s.close_clean(), "a poisoned metadata lock");
+        assert_eq!(writes(&p), before, "a poisoned metadata lock: no I/O");
+
+        let s = Store::create(p.clone(), Path::new("/c"), StoreOptions::default()).unwrap();
+        s.poison();
+        let before = writes(&p);
+        let r = s.close_clean();
+        assert!(matches!(r, Err(Error::Poisoned { .. })), "{r:?}");
+        assert_eq!(writes(&p), before, "poisoned: no I/O");
     }
 }

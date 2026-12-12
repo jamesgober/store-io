@@ -489,6 +489,9 @@ pub(crate) struct Inner<P: Platform> {
     pub(crate) seen: Mutex<crate::stats::Seen>,
     /// Live submitters' busy marks (D-098).
     pub(crate) submitters: Mutex<crate::stats::Submitters>,
+    /// The clean close was written, or tried, by
+    /// [`Store::close_clean`](crate::Store): the drop writes nothing more.
+    pub(crate) closed: std::sync::atomic::AtomicBool,
 }
 
 /// A store: one container file on one device.

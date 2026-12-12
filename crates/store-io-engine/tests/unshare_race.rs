@@ -1,9 +1,10 @@
 //! `Store::unshare` (D-198, V7d) against other operations on the store: a
 //! poison set by another operation stops it before its next piece
 //! (fail-stop, FAIL-01), and what it unshared before is not flushed to a
-//! poisoned store, also after its last piece; a piece a release punched after its first map read is
-//! read again under the metadata lock and left alone, its holes not
-//! allocated again.
+//! poisoned store, also after its last piece; a piece a release punched
+//! after its first map read is read again under the metadata lock and
+//! left alone, its holes not allocated again; a power cut part way loses
+//! nothing a reader sees, and the unshare runs again to the end.
 //!
 //! One test in its own binary: the test hook it installs is process-wide,
 //! so its cases run one after another.
@@ -19,7 +20,7 @@ use store_io_core::evidence::SharedExtents;
 use store_io_engine::test_hook::{self, Step};
 use store_io_engine::{CONTAINER, Store, StoreOptions};
 use store_io_platform::{FileMode, FileName, Platform, ReleaseHow};
-use store_io_sim::{SimConfig, SimPlatform};
+use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
 /// The store the hook acts on and its platform.
 static STORE: Mutex<Option<(Store<SimPlatform>, SimPlatform)>> = Mutex::new(None);
@@ -29,10 +30,16 @@ static SEEN: AtomicUsize = AtomicUsize::new(0);
 const POISON: u8 = 1;
 const PUNCH: u8 = 2;
 const POISON_AT_FLUSH: u8 = 3;
+/// Cuts the power at the piece `CUT_AT` (counted from 0).
+const CUT: u8 = 4;
+static CUT_AT: AtomicUsize = AtomicUsize::new(0);
+/// The page region's data.
+const DATA: usize = 256 << 10;
 
 /// At the second piece, poisons the store; at the first, punches the
 /// whole container (a release's deallocation, run between the piece's two
-/// map reads); after the last, before the flush, poisons it.
+/// map reads); after the last, before the flush, poisons it; at the piece
+/// `CUT_AT`, cuts the power.
 fn act(s: Step) {
     let guard = STORE.lock().unwrap();
     let Some((store, p)) = guard.as_ref() else {
@@ -50,6 +57,7 @@ fn act(s: Step) {
     let n = SEEN.fetch_add(1, Ordering::SeqCst);
     match ACT.load(Ordering::SeqCst) {
         POISON if n == 1 => store.poison(),
+        CUT if n == CUT_AT.load(Ordering::SeqCst) => p.with_world(|w| w.crash(&CrashMode::Random)),
         PUNCH if n == 0 => {
             let dir = p.open_dir(Path::new("/db"), false).unwrap();
             let f = p
@@ -66,16 +74,37 @@ fn act(s: Step) {
     }
 }
 
-/// A power-safe store whose file system shares blocks, its container
-/// cloned whole, reopened with 64 KiB background pieces.
+fn opts() -> StoreOptions {
+    StoreOptions {
+        background_io: 65536,
+        ..StoreOptions::default()
+    }
+}
+
+/// The page region's bytes: each 4 KiB page its index.
+fn pattern() -> Vec<u8> {
+    (0..DATA).map(|i| (i >> 12) as u8).collect()
+}
+
+/// The page region's data in the store at `/db`.
+fn data(p: &SimPlatform) -> Vec<u8> {
+    let s = Store::open_readonly(p.clone(), Path::new("/db"), opts()).unwrap();
+    let r = s.page_region("pages").unwrap();
+    let mut b = vec![0u8; DATA];
+    r.read(r.pos(0).unwrap(), &mut b).unwrap();
+    b
+}
+
+/// A power-safe store whose file system shares blocks, a page region of
+/// written data, its container cloned whole, reopened with 64 KiB
+/// background pieces.
 fn cloned_store(seed: u64) -> (SimPlatform, Store<SimPlatform>) {
     let p = SimPlatform::new(SimConfig::power_safe(seed));
     p.with_world(|w| w.set_shared_blocks(true));
-    let opts = || StoreOptions {
-        background_io: 65536,
-        ..StoreOptions::default()
-    };
-    drop(Store::create(p.clone(), Path::new("/db"), opts()).unwrap());
+    let s = Store::create(p.clone(), Path::new("/db"), opts()).unwrap();
+    let r = s.provision_page_region("pages", DATA as u64).unwrap();
+    let _receipt = r.write_durable(r.pos(0).unwrap(), &pattern()).unwrap();
+    drop((r, s));
     let dir = p.open_dir(Path::new("/db"), false).unwrap();
     let from = p
         .open_file(&dir, &FileName::new(CONTAINER).unwrap(), FileMode::ReadOnly)
@@ -140,4 +169,39 @@ fn test_an_unshare_stops_at_a_poison_and_a_punched_piece_is_left_alone() {
     assert!(p.with_world(|w| w.unshares()) > 0);
     assert_eq!(p.with_world(|w| w.flushes()), flushes);
     drop(s);
+
+    // A power cut at a piece (the first, one part way, one later): no
+    // piece follows; the pieces unshared before it were not yet durable,
+    // so the next open finds the whole sharing again; the data reads as
+    // written, and an unshare run again ends the sharing (the next open
+    // runs at the device's class).
+    for (i, cut) in [0usize, 1, 3].into_iter().enumerate() {
+        let (p, s) = cloned_store(10 + i as u64);
+        let shared = s.report().shared_bytes.unwrap();
+        CUT_AT.store(cut, Ordering::SeqCst);
+        let got = under_hook(&p, &s, CUT);
+        assert!(
+            matches!(got, Err(Error::DurabilityUnknown { .. })),
+            "cut at piece {cut}: {got:?}"
+        );
+        assert_eq!(SEEN.load(Ordering::SeqCst), cut + 1, "cut at piece {cut}");
+        drop(s);
+        assert!(data(&p) == pattern(), "cut at piece {cut}: the data");
+        let s = Store::open(p.clone(), Path::new("/db"), opts()).unwrap();
+        assert_eq!(s.report().shared, SharedExtents::Yes, "cut at piece {cut}");
+        assert_eq!(s.report().shared_bytes, Some(shared), "cut at piece {cut}");
+        let r = s.unshare().unwrap();
+        assert_eq!(r.shared_after, SharedExtents::No, "cut at piece {cut}");
+        assert!(r.unshared_bytes >= shared, "cut at piece {cut}: {r:?}");
+        drop(s);
+        let s = Store::open(p.clone(), Path::new("/db"), opts()).unwrap();
+        assert_eq!(s.report().shared, SharedExtents::No, "cut at piece {cut}");
+        assert_eq!(
+            s.report().decision.class,
+            store_io_core::class::DurabilityClass::PowerSafe,
+            "cut at piece {cut}"
+        );
+        drop(s);
+        assert!(data(&p) == pattern(), "cut at piece {cut}: the data after");
+    }
 }

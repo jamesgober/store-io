@@ -408,3 +408,47 @@ fn test_an_unshare_the_file_system_refuses_is_unsupported_and_eio_is_io() {
     assert_eq!(s.unshare().unwrap().shared_after, SharedExtents::No);
     drop(s);
 }
+
+/// A write into a shared block allocates, so on a full device it fails
+/// (`ENOSPC`) though the block was provisioned: its durability unknown,
+/// the store poisoned with that cause and later writes refused. Reopened
+/// with room again, the store reads what was acknowledged and writes.
+#[test]
+fn test_a_write_into_a_shared_block_on_a_full_device_poisons() {
+    let p = SimPlatform::new(SimConfig::power_safe(40));
+    p.with_world(|w| w.set_shared_blocks(true));
+    let s = Store::create(p.clone(), Path::new("/db"), StoreOptions::default()).unwrap();
+    let r = s.provision_page_region("pages", 16 * 4096).unwrap();
+    r.write_durable(r.pos(0).unwrap(), &[1; 4096]).unwrap();
+    drop((r, s));
+    clone_container(&p);
+    let s = open(&p);
+    let r = s.page_region("pages").unwrap();
+    let used = p.with_world(|w| w.allocated_bytes());
+    p.with_world(|w| w.faults_mut().capacity = Some(used));
+    let e = r
+        .write_durable(r.pos(4096).unwrap(), &[2; 4096])
+        .unwrap_err();
+    let enospc = |raw: Option<store_io_core::error::OsError>| raw.is_some_and(|o| o.code == 28);
+    assert!(
+        matches!(e, Error::DurabilityUnknown { op: Op::Write, raw, .. } if enospc(raw)),
+        "{e:?}"
+    );
+    let first = s.poisoned().expect("poisoned");
+    assert!(
+        first.op == Some(Op::Write) && enospc(first.raw),
+        "{first:?}"
+    );
+    let e = r.write(r.pos(8192).unwrap(), &[3; 4096]).unwrap_err();
+    assert!(matches!(e, Error::Poisoned { .. }), "{e:?}");
+    drop((r, s));
+
+    p.with_world(|w| w.faults_mut().capacity = None);
+    let s = open(&p);
+    let r = s.page_region("pages").unwrap();
+    let mut b = vec![0u8; 4096];
+    r.read(r.pos(0).unwrap(), &mut b).unwrap();
+    assert!(b.iter().all(|&x| x == 1));
+    r.write_durable(r.pos(4096).unwrap(), &[2; 4096]).unwrap();
+    drop((r, s));
+}

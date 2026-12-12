@@ -229,6 +229,55 @@ fn test_a_shared_copy_shares_every_region_s_data() {
     assert!(x.iter().all(|&b| b == 0xAB), "the source's page kept");
 }
 
+/// The source written after its shared copy: its next writable open finds
+/// the sharing (flush-required); an overwrite there takes its block out of
+/// the sharing, and a power cut keeps the new bytes (the model may report
+/// the block shared again after it, never less); the copy reads
+/// the data as it was copied. (The simulator keeps each file's bytes, so
+/// the copy's are not at stake here: tests/clone.rs checks them on a real
+/// file system.)
+#[test]
+fn test_the_source_written_after_its_copy_leaves_the_copy() {
+    let p = world(5);
+    let r = copy(&p, ShareBlocks::Require).unwrap();
+    assert_eq!(r.shared_bytes, shareable(&r));
+    let before = data(&same(&p), "pages", RegionKind::Page);
+    let src = Store::open(p.clone(), Path::new(FROM), opts(2)).unwrap();
+    assert_eq!(src.report().shared, SharedExtents::Yes);
+    assert_eq!(src.report().decision.class, DurabilityClass::FlushRequired);
+    let container = |dir: &str| {
+        p.with_world(|w| {
+            let id = w.file_id(&PathBuf::from(dir), CONTAINER).unwrap();
+            let len = w.media_of(&PathBuf::from(dir), CONTAINER).unwrap().len() as u64;
+            w.shared_bytes_of(id, 0, len)
+        })
+    };
+    let shared = container(FROM);
+    assert_eq!(shared, r.shared_bytes);
+    let pages = src.page_region("pages").unwrap();
+    let _receipt = pages
+        .write_durable(pages.pos(5 * B).unwrap(), &[0xCD; B as usize])
+        .unwrap();
+    assert_eq!(container(FROM), shared - B, "the overwrite's block");
+    drop((pages, src));
+    p.with_world(|w| w.crash(&CrashMode::LoseAll));
+    let to = Store::open_readonly(p.clone(), Path::new(TO), opts(2)).unwrap();
+    let after = data(&to, "pages", RegionKind::Page);
+    assert!(after == before);
+    assert!(
+        after[5 * B as usize..6 * B as usize]
+            .iter()
+            .all(|&x| x == 0xAB)
+    );
+    let src = Store::open_readonly(p.clone(), Path::new(FROM), opts(2)).unwrap();
+    let mine = data(&src, "pages", RegionKind::Page);
+    assert!(
+        mine[5 * B as usize..6 * B as usize]
+            .iter()
+            .all(|&x| x == 0xCD)
+    );
+}
+
 /// `Never` shares nothing on a file system that shares blocks; on one
 /// that does not, `Prefer` writes everything and `Require` is refused
 /// before anything is created (the platform tells no clone block).

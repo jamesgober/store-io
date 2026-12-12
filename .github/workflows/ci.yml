@@ -135,9 +135,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Mount a ${{ matrix.fs }} image
         run: |
-          if [ "${{ matrix.fs }}" = xfs ]; then bash dev/tools/apt-install.sh xfsprogs; fi
+          # XFS with reflink (the default since xfsprogs 5.1, named so the
+          # clone tests below are sure to share blocks).
+          MKFS_OPTS=""
+          if [ "${{ matrix.fs }}" = xfs ]; then
+            bash dev/tools/apt-install.sh xfsprogs
+            MKFS_OPTS="-m reflink=1"
+          fi
           truncate -s 4G "$RUNNER_TEMP/fs.img"
-          sudo mkfs.${{ matrix.fs }} -q "$RUNNER_TEMP/fs.img"
+          sudo mkfs.${{ matrix.fs }} -q $MKFS_OPTS "$RUNNER_TEMP/fs.img"
           sudo mkdir -p /mnt/sio
           sudo mount -o loop "$RUNNER_TEMP/fs.img" /mnt/sio
           sudo chown "$(id -u):$(id -g)" /mnt/sio
@@ -147,6 +153,15 @@ jobs:
         env:
           STORE_IO_TEST_DIR: /mnt/sio
           STORE_IO_EXPECT_URING: "1"
+      # D-198: a shared copy and an unshare on the real file system. XFS
+      # must share (every region's data, the extent map's count, an unshare
+      # ending it for both stores); ext4 writes the copy and refuses
+      # `Require`.
+      - name: Shared copy and unshare
+        run: cargo test --test clone -- --nocapture
+        env:
+          STORE_IO_TEST_DIR: /mnt/sio
+          STORE_IO_EXPECT_REFLINK: ${{ matrix.fs == 'xfs' && '1' || '0' }}
       # R5.13: every paced call completes with its pieces really in flight
       # (the simulator's inline queue has none), paced, unpaced and across
       # the switch, each under a watchdog.
@@ -184,6 +199,35 @@ jobs:
           python3 dev/tools/hotpath-check.py "$RUNNER_TEMP/hot.trace"
         env:
           STORE_IO_TEST_DIR: /mnt/sio
+
+  # D-198: the shared copy on btrfs, which copies on write anyway: the copy
+  # must share every region's data (range clones), each side's overwrite
+  # leaving the other's bytes, and neither store's open is asked about
+  # sharing.
+  clone-btrfs:
+    name: Shared copy (btrfs image)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Mount a btrfs image
+        run: |
+          bash dev/tools/apt-install.sh --update btrfs-progs
+          uname -r
+          sudo modprobe btrfs
+          truncate -s 2G "$RUNNER_TEMP/fs.img"
+          sudo mkfs.btrfs -q "$RUNNER_TEMP/fs.img"
+          sudo mkdir -p /mnt/sio
+          sudo mount -o loop "$RUNNER_TEMP/fs.img" /mnt/sio
+          sudo chown "$(id -u):$(id -g)" /mnt/sio
+          findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/sio
+      - name: Shared copy
+        run: cargo test --test clone -- --nocapture
+        env:
+          STORE_IO_TEST_DIR: /mnt/sio
+          STORE_IO_EXPECT_REFLINK: "1"
 
   # The CI kernel matrix (v0.4): conformance, the end-to-end tests and the
   # Linux backend's tests on older kernels, each booted in a virtme-ng VM

@@ -165,6 +165,19 @@ pub(crate) fn clone_range(
     sys::clone_range(from.raw(), from_offset, to.raw(), to_offset, len)
 }
 
+/// The file system's block, which `FICLONERANGE` aligns to (`fstatfs`'s
+/// `f_bsize`); `None` for a value that is not a power of two (never a
+/// block a clone could be aligned to).
+pub(crate) fn clone_block(file: &PosixFile) -> RawResult<Option<u64>> {
+    Ok(block_of(sys::fstatfs(file.raw())?.f_bsize))
+}
+
+/// A file system's block from `fstatfs`'s `f_bsize`: `None` for one that
+/// is not a positive power of two.
+fn block_of(bsize: impl TryInto<u64>) -> Option<u64> {
+    bsize.try_into().ok().filter(|b: &u64| b.is_power_of_two())
+}
+
 /// Gives `[offset, offset + len)` blocks of its own where they are shared
 /// (`fallocate` with `UNSHARE_RANGE | KEEP_SIZE`; it allocates the range's
 /// holes too). The range lies inside the file, else `EINVAL`. A length of
@@ -308,6 +321,15 @@ fn tri(b: bool) -> Tri {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_a_clone_block_is_a_positive_power_of_two() {
+        assert_eq!(block_of(4096i64), Some(4096));
+        assert_eq!(block_of(65536i64), Some(65536));
+        assert_eq!(block_of(0i64), None);
+        assert_eq!(block_of(-4096i64), None);
+        assert_eq!(block_of(3000i64), None);
+    }
 
     #[test]
     fn test_no_marked_extent_is_none_shared_only_where_the_file_system_marks_them() {

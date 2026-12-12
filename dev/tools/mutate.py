@@ -234,6 +234,9 @@ ALLOC_LINUX_T = ["-p", "store-io-posix", "--lib", "alloc::"]
 OPEN_LIB_T = ["-p", "store-io-engine", "--lib", "open::"]
 SHARED_T = ["-p", "store-io-engine", "--test", "shared"]
 UNSHARE_RACE_T = ["-p", "store-io-engine", "--test", "unshare_race"]
+COPY_SHARED_T = ["-p", "store-io-engine", "--test", "copy_shared"]
+COPY_SHARED_RACE_T = ["-p", "store-io-engine", "--test", "copy_shared_race"]
+COPY_LIB_T = ["-p", "store-io-engine", "--lib", "copy::"]
 EXPORT_SRC = "crates/store-io-engine/src/export.rs"
 EXPORT_T = ["-p", "store-io-engine", "--test", "export"]
 FILE_SINK_SRC = "crates/store-io-engine/src/file_sink.rs"
@@ -720,7 +723,7 @@ M = [
  ('crates/store-io-engine/src/provision2.rs', '            fill_whole: capped.is_none() || self.writes_slack(),', '            fill_whole: capped.is_none(),', F2OPT),
  ('crates/store-io-engine/src/provision.rs', '            store_io_core::evidence::PlatformKind::Windows\n                | store_io_core::evidence::PlatformKind::MacOs', '            store_io_core::evidence::PlatformKind::Windows', F2OPT),
  ('crates/store-io-engine/src/provision2.rs', '        if filled < pl.extent {', '        if filled < pl.extent && false {', F2OPT),
- ('crates/store-io-engine/src/provision2.rs', '        self.verify_ready(pl.offset, filled)?;', '        self.verify_ready(pl.offset, pl.extent.max(filled))?;', F2OPT),
+ ('crates/store-io-engine/src/provision2.rs', '        self.verify_range(pl.offset, filled, cloned)?;', '        self.verify_range(pl.offset, pl.extent.max(filled), cloned)?;', F2OPT),
  ('crates/store-io-engine/src/provision2.rs', '                .ok_or_else(too_large)?\n                .max(data_size),', '                .ok_or_else(too_large)?\n                .min(data_size),', F2OPT),
  ('crates/store-io-engine/src/provision2.rs', '            capacity: pl.capacity,\n            span_start: pl.offset,', '            capacity: pl.data_size + (pl.capacity & 0),\n            span_start: pl.offset,', F2OPT),
  ('crates/store-io-engine/src/provision.rs', '        opts.validate()?;', '        let _ = opts.validate();', F2OPT),
@@ -1116,8 +1119,8 @@ M = [
  ('crates/store-io-engine/src/slots.rs', "        self.twin || !matches!(other, SlotStatus::Valid(_) | SlotStatus::Blank)", "        !matches!(other, SlotStatus::Valid(_) | SlotStatus::Blank)", F2REP),
  ('crates/store-io-engine/src/open2.rs', "                    stale_extra.push((c.page, c.id, range));", "                    stale_extra.clear();\n                    let _ = range;", F2B),
  # copy_store accept_stale_pages (v0.5 E6 C4).
- (COPY_SRC, '    } = src.copy_plan(opts.accept_stale_pages)?;', '    } = src.copy_plan(false)?;', COPYS),
- (COPY_SRC, '    } = src.copy_plan(opts.accept_stale_pages)?;', '    } = src.copy_plan(true)?;', COPYT),
+ (COPY_SRC, '    let plan = src.copy_plan(opts.accept_stale_pages)?;', '    let plan = src.copy_plan(false)?;', COPYS),
+ (COPY_SRC, '    let plan = src.copy_plan(opts.accept_stale_pages)?;', '    let plan = src.copy_plan(true)?;', COPYT),
  (COPY_SRC, "        if v2.pages.get(page)?.standing != Standing::Unconfirmed {", "        if v2.pages.get(page)?.standing == Standing::Lost {", COPYS),
  (COPY_SRC, "            if !others.any(|o| overlaps(extra, o)) {", "            if true || !others.any(|o| overlaps(extra, o)) {", COPYS),
  (COPY_SRC, "            if !others.any(|o| overlaps(extra, o)) {", "            if false && !others.any(|o| overlaps(extra, o)) {", COPYS),
@@ -1419,7 +1422,7 @@ M = [
  # an exactness rule, not an integrity guard.)
  # G8: provisioning flushes before its header; a failed or panicked
  # provisioning keeps its holds; no clean close when poisoned.
- ('crates/store-io-engine/src/provision2.rs', '        self.flush_all_accounted()?;\n        self.verify_ready(pl.offset, filled)?;', '        self.verify_ready(pl.offset, filled)?;', AUD_FLUSHES),
+ ('crates/store-io-engine/src/provision2.rs', '        self.flush_all_accounted()?;\n        // A cloned', '        // A cloned', AUD_FLUSHES),
  ('crates/store-io-engine/src/provision2.rs', '        if std::thread::panicking() {\n            self.store\n                .inner\n                .domain\n                .poison(', '        if std::thread::panicking() && false {\n            self.store\n                .inner\n                .domain\n                .poison(', AUD_PROV),
  ('crates/store-io-engine/src/provision2.rs', '        if self.store.inner.domain.poisoned().is_some() {\n            return;\n        }\n        let inner = &self.store.inner;', '        if self.store.inner.domain.poisoned().is_some() && false {\n            return;\n        }\n        let inner = &self.store.inner;', AUD_PROV),
  # (No entry for the clean close's own poisoned check, v2.rs Drop: equivalent,
@@ -2543,6 +2546,58 @@ M = [
  ('crates/store-io-engine/src/unshare.rs', '        if tried {', '        if true {', UNSHARE_RACE_T),
  ('crates/store-io-engine/src/unshare.rs', '        ran?;', '        let _ = ran;', SHARED_T),
  ('crates/store-io-engine/src/unshare.rs', '        let (after, bytes) = container_sharing(&inner.platform, &inner.file, ev, len);\n        Ok(UnshareReport {', '        let (after, bytes) = (before, bytes);\n        Ok(UnshareReport {', SHARED_T),
+    # V7e (D-198): copy_store_shared shares a region's data only from a
+    # whole plan (each condition alone refuses), only when asked, with a
+    # clone block the store's block is whole ones of; Require refuses what
+    # it cannot share; each region's runs are bounded to its data, cloned
+    # in admitted pieces of at most 16 MiB; the first clone that finds no
+    # sharing falls back (the placement given back), a later one or a
+    # failure fails the copy; the cloned span is verified but for its
+    # sharing; the shared bytes are reported. (A slot is never cloned: its
+    # object would be lost.)
+ ('crates/store-io-engine/src/copy.rs', '        self.source_format == FORMAT_2\n            && clean_close', '        self.source_format != 0\n            && clean_close', COPY_LIB_T),
+ ('crates/store-io-engine/src/copy.rs', '            && clean_close\n            && self.omitted', '            && (clean_close || true)\n            && self.omitted', COPY_LIB_T),
+ ('crates/store-io-engine/src/copy.rs', '            && self.omitted.is_empty()', '            && (self.omitted.is_empty() || true)', COPY_LIB_T),
+ ('crates/store-io-engine/src/copy.rs', '            && self.lost_pages.is_empty()', '            && (self.lost_pages.is_empty() || true)', COPY_LIB_T),
+ ('crates/store-io-engine/src/copy.rs', '            && self.stale_pages.is_empty()', '            && (self.stale_pages.is_empty() || true)', COPY_LIB_T),
+ ('crates/store-io-engine/src/copy.rs', '            && self.superseded.is_empty()', '            && (self.superseded.is_empty() || true)', COPY_LIB_T),
+ ('crates/store-io-engine/src/copy.rs', '    let whole = plan.whole(src.report().metadata.clean_close);', '    let whole = plan.whole(true);', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '    if require && !whole {', '    if false && !whole {', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '    let on = share != ShareBlocks::Never && whole && src.clone_aligned(block);', '    let on = whole && src.clone_aligned(block);', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '    let on = share != ShareBlocks::Never && whole && src.clone_aligned(block);', '    let on = share != ShareBlocks::Never && src.clone_aligned(block);', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '    let on = share != ShareBlocks::Never && whole && src.clone_aligned(block);', '    let on = share != ShareBlocks::Never && whole && (src.clone_aligned(block) || true);', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '    if require && !on {', '    if false && !on {', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '        shared_bytes = sharing.bytes;', '        shared_bytes = sharing.bytes.min(0);', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '            Ok(Some(b)) if block.checked_rem(b) == Some(0)', '            Ok(Some(b)) if block.checked_rem(b).is_some()', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '            let n = n.min(left);', '            let n = n.max(n.min(left));', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '        } else if sharing.on && f.data_size > 0 {', '        } else if sharing.on {', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '        } else if sharing.on && f.data_size > 0 {', '        } else if sharing.on && f.data_size > u64::MAX - 1 {', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '                sharing.first,\n', '                true,\n', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '                    sharing.first = false;\n', '', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '                    sharing.bytes += f.data_size;', '                    sharing.bytes += f.data_size.min(0);', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '                None if sharing.require => {', '                None if sharing.require && false => {', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', '        let mut at_first = first;', '        let mut at_first = first || true;', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', '                let n = (len - done).min(CLONE_PIECE);', '                let n = (len - done).min(CLONE_PIECE.saturating_mul(u64::MAX));', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', 'const CLONE_PIECE: u64 = 16 << 20;', 'const CLONE_PIECE: u64 = 32 << 20;', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', '                let charge = pace.map(crate::pace::Pace::admit).transpose()?;', '                let charge = pace.filter(|_| false).map(crate::pace::Pace::admit).transpose()?;', COPY_SHARED_RACE_T),
+ ('crates/store-io-engine/src/provision2.rs', '                    None => true,', '                    None => false,', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', '                    Some(Err(raw)) if store_io_core::errno::is_clone_unsupported(raw) => true,', '                    Some(Err(raw)) if store_io_core::errno::is_clone_unsupported(raw) && false => true,', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', '                        return Err(space_err(store_io_core::error::Op::Clone, raw, pl.tag));', '                        return Err(space_err(store_io_core::error::Op::Write, raw, pl.tag));', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', '                    (false, _) => at_first = false,', '                    (false, _) => at_first &= first,', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', '                    (true, true) => return Ok(None),', '                    (true, true) => return Err(corrupt()),', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', '        self.fill_range(pl.offset, 2 * block, 2 * block, pl.fill, &pl.fill_key, 0)?;\n', '', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', '        self.commit2(&pl, &mut holds, 2 * block + pl.data_size, true)', '        self.commit2(&pl, &mut holds, 2 * block + pl.data_size, false)', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision.rs', '            || (st.shared == Tri::Yes && !shared_ok)', '            || (st.shared == Tri::Yes && (!shared_ok || true))', COPY_SHARED_T),
+ ('crates/store-io-posix/src/alloc.rs', '    bsize.try_into().ok().filter(|b: &u64| b.is_power_of_two())', '    bsize.try_into().ok().filter(|b: &u64| *b > 0)', ALLOC_LINUX_T),
+ ('crates/store-io-engine/src/copy.rs', '        if sharing.on && f.data_size > 0 && !src.runs_written(&runs) {', '        if sharing.on && f.data_size > 0 && !src.runs_written(&runs) && false {', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '            if sharing.require {', '            if false {', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '                .is_ok_and(|st| st.unwritten == store_io_core::evidence::Tri::No)', '                .is_ok_and(|st| st.unwritten == store_io_core::evidence::Tri::No || true)', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '                None => sharing.on = false,', '                None => {}', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', '                    Some(Err(raw)) if at_first && store_io_core::errno::is_clone_refused(raw) => {', '                    Some(Err(raw)) if false && store_io_core::errno::is_clone_refused(raw) => {', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', '                    Some(Err(raw)) if at_first && store_io_core::errno::is_clone_refused(raw) => {', '                    Some(Err(raw)) if store_io_core::errno::is_clone_refused(raw) => {', COPY_SHARED_T),
+ ('crates/store-io-engine/src/provision2.rs', '        self.verify_range(pl.offset, filled, cloned)?;', '        self.verify_range(pl.offset, filled, cloned && false)?;', COPY_SHARED_T),
+ ('crates/store-io-core/src/errno.rs', '            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 1 | 22),', '            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 22),', ERRNO_T),
+ ('crates/store-io-core/src/errno.rs', '            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 1 | 22),', '            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 1),', ERRNO_T),
 ]
 
 def kill_stuck_tests():

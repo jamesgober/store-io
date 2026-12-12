@@ -1000,6 +1000,21 @@ pub trait Platform: Send + Sync + 'static {
         None
     }
 
+    /// The block [`Self::clone_range`]'s offsets and length must be
+    /// multiples of on `file`'s file system, as far as the platform can
+    /// tell (Linux: `fstatfs`'s `f_bsize`, the file system's block on XFS,
+    /// btrfs and bcachefs; a file system that wants another alignment
+    /// refuses the clone, `EINVAL`). `Ok(None)` where the platform does not
+    /// tell it or has no range clone (the default): a caller then cannot
+    /// know a clone's ranges are aligned, and asks for none.
+    ///
+    /// # Errors
+    ///
+    /// The raw error.
+    fn clone_block(&self, _file: &Self::File) -> RawResult<Option<u64>> {
+        Ok(None)
+    }
+
     /// Gives `[offset, offset + len)` blocks of its own where it shares
     /// them with another file, the bytes unchanged (Linux
     /// `FALLOC_FL_UNSHARE_RANGE`): later writes there overwrite in place.

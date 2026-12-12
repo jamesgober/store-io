@@ -890,6 +890,12 @@ impl Platform for SimPlatform {
         })())
     }
 
+    fn clone_block(&self, file: &SimFile) -> RawResult<Option<u64>> {
+        let w = lock(&self.world);
+        file.check(&w, false)?;
+        Ok(w.clone_block())
+    }
+
     fn unshare_range(&self, file: &SimFile, offset: u64, len: u64) -> Option<RawResult<()>> {
         if !lock(&self.world).shares_blocks() {
             return None;

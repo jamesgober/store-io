@@ -79,7 +79,45 @@
   over-report sharing after a crash, never under-report it.
   `range_state` reports `shared`. `World::set_unshare_error` makes every
   unshare fail with an errno; `World::range_states` counts extent-map
-  reads.
+  reads. `World::set_clone_error` makes clones past a count fail with an
+  errno, `World::set_clone_block` sets the clone block the platform
+  reports (by default the logical block while blocks are shared), and
+  `World::clone_calls` counts the clones asked for. A clone carries the
+  source's holes across.
+- Platform: provided method **`Platform::clone_block`**: the block a
+  range clone's offsets and length must be whole ones of on a file's
+  file system (`Ok(None)` where the platform does not tell it, the
+  default). Linux: `fstatfs`'s `f_bsize` (`None` for a value that is not
+  a power of two).
+- Core: **`Op::Clone`**, a range clone's failure; **`errno::is_clone_refused`**:
+  whether a range clone's error may mean only that two files cannot share
+  blocks (an `is_clone_unsupported` code, `EINVAL`, `EPERM`).
+- Engine: **`copy_store_shared`**, **`ShareBlocks`** (`Never`, `Prefer`,
+  `Require`) and **`SharedCopy`** (D-198, V7e): `copy_store`, each
+  region's data sharing the source's blocks (range clones, in admitted
+  pieces of a background call of at most 16 MiB) instead of being
+  written, durable before its header. Only from a format-2 source closed
+  cleanly, not frozen, with nothing left out, lost, stale, copied in
+  full or possibly superseded, whose clone block divides the store's
+  block; else `Prefer` writes the copy and `Require` is refused before
+  anything is created (`NotWritten(NotReady)` for the source,
+  `Unsupported { Clone }` for the platform). A region whose source data
+  holds a hole or an unwritten extent (a sparse-aware restore) is
+  written (`Prefer`) or refused naming it (`Require`). The first clone
+  refused (no clone, another file system, `EINVAL` or `EPERM` for two
+  files that cannot share) writes every region from then on
+  (`Prefer`), its placement given back, or fails (`Require`,
+  `Unsupported { Clone }`); a later clone that finds no sharing, or one
+  that fails, fails the copy (`Unsupported { Clone }`, `NoSpace`, `Io {
+  op: Clone }`), leaving no store under the target name (its temporary
+  store, sharing the source's blocks, is removed by the next copy into
+  the directory). The cloned span is verified but for its sharing. The
+  source's shared data is never read: an unreadable block is not found
+  (a written copy fails `Corruption(MediaError)`), and is lost to both.
+  On a file system that does not copy on write anyway (XFS) both
+  stores' next writable opens find the sharing. `copy_store` is
+  `copy_store_shared` with `Never`, unchanged. Re-exported by `store-io`
+  (`store_io::copy_store_shared`).
 
 ### Changed
 

@@ -529,6 +529,17 @@ where
     }
 
     pub(crate) fn verify_ready(&self, offset: u64, extent: u64) -> Result<(), Error> {
+        self.verify_range(offset, extent, false)
+    }
+
+    /// [`Self::verify_ready`], blocks shared with another file allowed
+    /// when `shared_ok` (a region cloned from its source, D-198).
+    pub(crate) fn verify_range(
+        &self,
+        offset: u64,
+        extent: u64,
+        shared_ok: bool,
+    ) -> Result<(), Error> {
         let inner = &self.inner;
         let st = inner
             .platform
@@ -536,7 +547,7 @@ where
             .map_err(|e| io(Op::Probe, e))?;
         use store_io_core::evidence::Tri;
         let bad = st.unwritten == Tri::Yes
-            || st.shared == Tri::Yes
+            || (st.shared == Tri::Yes && !shared_ok)
             || st.cached_pages.is_some_and(|n| n > 0)
             || st.valid_data == Tri::No;
         if bad {

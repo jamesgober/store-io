@@ -87,6 +87,8 @@ pub enum Op {
     Unlink,
     /// Setting up an I/O queue (an io_uring ring, a completion port).
     Queue,
+    /// Sharing a range's blocks with another file (a reflink clone).
+    Clone,
 }
 
 impl fmt::Display for Op {
@@ -106,6 +108,7 @@ impl fmt::Display for Op {
             Self::Probe => "probe",
             Self::Unlink => "unlink",
             Self::Queue => "queue setup",
+            Self::Clone => "range clone",
         })
     }
 }

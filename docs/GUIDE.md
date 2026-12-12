@@ -253,7 +253,7 @@ if store.report().shared == SharedExtents::Yes {
 }
 ```
 
-A clone made while the store is open is not seen until the next open. A map that cannot be read stays `Unknown` after an unshare, so that store stays `FlushRequired`. On Windows the map is not read yet (a ReFS store reports `Unknown`) and `unshare` returns `Unsupported`.
+A clone made while the store is open is not seen until the next open. A map that cannot be read stays `Unknown` after an unshare, so that store stays `FlushRequired`. On Windows the map is not read yet (a ReFS store reports `Unknown`) and `unshare` returns `Unsupported`. `copy_store_shared` (section 14) makes such a copy of a closed store on purpose.
 
 ---
 
@@ -412,6 +412,25 @@ println!("{} regions, {} bytes", report.regions, report.bytes);
 - **Trust.** The new store is created like any other: `CopyOptions::store` holds its options (`trust` among them; `store-io copy --override-refusal` for a device store-io refuses).
 
 Then open the new store, and keep the old one until you have checked it.
+
+**Sharing blocks instead of writing them.** On a file system that can share blocks between files (XFS with reflink, btrfs), `copy_store_shared` builds the same copy but lets each region's data share the source's blocks (a range clone) instead of writing it: fast, and almost no new space.
+
+```rust
+use store_io::{CopyOptions, ShareBlocks};
+
+let r = store_io::copy_store_shared(
+    "data/orders",
+    "data/orders-snap",
+    CopyOptions::default(),
+    ShareBlocks::Prefer,
+)?;
+println!("{} of {} bytes shared", r.shared_bytes, r.copy.bytes);
+```
+
+- **When it shares.** Only from a format-2 source whose last close was clean, with nothing frozen, left out or uncertain, into a target on the same file system whose block the store's block is whole ones of. `ShareBlocks::Prefer` writes the copy as `copy_store` does whenever any of that does not hold, also when the first clone is refused (the file system cannot share blocks, or cannot share them between these two files: a btrfs directory with copy-on-write turned off for one of them, say); `ShareBlocks::Require` refuses it (`NotWritten(NotReady)` for the source, `Unsupported(Clone)` for the file system). A region whose source data has holes (a store restored by a sparse-aware tool) is written either way, or refused with `Require`. Slots' objects and region headers are always written. The shared data is durable before each region's header, as written data is.
+- **What it costs.** Both stores share blocks until either overwrites them, and an overwrite of a shared block allocates, so on XFS each store's next writable open finds the sharing and runs it at `FlushRequired` at most (section 8) until `Store::unshare` gives it blocks of its own (on btrfs every overwrite allocates anyway, so nothing more is reported). That is why `copy_store` never shares. A shared copy that fails leaves its temporary store, which shares the source's blocks too, until the next copy into the same directory removes it.
+- **Not a backup of the media.** Both stores name the same blocks, and the source's data is never read, so a block the device can no longer read is not found by the copy (a written copy fails `Corruption(MediaError)` there) and is lost to both. Keep a written copy (`copy_store`, an export) where the copy must survive the source's device.
+- **Windows and macOS** have no range clone in store-io yet: `Prefer` writes the copy, `Require` returns `Unsupported`.
 
 ---
 

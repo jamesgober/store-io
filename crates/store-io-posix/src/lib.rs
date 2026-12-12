@@ -636,6 +636,10 @@ mod platform {
             Some(alloc::clone_range(from, from_offset, to, to_offset, len))
         }
 
+        fn clone_block(&self, file: &PosixFile) -> RawResult<Option<u64>> {
+            alloc::clone_block(file)
+        }
+
         fn unshare_range(&self, file: &PosixFile, offset: u64, len: u64) -> Option<RawResult<()>> {
             Some(alloc::unshare_range(file, offset, len))
         }

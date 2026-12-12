@@ -280,7 +280,7 @@ where
                 head
             }
         };
-        self.commit2(pl, holds, written)
+        self.commit2(pl, holds, written, false)
     }
 
     /// Phases 2 and 3 of a format-2 provisioning whose first `written`
@@ -288,11 +288,14 @@ where
     /// fill writes it (the header blocks zero, the data area and any slack
     /// the region's pattern at its offset), made durable and verified, its
     /// header written, and committed (see [`Self::fill_and_commit2`]).
+    /// `cloned`: the data area shares another file's blocks
+    /// ([`Self::provision2_cloned`]), verified but for its sharing.
     fn commit2(
         &self,
         pl: &Placed,
         holds: &mut Holds<'_, P>,
         written: u64,
+        cloned: bool,
     ) -> Result<Arc<LiveRegion>, Error> {
         let inner = &self.inner;
         let block = inner.layout.block();
@@ -324,7 +327,10 @@ where
                 })?;
         }
         self.flush_all_accounted()?;
-        self.verify_ready(pl.offset, filled)?;
+        // A cloned data area shares its source's blocks (D-198): verified
+        // but for its sharing. (The header blocks and any slack were written
+        // after the clone, and a written block is the file's own.)
+        self.verify_range(pl.offset, filled, cloned)?;
         // 4. The header in slot A, generation 1, Ready.
         let h = RegionHeader2 {
             region_id: pl.id,
@@ -491,6 +497,89 @@ where
         Ok(state)
     }
 
+    /// A region `copy_store_shared` recreates by sharing its source's
+    /// blocks (D-198, V7e): placed as [`Self::provision2`] places it, its
+    /// data area cloned from `from`'s container ranges `runs` (its source's
+    /// data, in order; whole blocks of the file system, as the caller
+    /// checked), then committed as a fill's: the header blocks written zero,
+    /// any slack its pattern or allocated, all made durable, verified (the
+    /// data area but for its sharing), its header written. Each clone call
+    /// is at most [`CLONE_PIECE`] (it holds the files' locks while it runs)
+    /// and one piece of this store's background call, admitted by its
+    /// device group (a clone moves no data, only extent records: it counts
+    /// as one piece whatever the call's piece size). `Ok(None)` when
+    /// `first` (no clone of the copy has succeeded yet) and the first clone
+    /// is refused (no clone, no block sharing, or these two files cannot
+    /// share: `is_clone_refused`): nothing was written, every hold given
+    /// back, so the caller can fill the region instead.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::provision2`]; `Unsupported { what: Clone }` when a clone
+    /// after the first finds no block sharing; `NoSpace` or `Io { op:
+    /// Clone }` for a clone that failed (its mapping unknown: the region
+    /// is never committed, and the copy fails whole).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn provision2_cloned(
+        &self,
+        name: &str,
+        kind: RegionKind,
+        opts: crate::RegionOptions,
+        copied: &crate::copy::CopyAttrs,
+        from: &P::File,
+        runs: &[(u64, u64)],
+        first: bool,
+    ) -> Result<Option<Arc<LiveRegion>>, Error> {
+        let inner = &self.inner;
+        let (pl, mut holds) = self.place2(name, kind, opts, None, Some(copied))?;
+        // The runs are the data area, byte for byte (a backstop: the caller
+        // bounds them to the data size).
+        if runs.iter().map(|r| r.1).sum::<u64>() != pl.data_size {
+            return Err(corrupt());
+        }
+        let block = inner.layout.block();
+        let pace = inner.domain.pace();
+        let mut to = pl.offset + 2 * block;
+        let mut at_first = first;
+        for &(at, len) in runs {
+            let mut done = 0u64;
+            while done < len {
+                let n = (len - done).min(CLONE_PIECE);
+                let charge = pace.map(crate::pace::Pace::admit).transpose()?;
+                crate::test_hook::step(crate::test_hook::Step::ClonePiece);
+                let cloned = inner
+                    .platform
+                    .clone_range(from, at + done, &inner.file, to, n);
+                drop(charge);
+                let refused = match cloned {
+                    Some(Ok(())) => false,
+                    None => true,
+                    Some(Err(raw)) if at_first && store_io_core::errno::is_clone_refused(raw) => {
+                        true
+                    }
+                    Some(Err(raw)) if store_io_core::errno::is_clone_unsupported(raw) => true,
+                    Some(Err(raw)) => {
+                        return Err(space_err(store_io_core::error::Op::Clone, raw, pl.tag));
+                    }
+                };
+                match (refused, at_first) {
+                    (false, _) => at_first = false,
+                    (true, true) => return Ok(None),
+                    (true, false) => {
+                        return Err(Error::Unsupported {
+                            what: store_io_core::error::Capability::Clone,
+                        });
+                    }
+                }
+                done += n;
+                to += n;
+            }
+        }
+        self.fill_range(pl.offset, 2 * block, 2 * block, pl.fill, &pl.fill_key, 0)?;
+        self.commit2(&pl, &mut holds, 2 * block + pl.data_size, true)
+            .map(Some)
+    }
+
     /// A name is taken by a live region, by an unavailable one, by an
     /// entry of a kind this version does not know (spec §9 step 5), or by a
     /// provisioning in flight.
@@ -516,6 +605,10 @@ where
         Ok(())
     }
 }
+
+/// The most a clone call of [`Store::provision2_cloned`] shares: 16 MiB
+/// (whole blocks of any file system's block up to that).
+const CLONE_PIECE: u64 = 16 << 20;
 
 /// What phase 1 of a format-2 provisioning or growth beyond capacity holds
 /// until its commit: its marked space, its claim on a name and a table slot,
@@ -802,6 +895,6 @@ where
     pub(crate) fn finish(&mut self) -> Result<Arc<LiveRegion>, Error> {
         self.write_piece()?;
         let store = self.holds.store.clone();
-        store.commit2(&self.pl, &mut self.holds, self.at)
+        store.commit2(&self.pl, &mut self.holds, self.at, false)
     }
 }

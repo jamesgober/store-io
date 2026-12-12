@@ -168,6 +168,23 @@ pub fn is_clone_unsupported(raw: OsError) -> bool {
     }
 }
 
+/// Whether a range clone's error may mean only that these two files cannot
+/// share blocks, though the file system can clone: an
+/// [`is_clone_unsupported`] code, or `EINVAL` or `EPERM` (Linux refuses so
+/// before remapping anything when the files differ in a way that forbids
+/// sharing: btrfs's `NODATASUM` on one alone, XFS's DAX or realtime on
+/// one alone, a server's clone alignment over NFS, an immutable or
+/// append-only target). A copy whose first clone fails so has cloned
+/// nothing and may fill instead; past the first, these are failures.
+#[must_use]
+pub fn is_clone_refused(raw: OsError) -> bool {
+    is_clone_unsupported(raw)
+        || match raw.source {
+            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 1 | 22),
+            OsErrorSource::Win32 | OsErrorSource::NtStatus => false,
+        }
+}
+
 /// Linux: EXDEV = 18, ENOTTY = 25, EOPNOTSUPP = 95.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn errno_clone_unsupported(code: i32) -> bool {
@@ -362,6 +379,24 @@ mod tests {
             assert!(!is_clone_unsupported(nt(code)), "{code:#x}");
         }
         assert!(!is_clone_unsupported(sim(22)) && !is_clone_unsupported(sim(28)));
+    }
+
+    #[test]
+    fn test_a_clone_is_refused_for_unsupported_einval_and_eperm_only() {
+        let sim = |code| OsError {
+            code,
+            source: OsErrorSource::Sim,
+        };
+        for code in [18, 25, 22, 1] {
+            assert!(is_clone_refused(errno(code)), "{code}");
+        }
+        for code in [9, 28, 5, 13] {
+            assert!(!is_clone_refused(errno(code)), "{code}");
+        }
+        assert!(is_clone_refused(sim(95)) && is_clone_refused(sim(22)) && is_clone_refused(sim(1)));
+        assert!(!is_clone_refused(sim(28)) && !is_clone_refused(sim(5)));
+        // Windows: unsupported codes only (no clone there yet).
+        assert!(is_clone_refused(win(50)) && !is_clone_refused(win(87)));
     }
 
     #[test]

@@ -541,6 +541,12 @@ pub struct World {
     range_states: u64,
     /// Every unshare fails with this code ([`World::set_unshare_error`]).
     unshare_error: Option<i32>,
+    /// Clones past this many fail with this code
+    /// ([`World::set_clone_error`]).
+    clone_error: Option<(u64, i32)>,
+    /// The block `Platform::clone_block` reports, if set
+    /// ([`World::set_clone_block`]).
+    clone_block: Option<Option<u64>>,
     /// The ranges files share as they are now.
     shares: Vec<Share>,
     /// The ranges files share as a crash would leave them.
@@ -551,6 +557,9 @@ pub struct World {
     /// The number of the last change to the sharing.
     share_seq: u64,
     clones: u64,
+    /// Range clones asked of the model, refused ones included
+    /// ([`World::clone_calls`]).
+    clone_calls: u64,
     unshares: u64,
     trace: Vec<TraceEvent>,
     /// This world's open handles ([`Live`]).
@@ -609,11 +618,14 @@ impl World {
             shared_map_unreadable: false,
             range_states: 0,
             unshare_error: None,
+            clone_error: None,
+            clone_block: None,
             shares: Vec::new(),
             durable_shares: Vec::new(),
             pending_shares: Vec::new(),
             share_seq: 0,
             clones: 0,
+            clone_calls: 0,
             unshares: 0,
             trace: Vec::new(),
             live: std::sync::Arc::default(),
@@ -1866,6 +1878,31 @@ impl World {
         self.unshare_error = code;
     }
 
+    /// Every clone once `after` clones were performed fails with `code`
+    /// (`EOPNOTSUPP`, 95, for a file system that cannot share blocks after
+    /// all; `EIO`, 5, for a failure), nothing changed; `None` again for the
+    /// model's own clone.
+    pub fn set_clone_error(&mut self, fail: Option<(u64, i32)>) {
+        self.clone_error = fail;
+    }
+
+    /// The block `Platform::clone_block` reports from now (`None`: the
+    /// platform does not tell it); the default is the logical block while
+    /// the file system shares blocks.
+    pub fn set_clone_block(&mut self, block: Option<u64>) {
+        self.clone_block = Some(block);
+    }
+
+    /// What `Platform::clone_block` reports.
+    pub(crate) fn clone_block(&self) -> Option<u64> {
+        match self.clone_block {
+            Some(set) => set,
+            None => self
+                .shared_blocks
+                .then(|| u64::from(self.cfg.logical_block.max(1))),
+        }
+    }
+
     /// The bytes of `[offset, offset + len)` of `file` shared with another
     /// file now, whatever the extent map's state (for oracles).
     #[must_use]
@@ -1885,6 +1922,13 @@ impl World {
     #[must_use]
     pub fn clones(&self) -> u64 {
         self.clones
+    }
+
+    /// Range clones asked for so far (of files whose system shares
+    /// blocks), refused ones included.
+    #[must_use]
+    pub fn clone_calls(&self) -> u64 {
+        self.clone_calls
     }
 
     /// Range unshares performed so far.
@@ -1967,10 +2011,17 @@ impl World {
         to_offset: u64,
         len: u64,
     ) -> Result<(), OsError> {
+        self.clone_calls += 1;
         let src = self.files.get(&from).ok_or(EBADF)?;
         let dst = self.files.get(&to).ok_or(EBADF)?;
         if src.device != dst.device {
             return Err(EXDEV);
+        }
+        if let Some((_, code)) = self.clone_error.filter(|&(after, _)| self.clones >= after) {
+            return Err(OsError {
+                code,
+                source: OsErrorSource::Sim,
+            });
         }
         let lb = u64::from(self.cfg.logical_block.max(1));
         // One file's own ranges are refused here: the engine never clones
@@ -1987,6 +2038,16 @@ impl World {
             return Err(EINVAL);
         }
         let data = src.visible[s..e].to_vec();
+        // The source's holes and unwritten ranges come across as such (a
+        // real clone remaps them as holes).
+        let carried: Vec<(u64, u64)> = src
+            .holes
+            .iter()
+            .filter_map(|&(a, b)| {
+                let (a, b) = (a.max(from_offset), b.min(from_offset + len));
+                (a < b).then(|| (a - from_offset + to_offset, b - from_offset + to_offset))
+            })
+            .collect();
         // The target's old blocks leave whatever pairs they were in, and
         // its cached writes there are superseded.
         let end = to_offset + len;
@@ -2021,6 +2082,9 @@ impl World {
         let (ts, te) = range(to_offset, len, f.visible.len()).ok_or(EINVAL)?;
         f.visible[ts..te].copy_from_slice(&data);
         unmark(&mut f.holes, to_offset, end);
+        for (a, b) in carried {
+            mark(&mut f.holes, a, b);
+        }
         f.valid_data = f.valid_data.max(end);
         self.pending_shares.push(PendingShare::Made {
             target: to,

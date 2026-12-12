@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-12
+
 ### Added
 
 - Core: **`evidence::SharedExtents`** and **`decide::decide_shared`**
@@ -3082,7 +3084,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/jamesgober/store-io/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/jamesgober/store-io/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/jamesgober/store-io/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/jamesgober/store-io/compare/v0.5.0...v0.5.1

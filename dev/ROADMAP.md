@@ -158,7 +158,9 @@ Mirror writes, dependent writes, multi-device barriers, flush-sharing certificat
 
 **0.6.1 released 2026-12-04** (`docs/release/v0.6.1.md`): the export's speed: its reads and writes overlapping on worker threads, zero-copy and batched-sync `FileSink` writes, `StoreSink`'s writes in flight together; G21 gated at 80%. Also cheaper durable writes on an inline platform and a 512-bit CRC-32C fold.
 
-The 0.6.x releases, in order: the export's speed, with G21 gated at 80% (0.6.1); range clone and unshare; copy-and-swap; write-combining append regions; shadow paging; many-file mode; NUMA and the registration hook; flush-sharing conformance per file system, then the exit gate.
+**0.6.2 released 2026-12-12** (`docs/release/v0.6.2.md`): range clone and unshare: a store knows when its container shares blocks with another file and caps its class at `FlushRequired` while it does (XFS), `Store::unshare` ends the sharing, and `copy_store_shared` copies a closed store by sharing its blocks where the file system can (XFS with reflink, btrfs). ReFS block cloning moves to 0.8 (D-199).
+
+The 0.6.x releases, in order: the export's speed, with G21 gated at 80% (0.6.1); range clone and unshare (0.6.2); copy-and-swap; write-combining append regions; shadow paging; many-file mode; NUMA and the registration hook; flush-sharing conformance per file system, then the exit gate.
 
 Exit criteria:
 - [ ] At least 90% of summed per-device fio on the devices available.
@@ -181,6 +183,8 @@ Exit criteria:
 ## v0.8 &mdash; Raw namespace and NVMe passthrough
 
 `uring_cmd`, IOPOLL with a second ring, privilege reporting. Needs a bare-metal Linux test machine with an NVMe drive that supports namespace management.
+
+Also ReFS block cloning on Windows (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`: Windows `clone_range`, its sharing read and unshare), moved here from 0.6.2.
 
 Exit criteria:
 - [ ] Same conformance suite.

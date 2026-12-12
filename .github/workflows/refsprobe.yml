@@ -1,0 +1,67 @@
+name: ReFS probe
+
+# D-199: can CI's Windows runner host a ReFS volume for 0.8's block
+# cloning work? A virtual disk (VHDX) is made on the runner, formatted
+# ReFS, mounted, and asked what it supports; the clone and conformance
+# tests then run on it. Every step after the mount reports and goes on.
+
+on:
+  push:
+    branches: [exp/refs-probe]
+
+jobs:
+  probe:
+    name: ReFS on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Make and mount a ReFS virtual disk
+        shell: pwsh
+        run: |
+          $vhd = Join-Path $env:RUNNER_TEMP 'refs.vhdx'
+          @"
+          create vdisk file="$vhd" maximum=8192 type=expandable
+          select vdisk file="$vhd"
+          attach vdisk
+          create partition primary
+          format fs=refs quick label=sio
+          assign letter=R
+          "@ | Set-Content -Encoding ascii (Join-Path $env:RUNNER_TEMP 'dp.txt')
+          diskpart /s (Join-Path $env:RUNNER_TEMP 'dp.txt')
+          Get-Volume -DriveLetter R | Format-List *
+          New-Item -ItemType Directory R:\sio | Out-Null
+      - name: What the volume supports
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          fsutil fsinfo volumeinfo R:
+          fsutil fsinfo refsinfo R:
+          fsutil fsinfo sectorinfo R:
+          [System.Environment]::OSVersion.Version
+      - name: A block clone, by the shell's own tool
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $a = 'R:\sio\a.bin'; $b = 'R:\sio\b.bin'
+          $bytes = New-Object byte[] (64MB); (New-Object Random 1).NextBytes($bytes)
+          [IO.File]::WriteAllBytes($a, $bytes)
+          # Windows Server 2025's copy engine clones on ReFS (block cloning).
+          Copy-Item $a $b
+          fsutil file queryextents $b 2>&1 | Select-Object -First 5
+          (Get-FileHash $a).Hash -eq (Get-FileHash $b).Hash
+      - name: Shared copy test on ReFS
+        continue-on-error: true
+        run: cargo test --test clone -- --nocapture
+        env:
+          STORE_IO_TEST_DIR: 'R:\sio'
+      - name: Conformance on ReFS
+        continue-on-error: true
+        run: cargo test --test conformance -- --nocapture
+        env:
+          STORE_IO_TEST_DIR: 'R:\sio'

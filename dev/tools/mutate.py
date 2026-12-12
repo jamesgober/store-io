@@ -218,6 +218,8 @@ PLAN_T = ["-p", "store-io-engine", "--lib", "copy::plan_tests"]
 # The export record's codec (V6b).
 EXPORTINFO = "crates/store-io-format/src/exportinfo.rs"
 EXPORTINFO_T = ["-p", "store-io-format", "--lib", "exportinfo"]
+STAMP = "crates/store-io-format/src/stamp.rs"
+STAMP_T = ["-p", "store-io-format", "--lib", "stamp::"]
 # The platform conformance suite on the simulator, and on this system (V6c0).
 CONF_SIM_T = ["-p", "store-io-conformance"]
 CONF_NATIVE_T = ["-p", "store-io", "--test", "conformance"]
@@ -2598,6 +2600,52 @@ M = [
  ('crates/store-io-engine/src/provision2.rs', '        self.verify_range(pl.offset, filled, cloned)?;', '        self.verify_range(pl.offset, filled, cloned && false)?;', COPY_SHARED_T),
  ('crates/store-io-core/src/errno.rs', '            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 1 | 22),', '            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 22),', ERRNO_T),
  ('crates/store-io-core/src/errno.rs', '            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 1 | 22),', '            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 1),', ERRNO_T),
+ # V8a: the source stamp (store.sio.source): every check of its decoder
+ # in its order, each field rule on encode and decode, the other slot's
+ # states, the clean flag both ways, each field read into its place,
+ # and whether a copy lost nothing.
+ (STAMP, '    if bytes.len() < 10 {', '    if bytes.len() < 8 {', STAMP_T),
+ (STAMP, '    if bytes.len() != LEN {', '    if bytes.len() > LEN {', STAMP_T),
+ (STAMP, '    if bytes.len() != LEN {', '    if bytes.len() < LEN {', STAMP_T),
+ (STAMP, '    if bytes[..8] != MAGIC {', '    if false && bytes[..8] != MAGIC {', STAMP_T),
+ (STAMP, '    if u16::from_le_bytes([bytes[8], bytes[9]]) != VERSION {', '    if false && u16::from_le_bytes([bytes[8], bytes[9]]) != VERSION {', STAMP_T),
+ (STAMP, '    if crc32c(&bytes[..CRC_AT]) != crc {', '    if false && crc32c(&bytes[..CRC_AT]) != crc {', STAMP_T),
+ (STAMP, '    if flags & !FLAG_CLEAN != 0 {', '    if false && flags & !FLAG_CLEAN != 0 {', STAMP_T),
+ (STAMP, '    if r.array::<3>().map_err(short)? != [0; 3] {', '    if r.array::<3>().map_err(short)? != [0; 3] && false {', STAMP_T),
+ (STAMP, '    if tail.iter().any(|&b| b != 0) {', '    if false && tail.iter().any(|&b| b != 0) {', STAMP_T),
+ (STAMP, '        source_clean: flags & FLAG_CLEAN != 0,', '        source_clean: flags & FLAG_CLEAN == 0,', STAMP_T),
+ (STAMP, '            w.u16(if self.source_clean { FLAG_CLEAN } else { 0 })?;', '            w.u16(if self.source_clean { 0 } else { FLAG_CLEAN })?;', STAMP_T),
+ (STAMP, '        (0 | 2, _) => return Err(StampError::Field("source_other_generation")),', '        (0 | 2, _) => OtherSlot::Blank,', STAMP_T),
+ (STAMP, '        (2, 0) => OtherSlot::Damaged,', '        (2, 0) => OtherSlot::Blank,', STAMP_T),
+ (STAMP, '            OtherSlot::Damaged => (2, 0),', '            OtherSlot::Damaged => (0, 0),', STAMP_T),
+ (STAMP, '        if self.copy_volume == [0; 16] {', '        if false && self.copy_volume == [0; 16] {', STAMP_T),
+ (STAMP, '        if self.source_volume == self.copy_volume {', '        if false && self.source_volume == self.copy_volume {', STAMP_T),
+ (STAMP, '        if self.source_meta_seq == 0 && self.source_clean {', '        if false && self.source_meta_seq == 0 && self.source_clean {', STAMP_T),
+ (STAMP, '                if self.source_generation != 1 {', '                if false && self.source_generation != 1 {', STAMP_T),
+ (STAMP, '            stale_pages: n[2],\n            full_copies: n[3],', '            stale_pages: n[3],\n            full_copies: n[2],', STAMP_T),
+ (STAMP, '        (1, generation) => OtherSlot::Valid { generation },', '        (1, generation) => OtherSlot::Valid { generation: generation + 1 },', STAMP_T),
+ (STAMP, '        (0, 0) => OtherSlot::Blank,', '        (0, 0) => OtherSlot::Damaged,', STAMP_T),
+ (STAMP, '            OtherSlot::Blank => (0u8, 0u64),', '            OtherSlot::Blank => (2u8, 0u64),', STAMP_T),
+ (STAMP, '            OtherSlot::Valid { generation } => (1, generation),', '            OtherSlot::Valid { generation } => (1, generation + 1),', STAMP_T),
+ (STAMP, '    if bytes.len() < 10 {', '    if bytes.len() < LEN {', STAMP_T),
+ (STAMP, '                self.copy_generation,\n                self.copy_other_generation,', '                self.copy_other_generation,\n                self.copy_generation,', STAMP_T),
+ (STAMP, '        if self.source_generation == 0 {', '        if false && self.source_generation == 0 {', STAMP_T),
+ (STAMP, '            if generation == 0 || generation >= self.source_generation {', '            if generation >= self.source_generation {', STAMP_T),
+ (STAMP, '            if generation == 0 || generation >= self.source_generation {', '            if generation == 0 || generation > self.source_generation {', STAMP_T),
+ (STAMP, '        if self.copy_other_generation == 0 || self.copy_other_generation >= self.copy_generation {', '        if self.copy_other_generation >= self.copy_generation {', STAMP_T),
+ (STAMP, '        if self.copy_other_generation == 0 || self.copy_other_generation >= self.copy_generation {', '        if self.copy_other_generation == 0 || self.copy_other_generation > self.copy_generation {', STAMP_T),
+ (STAMP, '        if self.copy_owner_generation == 0 {', '        if false && self.copy_owner_generation == 0 {', STAMP_T),
+ (STAMP, '    stamp.check()?;\n', '', STAMP_T),
+ (STAMP, '        self.check()?;\n        let (state, other)', '        let (state, other)', STAMP_T),
+ (STAMP, '        *self == Self::default()', '        *self == Self::default() || true', STAMP_T),
+ (STAMP, '        copy_generation: g[4],\n        copy_other_generation: g[5],', '        copy_generation: g[5],\n        copy_other_generation: g[4],', STAMP_T),
+ (STAMP, '        copy_owner_generation: g[6],', '        copy_owner_generation: g[1],', STAMP_T),
+ (STAMP, '        source_file_volume: g[7],', '        source_file_volume: g[0],', STAMP_T),
+ (STAMP, '        source_meta_seq: g[0],\n        source_owner_generation: g[1],', '        source_meta_seq: g[1],\n        source_owner_generation: g[0],', STAMP_T),
+ (STAMP, '        source_generation: g[2],', '        source_generation: g[2] + 1,', STAMP_T),
+ (STAMP, '    let source_file_id = u128::from_le_bytes(', '    let source_file_id = u128::from_be_bytes(', STAMP_T),
+ (STAMP, '            omitted: n[0],\n            lost_pages: n[1],', '            omitted: n[1],\n            lost_pages: n[0],', STAMP_T),
+ (STAMP, '            superseded: n[4],\n            shadow_rollbacks: n[5],', '            superseded: n[5],\n            shadow_rollbacks: n[4],', STAMP_T),
 ]
 
 def kill_stuck_tests():

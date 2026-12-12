@@ -11,6 +11,21 @@
 
 ## [Unreleased]
 
+### Added
+
+- Format: **`stamp`** (`SourceStamp`, `OtherSlot`, `Losses`, `StampError`,
+  `decode`, `FILE_NAME`, `MAGIC`, `VERSION`, `LEN`; V8a): the source
+  stamp a copy will leave beside itself for a swap (`store.sio.source`,
+  `docs/FORMAT.md` Part IV): the source container's file identity, its
+  volume id and volume record as read (the winning slot's object
+  generation, `meta_seq`, owner generation and clean close, and the
+  other slot's state: blank, valid with its generation, or damaged), the
+  copy's volume id and both its volume slots' generations as left
+  closed, and what the copy could not carry across. 192 bytes; magic,
+  version, length and CRC-32C checked before any field, every reserved
+  byte and unknown flag zero, so a stamp that decodes has one encoding.
+  Fuzz target `source_stamp`, with seeds.
+
 ## [0.6.2] - 2026-12-12
 
 ### Added

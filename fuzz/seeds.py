@@ -190,4 +190,26 @@ write("export_info", "slots", info(False, [
     (info_record(b"none", 3, 1, 0, 0, 1, 0, 0, 0, 0, 0), 0),
 ]))
 
+# source_stamp: the source stamp (docs/FORMAT.md, Part IV): a whole copy of
+# a clean source, a lossy one, a format-1 source (meta_seq 0, never clean)
+# whose other volume slot is blank, and one whose other slot is damaged.
+def stamp(clean, other_state, meta_seq, owner, gen, other, losses):
+    b = bytearray(192)
+    b[0:8] = b"SIOSTAMP"
+    struct.pack_into("<HHB", b, 8, 1, 1 if clean else 0, other_state)
+    b[16:32] = bytes([7] * 16)
+    b[32:48] = bytes([9] * 16)
+    struct.pack_into("<QQQQQQQQ", b, 48, meta_seq, owner, gen, other, 3, 2, 2,
+                     0xA1A2A3A4A5A6A7A8)
+    b[112:128] = (0xB1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0).to_bytes(16, "little")
+    struct.pack_into("<IIIIII", b, 128, *losses)
+    struct.pack_into("<I", b, 188, crc32c(bytes(b[:188])))
+    return bytes(b)
+
+
+write("source_stamp", "whole", stamp(True, 1, 41, 6, 12, 11, (0,) * 6))
+write("source_stamp", "lossy", stamp(True, 1, 41, 6, 12, 11, (1, 2, 3, 4, 5, 0)))
+write("source_stamp", "format1", stamp(False, 0, 0, 1, 1, 0, (0,) * 6))
+write("source_stamp", "damaged", stamp(False, 2, 9, 3, 5, 0, (0,) * 6))
+
 print("seeds written")

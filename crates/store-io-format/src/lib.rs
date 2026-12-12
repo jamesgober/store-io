@@ -26,3 +26,4 @@ pub mod meta;
 pub mod meta2;
 pub mod pair;
 pub mod slot;
+pub mod stamp;

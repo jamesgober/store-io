@@ -58,6 +58,10 @@
 
 - [E1. Layout](#e1-layout) &middot; [E2. Header](#e2-header-64-bytes) &middot; [E3. Region record](#e3-region-record-128-bytes) &middot; [E4. Decoding](#e4-decoding)
 
+**Part IV: The source stamp**
+
+- [S1. Layout](#s1-layout-192-bytes) &middot; [S2. Decoding](#s2-decoding)
+
 ---
 
 # Part I: Container format 2
@@ -1570,6 +1574,68 @@ A record that passes has exactly one encoding: decoding and encoding it again gi
 - the target can hold the block size.
 
 Source: [`crates/store-io-format/src/exportinfo.rs`](../crates/store-io-format/src/exportinfo.rs); fuzz target `fuzz/fuzz_targets/export_info.rs`.
+
+---
+
+# Part IV: The source stamp (`store.sio.source`)
+
+A copy made to replace its source (a swap) leaves a stamp beside it in its directory, a file named `store.sio.source`. It records which store the copy was taken from (the source container's file identity, its volume id, and its volume record as the copy read it), the copy as it was left closed, and what the copy could not carry across. A swap reads it to refuse:
+
+- a source that changed since: every writable open writes the volume record, so its winning slot's generation moves; a writer's newer slot that later fails to read leaves the other slot damaged (all but one case below), and a swap refuses a source whose other slot is damaged, now or when the copy read it;
+- another store of the same volume id (a file copy made by another tool): another file identity;
+- a copy opened for writing since it was made: its volume slots' generations move;
+- a stamp beside another store: another copy volume id;
+- a copy that lost something, unless the caller accepts the losses.
+
+The stamp is not part of a container and is never read by an open.
+
+## S1. Layout (192 bytes)
+
+| Offset | Size | Type | Field | Meaning |
+|---|---|---|---|---|
+| 0 | 8 | bytes | `magic` | `SIOSTAMP` |
+| 8 | 2 | u16 | `version` | `1` |
+| 10 | 2 | u16 | `flags` | bit 0 (`0x0001`): the source's last close was clean (its volume record's `clean_close`, section 7; clear for a format-1 source, which records none, so set only with a non-zero `source_meta_seq`); every other bit must be `0` |
+| 12 | 1 | u8 | `source_other_state` | The source volume record's other slot (the one that did not win): `0` never written (slot B blank opposite a winner of generation 1, the one blank slot section 14 does not call damage; only with `source_generation` `1`), `1` valid, `2` damaged (any other status, a blank slot section 14 calls damage and an in-flight write among them); any other value is refused |
+| 13 | 3 | bytes | reserved | must be `0` |
+| 16 | 16 | bytes | `copy_volume` | The copy's own volume id; never all zero |
+| 32 | 16 | bytes | `source_volume` | The source's volume id; never `copy_volume` (otherwise compared only) |
+| 48 | 8 | u64 | `source_meta_seq` | The `meta_seq` in the header of the winning slot of the source's volume record (sections 4 and 14); `0` for a format-1 source |
+| 56 | 8 | u64 | `source_owner_generation` | The `owner_generation` in that record's payload (section 7, not the slot header's); compared only, any value |
+| 64 | 8 | u64 | `source_generation` | The winning slot's object `generation`; at least `1` |
+| 72 | 8 | u64 | `source_other_generation` | A valid other slot's object `generation`, at least `1` and below `source_generation`; `0` for a blank or damaged one |
+| 80 | 8 | u64 | `copy_generation` | The object `generation` of the winning slot of the copy's volume record, as the copy was left closed |
+| 88 | 8 | u64 | `copy_other_generation` | The copy's other volume slot's object `generation` (both are written once a copy has closed cleanly, and a stamp is written only for such a copy), at least `1` and below `copy_generation` |
+| 96 | 8 | u64 | `copy_owner_generation` | The `owner_generation` in the copy volume record's payload; at least `1` |
+| 104 | 8 | u64 | `source_file_volume` | The source container's file identity: the volume or device it is on |
+| 112 | 16 | u128 | `source_file_id` | The file on that volume. Both as the platform gives them (POSIX device and inode; Windows volume serial and file id), compared and never interpreted |
+| 128 | 4 | u32 | `omitted` | Regions the copy left out (unavailable, or of a kind it cannot make) |
+| 132 | 4 | u32 | `lost_pages` | The source's lost table pages |
+| 136 | 4 | u32 | `stale_pages` | Its stale table pages |
+| 140 | 4 | u32 | `full_copies` | Regions of a stale page, copied in full |
+| 144 | 4 | u32 | `superseded` | Regions copied that may hold another region's bytes |
+| 148 | 4 | u32 | `shadow_rollbacks` | Shadow rollbacks carried (`0` before shadow paging) |
+| 152 | 36 | bytes | reserved | must be `0` |
+| 188 | 4 | u32 | `crc` | CRC-32C (section 1) of bytes 0 to 187 |
+
+The copy lost nothing when every count from `omitted` to `shadow_rollbacks` is `0`.
+
+## S2. Decoding
+
+A reader refuses a file shorter than 10 bytes, then checks the magic and the version (a foreign file, or another version whatever its length, is named as such), then that the file is exactly 192 bytes, then the CRC, before any other field. It then checks, in no promised order: the flags (bit 0 only with a non-zero `source_meta_seq`) and every reserved byte, `source_other_state` and `source_other_generation` against it, `copy_volume` (non-zero) and `source_volume` (not `copy_volume`), `source_generation` (at least `1`), `copy_other_generation` (at least `1`, below `copy_generation`) and `copy_owner_generation` (at least `1`). A stamp that passes has exactly one encoding. A stamp that fails is never taken as a guess: the swap is refused.
+
+**What the stamp cannot tell apart**, documented:
+
+- the source container restored in place from a backup of itself (the same file, the same volume id), then written to until its volume record's slots, `meta_seq` and owner generation are again what the stamp records: a volume record holds nothing unique to one open;
+- a file created after the source was deleted that reuses its file identity and holds a store of the same volume id in that same state;
+- a source whose slot B was never written when the copy read it (its winner at generation 1), then written by a writer, then read back all zero: the same limit as section 14's.
+
+**Refusals by mistake**, documented (copy again):
+
+- a device numbered differently after a restart (POSIX device numbers are not stable across boots for every block device) changes the file identity, so a swap run again after a restart may be refused `SourceChanged`;
+- a source whose other volume slot is damaged with no writer behind it (an open that crashed while writing the record left an in-flight write; an older slot decayed): a copy reads the source without healing it, so the stamp records the slot damaged and a swap refuses it. One writable open of the source heals the slot; copy after it.
+
+Source: [`crates/store-io-format/src/stamp.rs`](../crates/store-io-format/src/stamp.rs); fuzz target `fuzz/fuzz_targets/source_stamp.rs`.
 
 ---
 

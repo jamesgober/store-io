@@ -6,8 +6,9 @@
 #
 #   cargo +nightly fuzz run <target> -- -max_total_time=60
 #
-# Targets: slot_validate, pair_torn_update, meta_decode, table_decode,
-# probe_linux, probe_windows (the device probe's parsers; both run on Linux).
+# Targets: slot_validate, pair_torn_update, meta_decode, meta2_decode,
+# judge, table_decode, export_info, source_stamp, probe_linux,
+# probe_windows (the device probe's parsers; both run on Linux).
 [package]
 name         = "store-io-fuzz"
 version      = "0.0.0"
@@ -84,6 +85,13 @@ bench = false
 [[bin]]
 name  = "export_info"
 path  = "fuzz_targets/export_info.rs"
+test  = false
+doc   = false
+bench = false
+
+[[bin]]
+name  = "source_stamp"
+path  = "fuzz_targets/source_stamp.rs"
 test  = false
 doc   = false
 bench = false

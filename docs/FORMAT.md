@@ -1591,6 +1591,8 @@ The stamp is not part of a container and is never read by an open.
 
 **When it is written.** `copy_store` writes it after the copy is whole, durable and closed cleanly, and before the rename that puts the copy in place: the source's fields from the source as the copy opened it (read-only, never healed), the copy's from its clean close, the losses from the copy's report. It is created new (one block written, cut to 192 bytes, flushed) and its directory synced, so a copy under the name `store.sio` always has its stamp. A failure to write it fails the copy, which is left under its temporary name.
 
+**When it is removed.** `swap_into` removes it last: under the swap lock (`store.sio.swap-lock`, created in the source's directory and kept) and the copy's directory's copy lock, it reads the stamp, holds the copy exclusively and the source shared (a writer refused, readers not), re-reads both volume records without writing, and compares them with the stamp; then it renames the copy's `store.sio` over the source's, syncs the source's directory, then the copy's, and removes the stamp (its directory synced). A crash leaves the source's directory naming the old container or the new one, and the copy's naming the copy (the rename not yet durable there) or nothing; run again, the swap finishes from the stamp: a source name on a container of the stamp's `copy_volume` with no copy name, or one file under both names (the copy's name removed), is a rename already made.
+
 ## S1. Layout (192 bytes)
 
 | Offset | Size | Type | Field | Meaning |

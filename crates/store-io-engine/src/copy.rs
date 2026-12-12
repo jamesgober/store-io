@@ -136,6 +136,41 @@ pub struct CopyReport {
     pub superseded: Vec<String>,
 }
 
+impl CopyReport {
+    /// What the copy could not carry across, counted as its source stamp
+    /// records them (and as [`swap_into`](crate::swap_into)'s `expect`
+    /// compares them): all zero for a whole copy.
+    #[must_use]
+    pub fn losses(&self) -> Losses {
+        loss_counts(
+            self.omitted.len(),
+            self.lost_pages.len(),
+            self.stale_pages.len(),
+            self.verified_up_to.len(),
+            self.superseded.len(),
+        )
+    }
+}
+
+/// A copy's loss counts, each saturated at `u32::MAX`.
+fn loss_counts(
+    omitted: usize,
+    lost_pages: usize,
+    stale_pages: usize,
+    full_copies: usize,
+    superseded: usize,
+) -> Losses {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    Losses {
+        omitted: count(omitted),
+        lost_pages: count(lost_pages),
+        stale_pages: count(stale_pages),
+        full_copies: count(full_copies),
+        superseded: count(superseded),
+        shadow_rollbacks: 0,
+    }
+}
+
 /// Whether [`copy_store_shared`] shares the source's blocks with the copy
 /// (D-198).
 ///
@@ -441,6 +476,32 @@ impl Feed {
     }
 }
 
+/// A volume record pair's winner and its other slot's state as a source
+/// stamp records it (`docs/FORMAT.md` Part IV, section 14's judgement): a
+/// valid slot with its generation; blank only as slot B opposite a winner
+/// of generation 1 in slot A; anything else damaged.
+///
+/// # Errors
+///
+/// `Corruption(Metadata)` if no slot wins.
+pub(crate) fn other_slot(
+    report: &store_io_format::pair::PairReport,
+) -> Result<(store_io_format::slot::SlotInfo, OtherSlot), Error> {
+    let (index, info) = report.winner_info().ok_or_else(corrupt)?;
+    let other = match index {
+        SlotIndex::A => &report.b,
+        SlotIndex::B => &report.a,
+    };
+    let state = match other {
+        SlotStatus::Valid(o) => OtherSlot::Valid {
+            generation: o.generation,
+        },
+        SlotStatus::Blank if index == SlotIndex::A && info.generation == 1 => OtherSlot::Blank,
+        _ => OtherSlot::Damaged,
+    };
+    Ok((info, state))
+}
+
 /// A thread's start failure as an [`OsError`](store_io_core::error::OsError).
 fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
     use store_io_core::error::{OsError, OsErrorSource};
@@ -630,20 +691,18 @@ where
         let pool = dst.inner.pool.clone();
         let stamp_block = 1usize << dst.inner.layout.log2_block;
         let closed = dst.close_clean()?;
-        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let stamp = SourceStamp {
             copy_volume,
             copy_generation: closed.generation,
             copy_other_generation: closed.other_generation,
             copy_owner_generation: closed.owner_generation,
-            losses: Losses {
-                omitted: count(omitted.len()),
-                lost_pages: count(lost_pages.len()),
-                stale_pages: count(stale_pages.len()),
-                full_copies: count(verified_up_to.len()),
-                superseded: count(superseded.len()),
-                shadow_rollbacks: 0,
-            },
+            losses: loss_counts(
+                omitted.len(),
+                lost_pages.len(),
+                stale_pages.len(),
+                verified_up_to.len(),
+                superseded.len(),
+            ),
             ..source
         };
         let bytes = stamp.encode().map_err(|_| corrupt())?;
@@ -693,19 +752,7 @@ where
             .file_identity(&inner.file)
             .map_err(|raw| io(Op::Open, raw))?;
         let meta = lock_meta(&inner.meta);
-        let report = &meta.volume_pair.report;
-        let (index, info) = report.winner_info().ok_or_else(corrupt)?;
-        let other = match index {
-            SlotIndex::A => &report.b,
-            SlotIndex::B => &report.a,
-        };
-        let source_other = match other {
-            SlotStatus::Valid(o) => OtherSlot::Valid {
-                generation: o.generation,
-            },
-            SlotStatus::Blank if index == SlotIndex::A && info.generation == 1 => OtherSlot::Blank,
-            _ => OtherSlot::Damaged,
-        };
+        let (info, source_other) = other_slot(&meta.volume_pair.report)?;
         Ok(SourceStamp {
             copy_volume: [0; 16],
             copy_generation: 0,

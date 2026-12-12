@@ -1,0 +1,358 @@
+//! Copy-and-swap's swap (PLANNING R5.7, V8): [`swap_into`] puts a copy
+//! made by [`copy_store`](crate::copy_store) in its source's place, in one
+//! rename, only if neither store has changed since the copy was made.
+//!
+//! The copy's source stamp (`store.sio.source`, `docs/FORMAT.md` Part IV)
+//! says what the source was when the copy read it and what the copy was
+//! when it was closed. Under the swap lock in the source's directory and
+//! the copy lock in the copy's, the stamp is read; the copy is locked
+//! exclusively (no writer, no reader) and its volume record read without
+//! a writable open (which would rewrite it not clean); the source is
+//! locked shared (a writer refused, readers left alone) and its volume
+//! record read again. Any difference from the stamp refuses the swap
+//! before anything moves. Then the copy is renamed over the source, the
+//! source's directory synced, then the copy's, then the stamp removed.
+//!
+//! A crash leaves the old store or the new one under the source's name,
+//! and the same call run again finishes: it recognises a rename already
+//! made (the copy's directory holding the stamp and no store, the source's
+//! name on a store of the stamp's copy volume id) and a rename whose
+//! source directory alone became durable (one file under both names).
+
+use std::path::Path;
+
+use store_io_core::errno::{is_cross_device, is_not_found};
+use store_io_core::error::{Capability, Error, ErrorContext, Named, NotWrittenCause, Op};
+use store_io_format::stamp::{self, Losses, OtherSlot, SourceStamp};
+use store_io_platform::{FileIdentity, FileMode, FileName, IoOp, Platform, QueueConfig};
+
+use crate::StoreOptions;
+use crate::copy::{COPY_LOCK, CopyReport, other_slot};
+use crate::exec::{LaneMark, Ran, owned_lane, run};
+use crate::layout::Layout;
+use crate::open::{Found, find_volume, locked_container, not_found_or};
+use crate::store::{CONTAINER, corrupt, io, make_pool};
+use crate::target::lock_file;
+
+/// The file in a source's directory whose exclusive lock serializes swaps
+/// into it.
+pub const SWAP_LOCK: &str = "store.sio.swap-lock";
+
+/// What [`swap_into`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SwapReport {
+    /// What the copy could not carry across, as its stamp records (all
+    /// zero for a whole copy).
+    pub losses: Losses,
+    /// The call finished a swap an earlier one began (its rename made).
+    pub resumed: bool,
+}
+
+/// Puts the copy in `copy_dir` (made by [`copy_store`](crate::copy_store)
+/// from the store in `source_dir`) in the source's place: the copy's
+/// container renamed over the source's, both directories synced (the
+/// source's first), the copy's stamp removed. The store under the source's
+/// name then has the copy's volume id: receipts and tickets of the old
+/// store cover nothing in it. Readers of the old store keep reading it
+/// until they close; a writer that opened the old path before the rename
+/// finds, at its open's identity check, the new file.
+///
+/// Refused before anything moves if either store changed since the copy
+/// was made: the source written (a writable open rewrites its volume
+/// record), another file under its name, the copy opened for writing; and
+/// a source whose other volume slot is damaged, which could hide a writer
+/// (`docs/FORMAT.md` Part IV: open it for writing once, remove the copy
+/// and its stamp, and copy again).
+/// `expect`, the copy's report where the caller has it, must match the
+/// stamp's losses. A copy with losses is swapped in only with
+/// `accept_losses`; they are returned either way.
+///
+/// Run again after a crash or a failure, it finishes or refuses: a rename
+/// already made is recognised and completed (`SwapReport::resumed`).
+///
+/// # Errors
+///
+/// `NotWritten(InvalidOptions)` if the two are one directory (under any
+/// two spellings); `NotFound { Store }` if either directory is missing,
+/// or neither names a store; `Locked` while another swap into `source_dir` or a copy into
+/// `copy_dir` runs, a writer or reader holds the copy, or a writer holds
+/// the source; `NotWritten(NoStamp)` if `copy_dir` holds no source stamp
+/// (a finished swap removed it); `Corruption(Metadata)` for a stamp that
+/// does not decode; `NotWritten(SourceChanged)` for a store that differs
+/// from the stamp, or an `expect` whose losses differ;
+/// `NotWritten(LossyCopy)` for losses not accepted; `Unsupported {
+/// Platform }` if the two directories are on different file systems or
+/// the platform cannot rename across them (nothing moved); `Io` for a
+/// failure before the rename (nothing moved), or while removing the
+/// copy's name or the stamp after it (the swap is made: run it again to
+/// finish); `DurabilityUnknown` if the rename or a directory sync after
+/// it failed (run the swap again). The swap lock's file is created in
+/// `source_dir` (and kept) before any check, a refused call included.
+pub fn swap_into<P: Platform>(
+    platform: P,
+    copy_dir: &Path,
+    source_dir: &Path,
+    expect: Option<&CopyReport>,
+    accept_losses: bool,
+) -> Result<SwapReport, Error> {
+    let p = &platform;
+    let cdir = p
+        .open_dir(copy_dir, false)
+        .map_err(|raw| not_found_or(Op::Open, raw, Named::Store))?;
+    let sdir = p
+        .open_dir(source_dir, false)
+        .map_err(|raw| not_found_or(Op::Open, raw, Named::Store))?;
+    let container = name(CONTAINER)?;
+    let stamp_name = name(stamp::FILE_NAME)?;
+    // Both locks first, in every path: one swap into the source at a time,
+    // and no copy into the copy's directory (which would remove the stamp
+    // as a crashed copy's) until the stamp is gone.
+    let _swap_lock = lock_file(p, &sdir, &name(SWAP_LOCK)?)?;
+    let _copy_lock = lock_file(p, &cdir, &name(COPY_LOCK)?)?;
+    let stamp = read_stamp(p, &cdir, &stamp_name)?;
+    // One directory under two spellings: its own container would pass as
+    // the one file under both names below, and be unlinked.
+    if identity_at(p, &sdir, &stamp_name)? == identity_at(p, &cdir, &stamp_name)? {
+        return Err(refused(NotWrittenCause::InvalidOptions));
+    }
+    if let Some(r) = expect {
+        if r.losses() != stamp.losses {
+            return Err(refused(NotWrittenCause::SourceChanged));
+        }
+    }
+    if !stamp.losses.is_empty() && !accept_losses {
+        return Err(refused(NotWrittenCause::LossyCopy));
+    }
+    let report = |resumed| SwapReport {
+        losses: stamp.losses,
+        resumed,
+    };
+
+    // A rename already made (re-run states), before the stamp's comparison
+    // (which the swapped store would fail).
+    let copy_now = identity_at(p, &cdir, &container)?;
+    let source_now = identity_at(p, &sdir, &container)?;
+    match (copy_now, source_now) {
+        (None, Some(_)) => {
+            let file = p
+                .open_file(&sdir, &container, FileMode::ReadOnly)
+                .map_err(|raw| not_found_or(Op::Open, raw, Named::Store))?;
+            if read_volume(p, &sdir, &file)?.volume != stamp.copy_volume {
+                return Err(refused(NotWrittenCause::SourceChanged));
+            }
+            drop(file);
+            finish(p, &sdir, &cdir, &stamp_name)?;
+            return Ok(report(true));
+        }
+        (Some(c), Some(s)) if c == s => {
+            // Only the source's directory became durable: the one file
+            // under both names. The copy's name goes.
+            p.unlink(&cdir, &container)
+                .map_err(|raw| io(Op::Unlink, raw))?;
+            finish(p, &sdir, &cdir, &stamp_name)?;
+            return Ok(report(true));
+        }
+        // Either name holding nothing: the locked opens below say
+        // `NotFound`.
+        _ => {}
+    }
+
+    // The copy, locked exclusively, as it was closed.
+    let (copy, _copy_held) = locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;
+    let c = read_volume(p, &cdir, &copy)?;
+    let as_closed = View {
+        volume: stamp.copy_volume,
+        generation: stamp.copy_generation,
+        owner_generation: stamp.copy_owner_generation,
+        clean: true,
+        other: OtherSlot::Valid {
+            generation: stamp.copy_other_generation,
+        },
+        // Not in the stamp (its generations move with every write).
+        meta_seq: c.meta_seq,
+    };
+    if c != as_closed {
+        return Err(refused(NotWrittenCause::SourceChanged));
+    }
+
+    // The source, locked shared: the file its name holds now, the stamp's.
+    let (source, _source_held) = locked_container(p, &sdir, &container, FileMode::ReadOnly, true)?;
+    let sid = p.file_identity(&source).map_err(|raw| io(Op::Open, raw))?;
+    // The file it locked is the one its name holds (nothing renamed over it
+    // before the lock), and the stamp's.
+    let stamped = FileIdentity {
+        volume: stamp.source_file_volume,
+        file: stamp.source_file_id,
+    };
+    if identity_at(p, &sdir, &container)? != Some(sid) || sid != stamped {
+        return Err(refused(NotWrittenCause::SourceChanged));
+    }
+    let as_read = View {
+        volume: stamp.source_volume,
+        generation: stamp.source_generation,
+        meta_seq: stamp.source_meta_seq,
+        owner_generation: stamp.source_owner_generation,
+        clean: stamp.source_clean,
+        other: stamp.source_other,
+    };
+    // A writer's newer slot that later fails to read would leave the record
+    // as the stamp has it, its other slot damaged (FORMAT Part IV): a
+    // damaged slot hides a writer, now or when the copy read it.
+    if read_volume(p, &sdir, &source)? != as_read || as_read.other == OtherSlot::Damaged {
+        return Err(refused(NotWrittenCause::SourceChanged));
+    }
+
+    // Two file systems: the rename refuses, nothing moved.
+    match p.rename_across(&cdir, &container, &sdir, &container, &copy) {
+        Some(Ok(())) => {}
+        None => {
+            return Err(Error::Unsupported {
+                what: Capability::Platform,
+            });
+        }
+        Some(Err(raw)) if is_cross_device(raw) => {
+            return Err(Error::Unsupported {
+                what: Capability::Platform,
+            });
+        }
+        Some(Err(raw)) => return Err(unknown(Op::Rename, raw)),
+    }
+    finish(p, &sdir, &cdir, &stamp_name)?;
+    Ok(report(false))
+}
+
+/// After the rename: the source's directory synced (the new store's name
+/// durable before the copy's is let go), then the copy's, then the stamp
+/// removed (a stamp left behind is a swap this call finishes when run
+/// again).
+fn finish<P: Platform>(
+    p: &P,
+    sdir: &P::Dir,
+    cdir: &P::Dir,
+    stamp_name: &FileName,
+) -> Result<(), Error> {
+    p.sync_dir(sdir).map_err(|raw| unknown(Op::SyncDir, raw))?;
+    p.sync_dir(cdir).map_err(|raw| unknown(Op::SyncDir, raw))?;
+    p.unlink(cdir, stamp_name)
+        .map_err(|raw| io(Op::Unlink, raw))?;
+    p.sync_dir(cdir).map_err(|raw| io(Op::SyncDir, raw))
+}
+
+/// The copy's source stamp.
+fn read_stamp<P: Platform>(
+    p: &P,
+    dir: &P::Dir,
+    stamp_name: &FileName,
+) -> Result<SourceStamp, Error> {
+    let file = match p.open_file(dir, stamp_name, FileMode::ReadOnly) {
+        Ok(f) => f,
+        Err(raw) if is_not_found(raw) => return Err(refused(NotWrittenCause::NoStamp)),
+        Err(raw) => return Err(io(Op::Open, raw)),
+    };
+    let ev = p.probe(dir, &file).map_err(|raw| io(Op::Probe, raw))?;
+    let pool = make_pool(&ev, &Layout::v1(12, 12), &StoreOptions::default(), false)?;
+    let buf = pool
+        .take(4096)
+        .map_err(|_| refused(NotWrittenCause::PoolExhausted))?;
+    let queue = p
+        .queue(QueueConfig {
+            depth: 1,
+            ..QueueConfig::default()
+        })
+        .map_err(|raw| io(Op::Queue, raw))?;
+    let mut lane = owned_lane(queue, &std::sync::Arc::new(LaneMark::new()), 1);
+    // The decoder refuses anything but exactly the stamp's length (a file
+    // of a block or more included).
+    match run(
+        &mut lane,
+        IoOp::Read {
+            file: &file,
+            offset: 0,
+            buf,
+        },
+    ) {
+        Ok(Ran::Done {
+            buf: Some(b),
+            result: Ok(n),
+        }) => stamp::decode(&b.as_slice()[..n.min(4096)]).map_err(|_| corrupt()),
+        Ok(Ran::Done {
+            result: Err(raw), ..
+        })
+        | Ok(Ran::Abandoned(raw))
+        | Err((_, Some(raw))) => Err(io(Op::Read, raw)),
+        Err((_, None)) => Err(refused(NotWrittenCause::QueueFull)),
+        Ok(Ran::Done { .. }) => Err(corrupt()),
+    }
+}
+
+/// A container's volume record as the swap compares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct View {
+    volume: [u8; 16],
+    generation: u64,
+    meta_seq: u64,
+    owner_generation: u64,
+    clean: bool,
+    other: OtherSlot,
+}
+
+/// The volume record of the container `file` (in `dir`), read as an open
+/// reads it, without writing.
+fn read_volume<P: Platform>(p: &P, dir: &P::Dir, file: &P::File) -> Result<View, Error> {
+    let ev = p.probe(dir, file).map_err(|raw| io(Op::Probe, raw))?;
+    let pool = make_pool(&ev, &Layout::v1(16, 16), &StoreOptions::default(), false)?;
+    let queue = p
+        .queue(QueueConfig {
+            depth: 1,
+            ..QueueConfig::default()
+        })
+        .map_err(|raw| io(Op::Queue, raw))?;
+    let mut lane = owned_lane(queue, &std::sync::Arc::new(LaneMark::new()), 1);
+    let (volume, _layout, found, pair) = find_volume(&mut lane, file, &pool)?;
+    let (info, other) = other_slot(&pair.report)?;
+    let (owner_generation, clean) = match &found {
+        Found::V1(vm) => (vm.owner_generation, false),
+        Found::V2(vm) => (vm.base.owner_generation, vm.clean_close),
+    };
+    Ok(View {
+        volume: *volume.as_bytes(),
+        generation: info.generation,
+        meta_seq: info.meta_seq,
+        owner_generation,
+        clean,
+        other,
+    })
+}
+
+/// The identity of the file `n` names in `dir`, `None` if nothing.
+fn identity_at<P: Platform>(
+    p: &P,
+    dir: &P::Dir,
+    n: &FileName,
+) -> Result<Option<FileIdentity>, Error> {
+    match p.path_identity(dir, n) {
+        Ok(id) => Ok(Some(id)),
+        Err(raw) if is_not_found(raw) => Ok(None),
+        Err(raw) => Err(io(Op::Open, raw)),
+    }
+}
+
+fn name(s: &str) -> Result<FileName, Error> {
+    FileName::new(s).map_err(|_| refused(NotWrittenCause::InvalidName))
+}
+
+fn refused(cause: NotWrittenCause) -> Error {
+    Error::NotWritten {
+        cause,
+        ctx: ErrorContext::default(),
+    }
+}
+
+fn unknown(op: Op, raw: store_io_core::error::OsError) -> Error {
+    Error::DurabilityUnknown {
+        op,
+        raw: Some(raw),
+        ctx: ErrorContext::default(),
+    }
+}

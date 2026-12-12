@@ -213,6 +213,20 @@ pub enum NotWrittenCause {
     /// renamed away), or a copy was moved away without its stamp. Nothing
     /// was written. Finish the swap, or remove the stamp.
     SwapPending,
+    /// A swap's source changed since its copy was made (a writer opened
+    /// it, another file is under its name; or its other volume slot is
+    /// damaged, which could hide a writer), or its copy since it was
+    /// closed, or the given report is not the copy's: swapping would lose
+    /// what changed. Nothing was moved. Remove the copy and its stamp
+    /// (`store.sio`, `store.sio.source`), and copy again.
+    SourceChanged,
+    /// A swap's copy directory holds no source stamp: not a copy
+    /// `copy_store` made, or one whose swap finished. Nothing was moved.
+    NoStamp,
+    /// A swap's copy could not carry everything across (its stamp records
+    /// losses): swapped in only when the caller accepts them. Nothing was
+    /// moved.
+    LossyCopy,
 }
 
 impl fmt::Display for NotWrittenCause {
@@ -243,6 +257,11 @@ impl fmt::Display for NotWrittenCause {
             Self::NotPrefix => "a dependency on an append region is not a durable prefix",
             Self::SameDevice => "two copies are not on devices known to be distinct",
             Self::Paced => "background work paced while commits are active: reap and retry",
+            Self::SourceChanged => {
+                "the source or its copy changed since the copy was made: remove the copy and its stamp, and copy again"
+            }
+            Self::NoStamp => "no source stamp beside the copy: not a copy made by copy_store, or its swap finished",
+            Self::LossyCopy => "the copy could not carry everything across: accept its losses to swap it in",
             Self::SwapPending => {
                 "the directory holds a copy's source stamp and no store: finish the swap out of it, or remove store.sio.source"
             }

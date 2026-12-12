@@ -117,6 +117,8 @@ V2 = "crates/store-io-engine/src/v2.rs"
 COPY_SRC = "crates/store-io-engine/src/copy.rs"
 # The target directory of a copy or an import (factored out of copy.rs, V6c2b).
 TARGET_SRC = "crates/store-io-engine/src/target.rs"
+SWAP_SRC = "crates/store-io-engine/src/swap.rs"
+SWAPT = ["-p", "store-io-engine", "--test", "swap"]
 COPYT = ["-p", "store-io-engine", "--test", "copy"]
 STAMPT = ["-p", "store-io-engine", "--test", "copy_stamp"]
 CLOSE_T = ["-p", "store-io-engine", "--lib", "close_clean"]
@@ -1033,7 +1035,7 @@ M = [
  (COPY_SRC, "o.len() > max_object(log2)", "o.len() > max_object(log2) + 100", COPYT),
  (TARGET_SRC, "            Ok(_) => Err(Error::AlreadyExists { what: Named::Store }),", "            Ok(_) => Ok(()),", COPYT),
  (COPY_SRC, '                .find(|&id| still(id))', '                .find(|&id| still(id) && false)', COPYT),
- (TARGET_SRC, "        let lock = platform.lock_exclusive(&lock_file).map_err(|raw| {", "        let lock = platform.lock_shared(&lock_file).map_err(|raw| {", COPYT),
+ (TARGET_SRC, "    let lock = platform.lock_exclusive(&file).map_err(|raw| {", "    let lock = platform.lock_shared(&file).map_err(|raw| {", COPYT),
  (TARGET_SRC, "        match platform.rename_noreplace(&self.dir, &self.temp, &self.final_name, &file) {", "        match platform.rename_replace(&self.dir, &self.temp, &self.final_name, &file) {", COPYT),
  (TARGET_SRC, "            Err(raw) if is_not_found(raw) => Ok(()),\n            Err(raw) => Err(io(Op::Open, raw)),", "            Err(_) => Ok(()),", COPYT),
  (COPY_SRC, "if dst.report().block_size != block {", "if dst.report().block_size != block && false {", COPYT),
@@ -1524,7 +1526,7 @@ M = [
  ('crates/store-io-engine/src/open.rs', '            if store_io_core::errno::is_lock_held(raw) {', '            if store_io_core::errno::is_lock_held(raw) || true {', ["-p", "store-io-engine", "--test", "store"]),
  ('crates/store-io-engine/src/create.rs', '                    if store_io_core::errno::is_lock_held(raw) {', '                    if store_io_core::errno::is_lock_held(raw) || true {', ["-p", "store-io-engine", "--test", "store"]),
  ('crates/store-io-engine/src/create.rs', '            if store_io_core::errno::is_lock_held(raw) {\n                exists()', '            if store_io_core::errno::is_lock_held(raw) || true {\n                exists()', ["-p", "store-io-engine", "--test", "store"]),
- (TARGET_SRC, '            if is_lock_held(raw) {', '            if is_lock_held(raw) || true {', ["-p", "store-io-engine", "--test", "copy"]),
+ (TARGET_SRC, '        if is_lock_held(raw) {\n            Error::Locked\n        } else {\n            io(Op::Lock, raw)', '        if is_lock_held(raw) || true {\n            Error::Locked\n        } else {\n            io(Op::Lock, raw)', ["-p", "store-io-engine", "--test", "copy"]),
  ('crates/store-io-engine/src/open.rs', '            platform.sync_dir(&dir).map_err(|e| {', '            Ok::<(), store_io_platform::OsError>(()).map_err(|e| {', COPYT),
  ('crates/store-io-engine/src/open.rs', '            platform.sync_dir(&dir).map_err(|e| {', '            let _ = platform.sync_dir(&dir);\n            Ok::<(), store_io_platform::OsError>(()).map_err(|e| {', COPYT),
  ('crates/store-io-engine/src/open.rs', '                if store_io_core::errno::is_unsupported(e) {\n                    Error::Unsupported {\n                        what: store_io_core::error::Capability::DirectoryFlush,', '                if store_io_core::errno::is_unsupported(e) && false {\n                    Error::Unsupported {\n                        what: store_io_core::error::Capability::DirectoryFlush,', COPYT),
@@ -2653,9 +2655,9 @@ M = [
  # fallible and its generations, the loss counts, the stamp written,
  # cut, flushed and its directory synced before the rename, and the
  # leftover rules (a stamp beside a temporary removed, alone refused).
- (COPY_SRC, '            SlotIndex::A => &report.b,\n            SlotIndex::B => &report.a,\n        };\n        let source_other', '            SlotIndex::A => &report.a,\n            SlotIndex::B => &report.b,\n        };\n        let source_other', STAMPT),
- (COPY_SRC, '            SlotStatus::Blank if index == SlotIndex::A && info.generation == 1 => OtherSlot::Blank,', '            SlotStatus::Blank if info.generation == 1 => OtherSlot::Blank,', STAMPT),
- (COPY_SRC, '            SlotStatus::Blank if index == SlotIndex::A && info.generation == 1 => OtherSlot::Blank,', '            SlotStatus::Blank if index == SlotIndex::A => OtherSlot::Blank,', STAMPT),
+ (COPY_SRC, '        SlotIndex::A => &report.b,\n        SlotIndex::B => &report.a,\n    };\n    let state', '        SlotIndex::A => &report.a,\n        SlotIndex::B => &report.b,\n    };\n    let state', STAMPT),
+ (COPY_SRC, '        SlotStatus::Blank if index == SlotIndex::A && info.generation == 1 => OtherSlot::Blank,', '        SlotStatus::Blank if info.generation == 1 => OtherSlot::Blank,', STAMPT),
+ (COPY_SRC, '        SlotStatus::Blank if index == SlotIndex::A && info.generation == 1 => OtherSlot::Blank,', '        SlotStatus::Blank if index == SlotIndex::A => OtherSlot::Blank,', STAMPT),
  (COPY_SRC, '            source_clean: meta.v2.as_ref().is_some_and(|v2| v2.volume.clean_close),', '            source_clean: meta.v2.as_ref().is_some_and(|v2| !v2.volume.clean_close),', STAMPT),
  (COPY_SRC, '            source_meta_seq: info.meta_seq,', '            source_meta_seq: info.meta_seq + 1,', STAMPT),
  (COPY_SRC, '            source_owner_generation: meta.volume.owner_generation,', '            source_owner_generation: self.inner.owner_generation,', STAMPT),
@@ -2664,11 +2666,11 @@ M = [
  (COPY_SRC, '        let closed = dst.close_clean()?;', '        let closed = dst.close_clean().unwrap_or(crate::v2::Closed {\n            generation: 2,\n            other_generation: 1,\n            owner_generation: 1,\n        });', COPYT),
  (COPY_SRC, '            copy_generation: closed.generation,\n            copy_other_generation: closed.other_generation,', '            copy_generation: closed.generation + 1,\n            copy_other_generation: closed.other_generation,', STAMPT),
  (COPY_SRC, '            copy_owner_generation: closed.owner_generation,', '            copy_owner_generation: closed.owner_generation + 1,', STAMPT),
- (COPY_SRC, '                omitted: count(omitted.len()),', '                omitted: 0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
- (COPY_SRC, '                lost_pages: count(lost_pages.len()),', '                lost_pages: 0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
- (COPY_SRC, '                stale_pages: count(stale_pages.len()),', '                stale_pages: 0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
- (COPY_SRC, '                full_copies: count(verified_up_to.len()),', '                full_copies: 0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
- (COPY_SRC, '                superseded: count(superseded.len()),', '                superseded: 0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
+ (COPY_SRC, '        omitted: count(omitted),', '        omitted: count(omitted) & 0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
+ (COPY_SRC, '        lost_pages: count(lost_pages),', '        lost_pages: count(lost_pages) & 0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
+ (COPY_SRC, '        stale_pages: count(stale_pages),', '        stale_pages: count(stale_pages) & 0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
+ (COPY_SRC, '        full_copies: count(full_copies),', '        full_copies: count(full_copies) & 0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
+ (COPY_SRC, '        superseded: count(superseded),', '        superseded: count(superseded) & 0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
  (COPY_SRC, '        target.write_stamp(&platform, &pool, stamp_block, &bytes)?;', '        let _ = target.write_stamp(&platform, &pool, stamp_block, &bytes);', COPYT),
  (V2, '        if inner.read_only || std::sync::Arc::strong_count(inner) != 1 || inner.meta.is_poisoned() {', '        if std::sync::Arc::strong_count(inner) != 1 || inner.meta.is_poisoned() {', CLOSE_T),
  (V2, '        if inner.read_only || std::sync::Arc::strong_count(inner) != 1 || inner.meta.is_poisoned() {', '        if inner.read_only || inner.meta.is_poisoned() {', CLOSE_T),
@@ -2706,6 +2708,56 @@ M = [
  ("crates/store-io-sim/src/world.rs", '        if self.lookup(to_dir, to) == Ok(id) {', '        if false && self.lookup(to_dir, to) == Ok(id) {', SIM_MODEL_T),
  ("crates/store-io-sim/src/world.rs", '            .entries\n            .remove(from);\n        let d = self.dirs.get_mut(to_dir)', '            .entries\n            .get(from);\n        let d = self.dirs.get_mut(to_dir)', SIM_MODEL_T),
  ("crates/store-io-sim/src/platform.rs", '            // As Windows: a handle that can rename (writable, live).\n            file.check(&w, true)?;\n', '            // As Windows: a handle that can rename (writable, live).\n            let _ = file;\n', SIM_MODEL_T),
+ # V8c2: swap_into: both locks, the stamp's losses against the report and
+ # the caller's acceptance, the re-run states (a rename already made, the
+ # one file under both names), the copy held exclusively and compared as
+ # closed, the source held shared and compared as read (its file locked
+ # the one its name holds, its other slot not damaged), the cross-device
+ # refusal, the syncs in their order and the stamp removed last, the
+ # stamp read whole; CopyReport::losses.
+ (SWAP_SRC, '    let _swap_lock = lock_file(p, &sdir, &name(SWAP_LOCK)?)?;', '    let _swap_lock = name(SWAP_LOCK)?;', SWAPT),
+ (SWAP_SRC, '    let _copy_lock = lock_file(p, &cdir, &name(COPY_LOCK)?)?;', '    let _copy_lock = name(COPY_LOCK)?;', SWAPT),
+ (SWAP_SRC, '        if r.losses() != stamp.losses {', '        if false && r.losses() != stamp.losses {', SWAPT),
+ (SWAP_SRC, '    if !stamp.losses.is_empty() && !accept_losses {', '    if false && !stamp.losses.is_empty() && !accept_losses {', SWAPT),
+ (SWAP_SRC, '    if !stamp.losses.is_empty() && !accept_losses {', '    if !stamp.losses.is_empty() && (!accept_losses || true) {', SWAPT),
+ (SWAP_SRC, '            if read_volume(p, &sdir, &file)?.volume != stamp.copy_volume {', '            if false && read_volume(p, &sdir, &file)?.volume != stamp.copy_volume {', SWAPT),
+ (SWAP_SRC, '            finish(p, &sdir, &cdir, &stamp_name)?;\n            return Ok(report(true));\n        }\n        (Some(c)', '            finish(p, &sdir, &cdir, &stamp_name)?;\n            return Ok(report(false));\n        }\n        (Some(c)', SWAPT),
+ (SWAP_SRC, '            p.unlink(&cdir, &container)\n                .map_err(|raw| io(Op::Unlink, raw))?;\n', '            let _ = &container;\n', SWAPT),
+ (SWAP_SRC, '        (Some(c), Some(s)) if c == s => {', '        (Some(c), Some(s)) if c == s && false => {', SWAPT),
+ (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;', 'locked_container(p, &cdir, &container, FileMode::ReadWrite, true)?;', SWAPT),
+ (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;', 'locked_container(p, &cdir, &container, FileMode::ReadOnly, false)?;', SWAPT),
+ (SWAP_SRC, '        generation: stamp.copy_generation,', '        generation: stamp.copy_generation + 1,', SWAPT),
+ (SWAP_SRC, '        owner_generation: stamp.copy_owner_generation,', '        owner_generation: stamp.copy_owner_generation + 1,', SWAPT),
+ (SWAP_SRC, '        clean: true,', '        clean: false,', SWAPT),
+ (SWAP_SRC, '            generation: stamp.copy_other_generation,', '            generation: stamp.copy_other_generation + 1,', SWAPT),
+ (SWAP_SRC, '    if c != as_closed {', '    if false && c != as_closed {', SWAPT),
+ (SWAP_SRC, 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true)?;', 'locked_container(p, &sdir, &container, FileMode::ReadOnly, false)?;', SWAPT),
+ (SWAP_SRC, '    if identity_at(p, &sdir, &container)? != Some(sid) || sid != stamped {', '    if sid != stamped {', SWAPT),
+ (SWAP_SRC, '    if identity_at(p, &sdir, &container)? != Some(sid) || sid != stamped {', '    if identity_at(p, &sdir, &container)? != Some(sid) || (sid != stamped && false) {', SWAPT),
+ (SWAP_SRC, '        volume: stamp.source_file_volume,', '        volume: stamp.source_file_volume ^ 1,', SWAPT),
+ (SWAP_SRC, '        file: stamp.source_file_id,', '        file: stamp.source_file_id + 1,', SWAPT),
+ (SWAP_SRC, '        volume: stamp.source_volume,', '        volume: stamp.copy_volume,', SWAPT),
+ (SWAP_SRC, '        generation: stamp.source_generation,', '        generation: stamp.source_generation + 1,', SWAPT),
+ (SWAP_SRC, '        meta_seq: stamp.source_meta_seq,', '        meta_seq: stamp.source_meta_seq + 1,', SWAPT),
+ (SWAP_SRC, '        owner_generation: stamp.source_owner_generation,', '        owner_generation: stamp.source_owner_generation + 1,', SWAPT),
+ (SWAP_SRC, '        clean: stamp.source_clean,', '        clean: !stamp.source_clean,', SWAPT),
+ (SWAP_SRC, '    if read_volume(p, &sdir, &source)? != as_read || as_read.other == OtherSlot::Damaged {', '    if read_volume(p, &sdir, &source)? != as_read {', SWAPT),
+ (SWAP_SRC, '    if read_volume(p, &sdir, &source)? != as_read || as_read.other == OtherSlot::Damaged {', '    if as_read.other == OtherSlot::Damaged {', SWAPT),
+ (SWAP_SRC, '        Some(Err(raw)) if is_cross_device(raw) => {', '        Some(Err(raw)) if false && is_cross_device(raw) => {', SWAPT),
+ (SWAP_SRC, '    p.sync_dir(sdir).map_err(|raw| unknown(Op::SyncDir, raw))?;\n', '    let _ = sdir;\n', SWAPT),
+ (SWAP_SRC, '    p.sync_dir(sdir).map_err(|raw| unknown(Op::SyncDir, raw))?;\n    p.sync_dir(cdir).map_err(|raw| unknown(Op::SyncDir, raw))?;\n', '    p.sync_dir(cdir).map_err(|raw| unknown(Op::SyncDir, raw))?;\n    p.sync_dir(sdir).map_err(|raw| unknown(Op::SyncDir, raw))?;\n', SWAPT),
+ (SWAP_SRC, '    p.sync_dir(cdir).map_err(|raw| unknown(Op::SyncDir, raw))?;\n    p.unlink', '    p.unlink', SWAPT),
+ (SWAP_SRC, '    p.unlink(cdir, stamp_name)\n        .map_err(|raw| io(Op::Unlink, raw))?;\n', '    let _ = stamp_name;\n', SWAPT),
+ (SWAP_SRC, '    p.sync_dir(cdir).map_err(|raw| io(Op::SyncDir, raw))\n}', '    Ok(())\n}', SWAPT),
+ (SWAP_SRC, '        }) => stamp::decode(&b.as_slice()[..n.min(4096)]).map_err(|_| corrupt()),', '        }) => stamp::decode(&b.as_slice()[..stamp::LEN.min(n)]).map_err(|_| corrupt()),', SWAPT),
+ (SWAP_SRC, '        Err(raw) if is_not_found(raw) => return Err(refused(NotWrittenCause::NoStamp)),', '        Err(raw) if false && is_not_found(raw) => return Err(refused(NotWrittenCause::NoStamp)),', SWAPT),
+ (SWAP_SRC, '    if identity_at(p, &sdir, &stamp_name)? == identity_at(p, &cdir, &stamp_name)? {', '    if false && identity_at(p, &sdir, &stamp_name)? == identity_at(p, &cdir, &stamp_name)? {', SWAPT),
+ (SWAP_SRC, '    p.sync_dir(sdir).map_err(|raw| unknown(Op::SyncDir, raw))?;', '    p.sync_dir(sdir).map_err(|raw| io(Op::SyncDir, raw))?;', SWAPT),
+ (SWAP_SRC, '    p.sync_dir(cdir).map_err(|raw| unknown(Op::SyncDir, raw))?;', '    p.sync_dir(cdir).map_err(|raw| io(Op::SyncDir, raw))?;', SWAPT),
+ (COPY_SRC, '            self.lost_pages.len(),', '            self.omitted.len(),', SWAPT),
+ (COPY_SRC, '            self.stale_pages.len(),\n            self.verified_up_to.len(),', '            self.verified_up_to.len(),\n            self.stale_pages.len(),', ["-p", "store-io-engine", "--test", "copy_stale"]),
+ (COPY_SRC, '            self.omitted.len(),\n            self.lost_pages.len(),', '            self.lost_pages.len(),\n            self.omitted.len(),', ["-p", "store-io-engine", "--test", "copy_stale"]),
+ (COPY_SRC, '            self.superseded.len(),', '            0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
 ]
 
 def kill_stuck_tests():

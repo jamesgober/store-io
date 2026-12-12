@@ -1,0 +1,167 @@
+//! `swap_into` (copy-and-swap, R5.7) on the real file system under
+//! `$STORE_IO_TEST_DIR` (else as tests/native.rs): the copy renamed over
+//! its source while a reader holds the source open (the reader keeps its
+//! bytes; on Windows this is the POSIX-semantics rename by handle), a
+//! writer of the source locking it out, and a source written since the
+//! copy refused.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, unused_results)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use store_io::{CopyOptions, Error, NotWrittenCause, Store, StoreOptions, Trust};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let base = std::env::var_os("STORE_IO_TEST_DIR")
+            .or_else(|| std::env::var_os("HOME").filter(|_| cfg!(target_os = "linux")))
+            .map_or_else(std::env::temp_dir, PathBuf::from);
+        let d = base.join(format!(
+            ".store-io-swap-{}-{}-{tag}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        Self(d)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _cleanup = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Default trust where the device is accepted, the labelled override where
+/// it is refused.
+fn options_for(dir: &Path) -> StoreOptions {
+    let probe = store_io::probe(dir).unwrap();
+    let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
+    StoreOptions {
+        trust: Trust {
+            override_refusal: refused,
+            ..Trust::default()
+        },
+        ..StoreOptions::default()
+    }
+}
+
+/// A closed store in `dir` whose page and object are `tag`.
+fn store(dir: &Path, opts: &StoreOptions, tag: u8) {
+    let s = Store::create(dir, opts.clone()).unwrap();
+    let pages = s.provision_page_region("pages", 1 << 16).unwrap();
+    let _receipt = pages
+        .write_durable(pages.pos(0).unwrap(), &[tag; 4096])
+        .unwrap();
+    let _receipt = s
+        .provision_slot("manifest")
+        .unwrap()
+        .commit(&[tag])
+        .unwrap();
+    drop((pages, s));
+}
+
+fn page(s: &Store) -> u8 {
+    let pages = s.page_region("pages").unwrap();
+    let mut b = vec![0u8; 4096];
+    pages.read(pages.pos(0).unwrap(), &mut b).unwrap();
+    assert!(b.iter().all(|&x| x == b[0]));
+    b[0]
+}
+
+fn copy(from: &Path, to: &Path, opts: &StoreOptions) -> store_io::CopyReport {
+    store_io::copy_store(
+        from,
+        to,
+        CopyOptions {
+            store: opts.clone(),
+            ..CopyOptions::default()
+        },
+    )
+    .unwrap()
+}
+
+/// The copy in the source's place, with a reader of the source open
+/// throughout: the reader keeps the old store's bytes, the source's path
+/// opens the copy (its own volume, the source's data, writable), and the
+/// copy's directory holds no store.
+#[test]
+fn test_the_native_backend_swaps_a_copy_under_a_reader() {
+    let t = TempDir::new("reader");
+    let (src, dst) = (t.0.join("src"), t.0.join("dst"));
+    std::fs::create_dir_all(&src).unwrap();
+    let opts = options_for(&src);
+    store(&src, &opts, 0x11);
+    let report = copy(&src, &dst, &opts);
+    let reader = Store::open_readonly_with(&src, opts.clone()).unwrap();
+    let r = store_io::swap_into(&dst, &src, Some(&report), false).unwrap();
+    assert!(r.losses.is_empty());
+    assert!(!r.resumed);
+    assert_eq!(page(&reader), 0x11, "the reader's old store");
+    let s = Store::open_with(&src, opts.clone()).unwrap();
+    assert_eq!(page(&s), 0x11);
+    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), [0x11]);
+    let _receipt = s
+        .page_region("pages")
+        .unwrap()
+        .write_durable(
+            s.page_region("pages").unwrap().pos(0).unwrap(),
+            &[0x22; 4096],
+        )
+        .unwrap();
+    assert_eq!(page(&reader), 0x11, "the reader's store is not the new one");
+    drop((s, reader));
+    assert!(!dst.join(store_io::CONTAINER).exists());
+    assert!(!dst.join("store.sio.source").exists());
+    let s = Store::open_readonly_with(&src, opts).unwrap();
+    assert_eq!(page(&s), 0x22);
+}
+
+/// A writer of the source locks a swap out; a source written since the
+/// copy is refused `SourceChanged`; the copy's directory given as both,
+/// under two spellings, is refused; none moves anything.
+#[test]
+fn test_the_native_backend_refuses_a_held_or_changed_source() {
+    let t = TempDir::new("refused");
+    let (src, dst) = (t.0.join("src"), t.0.join("dst"));
+    std::fs::create_dir_all(&src).unwrap();
+    let opts = options_for(&src);
+    store(&src, &opts, 0x33);
+    copy(&src, &dst, &opts);
+    let w = Store::open_with(&src, opts.clone()).unwrap();
+    let e = store_io::swap_into(&dst, &src, None, false).unwrap_err();
+    assert!(matches!(e, Error::Locked), "{e:?}");
+    drop(w);
+    let e = store_io::swap_into(&dst, &src, None, false).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            Error::NotWritten {
+                cause: NotWrittenCause::SourceChanged,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert!(dst.join(store_io::CONTAINER).exists());
+    assert!(dst.join("store.sio.source").exists());
+    // The copy's directory under two spellings: refused, the copy kept.
+    let other_spelling = dst.join("..").join("dst");
+    let e = store_io::swap_into(&dst, &other_spelling, None, false).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            Error::NotWritten {
+                cause: NotWrittenCause::InvalidOptions,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert!(dst.join(store_io::CONTAINER).exists());
+    assert!(dst.join("store.sio.source").exists());
+}

@@ -494,7 +494,7 @@ where
 /// names now; a second mismatch is `Locked` (the path is being swapped
 /// again). A reader of the old file keeps reading what it opened, as every
 /// reader of a swapped store does.
-fn locked_container<P: Platform>(
+pub(crate) fn locked_container<P: Platform>(
     platform: &P,
     dir: &P::Dir,
     name: &FileName,
@@ -545,14 +545,14 @@ fn flush_handles<P: Platform>(platform: &P, file: &P::File, lanes: usize) -> Vec
 }
 
 /// The volume record found, by format.
-enum Found {
+pub(crate) enum Found {
     V1(VolumeMeta),
     V2(store_io_format::meta2::VolumeMeta2),
 }
 
 /// Finds the volume record by trying every legal block size; the slot's
 /// `format_major` says which format to read it as.
-fn find_volume<Q: Queue>(
+pub(crate) fn find_volume<Q: Queue>(
     q: &mut Lane<Q>,
     file: &Q::File,
     pool: &BufPool,
@@ -732,7 +732,7 @@ fn may_share_blocks(kind: FsKind) -> bool {
     )
 }
 
-fn not_found_or(op: Op, raw: OsError, what: Named) -> Error {
+pub(crate) fn not_found_or(op: Op, raw: OsError, what: Named) -> Error {
     if store_io_core::errno::is_not_found(raw) {
         Error::NotFound { what }
     } else {

@@ -80,6 +80,7 @@ mod store;
 mod store_sink;
 mod stream;
 mod submitter;
+mod swap;
 mod sync;
 mod target;
 #[cfg(feature = "sim-hooks")]
@@ -123,7 +124,9 @@ pub use store::{
     StoreReport, Unavailable, UnavailableRegion,
 };
 pub use store_io_format::meta::{FillPattern, RegionKind};
+pub use store_io_format::stamp::Losses as CopyLosses;
 pub use store_sink::{StoreSink, StoreSinkOptions};
 pub use stream::{Chunk, ReadStream, StreamOptions, StreamRange};
 pub use submitter::{MAX_DEPTH, Submitter};
+pub use swap::{SWAP_LOCK, SwapReport, swap_into};
 pub use unshare::UnshareReport;

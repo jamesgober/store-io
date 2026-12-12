@@ -227,6 +227,7 @@ A caller's `scan` is a background call (I/O class `Background`): it reads in `ba
 |---|---|
 | `probe(dir) -> Result<Probe>` | The `Evidence` and `ClassDecision` for the device under an existing directory (creates and removes a small temporary file). |
 | `copy_store(from, to, CopyOptions) -> Result<CopyReport>` | Copies a store (format 1 or 2) into a new format-2 store in `to`: the source opened read-only, every region recreated with its attributes and data, built under `COPYING`, closed cleanly (a failed close fails the copy), its source stamp `store.sio.source` written durably beside it (what a swap compares: [FORMAT Part IV](FORMAT.md#part-iv-the-source-stamp-storesiosource)), and renamed into place only when whole and durable (`to`'s `COPY_LOCK` held throughout). A stamp left with no temporary store is a swap not finished: `NotWritten(SwapPending)`. `CopyOptions::store` holds the target's `StoreOptions` (trust among them). `CopyOptions::accept_stale_pages` copies a source with a stale or lost table page or unusable entries instead of refusing it: a stale page's regions in full. `CopyReport` has `regions`, `bytes`, `source_format`, and, for such a copy, `omitted`, `lost_pages`, `stale_pages`, `verified_up_to` and `superseded` (what the copy cannot vouch for: [GUIDE §15](GUIDE.md#15-a-damaged-region-table-the-three-ways-out)). |
+| `swap_into(copy_dir, source_dir, expect: Option<&CopyReport>, accept_losses) -> Result<SwapReport>` | Puts the copy in `copy_dir` (made by `copy_store` from the store in `source_dir`) in its source's place, in one rename, only if neither store changed since the copy (its stamp compared: [FORMAT Part IV](FORMAT.md#part-iv-the-source-stamp-storesiosource)), else `NotWritten(SourceChanged)` with nothing moved. The source's directory synced first, then the copy's, then the stamp removed; run again after a crash, it finishes (`SwapReport::resumed`). `Locked` while a writer holds the source, anyone holds the copy, or another swap (`SWAP_LOCK`, `store.sio.swap-lock` in the source's directory) or copy (`COPY_LOCK`) runs there; readers of the source keep the old store. `NotWritten(NoStamp)` without a stamp, `NotWritten(LossyCopy)` for losses not accepted (`SwapReport::losses`), `Unsupported(Platform)` across file systems. The swapped store has the copy's volume id. `CopyReport::losses()` gives a report's counts as the stamp records them (`CopyLosses`). |
 | `DurabilityClass` | `PowerSafe`, `FlushRequired`, `Unverified`, `Unsafe`. |
 | `ReceiptLabel` | `Evidence`, `Certified(id)`, `Attested(id)`, `Overridden(reasons)`. |
 | `ClassDecision` | `class`, `label`, `durable_open: DurableOpen` (`Allowed`, `Overridden`, `RefusedUnsafe`, `RefusedUnverified`), `reasons: ReasonSet`, `missing: MissingSet`, `power_safe_candidate`. |
@@ -241,7 +242,7 @@ A caller's `scan` is a background call (I/O class `Background`): it reads in `ba
 
 | Variant | Meaning |
 |---|---|
-| `NotWritten { cause: NotWrittenCause, ctx }` | Refused before reaching the device; media untouched. Causes include `Misaligned`, `OutOfBounds`, `ForeignPosition`, `SameDevice`, `StaleGeneration`, `PoolExhausted`, `NotReady`, `RegionFull`, `Empty`, `TooLarge`, `InvalidName`, `ReadOnly`, `QueueFull`, `NotPositioned`, `Overlap`, `NotPrefix`, `SwapPending`. |
+| `NotWritten { cause: NotWrittenCause, ctx }` | Refused before reaching the device; media untouched. Causes include `Misaligned`, `OutOfBounds`, `ForeignPosition`, `SameDevice`, `StaleGeneration`, `PoolExhausted`, `NotReady`, `RegionFull`, `Empty`, `TooLarge`, `InvalidName`, `ReadOnly`, `QueueFull`, `NotPositioned`, `Overlap`, `NotPrefix`, `SwapPending`, `SourceChanged`, `NoStamp`, `LossyCopy`. |
 | `DurabilityUnknown { op, raw, ctx }` | Failed after submission; the domain is now poisoned. |
 | `Poisoned { first }` | An earlier failure poisoned the domain. |
 | `NoSpace { tag, ctx }` | A reservation or provisioning ran out of space or quota; nothing poisoned. |
@@ -284,6 +285,9 @@ store-io copy [--override-refusal] [--accept-stale-pages] <old> <new>
                         copy the store in <old> into a new format-2 store in <new>
                         (--accept-stale-pages: a damaged table copied as far as it
                         can be; exit status 3 when it lists what it could not vouch for)
+store-io swap [--accept-losses] <copy> <store>
+                        put the copy in <copy> in <store>'s place, if neither changed
+                        since the copy (run again to finish one a crash stopped)
 ```
 
 ---

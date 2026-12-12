@@ -17,6 +17,35 @@ use crate::copy::{COPY_LOCK, COPYING};
 use crate::exec::{LaneMark, Ran, owned_lane, run};
 use crate::store::{CONTAINER, io};
 
+/// The exclusive lock of the lock file `lock_name` in `dir`, created if
+/// missing (a copy's or an import's target, a swap's source).
+///
+/// # Errors
+///
+/// `Locked` while another holder has it; `Io` if the file cannot be made
+/// or opened, or the file system cannot lock.
+pub(crate) fn lock_file<P: Platform>(
+    platform: &P,
+    dir: &P::Dir,
+    lock_name: &FileName,
+) -> Result<(P::File, P::Lock), Error> {
+    let file = match platform.create_file(dir, lock_name) {
+        Ok(f) => f,
+        Err(raw) if is_already_exists(raw) => platform
+            .open_file(dir, lock_name, FileMode::ReadWrite)
+            .map_err(|raw| io(Op::Open, raw))?,
+        Err(raw) => return Err(io(Op::Create, raw)),
+    };
+    let lock = platform.lock_exclusive(&file).map_err(|raw| {
+        if is_lock_held(raw) {
+            Error::Locked
+        } else {
+            io(Op::Lock, raw)
+        }
+    })?;
+    Ok((file, lock))
+}
+
 fn name(s: &str) -> Result<FileName, Error> {
     FileName::new(s).map_err(|_| Error::NotWritten {
         cause: NotWrittenCause::InvalidName,
@@ -67,21 +96,7 @@ impl<P: Platform> TargetDir<P> {
         // The copy lock, then (under it) no store there and a crashed
         // build's leftover removed: no other call can touch the temporary
         // name until this one's rename is done.
-        let lock_name = name(COPY_LOCK)?;
-        let lock_file = match platform.create_file(&dir, &lock_name) {
-            Ok(f) => f,
-            Err(raw) if is_already_exists(raw) => platform
-                .open_file(&dir, &lock_name, FileMode::ReadWrite)
-                .map_err(|raw| io(Op::Open, raw))?,
-            Err(raw) => return Err(io(Op::Create, raw)),
-        };
-        let lock = platform.lock_exclusive(&lock_file).map_err(|raw| {
-            if is_lock_held(raw) {
-                Error::Locked
-            } else {
-                io(Op::Lock, raw)
-            }
-        })?;
+        let (lock_file, lock) = lock_file(platform, &dir, &name(COPY_LOCK)?)?;
         holds_store()?;
         let stamp = name(store_io_format::stamp::FILE_NAME)?;
         let exists = |n: &FileName| match platform.open_file(&dir, n, FileMode::ReadOnly) {

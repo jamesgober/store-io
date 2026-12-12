@@ -67,6 +67,7 @@ fn copy(p: &SimPlatform, accept: bool) -> Result<CopyReport, Error> {
         shadow_rollbacks: 0,
     };
     assert_eq!(stamp::decode(&bytes).unwrap().losses, want, "{r:?}");
+    assert_eq!(r.losses(), want, "{r:?}");
     Ok(r)
 }
 

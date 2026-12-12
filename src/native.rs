@@ -10,7 +10,7 @@ use store_io_platform::{FileName, LinuxTier, Platform};
 use crate::{
     CopyOptions, CopyReport, FileSinkOptions, FileSourceOptions, ImportError, ImportOptions,
     ImportReport, ImportSource, NativePlatform, Probe, ShareBlocks, SharedCopy, StoreOptions,
-    StoreSinkOptions,
+    StoreSinkOptions, SwapReport,
 };
 
 /// The native platform on the kernel interface `tier` asks for (D-082;
@@ -273,6 +273,40 @@ pub fn copy_store(
         path_of(&from),
         path_of(&to),
         opts,
+    )
+}
+
+/// Puts the copy in `copy_dir`, made by [`copy_store`] from the store in
+/// `source_dir`, in the source's place, in one rename, only if neither
+/// store changed since the copy was made (copy-and-swap, PLANNING R5.7).
+/// The store under the source's name then has the copy's volume id.
+/// `expect` (the copy's report, where the caller has it) must match the
+/// copy's stamp; a copy with losses is swapped in only with
+/// `accept_losses`. Run again after a crash or a failure, it finishes or
+/// refuses. See the [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md).
+///
+/// # Errors
+///
+/// As [`store_io_engine::swap_into`]: `Locked` while a writer holds the
+/// source or anyone holds the copy, or another swap or copy runs there;
+/// `NotWritten(SourceChanged)` if either store changed (remove the copy
+/// and its stamp, and copy again); `NotWritten(InvalidOptions)` for one
+/// directory given twice;
+/// `NotWritten(NoStamp)`, `NotWritten(LossyCopy)`; `Unsupported` for two
+/// file systems; `DurabilityUnknown` if the rename or a directory sync
+/// after it failed (run it again).
+pub fn swap_into(
+    copy_dir: impl AsRef<Path>,
+    source_dir: impl AsRef<Path>,
+    expect: Option<&CopyReport>,
+    accept_losses: bool,
+) -> Result<SwapReport, Error> {
+    store_io_engine::swap_into(
+        platform(StoreOptions::default().linux_tier)?,
+        path_of(&copy_dir),
+        path_of(&source_dir),
+        expect,
+        accept_losses,
     )
 }
 

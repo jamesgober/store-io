@@ -414,6 +414,15 @@ println!("{} regions, {} bytes", report.regions, report.bytes);
 
 Then open the new store, and keep the old one until you have checked it.
 
+**Swapping the copy in.** To put the copy where the old store was, in one rename, run `store-io swap data/orders-2 data/orders` (or `store_io::swap_into("data/orders-2", "data/orders", Some(&report), false)`):
+
+- **Only if nothing changed.** The swap compares both stores with the copy's stamp: if the old store was opened for writing since the copy (a writer may have acknowledged writes the copy does not hold), another file is under its name, or the copy itself was opened for writing, it is refused with `NotWritten(SourceChanged)` and nothing moves. Remove the copy and its stamp (`store.sio` and `store.sio.source` in the copy's directory) and copy again. A source whose other volume slot is damaged is refused too, as the stamp cannot show a writer there ([FORMAT Part IV](FORMAT.md#part-iv-the-source-stamp-storesiosource)): open it for writing once, which heals the slot, then remove the copy and its stamp and copy again. The two directories must differ (`NotWritten(InvalidOptions)`).
+- **Who holds what.** A writer of the old store, any handle of the copy, another swap into the old store's directory, or a copy into the copy's directory makes it `Locked`. Readers of the old store are left alone: they keep reading the old store until they close. A writer that tries to open the old path while the swap runs gets `Locked`; one that opened it just before the swap and took its lock after the swap returned ends up on the new store (its open checks the file it locked).
+- **The new store is a different store.** It has the copy's volume id: receipts and tickets of the old store cover nothing in it.
+- **Losses.** A copy that left anything out (`accept_stale_pages`) is swapped in only with `accept_losses` (`--accept-losses`), else `NotWritten(LossyCopy)`; the counts come back in `SwapReport::losses`. Pass the copy's report as `expect` where you have it: a report whose loss counts differ from the stamp's is `SourceChanged` (a 0.6 report carries nothing else of the stamp).
+- **Crash-safe.** The source's directory is synced first, then the copy's, then the stamp removed. After a crash the old store or the new one is under the name; run the same swap again and it finishes (`SwapReport::resumed`) or, if the rename never happened, swaps. A swap that finished leaves no stamp, and run again is `NotWritten(NoStamp)`.
+- **One file system.** Both directories must be on the same volume (`Unsupported(Platform)` otherwise, nothing moved). The swap leaves a lock file, `store.sio.swap-lock`, in the old store's directory, created before any check (a refused swap leaves it too).
+
 **Sharing blocks instead of writing them.** On a file system that can share blocks between files (XFS with reflink, btrfs), `copy_store_shared` builds the same copy but lets each region's data share the source's blocks (a range clone) instead of writing it: fast, and almost no new space.
 
 ```rust

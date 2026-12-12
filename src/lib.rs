@@ -118,11 +118,11 @@ pub use store_io_core::id::{Generation, RegionId, VolumeId};
 /// The observer's types: `Store::observe()` returns an [`observe::Snapshot`].
 pub use store_io_core::observe;
 pub use store_io_engine::{
-    CONTAINER, COPY_LOCK, COPYING, CommitHold, CopyOptions, CopyReport, DomainStats,
+    CONTAINER, COPY_LOCK, COPYING, CommitHold, CopyLosses, CopyOptions, CopyReport, DomainStats,
     DurableReceipt, MAX_SET_STORES, Outstanding, QosReport, RegionKind, RegionOptions, RegionPos,
-    Repair, ScanItem, ScanOptions, ScanSummary, SetStats, ShareBlocks, SharedCopy, SpaceReport,
-    StoreOptions, StoreReport, TagSpace, Unavailable, UnavailableRegion, UnshareReport,
-    WriteTicket,
+    Repair, SWAP_LOCK, ScanItem, ScanOptions, ScanSummary, SetStats, ShareBlocks, SharedCopy,
+    SpaceReport, StoreOptions, StoreReport, SwapReport, TagSpace, Unavailable, UnavailableRegion,
+    UnshareReport, WriteTicket,
 };
 /// A read stream's items and options ([`ReadStream`]).
 pub use store_io_engine::{Chunk, StreamOptions};
@@ -172,7 +172,7 @@ mod native;
 pub use native::{
     AppendBatch, AppendRegion, Directory, FileSink, FileSource, PageBatch, PageRegion, ReadStream,
     Reservation, Slot, Store, StoreSet, StoreSink, StreamRange, Submitter, copy_store,
-    copy_store_shared, file_sink, file_source, import, probe, store_sink,
+    copy_store_shared, file_sink, file_source, import, probe, store_sink, swap_into,
 };
 
 /// What [`probe`] found out about a directory's device.

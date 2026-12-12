@@ -46,6 +46,19 @@
 - Core: **`NotWrittenCause::SwapPending`**: a copy or an import into a
   directory holding a source stamp and no store (a swap out of it not
   finished, or a copy moved away without its stamp).
+- Engine and facade: **`swap_into(copy_dir, source_dir, expect,
+  accept_losses)`** (copy-and-swap, V8c2): puts a copy made by
+  `copy_store` in its source's place in one rename, only if neither
+  store changed since the copy (its source stamp compared under both
+  stores' locks: the source held shared, so its readers keep the old
+  store, the copy exclusively), then syncs the source's directory, the
+  copy's, and removes the stamp. Run again after a crash, it finishes.
+  One directory given as both is `NotWritten(InvalidOptions)`.
+  `SwapReport { losses, resumed }`, `SWAP_LOCK`
+  (`store.sio.swap-lock`). Core: `NotWrittenCause::SourceChanged`,
+  `NoStamp` and `LossyCopy`. **`CopyReport::losses()`** and
+  `CopyLosses`: a report's loss counts, as the stamp records them.
+- CLI: **`store-io swap [--accept-losses] <copy> <store>`**.
 
 ### Changed
 

@@ -1,6 +1,7 @@
 //! The `store-io` command-line tool end to end on the real file system:
 //! `store-io copy` (v0.5 E5 C2) copies a store, refuses a target holding
-//! one, and `store-io info` reads the copy.
+//! one, and `store-io info` reads the copy; `store-io swap` (V8c2) puts
+//! a copy in its source's place.
 
 #![cfg(all(
     feature = "cli",
@@ -160,6 +161,80 @@ fn test_copy_copies_a_store_and_refuses_a_second_time() {
             old_s,
             new_s,
         ],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_store-io"))
+            .args(&bad)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+    }
+}
+
+/// `swap` puts a copy in its source's place; run again, there is no stamp;
+/// a source written since its copy is refused; wrong arguments are the
+/// usage.
+#[test]
+fn test_swap_puts_a_copy_in_place_and_refuses_a_changed_source() {
+    let t = TempDir::new("swap");
+    let probe = store_io::probe(t.path()).unwrap();
+    let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
+    let opts = StoreOptions {
+        trust: Trust {
+            override_refusal: refused,
+            ..Trust::default()
+        },
+        ..StoreOptions::default()
+    };
+    let (old, new) = (t.path().join("old"), t.path().join("new"));
+    {
+        let s = Store::create(&old, opts.clone()).unwrap();
+        s.provision_slot("manifest")
+            .unwrap()
+            .commit(b"the manifest")
+            .unwrap();
+    }
+    let (old_s, new_s) = (old.to_str().unwrap(), new.to_str().unwrap());
+    let mut copy_args = vec!["copy"];
+    if refused {
+        copy_args.push("--override-refusal");
+    }
+    copy_args.extend([old_s, new_s]);
+    let copy = || {
+        let (ok, stdout, stderr) = cli(&copy_args);
+        assert!(ok, "{stdout}{stderr}");
+    };
+    copy();
+    let (ok, stdout, stderr) = cli(&["swap", new_s, old_s]);
+    assert!(ok, "{stdout}{stderr}");
+    assert!(stdout.starts_with("swapped: "), "{stdout}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(!new.join("store.sio").exists());
+    let s = Store::open_readonly(&old).unwrap();
+    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), b"the manifest");
+    drop(s);
+    let out = Command::new(env!("CARGO_BIN_EXE_store-io"))
+        .args(["swap", new_s, old_s])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("no source stamp"), "{stderr}");
+    // A source written since its copy.
+    copy();
+    drop(Store::open_with(&old, opts).unwrap());
+    let out = Command::new(env!("CARGO_BIN_EXE_store-io"))
+        .args(["swap", "--accept-losses", new_s, old_s])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("copy again"), "{stderr}");
+    assert!(new.join("store.sio").exists());
+    for bad in [
+        vec!["swap", new_s],
+        vec!["swap", "--accept-losses", new_s],
+        vec!["swap", new_s, old_s, "--accept-losses"],
+        vec!["swap", "--bogus", new_s, old_s],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_store-io"))
             .args(&bad)

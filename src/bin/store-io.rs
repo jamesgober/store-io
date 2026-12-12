@@ -5,6 +5,8 @@
 //! store-io info <store>   a store's device report, regions and space (read-only)
 //! store-io copy [--override-refusal] [--accept-stale-pages] <old> <new>
 //!                         copy a store into a new format-2 store
+//! store-io swap [--accept-losses] <copy> <store>
+//!                         put a copy in its source's place
 //! ```
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
@@ -23,7 +25,15 @@ const USAGE: &str = "usage:
                           --accept-stale-pages copies a store whose table is
                           damaged (frozen, or with unavailable regions) as far
                           as it can, and lists what it left out or could not
-                          verify (exit status 3 when it lists anything)";
+                          verify (exit status 3 when it lists anything)
+  store-io swap [--accept-losses] <copy> <store>
+                          put the copy in <copy> (made by `store-io copy <store>
+                          <copy>`) in <store>'s place, in one rename, only if
+                          neither store changed since the copy (else copy
+                          again); <store> then holds the copy, with its own
+                          volume id; run it again to finish a swap a crash
+                          stopped; --accept-losses swaps in a copy that left
+                          something out";
 
 /// `println!` that ends the program when stdout is gone instead of
 /// panicking: quietly for a closed pipe (output piped into `head`), with a
@@ -62,6 +72,18 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         },
+        ["swap", rest @ ..] => match rest {
+            [copy_dir, store] if !is_flag(copy_dir) && !is_flag(store) => {
+                swap(copy_dir, store, false)
+            }
+            ["--accept-losses", copy_dir, store] if !is_flag(copy_dir) && !is_flag(store) => {
+                swap(copy_dir, store, true)
+            }
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
         ["--version" | "-V"] => {
             out!("store-io {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -84,6 +106,15 @@ fn main() -> ExitCode {
                 eprintln!(
                     "store-io: the target's device is refused; --override-refusal copies anyway"
                 );
+            }
+            if matches!(
+                e,
+                store_io::Error::NotWritten {
+                    cause: store_io::NotWrittenCause::LossyCopy,
+                    ..
+                }
+            ) {
+                eprintln!("store-io: --accept-losses swaps it in anyway");
             }
             ExitCode::FAILURE
         }
@@ -219,6 +250,38 @@ fn copy(from: &str, to: &str, flags: CopyFlags) -> Result<bool, store_io::Error>
         && r.stale_pages.is_empty()
         && r.verified_up_to.is_empty()
         && r.superseded.is_empty()))
+}
+
+/// Swaps; lists the copy's losses when there are any.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn swap(copy_dir: &str, store: &str, accept_losses: bool) -> Result<(), store_io::Error> {
+    let r = store_io::swap_into(copy_dir, store, None, accept_losses)?;
+    out!(
+        "swapped: {store} holds the copy now (its own volume id){}",
+        if r.resumed {
+            "; an earlier swap finished"
+        } else {
+            ""
+        }
+    );
+    let l = r.losses;
+    for (n, what) in [
+        (l.omitted, "table entries left out"),
+        (l.lost_pages, "table pages lost"),
+        (l.stale_pages, "table pages stale"),
+        (l.full_copies, "regions copied in full"),
+        (l.superseded, "regions possibly superseded"),
+    ] {
+        if n > 0 {
+            out!("  accepted: {n} {what}");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn swap(_copy_dir: &str, _store: &str, _accept_losses: bool) -> Result<(), store_io::Error> {
+    probe("")
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]

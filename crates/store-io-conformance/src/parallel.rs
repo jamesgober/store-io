@@ -11,12 +11,11 @@ impl<P: Platform> Ctx<'_, P> {
     /// ([`QueueConfig::parallel`]); backends that are already asynchronous
     /// ignore the hint.
     pub(super) fn parallel_queue(&self, depth: u32) -> Result<P::Queue, String> {
-        let cfg = QueueConfig {
-            depth,
-            parallel: true,
-            pool_threads: 4,
-            owner: self.owner,
-        };
+        let cfg = QueueConfig::default()
+            .with_depth(depth)
+            .with_parallel(true)
+            .with_pool_threads(4)
+            .with_owner(self.owner);
         super::ok(self.p.queue(cfg), "parallel queue")
     }
 }

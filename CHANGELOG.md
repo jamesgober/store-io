@@ -100,6 +100,18 @@ The advice was wrong, not the code: no copy or import changes its source.
   ..CopyOptions::default() }` becomes
   `CopyOptions::default().with_store(o)`; a pattern on a report needs
   `..`.
+- Core, platform and engine: **the facts, the trust inputs and the queue
+  settings are `#[non_exhaustive]`**: `Evidence`, `DeviceFacts`,
+  `FsFacts`, `AtomicFields`, `Timings`, `ClassDecision`, `UntornUnit`,
+  `Trust`, `QueueConfig`, `RangeState`, and the engine layer's
+  `Completion` and `Written`. `Trust` and `QueueConfig` gain a `with_*`
+  method for each field. Migration: `Trust { override_refusal: true,
+  ..Trust::default() }` becomes
+  `Trust::default().with_override_refusal(true)`; a backend starts from
+  `Evidence::unknown(platform)` or `RangeState::default()` and assigns
+  what it knows. `DeviceIdentity` and `DeviceId` stay open on purpose:
+  they decide whether two stores share a device, so a new field must be
+  answered by every backend.
 
 ### Removed
 

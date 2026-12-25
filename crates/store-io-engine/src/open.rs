@@ -184,12 +184,10 @@ where
                         &policy,
                         opts.append_window,
                         &mut || {
-                            let cfg = QueueConfig {
-                                depth: opts.queue_depth.max(1),
-                                parallel: true,
-                                pool_threads: opts.t3_pool_threads,
-                                ..QueueConfig::default()
-                            };
+                            let cfg = QueueConfig::default()
+                                .with_depth(opts.queue_depth.max(1))
+                                .with_parallel(true)
+                                .with_pool_threads(opts.t3_pool_threads);
                             platform.queue(cfg).ok().map(|q| (q, cfg.depth as usize))
                         },
                     )?

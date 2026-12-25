@@ -296,12 +296,7 @@ fn test_out_of_space_on_allocate() {
 #[test]
 fn test_misaligned_direct_io_completes_with_einval_and_touches_nothing() {
     let (p, _dir, file, pool) = setup(SimConfig::volatile(40));
-    let mut q = p
-        .queue(QueueConfig {
-            depth: 8,
-            ..QueueConfig::default()
-        })
-        .unwrap();
+    let mut q = p.queue(QueueConfig::default().with_depth(8)).unwrap();
     let before = media(&p);
     let writes_before = p.with_world(|w| w.writes());
     // Misaligned offset, then misaligned length.
@@ -341,12 +336,7 @@ fn test_misaligned_direct_io_completes_with_einval_and_touches_nothing() {
 #[test]
 fn test_a_read_past_the_end_of_the_file_transfers_nothing() {
     let (p, _dir, file, pool) = setup(SimConfig::volatile(41));
-    let mut q = p
-        .queue(QueueConfig {
-            depth: 2,
-            ..QueueConfig::default()
-        })
-        .unwrap();
+    let mut q = p.queue(QueueConfig::default().with_depth(2)).unwrap();
     let end = p.size(&file).unwrap();
     q.submit(
         IoOp::Read {
@@ -1437,12 +1427,7 @@ fn test_the_platforms_borrowed_forms_perform_only_when_inline() {
         p.perform_write(&f, 0, &b.as_slice()[8..4104], false),
         Some(Performed::Done(Err(e))) if e.code == 22
     ));
-    let mut q = p
-        .queue(QueueConfig {
-            depth: 1,
-            ..QueueConfig::default()
-        })
-        .unwrap();
+    let mut q = p.queue(QueueConfig::default().with_depth(1)).unwrap();
     write(&mut q, &f, &pool, 0, 0x44, false);
     let probes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let seen = std::sync::Arc::clone(&probes);

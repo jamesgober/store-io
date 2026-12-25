@@ -155,6 +155,7 @@ pub struct FileIdentity {
 
 /// Facts about a byte range of a file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RangeState {
     /// Some extent in the range is allocated but unwritten.
     pub unwritten: store_io_core::evidence::Tri,
@@ -168,6 +169,7 @@ pub struct RangeState {
 
 /// Per-queue configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct QueueConfig {
     /// Maximum operations in flight.
     pub depth: u32,
@@ -192,6 +194,36 @@ pub struct QueueConfig {
     /// differently for each (a thread-owned io_uring ring, the submit pool);
     /// others ignore it.
     pub owner: Owner,
+}
+
+impl QueueConfig {
+    /// Sets [`Self::depth`].
+    #[must_use]
+    pub const fn with_depth(mut self, depth: u32) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    /// Sets [`Self::parallel`].
+    #[must_use]
+    pub const fn with_parallel(mut self, parallel: bool) -> Self {
+        self.parallel = parallel;
+        self
+    }
+
+    /// Sets [`Self::pool_threads`].
+    #[must_use]
+    pub const fn with_pool_threads(mut self, pool_threads: u32) -> Self {
+        self.pool_threads = pool_threads;
+        self
+    }
+
+    /// Sets [`Self::owner`].
+    #[must_use]
+    pub const fn with_owner(mut self, owner: Owner) -> Self {
+        self.owner = owner;
+        self
+    }
 }
 
 impl Default for QueueConfig {
@@ -1190,6 +1222,19 @@ pub trait Platform: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_queue_config_builders_set_their_fields() {
+        let c = QueueConfig::default()
+            .with_depth(9)
+            .with_parallel(true)
+            .with_pool_threads(3)
+            .with_owner(Owner::Pool);
+        assert_eq!(
+            (c.depth, c.parallel, c.pool_threads, c.owner),
+            (9, true, 3, Owner::Pool)
+        );
+    }
 
     #[test]
     fn test_file_name_rejects_escapes_and_separators() {

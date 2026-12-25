@@ -1812,7 +1812,7 @@ M = [
  # PROBE_DEV (V3a): every probe names the file's volume as its device.
  ("crates/store-io-posix/src/lib.rs", '                self.file_identity(file).ok().map(|i| i.volume)\n            };', '                None\n            };', POSIX_LINUX_T),
  ("crates/store-io-win/src/platform.rs", '        ev.fs.device = self.file_identity(file).ok().map(|i| i.volume);', '        ev.fs.device = None;', WIN_NTFS_T),
- (SIMP, '            device: Some(w.volume_of(file.id())),', '            device: None,', MODEL),
+ (SIMP, '        ev.fs.device = Some(w.volume_of(file.id()));', '        ev.fs.device = None;', MODEL),
  (SIMP, '    fn identity_scope(&self) -> u64 {\n        lock(&self.world).id()\n    }', '    fn identity_scope(&self) -> u64 {\n        let _ = lock(&self.world).id();\n        0\n    }', MODEL),
  (SIMW, '        self.clock_ns = self.clock_ns.saturating_add(ns);', '        self.clock_ns = self.clock_ns.saturating_add(ns / 1_000);', MODEL),
  ("crates/store-io-buf/src/pool.rs", '        self.take_from(len, max, true)', '        self.take_from(len, max, false)', BUF_LIB),
@@ -2397,7 +2397,7 @@ M = [
  (STREAM_SRC, '        let window = self.window.clamp(1, self.depth()) as u64;', '        let window = self.depth() as u64;', STREAM_UNIT_T),
  # V6f2b (D-178): an export's queues on the platform's worker threads.
  ('crates/store-io-posix/src/lib.rs', '            let pooled = cfg.owner == Owner::Pool;', '            let pooled = cfg.owner == Owner::Pool && false;', ["-p", "store-io-posix", "--test", "uring"]),
- (FILE_SINK_SRC, '                owner: crate::submitter::bulk_owner(&ev),', '                owner: store_io_platform::Owner::Thread,', FILE_SINK_T),
+ (FILE_SINK_SRC, '.with_owner(crate::submitter::bulk_owner(&ev)),', '.with_owner(store_io_platform::Owner::Thread),', FILE_SINK_T),
  (STREAM_SRC, '            crate::submitter::bulk_owner(&self.inner.report.evidence)\n        } else {', '            store_io_platform::Owner::Thread\n        } else {', FILE_SINK_T),
  ('crates/store-io-engine/src/submitter/mod.rs', '    if ev.device.bus == store_io_core::evidence::Bus::Ram {', '    if ev.device.bus == store_io_core::evidence::Bus::Ram && false {', FILE_SINK_T),
  (STREAM_SRC, '        if self.inline >= depth && !self.pooled {', '        if self.inline >= depth && (!self.pooled || true) {', STREAM_UNIT_T),

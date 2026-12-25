@@ -79,6 +79,7 @@ pub struct Rejected {
 
 /// A write that completed in full.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Written {
     /// The write's ticket, for `sync_through` on its region. Minted only
     /// now, when every byte has been transferred (D-080).
@@ -125,6 +126,7 @@ pub enum Done {
 
 /// One finished operation.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Completion {
     /// The tag given at submission.
     pub tag: u64,

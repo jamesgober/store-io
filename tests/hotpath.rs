@@ -115,10 +115,7 @@ fn hotpath_window() {
     // (none is made here but the store's creation and the region's
     // provisioning: the wait for quiet below covers both).
     let opts = StoreOptions::default()
-        .with_trust(Trust {
-            override_refusal: true,
-            ..Trust::default()
-        })
+        .with_trust(Trust::default().with_override_refusal(true))
         .with_linux_tier(LinuxTier::Uring)
         .with_commit_quiet(Duration::from_millis(50));
     let store = Store::create(&base, opts).unwrap();

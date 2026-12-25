@@ -42,22 +42,18 @@ fn name(s: &str) -> FileName {
 }
 
 fn parallel(depth: u32, threads: u32) -> QueueConfig {
-    QueueConfig {
-        depth,
-        parallel: true,
-        pool_threads: threads,
-        ..QueueConfig::default()
-    }
+    QueueConfig::default()
+        .with_depth(depth)
+        .with_parallel(true)
+        .with_pool_threads(threads)
 }
 
 /// A queue of `Owner::Pool` (an export's bulk queue, D-178).
 fn bulk(depth: u32, threads: u32) -> QueueConfig {
-    QueueConfig {
-        depth,
-        pool_threads: threads,
-        owner: Owner::Pool,
-        ..QueueConfig::default()
-    }
+    QueueConfig::default()
+        .with_depth(depth)
+        .with_pool_threads(threads)
+        .with_owner(Owner::Pool)
 }
 
 /// Live threads in this process named like a pool worker.

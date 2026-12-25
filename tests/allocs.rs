@@ -51,10 +51,7 @@ fn test_a_warm_durable_write_allocates_nothing() {
         .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
         .join(format!(".store-io-allocs-{}", std::process::id()));
     let _gone = std::fs::remove_dir_all(&base);
-    let opts = StoreOptions::default().with_trust(Trust {
-        override_refusal: true,
-        ..Trust::default()
-    });
+    let opts = StoreOptions::default().with_trust(Trust::default().with_override_refusal(true));
     let store = Store::create(&base, opts).unwrap();
     let pages = store.provision_page_region("p", 1 << 20).unwrap();
     let blk = pages.block_size();

@@ -59,12 +59,7 @@ fn test_warm_data_flushes_allocate_nothing() {
         .unwrap();
     assert_eq!(f.flush_mode(), FlushMode::DataSyncOnly);
     p.allocate(&f, 1 << 20).unwrap();
-    let mut q = p
-        .queue(QueueConfig {
-            depth: 4,
-            ..QueueConfig::default()
-        })
-        .unwrap();
+    let mut q = p.queue(QueueConfig::default().with_depth(4)).unwrap();
     let mut out = CompletionBuf::with_capacity(4);
     let mut round = |i: u64| {
         let buf = pool.take(BLOCK).unwrap();

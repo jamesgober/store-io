@@ -203,10 +203,7 @@ fn make_parallel<'a>(
     move |n| {
         calls.set(calls.get() + 1);
         ok.then(|| {
-            let cfg = store_io_platform::QueueConfig {
-                parallel: true,
-                ..store_io_platform::QueueConfig::default()
-            };
+            let cfg = store_io_platform::QueueConfig::default().with_parallel(true);
             (0..n)
                 .map(|_| store_io_platform::Platform::queue(p, cfg).unwrap())
                 .collect()

@@ -67,10 +67,7 @@ const WATCHDOG: Duration = Duration::from_secs(120);
 /// need no long sleep; `UNPACED` pieces while quiet.
 fn opts() -> StoreOptions {
     StoreOptions::default()
-        .with_trust(Trust {
-            override_refusal: true,
-            ..Trust::default()
-        })
+        .with_trust(Trust::default().with_override_refusal(true))
         .with_linux_tier(LinuxTier::Uring)
         .with_commit_quiet(Duration::from_millis(50))
         .with_background_unpaced(UNPACED as u32)

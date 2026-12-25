@@ -110,12 +110,11 @@ pub(crate) fn range_state(file: &PosixFile, offset: u64, len: u64) -> RawResult<
     let cached_pages = sys::cachestat(file.raw(), offset, len)
         .ok()
         .map(|c| c.nr_cache);
-    Ok(RangeState {
-        unwritten,
-        shared,
-        cached_pages,
-        valid_data: Tri::Unknown,
-    })
+    let mut state = RangeState::default();
+    state.unwritten = unwritten;
+    state.shared = shared;
+    state.cached_pages = cached_pages;
+    Ok(state)
 }
 
 /// Whether FIEMAP's error means the file system has no extent map.

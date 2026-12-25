@@ -1302,10 +1302,7 @@ pub(crate) fn make_queues<P: Platform>(
     } else {
         opts.queues
     };
-    let cfg = QueueConfig {
-        depth: opts.queue_depth.max(1),
-        ..QueueConfig::default()
-    };
+    let cfg = QueueConfig::default().with_depth(opts.queue_depth.max(1));
     let mut qs = Vec::with_capacity(n);
     for _ in 0..n {
         qs.push(platform.queue(cfg).map_err(|e| io(Op::Queue, e))?);

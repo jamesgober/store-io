@@ -37,10 +37,7 @@ fn env_path(var: &str) -> PathBuf {
 /// The CI device is a loop device on a virtual machine: refused, so the
 /// labelled override is used (the test is about fail-stop, not the class).
 fn opts() -> StoreOptions {
-    StoreOptions::default().with_trust(Trust {
-        override_refusal: true,
-        ..Trust::default()
-    })
+    StoreOptions::default().with_trust(Trust::default().with_override_refusal(true))
 }
 
 fn record(i: u64) -> Vec<u8> {

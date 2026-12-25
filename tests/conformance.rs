@@ -139,10 +139,7 @@ fn conforms_with(
             probe.decision.class, probe.decision.reasons
         );
     }
-    let trust = Trust {
-        override_refusal: refused,
-        ..Trust::default()
-    };
+    let trust = Trust::default().with_override_refusal(refused);
     let report = Suite::new(platform, &root, trust)
         .owner(owner)
         .parallel(parallel)

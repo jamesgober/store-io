@@ -1,7 +1,6 @@
 //! Space on macOS: `F_PREALLOCATE` provisioning, `F_PUNCHHOLE` release.
 //! No extent map is read: a range's written state is unknown.
 
-use store_io_core::evidence::Tri;
 use store_io_platform::{RangeState, RawResult, ReleaseHow};
 
 use crate::file::PosixFile;
@@ -94,10 +93,5 @@ pub(crate) fn release(file: &PosixFile, offset: u64, len: u64, how: ReleaseHow) 
 /// 4 KiB-aligned writes stay cached by design, so it would decide nothing);
 /// `valid_data` is a Windows notion.
 pub(crate) fn range_state(_file: &PosixFile, _offset: u64, _len: u64) -> RawResult<RangeState> {
-    Ok(RangeState {
-        unwritten: Tri::Unknown,
-        shared: Tri::Unknown,
-        cached_pages: None,
-        valid_data: Tri::Unknown,
-    })
+    Ok(RangeState::default())
 }

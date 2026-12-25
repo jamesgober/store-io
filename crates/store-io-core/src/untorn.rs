@@ -38,6 +38,7 @@ pub enum UntornPath {
 
 /// An untorn unit and the boundary writes must not cross.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UntornUnit {
     /// Unit size in bytes (a power of two).
     pub bytes: u32,

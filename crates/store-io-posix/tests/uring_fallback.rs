@@ -71,10 +71,7 @@ fn test_auto_falls_back_to_synchronous_queues_without_descriptors() {
     let limit = Limit::lower_to(open + 4);
     // Queues that get a ring (several operations in flight); a lone-
     // operation queue is synchronous on either tier (D-104).
-    let ringed = QueueConfig {
-        parallel: true,
-        ..QueueConfig::default()
-    };
+    let ringed = QueueConfig::default().with_parallel(true);
     let mut queues = Vec::new();
     for _ in 0..8 {
         queues.push(auto.queue(ringed).unwrap());

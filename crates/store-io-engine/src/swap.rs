@@ -256,10 +256,7 @@ fn read_stamp<P: Platform>(
         .take(4096)
         .map_err(|_| refused(NotWrittenCause::PoolExhausted))?;
     let queue = p
-        .queue(QueueConfig {
-            depth: 1,
-            ..QueueConfig::default()
-        })
+        .queue(QueueConfig::default().with_depth(1))
         .map_err(|raw| io(Op::Queue, raw))?;
     let mut lane = owned_lane(queue, &std::sync::Arc::new(LaneMark::new()), 1);
     // The decoder refuses anything but exactly the stamp's length (a file
@@ -303,10 +300,7 @@ fn read_volume<P: Platform>(p: &P, dir: &P::Dir, file: &P::File) -> Result<View,
     let ev = p.probe(dir, file).map_err(|raw| io(Op::Probe, raw))?;
     let pool = make_pool(&ev, &Layout::v1(16, 16), &StoreOptions::default(), false)?;
     let queue = p
-        .queue(QueueConfig {
-            depth: 1,
-            ..QueueConfig::default()
-        })
+        .queue(QueueConfig::default().with_depth(1))
         .map_err(|raw| io(Op::Queue, raw))?;
     let mut lane = owned_lane(queue, &std::sync::Arc::new(LaneMark::new()), 1);
     let (volume, _layout, found, pair) = find_volume(&mut lane, file, &pool)?;

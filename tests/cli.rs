@@ -67,10 +67,7 @@ fn test_copy_copies_a_store_and_refuses_a_second_time() {
     let t = TempDir::new("copy");
     let probe = store_io::probe(t.path()).unwrap();
     let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
-    let opts = StoreOptions::default().with_trust(Trust {
-        override_refusal: refused,
-        ..Trust::default()
-    });
+    let opts = StoreOptions::default().with_trust(Trust::default().with_override_refusal(refused));
     let (old, new) = (t.path().join("old"), t.path().join("new"));
     {
         let s = Store::create(&old, opts.clone()).unwrap();
@@ -175,10 +172,7 @@ fn test_swap_puts_a_copy_in_place_and_refuses_a_changed_source() {
     let t = TempDir::new("swap");
     let probe = store_io::probe(t.path()).unwrap();
     let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
-    let opts = StoreOptions::default().with_trust(Trust {
-        override_refusal: refused,
-        ..Trust::default()
-    });
+    let opts = StoreOptions::default().with_trust(Trust::default().with_override_refusal(refused));
     let (old, new) = (t.path().join("old"), t.path().join("new"));
     {
         let s = Store::create(&old, opts.clone()).unwrap();

@@ -92,12 +92,12 @@ fn filled(pool: &BufPool, len: usize, byte: u8) -> IoBuf {
 /// A ring queue of either flavour: `parallel`, so a shared queue gets a ring
 /// too (a lone-operation queue is synchronous on either tier, D-104).
 fn queue(p: &PosixPlatform, owner: Owner, depth: u32) -> PosixQueue {
-    p.queue(QueueConfig {
-        depth,
-        owner,
-        parallel: true,
-        ..QueueConfig::default()
-    })
+    p.queue(
+        QueueConfig::default()
+            .with_depth(depth)
+            .with_owner(owner)
+            .with_parallel(true),
+    )
     .unwrap()
 }
 
@@ -392,14 +392,8 @@ fn test_only_queues_with_several_operations_in_flight_get_a_ring() {
     let lone = QueueConfig::default();
     assert!(kind(lone).contains("inline"), "{}", kind(lone));
     for cfg in [
-        QueueConfig {
-            parallel: true,
-            ..QueueConfig::default()
-        },
-        QueueConfig {
-            owner: Owner::Thread,
-            ..QueueConfig::default()
-        },
+        QueueConfig::default().with_parallel(true),
+        QueueConfig::default().with_owner(Owner::Thread),
     ] {
         assert!(kind(cfg).contains("ring"), "{cfg:?}: {}", kind(cfg));
     }
@@ -412,12 +406,8 @@ fn test_only_queues_with_several_operations_in_flight_get_a_ring() {
 fn test_a_pooled_queue_runs_on_the_submit_pool_on_either_tier() {
     let Some(f) = fixture(8) else { return };
     let lone =
-        f.p.queue(QueueConfig {
-            depth: 8,
-            owner: Owner::Pool,
-            ..QueueConfig::default()
-        })
-        .unwrap();
+        f.p.queue(QueueConfig::default().with_depth(8).with_owner(Owner::Pool))
+            .unwrap();
     assert!(
         lone.workers().is_some(),
         "not parallel: on the submit pool too"
@@ -432,12 +422,10 @@ fn test_a_pooled_queue_runs_on_the_submit_pool_on_either_tier() {
     );
     let r =
         f.p.queue_registered(
-            QueueConfig {
-                depth: 8,
-                parallel: true,
-                owner: Owner::Pool,
-                ..QueueConfig::default()
-            },
+            QueueConfig::default()
+                .with_depth(8)
+                .with_parallel(true)
+                .with_owner(Owner::Pool),
             &f.file,
         )
         .unwrap();
@@ -493,11 +481,9 @@ fn test_a_pooled_queue_runs_on_the_submit_pool_on_either_tier() {
 fn test_a_registered_ring_uses_the_direct_descriptor() {
     let Some(f) = fixture(4) else { return };
     f.p.allocate(&f.file, 4 * BLOCK as u64).unwrap();
-    let cfg = QueueConfig {
-        depth: 8,
-        owner: Owner::Thread,
-        ..QueueConfig::default()
-    };
+    let cfg = QueueConfig::default()
+        .with_depth(8)
+        .with_owner(Owner::Thread);
     let mut q = f.p.queue_registered(cfg, &f.file).unwrap();
     let got = q.registered().unwrap();
     assert!(got.file, "the file was not registered: {got:?}");
@@ -545,11 +531,9 @@ fn test_a_registered_ring_uses_ordinary_io_for_what_it_did_not_register() {
             .unwrap();
     f.p.allocate(&other, 2 * BLOCK as u64).unwrap();
     let foreign = BufPool::new(&PoolConfig::uniform(BLOCK, BLOCK, 2 * BLOCK, 2)).unwrap();
-    let cfg = QueueConfig {
-        depth: 8,
-        owner: Owner::Thread,
-        ..QueueConfig::default()
-    };
+    let cfg = QueueConfig::default()
+        .with_depth(8)
+        .with_owner(Owner::Thread);
     let mut q = f.p.queue_registered(cfg, &f.file).unwrap();
     // One write to the registered file, one to the other file.
     q.submit(
@@ -605,10 +589,7 @@ fn test_a_registered_ring_uses_ordinary_io_for_what_it_did_not_register() {
 #[test]
 fn test_a_shared_ring_registers_nothing() {
     let Some(f) = fixture(2) else { return };
-    let cfg = QueueConfig {
-        parallel: true,
-        ..QueueConfig::default()
-    };
+    let cfg = QueueConfig::default().with_parallel(true);
     let q = f.p.queue_registered(cfg, &f.file).unwrap();
     let got = q.registered().unwrap();
     assert!(!got.file, "{got:?}");
@@ -621,11 +602,9 @@ fn test_a_shared_ring_registers_nothing() {
 fn test_a_registered_ring_finishes_a_read_past_the_end_by_the_fallback() {
     let Some(f) = fixture(4) else { return };
     f.p.allocate(&f.file, BLOCK as u64).unwrap();
-    let cfg = QueueConfig {
-        depth: 8,
-        owner: Owner::Thread,
-        ..QueueConfig::default()
-    };
+    let cfg = QueueConfig::default()
+        .with_depth(8)
+        .with_owner(Owner::Thread);
     let mut q = f.p.queue_registered(cfg, &f.file).unwrap();
     q.submit(
         IoOp::Write {

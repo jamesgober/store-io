@@ -1188,18 +1188,19 @@ impl<P: Platform> FileSink<P> {
         self.pool = Some(pool);
         let queue = self
             .platform
-            .queue(QueueConfig {
-                depth: DEPTH as u32,
+            .queue(
                 // Several writes in flight before a wait (the Linux
                 // backend otherwise performs each inside `submit`); on a
                 // RAM-backed target on the platform's worker threads
                 // (D-178: a write there completes inside its submit, so
                 // its copy then leaves the export's thread, which reads
                 // meanwhile).
-                parallel: true,
-                pool_threads: self.opts.store.t3_pool_threads,
-                owner: crate::submitter::bulk_owner(&ev),
-            })
+                QueueConfig::default()
+                    .with_depth(DEPTH as u32)
+                    .with_parallel(true)
+                    .with_pool_threads(self.opts.store.t3_pool_threads)
+                    .with_owner(crate::submitter::bulk_owner(&ev)),
+            )
             .map_err(|raw| io(Op::Queue, raw))?;
         let writes = Rc::new(RefCell::new(Writes::new(queue, free)));
         if let Some(p) = &self.pace {
@@ -2308,10 +2309,7 @@ mod tests {
         let d = p.open_dir(Path::new("/w"), true).unwrap();
         let f = p.create_file(&d, &FileName::new("f").unwrap()).unwrap();
         let q = p
-            .queue(QueueConfig {
-                depth: DEPTH as u32,
-                ..QueueConfig::default()
-            })
+            .queue(QueueConfig::default().with_depth(DEPTH as u32))
             .unwrap();
         let pool = BufPool::new(&PoolConfig::uniform(4096, 4096, 4096, 4)).unwrap();
         let mut w = Writes::new(q, Vec::new());
@@ -2345,10 +2343,7 @@ mod tests {
         let d = p.open_dir(Path::new("/w"), true).unwrap();
         let f = p.create_file(&d, &FileName::new("f").unwrap()).unwrap();
         let q = p
-            .queue(QueueConfig {
-                depth: DEPTH as u32,
-                ..QueueConfig::default()
-            })
+            .queue(QueueConfig::default().with_depth(DEPTH as u32))
             .unwrap();
         let pool = BufPool::new(&PoolConfig::uniform(4096, 4096, 4096, 4)).unwrap();
         let mut w = Writes::new(q, Vec::new());

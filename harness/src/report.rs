@@ -406,7 +406,7 @@ pub fn markdown(
             "> **OVERRIDE IN EFFECT.** `Store::create` with default trust was **refused** on this device:\n\
              > `{r}`\n>\n\
              > Every store in this run was created with the documented labelled override \
-             (`Trust {{ override_refusal: true, .. }}`): the class stays as decided, every receipt is \
+             (`Trust::default().with_override_refusal(true)`): the class stays as decided, every receipt is \
              labelled `overridden`, and the most conservative primitive (write + device flush) is \
              used. Nothing else was weakened. The numbers below are therefore **not** gate numbers \
              for a certified durability class; they measure software cost on this stack.\n"

@@ -61,10 +61,7 @@ impl Drop for TempDir {
 fn options_for(dir: &Path) -> (StoreOptions, bool) {
     let probe = store_io::probe(dir).unwrap();
     let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
-    let opts = StoreOptions::default().with_trust(Trust {
-        override_refusal: refused,
-        ..Trust::default()
-    });
+    let opts = StoreOptions::default().with_trust(Trust::default().with_override_refusal(refused));
     (opts, refused)
 }
 

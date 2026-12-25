@@ -384,10 +384,7 @@ impl<P: Platform> FileSource<P> {
         self.make_pool(align)?;
         let queue = self
             .platform
-            .queue(QueueConfig {
-                depth: 1,
-                ..QueueConfig::default()
-            })
+            .queue(QueueConfig::default().with_depth(1))
             .map_err(|raw| io(Op::Queue, raw))?;
         self.queue = Some(QueueSet::new(vec![queue], 1));
         // The whole record against its CRC-32C, in bounded pieces.

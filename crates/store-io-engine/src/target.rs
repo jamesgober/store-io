@@ -171,10 +171,7 @@ impl<P: Platform> TargetDir<P> {
         buf.as_mut_slice().fill(0);
         buf.as_mut_slice()[..bytes.len()].copy_from_slice(bytes);
         let queue = platform
-            .queue(QueueConfig {
-                depth: 1,
-                ..QueueConfig::default()
-            })
+            .queue(QueueConfig::default().with_depth(1))
             .map_err(|raw| io(Op::Queue, raw))?;
         let mut lane = owned_lane(queue, &std::sync::Arc::new(LaneMark::new()), 1);
         let op = IoOp::Write {

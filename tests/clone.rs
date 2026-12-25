@@ -68,10 +68,7 @@ impl Drop for TempDir {
 fn options_for(dir: &Path) -> StoreOptions {
     let probe = store_io::probe(dir).unwrap();
     let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
-    StoreOptions::default().with_trust(Trust {
-        override_refusal: refused,
-        ..Trust::default()
-    })
+    StoreOptions::default().with_trust(Trust::default().with_override_refusal(refused))
 }
 
 /// The file system under `dir`, as the evidence names it (`Xfs`, `Btrfs`,

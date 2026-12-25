@@ -73,6 +73,7 @@ pub enum OsCacheMode {
 
 /// Facts about the device itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DeviceFacts {
     /// Model string as reported by the device.
     pub model: Option<String>,
@@ -128,6 +129,7 @@ pub struct DeviceFacts {
 
 /// NVMe atomic-write fields exactly as the specification defines them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AtomicFields {
     /// AWUPF, 0-based logical blocks (controller-wide).
     pub awupf: Option<u16>,
@@ -230,6 +232,7 @@ impl SharedExtents {
 
 /// Mount and file attributes that change durability.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FsFacts {
     /// Filesystem kind.
     pub kind: FsKind,
@@ -328,6 +331,7 @@ pub enum Privilege {
 /// Advisory timings measured at volume creation or on explicit reprobe.
 /// They never change the class.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Timings {
     /// Median flush time with nothing dirty, nanoseconds.
     pub flush_idle_ns: Option<u64>,
@@ -341,6 +345,7 @@ pub struct Timings {
 
 /// Everything a backend could learn about one path.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Evidence {
     /// Where the evidence comes from.
     pub platform: PlatformKind,

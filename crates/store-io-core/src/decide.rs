@@ -35,6 +35,7 @@ use crate::evidence::{
 
 /// Caller-supplied trust inputs. Every field is an explicit, reported choice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Trust {
     /// A certificate for this exact device model, firmware, capacity and LBA
     /// format, backed by a power-cut rig log: may promote to power-safe.
@@ -44,6 +45,29 @@ pub struct Trust {
     /// Allow durable opens on unverified or unsafe devices; every receipt is
     /// labelled overridden and the most conservative primitive is used.
     pub override_refusal: bool,
+}
+
+impl Trust {
+    /// Sets [`Self::certificate`].
+    #[must_use]
+    pub const fn with_certificate(mut self, certificate: CertId) -> Self {
+        self.certificate = Some(certificate);
+        self
+    }
+
+    /// Sets [`Self::attestation`].
+    #[must_use]
+    pub const fn with_attestation(mut self, attestation: CertId) -> Self {
+        self.attestation = Some(attestation);
+        self
+    }
+
+    /// Sets [`Self::override_refusal`].
+    #[must_use]
+    pub const fn with_override_refusal(mut self, override_refusal: bool) -> Self {
+        self.override_refusal = override_refusal;
+        self
+    }
 }
 
 /// Whether a durable open may proceed.
@@ -61,6 +85,7 @@ pub enum DurableOpen {
 
 /// The outcome of [`decide`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ClassDecision {
     /// The class.
     pub class: DurabilityClass,
@@ -418,6 +443,18 @@ mod tests {
     use crate::class::Missing;
     use crate::evidence::Hypervisor;
 
+    #[test]
+    fn test_trust_builders_set_their_fields() {
+        let t = Trust::default()
+            .with_certificate(CertId(1))
+            .with_attestation(CertId(2))
+            .with_override_refusal(true);
+        assert_eq!(
+            (t.certificate, t.attestation, t.override_refusal),
+            (Some(CertId(1)), Some(CertId(2)), true)
+        );
+    }
+
     /// A healthy consumer NVMe on Linux ext4: volatile cache, OS write-back.
     fn consumer_linux() -> Evidence {
         let mut ev = Evidence::unknown(PlatformKind::Linux);
@@ -563,10 +600,7 @@ mod tests {
                 class(&ev),
                 (DurabilityClass::Unverified, DurableOpen::RefusedUnverified)
             );
-            let t = Trust {
-                attestation: Some(CertId(7)),
-                ..Trust::default()
-            };
+            let t = Trust::default().with_attestation(CertId(7));
             let d = decide(&ev, &t);
             assert_eq!(d.class, DurabilityClass::FlushRequired);
             assert_eq!(d.label, ReceiptLabel::Attested(CertId(7)));
@@ -596,13 +630,7 @@ mod tests {
     fn test_override_allows_but_labels_every_receipt() {
         let mut ev = consumer_linux();
         ev.fs.kind = FsKind::Tmpfs;
-        let d = decide(
-            &ev,
-            &Trust {
-                override_refusal: true,
-                ..Trust::default()
-            },
-        );
+        let d = decide(&ev, &Trust::default().with_override_refusal(true));
         assert_eq!(d.class, DurabilityClass::Unsafe);
         assert_eq!(d.durable_open, DurableOpen::Overridden);
         assert!(matches!(d.label, ReceiptLabel::Overridden(r) if r.contains(Reason::FsUnsafe)));
@@ -637,10 +665,7 @@ mod tests {
             let mut ev = plp_linux();
             ev.device.os_cache_mode = OsCacheMode::WriteBack;
             edit(&mut ev);
-            let t = Trust {
-                certificate: Some(CertId(1)),
-                ..Trust::default()
-            };
+            let t = Trust::default().with_certificate(CertId(1));
             assert_eq!(decide(&ev, &t).class, DurabilityClass::FlushRequired);
         }
         let mut ev = plp_linux();
@@ -664,10 +689,7 @@ mod tests {
     fn test_certificate_promotes_a_clean_stack() {
         let mut ev = consumer_linux();
         ev.device.cache_present = Tri::Unknown;
-        let t = Trust {
-            certificate: Some(CertId(3)),
-            ..Trust::default()
-        };
+        let t = Trust::default().with_certificate(CertId(3));
         let d = decide(&ev, &t);
         assert_eq!(d.class, DurabilityClass::PowerSafe);
         assert_eq!(d.label, ReceiptLabel::Certified(CertId(3)));
@@ -782,10 +804,7 @@ mod tests {
 
     #[test]
     fn test_decide_is_decide_shared_not_asked_and_no_sharing_changes_nothing() {
-        let cert = Trust {
-            certificate: Some(CertId(4)),
-            ..Trust::default()
-        };
+        let cert = Trust::default().with_certificate(CertId(4));
         for ev in [consumer_linux(), plp_linux()] {
             for t in [Trust::default(), cert] {
                 let d = decide(&ev, &t);
@@ -836,10 +855,7 @@ mod tests {
     fn test_shared_extents_under_a_certificate_keep_its_label() {
         let mut ev = consumer_linux();
         ev.device.cache_present = Tri::Unknown;
-        let t = Trust {
-            certificate: Some(CertId(3)),
-            ..Trust::default()
-        };
+        let t = Trust::default().with_certificate(CertId(3));
         for s in SHARING {
             let d = decide_shared(&ev, &t, s);
             assert_eq!(d.class, DurabilityClass::FlushRequired);
@@ -858,10 +874,7 @@ mod tests {
 
     #[test]
     fn test_shared_extents_beside_another_layer_keep_todays_path() {
-        let cert = Trust {
-            certificate: Some(CertId(5)),
-            ..Trust::default()
-        };
+        let cert = Trust::default().with_certificate(CertId(5));
         for edit in [
             (|e: &mut Evidence| e.stack.push(StackLayer::Thin)) as fn(&mut Evidence),
             |e| e.stack.push(StackLayer::WriteBackCache),
@@ -880,10 +893,7 @@ mod tests {
 
     #[test]
     fn test_sharing_never_raises_the_class() {
-        let cert = Trust {
-            certificate: Some(CertId(6)),
-            ..Trust::default()
-        };
+        let cert = Trust::default().with_certificate(CertId(6));
         for base in [consumer_linux(), plp_linux()] {
             for cache in [Tri::Yes, Tri::No, Tri::Unknown] {
                 for backup in [Tri::Yes, Tri::No, Tri::Unknown] {

@@ -343,12 +343,12 @@ impl<P: Platform> Ctx<'_, P> {
 
     fn queue(&self, depth: u32) -> Result<P::Queue, String> {
         ok(
-            self.p.queue(QueueConfig {
-                depth,
-                owner: self.owner,
-                parallel: self.parallel,
-                ..QueueConfig::default()
-            }),
+            self.p.queue(
+                QueueConfig::default()
+                    .with_depth(depth)
+                    .with_owner(self.owner)
+                    .with_parallel(self.parallel),
+            ),
             "queue",
         )
     }

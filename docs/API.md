@@ -292,7 +292,7 @@ A caller's `scan` is a background call (I/O class `Background`): it reads in `ba
 | `DurabilityClass` | `PowerSafe`, `FlushRequired`, `Unverified`, `Unsafe`. |
 | `ReceiptLabel` | `Evidence`, `Certified(id)`, `Attested(id)`, `Overridden(reasons)`. |
 | `ClassDecision` | `class`, `label`, `durable_open: DurableOpen` (`Allowed`, `Overridden`, `RefusedUnsafe`, `RefusedUnverified`), `reasons: ReasonSet`, `missing: MissingSet`, `power_safe_candidate`. |
-| `Trust` | `certificate`, `attestation` (`Option<CertId>`), `override_refusal: bool`. |
+| `Trust` | `certificate`, `attestation` (`Option<CertId>`), `override_refusal: bool`; `#[non_exhaustive]`, a `with_*` method for each. |
 | `Reason`, `Missing` | One reason a device is refused or capped, and one piece of missing evidence: the members of `ReasonSet` and `MissingSet` ([Durability](./DURABILITY.md), sections 4 and 5). |
 | `RegionId`, `Generation`, `VolumeId` | A region's id in the region table, a region's generation, and the store's identity. |
 | `CONTAINER` | The container's file name inside the store directory (`store.sio`). |

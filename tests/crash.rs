@@ -166,10 +166,7 @@ fn env_path(var: &str) -> PathBuf {
 /// labelled override is used (the test is about crash states, not class).
 fn opts() -> StoreOptions {
     StoreOptions::default()
-        .with_trust(Trust {
-            override_refusal: true,
-            ..Trust::default()
-        })
+        .with_trust(Trust::default().with_override_refusal(true))
         .with_queues(2)
 }
 

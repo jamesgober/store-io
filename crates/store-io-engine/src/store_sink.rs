@@ -449,15 +449,16 @@ where
         self.pool = Some(pool);
         let queue = self
             .platform
-            .queue(QueueConfig {
-                depth: DEPTH as u32,
+            .queue(
                 // Several writes in flight before a wait; on a RAM-backed
                 // device on the platform's worker threads (D-178), as
                 // `FileSink`'s.
-                parallel: true,
-                pool_threads: self.opts.store.t3_pool_threads,
-                owner: crate::submitter::bulk_owner(ev),
-            })
+                QueueConfig::default()
+                    .with_depth(DEPTH as u32)
+                    .with_parallel(true)
+                    .with_pool_threads(self.opts.store.t3_pool_threads)
+                    .with_owner(crate::submitter::bulk_owner(ev)),
+            )
             .map_err(|raw| io(Op::Queue, raw))?;
         let writes = Rc::new(RefCell::new(Writes::new(queue, free)));
         if let Some(p) = &self.pace {

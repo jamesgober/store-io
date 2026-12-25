@@ -86,12 +86,7 @@ fn child(dir: &Path, threads: bool) {
     let f = p.open_file(&d, &name(), FileMode::ReadWrite).unwrap();
     let _held = p.lock_exclusive(&f).unwrap();
     let pool = BufPool::new(&PoolConfig::uniform(BLOCK, WRITE, WRITE, DEPTH)).unwrap();
-    let mut q = p
-        .queue(QueueConfig {
-            depth: DEPTH,
-            ..QueueConfig::default()
-        })
-        .unwrap();
+    let mut q = p.queue(QueueConfig::default().with_depth(DEPTH)).unwrap();
     let slots = FILE / WRITE as u64;
     let mut next = 0u64;
     let mut submit = |q: &mut WinQueue, mut buf: store_io_buf::IoBuf| {
@@ -184,12 +179,7 @@ fn test_a_killed_owners_lock_waits_for_its_writes() {
     let f = p.create_file(&d, &name()).unwrap();
     p.allocate(&f, FILE).unwrap();
     let pool = BufPool::new(&PoolConfig::uniform(BLOCK, WRITE, WRITE, 8)).unwrap();
-    let mut q = p
-        .queue(QueueConfig {
-            depth: 8,
-            ..QueueConfig::default()
-        })
-        .unwrap();
+    let mut q = p.queue(QueueConfig::default().with_depth(8)).unwrap();
     // Written once, so that no round's writes extend the valid data.
     write_all(&mut q, &f, &pool, 0);
     let mut out = CompletionBuf::with_capacity(1);

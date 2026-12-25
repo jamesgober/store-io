@@ -15,9 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use store_io_core::error::{OsError, OsErrorSource};
-use store_io_core::evidence::{
-    Bus, DeviceFacts, Evidence, FsFacts, FsKind, OsCacheMode, PlatformKind, Privilege, Tri,
-};
+use store_io_core::evidence::{Bus, Evidence, FsKind, OsCacheMode, PlatformKind, Privilege, Tri};
 use store_io_platform::{
     Completion, CompletionBuf, DeviceIdentity, Digest, FileIdentity, FileMode, FileName, IoBuf,
     IoOp, Performed, Platform, Queue, QueueConfig, RangeState, RawResult, Rejected, ReleaseHow,
@@ -891,20 +889,20 @@ impl Platform for SimPlatform {
         } else {
             Tri::No
         };
-        Ok(RangeState {
-            unwritten: if unwritten { Tri::Yes } else { Tri::No },
-            shared,
-            cached_pages: Some(if w.cached_pages() {
-                len.div_ceil(4096)
-            } else {
-                0
-            }),
-            valid_data: if w.past_valid_data(file.id, offset, len) {
-                Tri::No
-            } else {
-                Tri::Yes
-            },
-        })
+        let mut state = RangeState::default();
+        state.unwritten = if unwritten { Tri::Yes } else { Tri::No };
+        state.shared = shared;
+        state.cached_pages = Some(if w.cached_pages() {
+            len.div_ceil(4096)
+        } else {
+            0
+        });
+        state.valid_data = if w.past_valid_data(file.id, offset, len) {
+            Tri::No
+        } else {
+            Tri::Yes
+        };
+        Ok(state)
     }
 
     fn shared_bytes(&self, file: &SimFile, offset: u64, len: u64) -> RawResult<Option<u64>> {
@@ -1038,31 +1036,25 @@ impl Platform for SimPlatform {
         }
         let power_safe = device.kind == DeviceKind::PowerSafe;
         let mut ev = Evidence::unknown(PlatformKind::Sim);
-        ev.device = DeviceFacts {
-            model: Some("store-io simulated device".to_owned()),
-            bus: Bus::Nvme,
-            cache_present: if power_safe { Tri::No } else { Tri::Yes },
-            cache_enabled: if power_safe { Tri::No } else { Tri::Yes },
-            os_cache_mode: if power_safe {
-                OsCacheMode::WriteThrough
-            } else {
-                OsCacheMode::WriteBack
-            },
-            backup_failed: Tri::No,
-            logical_block: w.config().logical_block,
-            physical_block: w.config().logical_block,
-            max_transfer: 1 << 20,
-            ..DeviceFacts::default()
+        ev.device.model = Some("store-io simulated device".to_owned());
+        ev.device.bus = Bus::Nvme;
+        ev.device.cache_present = if power_safe { Tri::No } else { Tri::Yes };
+        ev.device.cache_enabled = if power_safe { Tri::No } else { Tri::Yes };
+        ev.device.os_cache_mode = if power_safe {
+            OsCacheMode::WriteThrough
+        } else {
+            OsCacheMode::WriteBack
         };
-        ev.fs = FsFacts {
-            kind: FsKind::Sim,
-            direct_io: Tri::Yes,
-            cow: Tri::No,
-            dio_mem_align: 4096,
-            dio_offset_align: w.config().logical_block,
-            device: Some(w.volume_of(file.id())),
-            ..FsFacts::default()
-        };
+        ev.device.backup_failed = Tri::No;
+        ev.device.logical_block = w.config().logical_block;
+        ev.device.physical_block = w.config().logical_block;
+        ev.device.max_transfer = 1 << 20;
+        ev.fs.kind = FsKind::Sim;
+        ev.fs.direct_io = Tri::Yes;
+        ev.fs.cow = Tri::No;
+        ev.fs.dio_mem_align = 4096;
+        ev.fs.dio_offset_align = w.config().logical_block;
+        ev.fs.device = Some(w.volume_of(file.id()));
         ev.privilege = Privilege::Full;
         Ok(ev)
     }

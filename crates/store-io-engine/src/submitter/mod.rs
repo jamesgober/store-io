@@ -185,12 +185,11 @@ where
     /// As [`Self::thread_queue`], owned as `owner` says ([`Owner::Pool`]: a
     /// bulk copy's, its operations on the platform's worker threads).
     pub(crate) fn thread_queue_of(&self, depth: u32, owner: Owner) -> Result<P::Queue, Error> {
-        let qcfg = QueueConfig {
-            depth,
-            parallel: true,
-            pool_threads: self.inner.opts.t3_pool_threads,
-            owner,
-        };
+        let qcfg = QueueConfig::default()
+            .with_depth(depth)
+            .with_parallel(true)
+            .with_pool_threads(self.inner.opts.t3_pool_threads)
+            .with_owner(owner);
         let inner = &*self.inner;
         // The file outlives the queue: a registering backend keeps its own
         // reference to it (`Platform::queue_registered`).

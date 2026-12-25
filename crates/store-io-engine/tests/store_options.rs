@@ -73,10 +73,7 @@ fn test_each_builder_sets_its_own_field_only() {
             vec!["background_depth_max: 6"],
         ),
         (
-            d().with_trust(Trust {
-                override_refusal: true,
-                ..Trust::default()
-            }),
+            d().with_trust(Trust::default().with_override_refusal(true)),
             vec!["override_refusal: true"],
         ),
         (

@@ -153,12 +153,11 @@ pub(crate) fn range_state(file: &WinFile, offset: u64, len: u64) -> RawResult<Ra
         Ok(n) => valid_covers(&out[..n.min(out.len())], offset, end_u),
         Err(_) => Tri::Unknown,
     };
-    Ok(RangeState {
-        unwritten: Tri::Unknown,
-        shared: Tri::Unknown,
-        cached_pages: Some(0),
-        valid_data,
-    })
+    // Whether it is written or shared stays `Unknown`.
+    let mut state = RangeState::default();
+    state.cached_pages = Some(0);
+    state.valid_data = valid_data;
+    Ok(state)
 }
 
 /// Whether the regions in a `FILE_REGION_OUTPUT` buffer cover

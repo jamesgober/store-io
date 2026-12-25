@@ -48,7 +48,7 @@ pub(crate) fn of(dev: (u32, u32), cx: Context) -> DeviceIdentity {
         devices: Vec::new(),
         complete: cx.single_device,
     };
-    add(&mut id, dev, cx.hosted, 0);
+    let _named_all = add(&mut id, dev, cx.hosted, 0);
     if id.devices.is_empty() {
         id.complete = false;
     }
@@ -134,21 +134,25 @@ pub(crate) fn xfs_other_devices(super_options: &str) -> impl Iterator<Item = &st
     })
 }
 
-fn add(id: &mut DeviceIdentity, dev: (u32, u32), hosted: bool, depth: usize) {
+/// Adds the disks under `dev` to `id`. Whether every one of them was
+/// reached and named (a weaker claim than `complete`, which also asks that
+/// each name be one no other disk can have).
+fn add(id: &mut DeviceIdentity, dev: (u32, u32), hosted: bool, depth: usize) -> bool {
     if dev.0 == 0 || depth > LOOP_DEPTH {
         id.complete = false;
-        return;
+        return false;
     }
     let Some(walk) = block::walk(dev.0, dev.1) else {
         id.complete = false;
-        return;
+        return false;
     };
-    add_walk(id, &walk, hosted, depth);
+    add_walk(id, &walk, hosted, depth)
 }
 
 /// The leaves `walk` reached, added to `id` (a loop device's backing
-/// device followed, `depth` loops deep so far).
-fn add_walk(id: &mut DeviceIdentity, walk: &block::StackWalk, hosted: bool, depth: usize) {
+/// device followed, `depth` loops deep so far). As [`add`].
+fn add_walk(id: &mut DeviceIdentity, walk: &block::StackWalk, hosted: bool, depth: usize) -> bool {
+    let mut all = !(walk.unseen || walk.hidden_members);
     if walk.uncertain || walk.unseen || walk.hidden_members || walk.leaves.is_empty() {
         id.complete = false;
     }
@@ -159,9 +163,7 @@ fn add_walk(id: &mut DeviceIdentity, walk: &block::StackWalk, hosted: bool, dept
             // the backing file's own file system is not judged here, so the
             // identity is never complete.
             id.complete = false;
-            if let Some(d) = backing_device(leaf) {
-                add(id, d, hosted, depth + 1);
-            }
+            all &= backing_device(leaf).is_some_and(|d| add(id, d, hosted, depth + 1));
             continue;
         }
         match leaf_id(leaf, hosted) {
@@ -173,9 +175,13 @@ fn add_walk(id: &mut DeviceIdentity, walk: &block::StackWalk, hosted: bool, dept
                     id.devices.push(d);
                 }
             }
-            None => id.complete = false,
+            None => {
+                id.complete = false;
+                all = false;
+            }
         }
     }
+    all
 }
 
 /// The device holding a loop device's backing file. The path is the one
@@ -243,10 +249,18 @@ pub(crate) fn btrfs_members(fd: std::os::fd::RawFd, hosted: bool) -> Vec<DeviceI
         return Vec::new();
     };
     members_in(Path::new("/sys/fs/btrfs"), &fsid, |dev| {
-        let mut id = DeviceIdentity::unknown();
-        add(&mut id, dev, hosted, 0);
-        id.devices
+        whole(|id| add(id, dev, hosted, 0))
     })
+}
+
+/// The disks `add` puts in an identity, or none unless it says they are all
+/// there. A bcache device never says so, its cache attached or not. A loop
+/// device's backing file is taken to be on the device its file system
+/// names: one on an XFS realtime device or a second F2FS device is not
+/// seen (pacing only).
+fn whole(add: impl FnOnce(&mut DeviceIdentity) -> bool) -> Vec<DeviceId> {
+    let mut id = DeviceIdentity::unknown();
+    if add(&mut id) { id.devices } else { Vec::new() }
 }
 
 /// The members under `root/<fsid as a UUID>/devices/`: each entry's `dev`
@@ -442,6 +456,11 @@ mod tests {
 
     /// The identity of the fixture node `name`, its walk started complete.
     fn fixture_identity(root: &Path, name: &str) -> DeviceIdentity {
+        fixture_walk(root, name).0
+    }
+
+    /// As [`fixture_identity`], with whether every disk was named.
+    fn fixture_walk(root: &Path, name: &str) -> (DeviceIdentity, bool) {
         let node = std::fs::canonicalize(root.join("block").join(name));
         assert!(node.is_ok(), "{name}");
         let walk = block::walk_at(node.unwrap_or_default());
@@ -449,8 +468,68 @@ mod tests {
             devices: Vec::new(),
             complete: true,
         };
-        add_walk(&mut id, &walk, false, 0);
-        id
+        let all = add_walk(&mut id, &walk, false, 0);
+        (id, all)
+    }
+
+    /// Arrays over SATA disks, each of which counts alone: the identity is
+    /// complete for the array seen whole, and never where a member was not
+    /// reached, one may be hidden, or the layer is not known.
+    #[test]
+    fn test_an_array_not_seen_whole_is_never_complete() {
+        let root = std::env::temp_dir().join(format!("sio-sysfs-array-{}", std::process::id()));
+        let _gone = std::fs::remove_dir_all(&root);
+        let file = |rel: &str, body: &str| {
+            let p = root.join(rel);
+            assert!(std::fs::create_dir_all(p.parent().unwrap_or(&root)).is_ok());
+            assert!(std::fs::write(&p, body).is_ok());
+        };
+        file("ata1/block/sda/dev", "8:0\n");
+        file("ata2/block/sdb/dev", "8:16\n");
+        // A disk whose number cannot be read: seen, never named.
+        file("ata3/block/sdc/size", "8\n");
+        file("block/whole/md/level", "raid1\n");
+        file("block/dangling/md/level", "raid1\n");
+        file("block/unnamed/md/level", "raid1\n");
+        file(
+            "block/cached/bcache/cache_mode",
+            "writethrough [writeback]\n",
+        );
+        file("block/unknown/dm/name", "x\n");
+        file("block/unknown/dm/uuid", "SOMETHING-1\n");
+        let member = |node: &str, slave: &str, at: &str| {
+            let d = root.join("block").join(node).join("slaves");
+            assert!(std::fs::create_dir_all(&d).is_ok());
+            assert!(std::os::unix::fs::symlink(root.join(at), d.join(slave)).is_ok());
+        };
+        for node in ["whole", "dangling", "unnamed", "cached", "unknown"] {
+            member(node, "sda", "ata1/block/sda");
+        }
+        member("whole", "sdb", "ata2/block/sdb");
+        member("dangling", "sdb", "nowhere/sdb");
+        member("unnamed", "sdc", "ata3/block/sdc");
+        // Node, disks named, complete, every disk named.
+        for (node, disks, complete, all) in [
+            ("whole", 2, true, true),
+            ("dangling", 1, false, false),
+            ("unnamed", 1, false, false),
+            ("cached", 1, false, false),
+            ("unknown", 1, false, true),
+        ] {
+            let (id, named) = fixture_walk(&root, node);
+            assert_eq!(
+                (id.devices.len(), id.complete, named),
+                (disks, complete, all),
+                "{node}: {id:?}"
+            );
+            // A btrfs member there: every disk, or none.
+            let list = whole(|to| {
+                *to = id.clone();
+                named
+            });
+            assert_eq!(list.len(), if all { disks } else { 0 }, "{node}");
+        }
+        let _gone = std::fs::remove_dir_all(&root);
     }
 
     /// A loop device leaf (its backing file naming nothing) leaves the
@@ -458,7 +537,8 @@ mod tests {
     #[test]
     fn test_a_loop_leaf_gives_an_incomplete_identity() {
         let root = sysfs_fixture("loop");
-        let id = fixture_identity(&root, "loop0");
+        let (id, all) = fixture_walk(&root, "loop0");
+        assert!(!all, "its backing device is not known");
         assert!(!id.complete);
         assert!(id.devices.is_empty(), "{id:?}");
         let _gone = std::fs::remove_dir_all(&root);

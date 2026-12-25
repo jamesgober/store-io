@@ -58,6 +58,11 @@
 
 ### Fixed
 
+- Linux: **a btrfs file system with a member not seen whole paces as
+  unknown**. When a member sat on an array with a disk the probe could not
+  reach, or on bcache, the store was paced with the disks that were found
+  and apart from the one that was not. Pacing only: the class and the
+  receipts never used that list.
 - Windows: **a call that meets a file being deleted reports the name
   gone**, not a refusal. Between a remove's POSIX delete and the close of
   its handle (or while a legacy delete waits for the file's last handle)

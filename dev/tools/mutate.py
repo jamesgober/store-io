@@ -3262,6 +3262,17 @@ M = [
  # error, not PartlyApplied.
  ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::PartlyApplied {', '            Err(_) if busy && renamed > 0 => sync().or(Ok(())).and(Err(Error::PartlyApplied {', DIRB),
  ('crates/store-io-sim/src/world.rs', '            Some((at, raw)) if at == self.replace_renames => Err(raw),', '            Some((at, raw)) if at == self.replace_renames + 1 => Err(raw),', DIRB),
+    # A disk not reached or not named, or an unknown layer: the identity never
+    # complete; a btrfs member's list empty where a disk is not seen (0.6.8).
+    ("crates/store-io-posix/src/probe/identity.rs", "    if add(&mut id) { id.devices } else { Vec::new() }", "    let _all = add(&mut id);\n    id.devices", LINUX_ID),
+    ("crates/store-io-posix/src/probe/identity.rs", '    if walk.uncertain || walk.unseen || walk.hidden_members || walk.leaves.is_empty() {', '    if walk.unseen || walk.hidden_members || walk.leaves.is_empty() {', LINUX_ID),
+    ("crates/store-io-posix/src/probe/identity.rs", '    if walk.uncertain || walk.unseen || walk.hidden_members || walk.leaves.is_empty() {', '    if walk.uncertain || walk.hidden_members || walk.leaves.is_empty() {', LINUX_ID),
+    ("crates/store-io-posix/src/probe/identity.rs", '    if walk.uncertain || walk.unseen || walk.hidden_members || walk.leaves.is_empty() {', '    if walk.uncertain || walk.unseen || walk.leaves.is_empty() {', LINUX_ID),
+    ("crates/store-io-posix/src/probe/identity.rs", '    let mut all = !(walk.unseen || walk.hidden_members);', '    let mut all = !walk.hidden_members;', LINUX_ID),
+    ("crates/store-io-posix/src/probe/identity.rs", '    let mut all = !(walk.unseen || walk.hidden_members);', '    let mut all = !walk.unseen;', LINUX_ID),
+    ("crates/store-io-posix/src/probe/identity.rs", '                id.complete = false;\n                all = false;', '                id.complete = false;', LINUX_ID),
+    ("crates/store-io-posix/src/probe/identity.rs", '                id.complete = false;\n                all = false;', '                all = false;', LINUX_ID),
+    ("crates/store-io-posix/src/probe/identity.rs", '            all &= backing_device(leaf)', '            all |= backing_device(leaf)', LINUX_ID),
 ]
 
 def kill_stuck_tests():

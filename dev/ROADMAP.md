@@ -162,7 +162,9 @@ Mirror writes, dependent writes, multi-device barriers, flush-sharing certificat
 
 **0.6.3 released 2026-12-25** (`docs/release/v0.6.3.md`): copy-and-swap: `copy_store` leaves a source stamp beside its copy, and `swap_into` (`store-io swap`) puts the copy in its source's place in one rename, only if neither store changed since the copy, and finishes after a crash when run again. `Platform::rename_across`.
 
-The 0.6.x releases, in order: the export's speed, with G21 gated at 80% (0.6.1); range clone and unshare (0.6.2); copy-and-swap (0.6.3); write-combining append regions; shadow paging; many-file mode; NUMA and the registration hook; flush-sharing conformance per file system, then the exit gate.
+**0.6.4 released 2026-12-25** (`docs/release/v0.6.4.md`): write combining: `AppendRegion::combining()` packs small records from many callers into one write of whole blocks, each with its own ticket or receipt.
+
+The 0.6.x releases, in order: the export's speed, with G21 gated at 80% (0.6.1); range clone and unshare (0.6.2); copy-and-swap (0.6.3); write-combining append regions (0.6.4); shadow paging; many-file mode; NUMA and the registration hook; flush-sharing conformance per file system, then the exit gate.
 
 Exit criteria:
 - [ ] At least 90% of summed per-device fio on the devices available.

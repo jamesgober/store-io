@@ -292,11 +292,11 @@ Every error carries the operation, the region and byte range where known, and th
 | `PartlyApplied { done, cause }` | A batch stopped partway: the first `done` changes made and durable, the next refused for `cause` before it changed anything, no later one tried; this call poisoned nothing. Today only `Directory::replace_batch` at a name another handle is removing (Windows). | Retry the items from `done` on. |
 | `DurabilityUnknown` | A write or flush failed after submission; the bytes may or may not be durable. The device's barrier domain is now poisoned. From `Store::open` (`op` `FlushAll`, `Probe` or `SyncDir`): a dead owner's writes, or the container's name, could not be made durable, and no store was opened. From a copy or an import: the new store may or may not be in place. | Stop writing. Drop the store, reopen, and recover with a scan. After a failed open: fix the device and open again; the store's own state is checked at the next open. After a copy or an import: keep the source and copy again into another, empty directory ([section 14](#14-stores-made-before-05)). |
 | `Poisoned` | An earlier failure poisoned the domain; nothing will be written. Reads still work. | Same as above. |
-| `NoSpace { tag }` | A reservation or provisioning ran out of space or quota. Nothing was written or poisoned. | Free space, raise the cap, or release regions. |
+| `NoSpace { tag }` | A reservation, provisioning, growth, copy, export, import or `unshare` ran out of space, quota or a cap. Nothing was poisoned. | Free space, raise the cap, or release regions. |
 | `Corruption` | store-io's own metadata or the media is damaged. A region lookup returns it, naming the region, when the region exists but open could not use it (`store.unavailable_regions()` says why). | Recover from a replica or backup; scan what remains. Never treat it as "no data yet". |
 | `UnsafeDevice`, `Unverified` | The device was refused at open. | Use another device, or attest or override (section 8). |
 | `Locked` | Another handle (in this or another process) holds the store, or another handle or process is replacing in the directory. | Wait for it and retry, or stop it. |
-| `NotFound`, `AlreadyExists` | A store, region or slot lookup. `NotFound` means the name does not exist in the store at all. | Create, or open. From a copy or an import, `AlreadyExists` never means the target is a copy of the source: do not delete either, copy into another directory ([section 14](#14-stores-made-before-05)). |
+| `NotFound`, `AlreadyExists` | A store, region or slot lookup. `NotFound` means no region of that kind has the name; one of another kind may hold it. | Create, or open. From a copy or an import, `AlreadyExists` never means the target is a copy of the source: do not delete either, copy into another directory ([section 14](#14-stores-made-before-05)). |
 | `Unsupported` | The platform cannot do this; or (`FormatVersion`) the store is of a newer format, or of format 1 (made before 0.5) and opened for writing. | See the platform notes; for a format-1 store, section 14. |
 | `Io` | A setup or metadata call failed; durable data is unaffected. | Check the raw code. |
 
@@ -329,7 +329,7 @@ These run only when you call them; store-io never reclaims space on its own.
   - Put `wal.generation()` into your records to tell old from new after a crash.
   - Every handle, ticket and position of the old generation is refused from then on.
 - **Release** gives a region's space back: `pages.release()?;`.
-  - The region table marks it released first, then its header, then the space is deallocated.
+  - Its entry leaves the region table first, then its header is marked released, then the space is deallocated.
   - A later region of the same size reuses the space after refilling it, so released bytes never come back.
 
 ---
@@ -611,7 +611,7 @@ println!("{} of {} bytes shared", r.shared_bytes, r.bytes);
 A format-2 store keeps its region table in pages, each written as two copies. When the newer copy of a page is damaged, store-io cannot tell whether that copy held a commit you were told was durable, so it never guesses:
 
 - **The page is stale** (`report().metadata.stale_pages`): its regions are served from the older copy, **read-only**; a page with no readable copy at all is **lost** (`lost_pages`), its regions unknown.
-- **Allocation is frozen** (`store.frozen()`): no provisioning, growth beyond capacity, release or repair, while any page is stale or lost.
+- **Allocation is frozen** (`store.frozen()`): no provisioning, growth (within a region's capacity too), release or repair, while any page is stale or lost.
 - **A region the open could not use** (a header that does not verify, an overlap, a name taken twice) is listed by `store.unavailable_regions()`, its space and name kept reserved.
 
 The store still opens: everything else is readable, and most regions of confirmed pages stay writable (not one possibly superseded, one whose header carries a feature this version may not write, or one whose page may hold an accepted rollback while another page is stale or lost: those are read-only too). Nothing is repaired automatically. You choose:

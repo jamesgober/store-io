@@ -45,9 +45,11 @@ Every call blocks until its I/O is done (the `Submitter`, read streams and expor
 | `Store::open(path) -> Result<Store>` | Opens an existing store for writing with default options. Takes the ownership lock, flushes whatever a dead owner left in the device cache, and verifies every region against its header. A store of container format 1 (made before 0.5) is refused (`Unsupported(FormatVersion)`) before anything is written: open it read-only, or copy it to format 2 with `copy_store`. |
 | `Store::open_with(path, StoreOptions) -> Result<Store>` | As `open`, with explicit options. |
 | `Store::open_readonly(path) -> Result<Store>` | Opens for reading and recovery with one handle that has no write rights, so it works on a read-only mount or a write-protected copy; nothing on disk changes. Takes the shared form of the ownership lock: other readers may open the store at the same time, and no writer runs meanwhile. |
-| `store.append_region(name)` / `page_region(name)` / `slot(name)` | Looks up an existing region or slot. Never creates one. A name the region table holds but open could not use returns `Corruption` naming the region (`Truncated`, `HeaderCrc` or `Metadata`), never `NotFound`. |
+| `Store::open_readonly_with(path, StoreOptions) -> Result<Store>` | As `open_readonly`, with explicit options. |
+| `store.engine() -> &store_io::engine::Store<NativePlatform>` | The engine store underneath, for calls the facade does not wrap. |
+| `store.append_region(name)` / `page_region(name)` / `slot(name)` | Looks up an existing region or slot. Never creates one. A name the region table holds but open could not use returns `Corruption` naming the region (`Truncated`, `HeaderCrc` or `Metadata`), never `NotFound`; `NotFound` also where the name is a region of another kind. |
 | `store.unavailable_regions() -> Vec<UnavailableRegion>` | Regions the region table names that open could not use, each with its name, id, kind and reason (`Unavailable`): the container is too short, neither header copy is valid, the header holds impossible values, belongs to another region, or says released. Empty for a healthy store. Their names stay reserved. Live: a repair removes its entry. |
-| `store.frozen() -> bool` | Allocation frozen: a table page is stale or lost (format 2). No provisioning, growth beyond capacity, release or repair until no page is (`accept_page_rollback`), or copy the store (`copy_store` with `accept_stale_pages`). |
+| `store.frozen() -> bool` | Allocation frozen: a table page is stale or lost (format 2). No provisioning, growth (within the capacity too), release or repair until no page is (`accept_page_rollback`), or copy the store (`copy_store` with `accept_stale_pages`). |
 | `store.repair_unavailable(id) -> Result<()>` | Releases an unavailable region's table entry (format 2, not frozen; an entry of an unknown kind too, by id). Its page is rewritten without it; its space becomes free where no other region uses it, its name reusable; its bytes are not touched. `NotWritten(Overlap)` (naming the region) for an entry another verdict of the open rests on; `NotWritten(Frozen)` while its page cannot be rewritten (not confirmed, or holding an entry newer than its own last write). See [GUIDE §15](GUIDE.md#15-a-damaged-region-table-the-three-ways-out). |
 | `store.accept_page_rollback(pages) -> Result<()>` | Accepts stale table pages as their older copies (format 2): each rewritten over its damaged copy and read back, its newest commit given up. Every page is checked first (a lost page: `NotWritten(NotReady)`; a page holding an entry newer than its last write: `NotWritten(Frozen)`). Regions become writable (not a possibly superseded one, or one with a header feature this version may not write) and allocation unfreezes once no page is stale or lost. A failure after the rewrite poisons the store (the next open decides the page). |
 | `store.repairs() -> Vec<Repair>` | What this handle's repairs and accepts did (`EntryReleased`, `InvalidEntryReleased`, `PageAccepted`, and for shadow regions `ShadowRollbackAccepted`), for your own log; store-io prints nothing. `store.report()` stays what the open found. |
@@ -61,7 +63,7 @@ Every call blocks until its I/O is done (the `Submitter`, read streams and expor
 | `store.space() -> SpaceReport` | See [Space](#9-space). |
 | `store.reserve(bytes, tag)`, `set_cap(tag, cap)`, `extent_of(bytes)` | See [Space](#9-space). |
 | `store.observe() -> Snapshot` | Event counters (writes, bytes, reads, barriers, flushes, split writes, refused writes, media errors, dependency receipts of dependent writes) and sampled latency histograms per stage (write, read, barrier, flush, slot commit, provisioning). Writes, reads and barriers are the data path (metadata writes are not counted); media errors are counted once per unreadable range reported. Recorded only with the `observe` feature, which is off by default and costs nothing when off; on, 18.5 ns per durable write on one thread and about 20.7 ns with every core busy [measured, harness `observe-cost`]. All zeros without it. The types are in `store_io::observe`. |
-| `store.oldest_outstanding() -> Option<Outstanding>` | The oldest operation still in flight on the store's queues: its age and whether it is a device flush. For a watchdog the caller owns (store-io keeps no timer): poll it, and call `store.poison()` when the age passes your deadline. The age counts from the first call that saw the operation, and restarts when a queue's oldest operation completes, so it is a lower bound within one poll interval, and a long but progressing job (a large provisioning) never looks hung. Covered: the store's shared queues, its parallel queues and its flush lane, and the one-piece writes and barrier flushes an inline platform (Linux, macOS) makes without a queue, each under a busy mark of its own (D-184). Not covered: whole-file flushes during provisioning, directory syncs, and `Directory`. The I/O path pays a busy mark per queue, on a cache line of its own (about 1-2 ns per operation and one plain store per completion; a write or flush made without a queue, one compare-and-swap and one release store, the write's buffer included when it fits its slot's); the call reads a coarse clock once. |
+| `store.oldest_outstanding() -> Option<Outstanding>` | The oldest operation still in flight on the store's queues: its age and whether it is a device flush. For a watchdog the caller owns (store-io keeps no timer): poll it, and call `store.poison()` when the age passes your deadline. The age counts from the first call that saw the operation, and restarts when a queue's oldest operation completes, so it is a lower bound within one poll interval, and a long but progressing job (a large provisioning) never looks hung. Covered: the store's shared queues, its parallel queues and its flush lane, and the one-piece writes and barrier flushes an inline platform (Linux, macOS) makes without a queue, each under a busy mark of its own (D-184). An operation counts until its completion is taken off its queue: one a `Submitter`'s owner has not collected yet, or a read stream's that nobody drives, ages although the device answered, so reap them before you judge the age. Not covered: whole-file flushes during provisioning, directory syncs, and `Directory`. The I/O path pays a busy mark per queue, on a cache line of its own (about 1-2 ns per operation and one plain store per completion; a write or flush made without a queue, one compare-and-swap and one release store, the write's buffer included when it fits its slot's); the call reads a coarse clock once. |
 | `store.submit_pool_threads() -> Option<usize>` | Worker threads in the submit pool that runs this store's multi-write page batches and large reads concurrently (Linux synchronous tier), once this store's first such call has started its parallel queues; `None` before that, if they could not be started, and on backends that need no pool. |
 | `store.poisoned() -> Option<FirstCause>` | The failure that poisoned the store, if any: every later write and barrier fails with `Poisoned`. A cheap check for a health probe. |
 | `store.qos() -> QosReport`, `store.commit_hold() -> CommitHold` | The device pacing now, and a hold that keeps the device's commits active; see [Background I/O and pacing](#16-background-io-and-pacing). |
@@ -82,8 +84,8 @@ Names are 1 to 24 bytes with no NUL. `Store` derefs to `engine::Store<NativePlat
 |---|---|---|
 | `trust: Trust` | none | Certificate, attestation and override inputs to the class decision. |
 | `block_size: Option<u32>` | device's | Minimum block size; the device may require more. |
-| `log2_table_slot: u8` | 14 | Region-table slot size as a power of two (a 16 KiB table page holds 169 regions; the table holds 65,536 by default). |
-| `max_io: usize` | 1 MiB | Largest single I/O of the blocking calls, and the batch buffer size. |
+| `log2_table_slot: u8` | 14 | Region-table slot size as a power of two, used within the block size and 64 KiB: a value outside is not refused (a 16 KiB table page holds 169 regions; the table holds 65,536 by default). |
+| `max_io: usize` | 1 MiB | Largest single I/O of the blocking calls, and the batch buffer size. Used within 128 KiB to 1 GiB, rounded up to a power of two: a value outside is not refused. |
 | `max_write: usize` | 4 MiB | Largest single submitter operation: one buffer, one OS write or read (rounded up to a power of two, at most 1 GiB). |
 | `large_buffers: u32` | 8 | Pool buffers of `max_write` bytes (0: the submitter's largest operation is `max_io`; at most 16,777,215). |
 | `buffers_per_class: u32` | 64 | Pooled buffers per size class (at most 16,777,215). |
@@ -275,7 +277,7 @@ A caller's `scan` is a background call (I/O class `Background`): it reads in `ba
 
 | Item | Description |
 |---|---|
-| `store.reserve(bytes, tag) -> Result<Reservation>` | Checks the tag's cap and grows the container so provisioning from the reservation cannot run out of space. The only `NoSpace` site; never poisons. |
+| `store.reserve(bytes, tag) -> Result<Reservation>` | Checks the tag's cap and grows the container so provisioning from the reservation cannot run out of space. `NoSpace` when it does not fit; never poisons. |
 | `reservation.provision_append_region(name, bytes)`, `provision_page_region`, `provision_slot` | Provisions from the reservation. |
 | `reservation.tag()`, `remaining()` | The tag; bytes still reserved. The rest returns when dropped. |
 | `store.set_cap(tag, Option<u64>)` | A tag's hard cap on its regions plus reservations (in memory). |
@@ -308,21 +310,53 @@ A caller's `scan` is a background call (I/O class `Background`): it reads in `ba
 
 | Variant | Meaning |
 |---|---|
-| `NotWritten { cause: NotWrittenCause, ctx }` | Refused before any target changed: before reaching the device, or after writing only the library's own scratch files (a `Directory` change's temporary files: a replace at a busy name, a fill out of buffers or queue room after earlier chunks), removed again; a retry once the cause is fixed is safe. From a `Directory` change, the display's "media untouched" means its targets. Causes include `Misaligned`, `OutOfBounds`, `ForeignPosition`, `SameDevice`, `StaleGeneration`, `PoolExhausted`, `NotReady`, `RegionFull`, `Empty`, `TooLarge`, `InvalidName`, `ReadOnly`, `QueueFull`, `NotPositioned`, `Overlap`, `NotPrefix`, `Paced` (a background `Submitter`'s operation refused by its device's pacing, returned with its buffer: reap and retry), `SwapPending`, `SourceChanged`, `NoStamp`, `LossyCopy`, `RollbackPending` (a shadow region with a rollback reported refuses commits until `accept_rollback`), `NameBusy` (a `Directory` replace whose target name another handle is removing, on Windows: nothing replaced, replace again). |
+| `NotWritten { cause: NotWrittenCause, ctx }` | Refused before any target changed: before reaching the device, or after writing only the library's own scratch files (a `Directory` change's temporary files: a replace at a busy name, a fill out of buffers or queue room after earlier chunks), removed again; a retry once the cause is fixed is safe. From a `Directory` change, the display's "media untouched" means its targets. The causes are listed below. |
 | `DurabilityUnknown { op, raw, ctx }` | Failed after submission; the domain is now poisoned. |
 | `PartlyApplied { done, cause }` | A batch stopped partway with every target's state known: its first `done` changes made and durable, the next refused for `cause` before changing anything, no later one tried; this call poisoned nothing. Today only `Directory::replace_batch` at a busy name (`NameBusy`, Windows) after `done` renames. Not `NotWritten`, since targets changed: retry the items from `done` on. |
 | `Poisoned { first }` | An earlier failure poisoned the domain. |
-| `NoSpace { tag, ctx }` | A reservation or provisioning ran out of space or quota; nothing poisoned. |
+| `NoSpace { tag, ctx }` | The file system, a quota, a tag's cap or a limit of the format (`tag` says which) has no room: from a reservation, provisioning, growth, `unshare`, a copy, an export or an import. Nothing poisoned. A write into a ready region is never short of space, except where its blocks are shared ([section 19](#19-copies-that-share-blocks)): that failure comes after submission and poisons (`DurabilityUnknown`). |
 | `Corruption { kind, ctx }` | `MediaError`, `HeaderCrc`, `IdentityMismatch`, `Metadata`, `Fork`, `Truncated` (the container is shorter than its metadata says). |
 | `UnsafeDevice { reasons }`, `Unverified { missing, reasons }` | The device was refused. |
 | `Unsupported { what }` | A capability the platform lacks; or (`FormatVersion`) a newer on-disk format, or a format-1 store opened for writing (copy it with `copy_store`). |
 | `Locked` | Another holder has the lock (another handle, in this or another process, holds the store, or another handle or process is replacing in a directory). |
-| `NotFound { what }`, `AlreadyExists { what }` | Store, region or slot lookups. `NotFound` means no such name exists in the store at all. From a copy or an import, `AlreadyExists` means a file named `store.sio` is in the target (or, on Windows, still being deleted there), never that it is a copy of the source. |
+| `NotFound { what }`, `AlreadyExists { what }` | A store, a region or slot, or a file of a `Directory` or an export. A region lookup is by name and kind: `NotFound` means that no region of that kind has the name, and the name may still be taken by one of another kind (provisioning then says `AlreadyExists`). From a copy or an import, `AlreadyExists` means a file named `store.sio` is in the target (or, on Windows, still being deleted there), never that it is a copy of the source. |
 | `Io { op, raw, ctx }` | A setup or metadata failure; durable data unaffected. |
+
+| `NotWrittenCause` | Meaning |
+|---|---|
+| `Misaligned` | An offset or length is not a multiple of the block. |
+| `OutOfBounds` | The range passes the end of the region. |
+| `ForeignPosition` | The position or ticket belongs to another region, store or open. |
+| `StaleGeneration` | It belongs to an earlier generation of the region. |
+| `OverwritesDurable` | It would overwrite bytes a receipt already covers. |
+| `PoolExhausted` | No buffer of the size is free. Retry when operations complete, or raise the pool. |
+| `TooManyInFlight` | Too many writes are in flight on the region. Retry. |
+| `NotReady` | The region is released, shared, or failed its check; or (`accept_page_rollback`) the page is lost. |
+| `RegionFull` | The append, or the transaction's pages, do not fit in the region. |
+| `Empty` | There is no data. |
+| `TooLarge` | The data passes the slot's, buffer's or root's capacity. |
+| `InvalidName` | The name is empty, too long, holds NUL, or (`Directory`) could name another file. |
+| `ReadOnly` | The store or the region is open read-only. |
+| `QueueFull` | The queue is full, or a `Submitter` holds as many operations as its depth allows. Collect completions and retry. |
+| `Interrupted` | Stopped before any I/O was issued, or a read's bytes never came back. |
+| `NotPositioned` | The append region was reopened: call `resume_at` (or scan it) first. |
+| `Overlap` | Two writes of one batch overlap, a second transaction on a shadow region, or something still holds what the call would change. |
+| `ForeignBuffer` | The buffer is not of this store's pool. |
+| `Frozen` | A table page is stale or lost: nothing may be provisioned, grown or released. |
+| `InvalidOptions` | The options contradict each other or the call. |
+| `NotPrefix` | A dependent write names an append region's receipt that is not a durable prefix. |
+| `SameDevice` | Copies meant for distinct devices are not known to be on distinct ones. |
+| `Paced` | Background work held back while commits are active, returned with its buffer. Reap and retry. |
+| `SwapPending` | The directory holds a copy's stamp and no store: finish the swap. |
+| `SourceChanged` | The source, the copy or the reported state is no longer what the caller was told of. |
+| `NoStamp` | The directory holds no copy made by `copy_store`, or its swap is finished. |
+| `LossyCopy` | The copy could not carry everything: accept its losses to swap it in. |
+| `RollbackPending` | The shadow region reports a rollback: accept it first. |
+| `NameBusy` | Windows: the target name is being deleted by another handle. Nothing was replaced; replace again. |
 
 `ErrorContext` names the region and byte range (`ByteRange`) where known; `OsError` keeps the raw errno, Win32 or NTSTATUS code (`OsErrorSource`: `Errno`, `Win32`, `NtStatus`, `Sim`). `Error` is at most 64 bytes.
 
-The variants' payloads: `NotWrittenCause` (above); `CorruptionKind` (the `Corruption` kinds above); `Capability` (what `Unsupported` names: `FormatVersion`, `DirectoryFlush`, `TrimInPlace`, `Unshare`, `AtomicWrite`, `Platform`, `Clone`); `Op` (the operation that failed, in `DurabilityUnknown` and `Io`); `Named` (`Store`, `Region`, `Slot`: what `NotFound` and `AlreadyExists` name); `ReserveTag` (what ran out, in `NoSpace`: `Caller`, `Table`, `RegionLimit`, `Extents`, `Growth`); `FirstCause` (what `Poisoned` carries).
+The variants' payloads: `NotWrittenCause` (above); `CorruptionKind` (the `Corruption` kinds above); `Capability` (what `Unsupported` names: `FormatVersion`, `DirectoryFlush`, `TrimInPlace`, `Unshare`, `AtomicWrite`, `Platform`, `Clone`); `Op` (the operation that failed, in `DurabilityUnknown` and `Io`: `Write`, `Read`, `FlushData`, `FlushAll`, `SyncDir`, `Rename`, `Create`, `Open`, `Allocate`, `Release`, `Lock`, `Probe`, `Unlink`, `Queue`, `Clone`); `Named` (`Store`, `Region`, `Slot`: what `NotFound` and `AlreadyExists` name); `ReserveTag` (what ran out, in `NoSpace`: `Caller`, `Table`, `RegionLimit`, `Extents`, `Growth`); `FirstCause` (what `Poisoned` carries).
 
 ---
 
@@ -359,7 +393,10 @@ store-io copy [--override-refusal] [--accept-stale-pages] <old> <new>
 store-io swap [--accept-losses] <copy> <store>
                         put the copy in <copy> in <store>'s place, if neither changed
                         since the copy (run again to finish one a crash stopped)
+store-io --version      the version (also -V)
 ```
+
+Exit status: 0 done, 1 failed (the error on standard error), 2 the command line was not understood (the usage printed), 3 a copy that lists what it left out or could not verify.
 
 ---
 
@@ -400,7 +437,7 @@ A shadow region holds logical pages changed only by transactions: each commit wr
 | Item | Description |
 |---|---|
 | `ShadowOptions::new(pages)` | `pages` logical pages (at least 1) of the store's block size, default reserve. |
-| `.pages(n)`, `.page_size(bytes)`, `.reserve(n)` | Builder methods. `page_size`: a power of two from the block size up to the store's largest single write (`max_io`), so a page is one device write. `reserve`: spare physical pages beyond the logical and tree pages; default twice `pages`, which lets one commit rewrite every page. Fewer is allowed down to the format's least, which always leaves room for a one-page commit. |
+| `.pages(n)`, `.page_size(bytes)`, `.reserve(n)` | Builder methods. `page_size`: a power of two from the block size up to the store's largest single write (`max_io`) and at most 16 MiB, so a page is one device write. `reserve`: spare physical pages beyond the logical and tree pages; default twice `pages`, which lets one commit rewrite every page. Fewer is allowed down to the format's least, which always leaves room for a one-page commit. |
 | `.pages_count()`, `.page_size_bytes()`, `.reserve_pages()` | What was asked for. |
 
 The physical pages are `N = max(pages + reserve + 3(M + D), 2(pages + M + D) + 3)`, where M and D are the map and directory pages: about three times `pages` by default.
@@ -418,7 +455,7 @@ The physical pages are `N = max(pages + reserve + 3(M + D), 2(pages + M + D) + 3
 | `snapshot() -> Result<ShadowSnapshot>` | Holds the version in use for reading. Allowed while a rollback is reported and on a read-only region or store. |
 | `begin() -> Result<ShadowTransaction>` | Begins a transaction on the version in use. One transaction per region at a time (`NotWritten(Overlap)` for a second); `RollbackPending` while a rollback is reported; `ReadOnly` on a read-only store or region. |
 | `accept_rollback() -> Result<u64>` | Gives up what the reported rollback lost and returns the stamp, the version now in use (at least two above the root served, and above the number the loss names). The region is read and judged again first: `NotWritten(SourceChanged)` if it no longer judges as reported. Then two durable header writes. `NotWritten(InvalidOptions)` when no rollback is reported. Records `Repair::ShadowRollbackAccepted`. If the second write is refused before it reaches the device, the first alone is the accept (its slot is the root used) and the call returns `Ok`. |
-| `release(self) -> Result<()>` | Releases the region: its header marked released (the root kept) and its table entry removed; its space becomes free. `NotWritten(Overlap)` while a transaction or snapshot of it lives. Allowed while a rollback is reported (the rollback goes with the region). |
+| `release(self) -> Result<()>` | Releases the region: its table entry removed, then its header marked released (the root kept); its space becomes free. `NotWritten(Overlap)` while a transaction or snapshot of it lives. Allowed while a rollback is reported (the rollback goes with the region). |
 
 ### `ShadowTransaction`
 
@@ -427,8 +464,8 @@ The physical pages are `N = max(pages + reserve + 3(M + D), 2(pages + M + D) + 3
 | `base_version() -> u64` | The version it began on. |
 | `write(page, &[u8]) -> Result<()>` | Writes one whole logical page, copy-on-write into a free physical page. Room for the commit is taken with each write (the data page, and the page's map and directory pages the first time they are touched): `NotWritten(RegionFull)` when the region has too few free pages, with nothing taken and the transaction still usable. |
 | `read(page, &mut [u8]) -> Result<()>` | Reads a page as the transaction sees it: its own write if it made one, else the base version's page. |
-| `commit(self, root) -> Result<ShadowCommit>` | Commits with the caller's root bytes and no log position. |
-| `commit_at(self, root, log_position) -> Result<ShadowCommit>` | Commits with the caller's root bytes and log position (after a rollback, a snapshot of the served version gives its position: replay your log from there). Durable when it returns: every page written, then flushed, then the new root written durably. A failure before the root's write reaches the device changes nothing; after it, `DurabilityUnknown` (the store is poisoned; the next open finds the base version or the new one). |
+| `commit(self, root) -> Result<ShadowCommit>` | Commits with the caller's root bytes and no log position. `NotWritten(TooLarge)` for more root bytes than a root holds. |
+| `commit_at(self, root, log_position) -> Result<ShadowCommit>` | Commits with the caller's root bytes and log position (after a rollback, a snapshot of the served version gives its position: replay your log from there). Durable when it returns: every page written, then flushed, then the new root written durably. A failure before the root's write reaches the device leaves the region as it was (a data write or flush that failed on the device poisons the store all the same, as any does: `DurabilityUnknown`); after it, `DurabilityUnknown` (the store is poisoned; the next open finds the base version or the new one). |
 | `Drop` | Uncommitted, its pages go back. |
 
 `ShadowCommit { version, receipt }`: the version committed and its `DurableReceipt`.
@@ -530,7 +567,7 @@ G21 gates an export to `FileSink` at 80% or more of fio reading and writing the 
 | `CopyOptions::share: ShareBlocks` (`with_share`) | `copy_store` with each region's data area sharing the source's blocks where `share` asks for it and they can be shared (XFS with reflink, btrfs; D-198). Shared only from a format-2 source closed cleanly, not frozen, with nothing left out, lost, stale, copied in full or possibly superseded, whose file system's clone block divides the store's block, into a target on the same file system; and only for a region whose data is written throughout (no hole, no unwritten extent: else that region is written). Slots' objects and header blocks are always written. Shadow regions are never shared (written with `Prefer`; with `Require` the store is refused `NotWritten(NotReady)` naming the region, before anything is created). The shared ranges are durable before each region's header. With `Require`: `NotWritten(NotReady)` for a source whose blocks cannot be shared, `Unsupported { what: Clone }` where the file system or the target's place cannot share them; with either, `Unsupported { what: Clone }` for a clone after the first that finds no sharing, `NoSpace` or `Io { op: Clone }` for a clone that failed. |
 | `ShareBlocks` | `Never` (the default: every byte written), `Prefer` (shared where the source and the file system allow it, else written, also every region once the first clone is refused), `Require` (shared, or the copy is refused). |
 | `store.report().shared()`, `shared_bytes` | Whether the container may share blocks with another file (`SharedExtents`: `NotAsked`, `No`, `Yes`, `Unknown`; `Undetectable` is for a caller's own evidence, never reported by the engine), asked at a writable open on a file system that can share blocks and does not copy on write anyway; the bytes in shared extents where the platform counts them. The finding is part of the report's evidence (`FsFacts::shared`), so `decide` on that evidence gives the store's own class. Sharing that may exist caps the class at `FlushRequired`: an overwrite of a shared block allocates. A clone made while the store is open is not seen until the next open. |
-| `store.unshare() -> Result<UnshareReport>` | Gives the container blocks of its own where it shares them (a reflink copy, a range clone), the bytes unchanged, so later overwrites there no longer allocate; after one that reports `shared_after == No`, the next open can decide the class again. Runs in pieces as a background call on the store's device group; allocates, so can run out of space; a failure part way leaves the bytes as they were, and what was unshared before it is made durable. Where the file system never shares or copies on write anyway it does nothing and reports `NotAsked`. `NotWritten(ReadOnly)`, `Poisoned`, `Unsupported { what: Unshare }`, `NoSpace`, `DurabilityUnknown` (the flush failed: poisoned), `Io`. |
+| `store.unshare() -> Result<UnshareReport>` | Gives the container blocks of its own where it shares them (a reflink copy, a range clone), the bytes unchanged, so later overwrites there no longer allocate; after one that reports `shared_after == No`, the next open can decide the class again. Runs in pieces as a background call on the store's device group; allocates, so can run out of space; a failure part way leaves the bytes as they were, and what was unshared before it is made durable. Where the file system never shares or copies on write anyway (ext4, NTFS and FAT among them) it does nothing, returns `Ok` and reports `NotAsked`. `NotWritten(ReadOnly)`, `Poisoned`, `Unsupported { what: Unshare }`, `NoSpace`, `DurabilityUnknown` (the flush failed: poisoned), `Io`. |
 | `UnshareReport` | `shared_after: SharedExtents`, `shared_bytes_after: Option<u64>`, `unshared_bytes` (the bytes the unshare ran over). |
 
 Sharing costs both stores: a shared copy is no protection against losing the source's media (both name the same blocks, and the source's shared data is never read, so a block the device can no longer read is not found by the copy), and on a file system that does not copy on write (XFS) each store's next writable open finds the sharing and runs at `FlushRequired` at most until `unshare`.
@@ -551,7 +588,7 @@ These stay open on purpose, so that a new member stops your build instead of pas
 | `DeviceId`, `DeviceIdentity` | Whether two stores share a device. Every backend must answer a new part. |
 | `IoOp`, `Performed`, `FileMode`, `ReleaseHow` | What the engine asks of a `Platform`. A backend must carry out or refuse each one. |
 | `errno::Stage`, `errno::ErrorKind` | When a call failed and what that means for the data. A backend or a caller that classifies must cover each. |
-| `ByteRange`, `OsError`, `FileIdentity`, `OsCacheMode`, `Privilege`, `UntornPath`, `observe::Histogram`, the platform layer's `Completion`, `store-io-buf`'s `PoolConfig` and `ClassSpec` | Complete as they are. |
+| `ByteRange`, `OsError`, `FileIdentity`, `OsCacheMode`, `Privilege`, `UntornPath`, `CertId`, `observe::Histogram`, `submit::Rejected`, the platform layer's `Completion` and `Rejected`, `store-io-buf`'s `PoolConfig`, `ClassSpec`, `PoolError`, `ArenaError` and `Protection` | Complete as they are. |
 | The records of `store-io-format`, except `Losses` and `RegionKind` | They follow the on-disk format ([FORMAT](FORMAT.md)), which has its own version and feature flags. |
 | The settings of `store-io-sim` | A test tool: its fields are for struct literals in tests. |
 
@@ -590,18 +627,18 @@ These stay open on purpose, so that a new member stops your build instead of pas
 | `superseded` | Regions that may read another region's bytes; read-only. |
 | `shares_reserved` | Regions an unavailable region's span overlaps. |
 | `stale_page_agreement` | For each stale page, whether every region header on it agrees with its entry. Agreement does not prove that nothing was lost. |
-| `lost_header_writes` | Regions whose header pair shows a newer version that cannot be read: the older one is served. |
+| `lost_header_writes` | Regions whose header pair shows that a newer version may have been written and cannot be read (its slot is damaged): the readable one is served. |
 | `shadow_rollbacks` | Shadow regions served from an older root ([section 15](#15-shadow-regions)); never cut. |
 | `truncated` | A list above was cut at 256 items. |
 
-`Evidence` is what a class rests on. Every fact that could not be read says so (`Tri::Unknown`, `None`, 0), and an unknown never raises the class ([Durability](./DURABILITY.md), sections 4 and 5).
+`Evidence` is what a class rests on. Every fact that could not be read says so (`Tri::Unknown`, `None`, 0), and an unknown never raises the class: without the mount options or the file flags the store is `Unverified`, any other gap leaves a rule unproved ([Durability](./DURABILITY.md), sections 4 and 5).
 
 | `Evidence` | |
 |---|---|
 | `platform`, `kernel`, `privilege`, `hypervisor` | Where it was read: `PlatformKind`, the kernel version, `Privilege::Full` or `Unprivileged`, the `Hypervisor` if one is detected. |
 | `stack: Vec<StackLayer>` | The layers from the file system down to the device: `Linear`, `Crypt`, `Thin`, `WriteBackCache`, `Mirror`, `ParityProtected`, `ParityUnprotected`, `WriteBehind`, `Loop`, `Dedupe`, `VirtualDisk`, `Filter`, `Pool`. |
 | `missing: MissingSet` | What could not be obtained. |
-| `timings: Timings` | Advisory, never part of the decision: `flush_idle_ns`, `flush_loaded_ns`, `fua_extra_ns`, `flush_blocks_writes_pct`. |
+| `timings: Timings` | Not filled by any platform yet (all `None`); advisory, never part of the decision: `flush_idle_ns`, `flush_loaded_ns`, `fua_extra_ns`, `flush_blocks_writes_pct`. |
 | `device: DeviceFacts` | `model`, `firmware`, `bus` (`Bus`), `internal`; the cache: `cache_present`, `cache_enabled`, `os_cache_mode`, `os_flush_supported`, `user_power_protection` (Windows' "turn off write-cache buffer flushing"), `backup_failed`, `fua_supported`; sizes in bytes: `logical_block`, `physical_block`, `optimal_write`, `max_transfer`; `atomic` (`AtomicFields`: NVMe's `awupf`, `nsabp`, `nawupf`, `nabspf`, `nabo`, raw); `numa_node`, `multi_controller`, `identity`, `members`. |
 | `fs: FsFacts` | `kind` (`FsKind`); what weakens it: `data_journal`, `no_barrier`, `sync_disabled`, `weak_error_mode`, `transformed` (compressed, or encrypted in software); `cow`, `shared`; what it supports: `direct_io`, `full_flush` (macOS), `dir_flush`; `os_atomic_unit`, `dio_mem_align`, `dio_offset_align` in bytes; `device`. |
 

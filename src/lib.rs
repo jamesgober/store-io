@@ -186,6 +186,7 @@ pub use native::{
 
 /// What [`probe`] found out about a directory's device.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Probe {
     /// The raw evidence.
     pub evidence: Evidence,

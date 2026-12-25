@@ -1,4 +1,4 @@
-//! `copy_store_shared` (D-198, V7e): a copy whose regions' data share the
+//! `copy_store` sharing blocks (D-198, V7e): a copy whose regions' data share the
 //! source's blocks (range clones) instead of being written, the same store
 //! as `copy_store` builds; only from a format-2 source closed cleanly, into
 //! a target on the same file system whose clone block divides the store's
@@ -20,8 +20,8 @@ use store_io_core::class::{DurabilityClass, Reason};
 use store_io_core::error::{Capability, Error, NotWrittenCause, Op, ReserveTag};
 use store_io_core::evidence::SharedExtents;
 use store_io_engine::{
-    CONTAINER, COPYING, CopyOptions, RegionOptions, ShareBlocks, SharedCopy, Store, StoreOptions,
-    copy_store_shared,
+    CONTAINER, COPYING, CopyOptions, CopyReport, RegionOptions, ShareBlocks, Store, StoreOptions,
+    copy_store,
 };
 use store_io_format::meta::RegionKind;
 use store_io_platform::{FileMode, FileName, Platform, ReleaseHow};
@@ -90,9 +90,9 @@ fn source(p: &SimPlatform, format: u16) -> Store<SimPlatform> {
     s
 }
 
-fn copy(p: &SimPlatform, share: ShareBlocks) -> Result<SharedCopy, Error> {
-    let c = CopyOptions::default().with_store(opts(2));
-    copy_store_shared(p.clone(), Path::new(FROM), Path::new(TO), c, share)
+fn copy(p: &SimPlatform, share: ShareBlocks) -> Result<CopyReport, Error> {
+    let c = CopyOptions::default().with_store(opts(2)).with_share(share);
+    copy_store(p.clone(), Path::new(FROM), Path::new(TO), c)
 }
 
 /// Whether `TO` holds a store, or a copy's leftover under its temporary
@@ -142,8 +142,8 @@ fn same(p: &SimPlatform) -> Store<SimPlatform> {
 
 /// The data bytes `report` copied that a share could cover (all but the
 /// slot's object).
-fn shareable(report: &SharedCopy) -> u64 {
-    report.copy.bytes - OBJECT.len() as u64
+fn shareable(report: &CopyReport) -> u64 {
+    report.bytes - OBJECT.len() as u64
 }
 
 /// The bytes written since the trace's event `from`.
@@ -170,7 +170,7 @@ fn test_a_shared_copy_shares_every_region_s_data() {
     let p = world(1);
     let from = p.with_world(|w| w.trace().len());
     let r = copy(&p, ShareBlocks::Prefer).unwrap();
-    assert_eq!((r.copy.regions, r.copy.source_format), (7, 2));
+    assert_eq!((r.regions, r.source_format), (7, 2));
     assert_eq!(r.shared_bytes, shareable(&r));
     // log, pages, empty (a region provisioned empty holds a block),
     // capped, grown (two runs), between.
@@ -186,7 +186,7 @@ fn test_a_shared_copy_shares_every_region_s_data() {
     let q = world(1);
     let from = q.with_world(|w| w.trace().len());
     let n = copy(&q, ShareBlocks::Never).unwrap();
-    assert_eq!((n.shared_bytes, n.copy.bytes), (0, r.copy.bytes));
+    assert_eq!((n.shared_bytes, n.bytes), (0, r.bytes));
     assert_eq!(q.with_world(|w| w.clones()), 0);
     let full = written_since(&q, from);
     assert_eq!(
@@ -406,7 +406,7 @@ fn test_a_source_not_closed_cleanly_or_of_format_1_is_not_shared() {
         "{e:?}"
     );
     let r = copy(&p, ShareBlocks::Prefer).unwrap();
-    assert_eq!((r.shared_bytes, r.copy.source_format), (0, 1));
+    assert_eq!((r.shared_bytes, r.source_format), (0, 1));
     assert_eq!(p.with_world(|w| w.clones()), 0);
 }
 

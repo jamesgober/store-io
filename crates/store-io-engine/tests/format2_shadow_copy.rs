@@ -26,7 +26,7 @@ use store_io_core::error::{CorruptionKind, Error, NotWrittenCause};
 use store_io_engine::test_hook::shadow_probe;
 use store_io_engine::{
     CONTAINER, COPYING, CopyOptions, CopyReport, ShadowRegion, ShareBlocks, Store, copy_store,
-    copy_store_shared, swap_into,
+    swap_into,
 };
 use store_io_format::slot::SlotIndex;
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
@@ -366,7 +366,7 @@ fn test_a_writer_holding_the_source_locks_the_copy() {
     copy(&p).unwrap();
 }
 
-/// `copy_store_shared` never shares a shadow region's blocks in 0.6.x
+/// A copy that shares blocks never shares a shadow region's
 /// (D-203 Q17): with `Prefer` it is written (the page region beside it
 /// shared); with `Require` the copy is refused, naming it, before the
 /// target is created, and before the clone checks (also where the file
@@ -380,17 +380,13 @@ fn test_sharing_writes_a_shadow_region() {
         let s = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
         shadow_probe(&s, "sh").unwrap().id
     };
-    let c = || CopyOptions::default().with_store(opts());
+    let sharing = |share| {
+        let c = CopyOptions::default().with_store(opts()).with_share(share);
+        copy_store(p.clone(), Path::new(DIR), Path::new(TO), c)
+    };
     for shares in [false, true] {
         p.with_world(|w| w.set_shared_blocks(shares));
-        let e = copy_store_shared(
-            p.clone(),
-            Path::new(DIR),
-            Path::new(TO),
-            c(),
-            ShareBlocks::Require,
-        )
-        .unwrap_err();
+        let e = sharing(ShareBlocks::Require).unwrap_err();
         assert_eq!(cause(&e), Some(NotWrittenCause::NotReady), "{e:?}");
         assert_eq!(region_of(&e), Some(id), "the shadow region named: {e:?}");
         assert_eq!(
@@ -399,14 +395,7 @@ fn test_sharing_writes_a_shadow_region() {
             "refused before anything is created"
         );
     }
-    let shared = copy_store_shared(
-        p.clone(),
-        Path::new(DIR),
-        Path::new(TO),
-        c(),
-        ShareBlocks::Prefer,
-    )
-    .unwrap();
+    let shared = sharing(ShareBlocks::Prefer).unwrap();
     assert_eq!(shared.shared_bytes, 4 * B, "only the page region shared");
     let want = {
         let s = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();

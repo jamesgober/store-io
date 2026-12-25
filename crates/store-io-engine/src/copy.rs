@@ -31,9 +31,9 @@
 //! the copied tree walked and checked as an open checks it, before the
 //! region's page commit. One with a rollback reported is refused, with or
 //! without `accept_stale_pages` (accept it first); its blocks are never
-//! shared in 0.6.x.
+//! shared.
 //!
-//! [`copy_store_shared`] (D-198, V7e) builds the same target, but where it
+//! With [`CopyOptions::share`] (D-198, V7e) the same target, but where it
 //! can, each region's data area shares the source's blocks (a reflink range
 //! clone) instead of being written: only from a format-2 source closed
 //! cleanly, not frozen, with nothing left out or uncertain, into a target
@@ -108,6 +108,9 @@ pub struct CopyOptions {
     ///
     /// Default false: such a source is refused.
     pub accept_stale_pages: bool,
+    /// Whether the regions' data shares the source's blocks instead of
+    /// being written (D-198). Default [`ShareBlocks::Never`].
+    pub share: ShareBlocks,
 }
 
 impl CopyOptions {
@@ -124,6 +127,13 @@ impl CopyOptions {
         self.accept_stale_pages = accept_stale_pages;
         self
     }
+
+    /// Sets [`Self::share`].
+    #[must_use]
+    pub fn with_share(mut self, share: ShareBlocks) -> Self {
+        self.share = share;
+        self
+    }
 }
 
 /// What [`copy_store`] copied.
@@ -135,6 +145,9 @@ pub struct CopyReport {
     /// Data bytes copied, written or shared (regions' data sizes and
     /// slots' objects).
     pub bytes: u64,
+    /// Those of [`Self::bytes`] shared with the source instead of written:
+    /// 0 unless [`CopyOptions::share`] asked for it and something was.
+    pub shared_bytes: u64,
     /// The source's container format.
     pub source_format: u16,
     /// With `accept_stale_pages`: the source's table entries left out
@@ -164,21 +177,17 @@ pub struct CopyReport {
     /// commit handed its space to a region it created). The source held
     /// each read-only; the copy's is writable.
     pub superseded: Vec<String>,
+    /// The source stamp written beside the copy: which copy this reports,
+    /// for [`swap_into`](crate::swap_into)'s `expect`.
+    pub(crate) stamp: SourceStamp,
 }
 
 impl CopyReport {
-    /// What the copy could not carry across, counted as its source stamp
-    /// records them (and as [`swap_into`](crate::swap_into)'s `expect`
-    /// compares them): all zero for a whole copy.
+    /// What the copy could not carry across, as its source stamp records
+    /// it (each count saturated at `u32::MAX`): all zero for a whole copy.
     #[must_use]
     pub fn losses(&self) -> Losses {
-        loss_counts(
-            self.omitted.len(),
-            self.lost_pages.len(),
-            self.stale_pages.len(),
-            self.verified_up_to.len(),
-            self.superseded.len(),
-        )
+        self.stamp.losses
     }
 }
 
@@ -201,8 +210,8 @@ fn loss_counts(
     }
 }
 
-/// Whether [`copy_store_shared`] shares the source's blocks with the copy
-/// (D-198).
+/// Whether [`copy_store`] shares the source's blocks with the copy
+/// ([`CopyOptions::share`], D-198).
 ///
 /// Sharing makes the copy fast and nearly free of space, but both stores
 /// then share blocks until either overwrites them, and an overwrite of a
@@ -221,24 +230,13 @@ fn loss_counts(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ShareBlocks {
-    /// Every byte written (what [`copy_store`] does).
+    /// Every byte written.
     #[default]
     Never,
     /// Shared where the source and the file system allow it, else written.
     Prefer,
     /// Shared, or the copy is refused.
     Require,
-}
-
-/// What [`copy_store_shared`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct SharedCopy {
-    /// What was copied, as [`copy_store`] reports it.
-    pub copy: CopyReport,
-    /// The data bytes shared with the source instead of written (0 when
-    /// nothing was shared).
-    pub shared_bytes: u64,
 }
 
 /// A copy's block sharing, as its regions are recreated.
@@ -613,6 +611,46 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// name, and nothing found there later proves it durable. Keep the source
 /// and copy again into another, empty directory.
 ///
+/// # Sharing blocks
+///
+/// With [`CopyOptions::share`] each region's data area shares the source's
+/// blocks where they can be shared (D-198; see [`ShareBlocks`] for what
+/// sharing costs both stores). Blocks are shared only from a format-2
+/// source whose last close was clean, not frozen, with nothing left out,
+/// lost, stale, copied in full or possibly superseded, whose file system's
+/// clone block ([`Platform::clone_block`]) divides the store's block, into
+/// a target on the same file system (another one refuses the first clone);
+/// and only for a region whose source data is written throughout as the
+/// extent map reads it (no hole, no unwritten extent: else that region is
+/// written). A shadow region's blocks are never shared. Slots' objects and
+/// the header blocks are always written. With [`ShareBlocks::Prefer`]
+/// anything else is written as usual, also every region once the copy's
+/// first clone is refused (the platform has no clone, the file system
+/// cannot share, or, as Linux tells it, these two files cannot: `EXDEV`,
+/// `EOPNOTSUPP`, `ENOTTY`, `EINVAL`, `EPERM`); with [`ShareBlocks::Require`]
+/// it is refused. The shared ranges are durable before each region's
+/// header, as a fill's bytes are. The source's shared data is never read,
+/// so a block of it the device cannot read is not found, and the read
+/// errors above are for the regions written.
+///
+/// It fails besides, with [`ShareBlocks::Require`], `NotWritten(NotReady)`
+/// naming a shadow region, before anything is created, and for a source
+/// that is not format 2, was not closed cleanly, or (with
+/// [`CopyOptions::accept_stale_pages`]) is frozen or holds anything left
+/// out or uncertain, before anything is created (without it such a source
+/// is refused as above), and naming the region for one whose source data
+/// holds a hole or an unwritten extent; `Unsupported { what: Clone }` when
+/// the platform tells no clone block or the store's block is not whole
+/// clone blocks (before anything is created, after the
+/// `NotWritten(NotReady)` refusals made before then: a store holding a
+/// shadow region is refused `NotReady` even on a platform without clone),
+/// or when the first clone is refused (after the target is created: it is
+/// left under its temporary name and removed by the next copy into `to`);
+/// with either, `Unsupported { what: Clone }` when a clone after the first
+/// finds that the file system cannot share, `NoSpace` or `Io { op: Clone }`
+/// for a clone that failed, and `NotWritten(NotReady)` if a cloned region
+/// does not verify.
+///
 /// # Before the source is removed
 ///
 /// `AlreadyExists` never says a copy is in place: a container file of any
@@ -632,62 +670,9 @@ pub fn copy_store<P: Platform + Clone>(
 where
     P::Queue: Send,
 {
-    copy_store_shared(platform, from, to, opts, ShareBlocks::Never).map(|c| c.copy)
-}
-
-/// [`copy_store`], each region's data area sharing the source's blocks
-/// where `share` asks for it and they can be shared (D-198; see
-/// [`ShareBlocks`] for what sharing costs both stores). Blocks are shared
-/// only from a format-2 source whose last close was clean, not frozen, with
-/// nothing left out, lost, stale, copied in full or possibly superseded,
-/// whose file system's clone block ([`Platform::clone_block`]) divides the
-/// store's block, into a target on the same file system (another one
-/// refuses the first clone); and only for a region whose source data is
-/// written throughout as the extent map reads it (no hole, no unwritten
-/// extent: else that region is written). Slots' objects and the header
-/// blocks are always written. With [`ShareBlocks::Prefer`] anything else is
-/// written as [`copy_store`] writes it, also every region once the copy's
-/// first clone is refused (the platform has no clone, the file system
-/// cannot share, or, as Linux tells it, these two files cannot: `EXDEV`,
-/// `EOPNOTSUPP`, `ENOTTY`, `EINVAL`, `EPERM`); with [`ShareBlocks::Require`]
-/// it is refused. The shared ranges are durable before each region's
-/// header, as a fill's bytes are. The source's shared data is never read,
-/// so a block of it the device cannot read is not found (see
-/// [`ShareBlocks`]).
-///
-/// # Errors
-///
-/// As [`copy_store`] (a written copy's read errors only for the regions
-/// written); with [`ShareBlocks::Require`], `NotWritten(NotReady)` naming a
-/// shadow region, before anything is created (its blocks are never shared
-/// in 0.6.x: with [`ShareBlocks::Prefer`] it is written), and for a
-/// source that is not format 2, was not closed cleanly, or (with
-/// [`CopyOptions::accept_stale_pages`]) is frozen or holds anything left
-/// out or uncertain, before anything is created (without it such a source
-/// is refused as by [`copy_store`]), and naming the region for one whose
-/// source data holds a hole or an unwritten extent; `Unsupported { what:
-/// Clone }` when the platform tells no clone block or the store's block is
-/// not whole clone blocks (before anything is created, after the
-/// `NotWritten(NotReady)` refusals made before then: a store holding a
-/// shadow region is refused `NotReady` even on a platform without clone),
-/// or when the first clone is refused (after the target is created: it is left under its
-/// temporary name and removed by the next copy into `to`); with either,
-/// `Unsupported { what: Clone }` when a clone after the first finds that
-/// the file system cannot share, `NoSpace` or `Io { op: Clone }` for a
-/// clone that failed, and `NotWritten(NotReady)` if a cloned region does
-/// not verify.
-pub fn copy_store_shared<P: Platform + Clone>(
-    platform: P,
-    from: &Path,
-    to: &Path,
-    opts: CopyOptions,
-    share: ShareBlocks,
-) -> Result<SharedCopy, Error>
-where
-    P::Queue: Send,
-{
     // The placement and the registrar asked for are the target's: the
     // source is held only while its bytes are read.
+    let share = opts.share;
     let src = Store::open_readonly(platform.clone(), from, opts.store.unplaced())?;
     let plan = src.copy_plan(opts.accept_stale_pages)?;
     let source = src.source_side()?;
@@ -706,7 +691,7 @@ where
     if require && !whole {
         return Err(refused(NotWrittenCause::NotReady, None));
     }
-    // A shadow region's blocks are never shared in 0.6.x (D-203 Q17):
+    // A shadow region's blocks are never shared (D-203 Q17):
     // refused before anything is created (`recreate` checks again).
     if let Some(f) = facts.iter().find(|f| require && f.shadow.is_some()) {
         return Err(refused(NotWrittenCause::NotReady, Some(f.source.id)));
@@ -727,8 +712,7 @@ where
         .region_capacity
         .max(u32::try_from(facts.len()).unwrap_or(u32::MAX));
     let mut bytes = 0u64;
-    let shared_bytes;
-    {
+    let (shared_bytes, stamp) = {
         // The target is this call's own (R5.4): created, filled and closed
         // as background I/O, paced by its device's commits.
         let dst = Store::create_named(
@@ -754,7 +738,6 @@ where
         for f in &facts {
             bytes += dst.recreate(&src, f, reading.as_ref(), &mut sharing)?;
         }
-        shared_bytes = sharing.bytes;
         // One barrier for every byte not written as a fill (a stale page's
         // full copies).
         dst.flush_all_accounted()?;
@@ -782,22 +765,22 @@ where
         };
         let bytes = stamp.encode().map_err(|_| corrupt())?;
         target.write_stamp(&platform, &pool, stamp_block, &bytes)?;
-    }
+        (sharing.bytes, stamp)
+    };
     // Into place: the rename is the commit of the copy, and never replaces
     // a store another process created meanwhile.
     target.commit(&platform)?;
-    Ok(SharedCopy {
-        copy: CopyReport {
-            regions: facts.len(),
-            bytes,
-            source_format,
-            omitted,
-            lost_pages,
-            stale_pages,
-            verified_up_to,
-            superseded,
-        },
+    Ok(CopyReport {
+        regions: facts.len(),
+        bytes,
         shared_bytes,
+        source_format,
+        omitted,
+        lost_pages,
+        stale_pages,
+        verified_up_to,
+        superseded,
+        stamp,
     })
 }
 
@@ -1211,7 +1194,7 @@ where
     /// `subset` no region has. `shadows`: shadow regions are planned (a
     /// copy's); else one among those picked is refused `NotWritten
     /// (NotReady)` naming it, before any header is read (an export's: no
-    /// export record holds one in 0.6.x, D-203 Q4).
+    /// export record holds one, D-203 Q4).
     pub(crate) fn plan_of(
         &self,
         accept: bool,
@@ -1398,8 +1381,8 @@ where
         reading: Option<&Pace>,
         sharing: &mut Sharing,
     ) -> Result<u64, Error> {
-        // A shadow region: copied byte for byte, never sharing blocks in
-        // 0.6.x (D-203 Q17: written whatever `ShareBlocks` asks; one that
+        // A shadow region: copied byte for byte, never sharing blocks
+        // (D-203 Q17: written whatever `ShareBlocks` asks; one that
         // requires sharing was refused before the target was created, and
         // is refused here again should a caller ever reach this with it).
         if let Some(sh) = &f.shadow {

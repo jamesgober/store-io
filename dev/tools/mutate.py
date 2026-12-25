@@ -2609,7 +2609,7 @@ M = [
  ('crates/store-io-engine/src/unshare.rs', '        if tried {', '        if true {', UNSHARE_RACE_T),
  ('crates/store-io-engine/src/unshare.rs', '        ran?;', '        let _ = ran;', SHARED_T),
  ('crates/store-io-engine/src/unshare.rs', '        let (after, bytes) = container_sharing(&inner.platform, &inner.file, ev, len);\n        Ok(UnshareReport {', '        let (after, bytes) = (before, bytes);\n        Ok(UnshareReport {', SHARED_T),
-    # V7e (D-198): copy_store_shared shares a region's data only from a
+    # V7e (D-198): copy_store shares a region's data only from a
     # whole plan (each condition alone refuses), only when asked, with a
     # clone block the store's block is whole ones of; Require refuses what
     # it cannot share; each region's runs are bounded to its data, cloned
@@ -2630,7 +2630,7 @@ M = [
  ('crates/store-io-engine/src/copy.rs', '    let on = share != ShareBlocks::Never && whole && src.clone_aligned(block);', '    let on = share != ShareBlocks::Never && src.clone_aligned(block);', COPY_SHARED_T),
  ('crates/store-io-engine/src/copy.rs', '    let on = share != ShareBlocks::Never && whole && src.clone_aligned(block);', '    let on = share != ShareBlocks::Never && whole && (src.clone_aligned(block) || true);', COPY_SHARED_T),
  ('crates/store-io-engine/src/copy.rs', '    if require && !on {', '    if false && !on {', COPY_SHARED_T),
- ('crates/store-io-engine/src/copy.rs', '        shared_bytes = sharing.bytes;', '        shared_bytes = sharing.bytes.min(0);', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '        (sharing.bytes, stamp)', '        (sharing.bytes.min(0), stamp)', COPY_SHARED_T),
  ('crates/store-io-engine/src/copy.rs', '            Ok(Some(b)) if block.checked_rem(b) == Some(0)', '            Ok(Some(b)) if block.checked_rem(b).is_some()', COPY_SHARED_T),
  ('crates/store-io-engine/src/copy.rs', '            let n = n.min(left);', '            let n = n.max(n.min(left));', COPY_SHARED_T),
  ('crates/store-io-engine/src/copy.rs', '        } else if sharing.on && f.data_size > 0 {', '        } else if sharing.on {', COPY_SHARED_T),
@@ -2774,7 +2774,7 @@ M = [
  # stamp read whole; CopyReport::losses.
  (SWAP_SRC, '    let _swap_lock = lock_file(p, &sdir, &name(SWAP_LOCK)?)?;', '    let _swap_lock = name(SWAP_LOCK)?;', SWAPT),
  (SWAP_SRC, '    let _copy_lock = lock_file(p, &cdir, &name(COPY_LOCK)?)?;', '    let _copy_lock = name(COPY_LOCK)?;', SWAPT),
- (SWAP_SRC, '        if r.losses() != stamp.losses {', '        if false && r.losses() != stamp.losses {', SWAPT),
+ (SWAP_SRC, '        if r.stamp != stamp {', '        if r.stamp.losses != stamp.losses {', SWAPT),
  (SWAP_SRC, '    if !stamp.losses.is_empty() && !accept_losses {', '    if false && !stamp.losses.is_empty() && !accept_losses {', SWAPT),
  (SWAP_SRC, '    if !stamp.losses.is_empty() && !accept_losses {', '    if !stamp.losses.is_empty() && (!accept_losses || true) {', SWAPT),
  (SWAP_SRC, '            if read_volume(p, &sdir, &file)?.volume != stamp.copy_volume {', '            if false && read_volume(p, &sdir, &file)?.volume != stamp.copy_volume {', SWAPT),
@@ -2811,10 +2811,10 @@ M = [
  (SWAP_SRC, '    if identity_at(p, &sdir, &stamp_name)? == identity_at(p, &cdir, &stamp_name)? {', '    if false && identity_at(p, &sdir, &stamp_name)? == identity_at(p, &cdir, &stamp_name)? {', SWAPT),
  (SWAP_SRC, '    p.sync_dir(sdir).map_err(|raw| unknown(Op::SyncDir, raw))?;', '    p.sync_dir(sdir).map_err(|raw| io(Op::SyncDir, raw))?;', SWAPT),
  (SWAP_SRC, '    p.sync_dir(cdir).map_err(|raw| unknown(Op::SyncDir, raw))?;', '    p.sync_dir(cdir).map_err(|raw| io(Op::SyncDir, raw))?;', SWAPT),
- (COPY_SRC, '            self.lost_pages.len(),', '            self.omitted.len(),', SWAPT),
- (COPY_SRC, '            self.stale_pages.len(),\n            self.verified_up_to.len(),', '            self.verified_up_to.len(),\n            self.stale_pages.len(),', ["-p", "store-io-engine", "--test", "copy_stale"]),
- (COPY_SRC, '            self.omitted.len(),\n            self.lost_pages.len(),', '            self.lost_pages.len(),\n            self.omitted.len(),', ["-p", "store-io-engine", "--test", "copy_stale"]),
- (COPY_SRC, '            self.superseded.len(),', '            0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
+ (COPY_SRC, '                lost_pages.len(),', '                omitted.len(),', ["-p", "store-io-engine", "--test", "copy_stale"]),
+ (COPY_SRC, '                stale_pages.len(),\n                verified_up_to.len(),', '                verified_up_to.len(),\n                stale_pages.len(),', ["-p", "store-io-engine", "--test", "copy_stale"]),
+ (COPY_SRC, '                omitted.len(),\n                lost_pages.len(),', '                lost_pages.len(),\n                omitted.len(),', ["-p", "store-io-engine", "--test", "copy_stale"]),
+ (COPY_SRC, '                superseded.len(),', '            0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
  ('crates/store-io-engine/src/frontier.rs', '            if start & CLAIM != 0 {', '            if start & CLAIM != 0 && false {', FRONTIER),
  ('crates/store-io-engine/src/frontier.rs', '        if tail & CLAIM != 0 {\n            return Err(NotWrittenCause::InvalidOptions);\n        }\n        if self.prefix.load(Ordering::SeqCst) != tail {\n            return Err(NotWrittenCause::TooManyInFlight);\n        }\n        self.tail', '        if tail & CLAIM != 0 && false {\n            return Err(NotWrittenCause::InvalidOptions);\n        }\n        if self.prefix.load(Ordering::SeqCst) != tail {\n            return Err(NotWrittenCause::TooManyInFlight);\n        }\n        self.tail', FRONTIER),
  ('crates/store-io-engine/src/frontier.rs', '        if self.prefix.load(Ordering::SeqCst) != tail {\n            return Err(NotWrittenCause::TooManyInFlight);\n        }\n        self.tail', '        if self.prefix.load(Ordering::SeqCst) != tail && false {\n            return Err(NotWrittenCause::TooManyInFlight);\n        }\n        self.tail', FRONTIER),

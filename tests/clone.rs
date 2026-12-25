@@ -1,4 +1,4 @@
-//! `copy_store_shared` and `Store::unshare` (D-198) on the real file
+//! A copy that shares blocks and `Store::unshare` (D-198) on the real file
 //! system under `$STORE_IO_TEST_DIR` (CI: loop-mounted ext4, XFS with
 //! reflink and btrfs images): where it shares blocks (XFS, btrfs) the copy
 //! shares every region's data, the same store as a written copy, and an
@@ -145,9 +145,11 @@ fn copy(
     to: &Path,
     opts: &StoreOptions,
     share: ShareBlocks,
-) -> store_io::Result<store_io::SharedCopy> {
-    let c = CopyOptions::default().with_store(opts.clone());
-    store_io::copy_store_shared(from, to, c, share)
+) -> store_io::Result<store_io::CopyReport> {
+    let c = CopyOptions::default()
+        .with_store(opts.clone())
+        .with_share(share);
+    store_io::copy_store(from, to, c)
 }
 
 fn expect_reflink() -> bool {
@@ -170,8 +172,8 @@ fn test_a_shared_copy_on_this_file_system() {
     };
     let r = copy(&from, &to, &opts, share)
         .unwrap_or_else(|e| panic!("{fs}: a copy that must share: {e:?}"));
-    let shareable = r.copy.bytes - OBJECT.len() as u64;
-    eprintln!("{fs}: {} of {} bytes shared", r.shared_bytes, r.copy.bytes);
+    let shareable = r.bytes - OBJECT.len() as u64;
+    eprintln!("{fs}: {} of {} bytes shared", r.shared_bytes, r.bytes);
     same(&from, &to, &opts);
     if r.shared_bytes == 0 {
         assert!(!expect_reflink(), "{fs}: nothing shared");

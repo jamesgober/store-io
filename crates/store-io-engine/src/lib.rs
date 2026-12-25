@@ -107,10 +107,7 @@ mod v2;
 pub use batch::{AppendBatch, PageBatch};
 pub use combine::{CombiningRegion, Packed};
 pub use completion::{SubmitterConfig, WriteMode};
-pub use copy::{
-    COPY_LOCK, COPYING, CopyOptions, CopyReport, ShareBlocks, SharedCopy, copy_store,
-    copy_store_shared,
-};
+pub use copy::{COPY_LOCK, COPYING, CopyOptions, CopyReport, ShareBlocks, copy_store};
 pub use directory::{BatchError, Directory, DirectoryOptions};
 pub use domain::DomainStats;
 pub use export::{

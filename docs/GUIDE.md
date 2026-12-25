@@ -278,7 +278,7 @@ if store.report().shared() == SharedExtents::Yes {
 }
 ```
 
-A clone made while the store is open is not seen until the next open. A map that cannot be read stays `Unknown` after an unshare, so that store stays `FlushRequired`. On Windows the map is not read yet (a ReFS store reports `Unknown`) and `unshare` returns `Unsupported`. `copy_store_shared` (section 14) makes such a copy of a closed store on purpose.
+A clone made while the store is open is not seen until the next open. A map that cannot be read stays `Unknown` after an unshare, so that store stays `FlushRequired`. On Windows the map is not read yet (a ReFS store reports `Unknown`) and `unshare` returns `Unsupported`. `copy_store` with `CopyOptions::share` (section 14) makes such a copy of a closed store on purpose.
 
 ---
 
@@ -306,7 +306,7 @@ A failed flush is never retried, and success is never reported after one. This i
 
 ## 10. Space: reservations and caps
 
-Provisioning writes every block of a region up front, so writes into a ready region never allocate and never fail for lack of space. The one exception is a block shared with another file (a copy made by `copy_store_shared`, or a container cloned by another tool; the report shows `shared blocks Yes`, section 8): a write there allocates a block of its own, so on a full device it fails with `DurabilityUnknown` (`ENOSPC`) and poisons the store. `store.unshare()` gives every shared block its own while there is room. To make provisioning itself safe from a filling disk, reserve first:
+Provisioning writes every block of a region up front, so writes into a ready region never allocate and never fail for lack of space. The one exception is a block shared with another file (a copy made with `CopyOptions::share`, or a container cloned by another tool; the report shows `shared blocks Yes`, section 8): a write there allocates a block of its own, so on a full device it fails with `DurabilityUnknown` (`ENOSPC`) and poisons the store. `store.unshare()` gives every shared block its own while there is room. To make provisioning itself safe from a filling disk, reserve first:
 
 ```rust
 let mut r = store.reserve(1 << 30, TENANT_42)?;    // checks the tag's cap; grows the container now
@@ -585,26 +585,22 @@ if same {
 - **Only if nothing changed.** The swap compares both stores with the copy's stamp: if the old store was opened for writing since the copy (a writer may have acknowledged writes the copy does not hold), another file is under its name, or the copy itself was opened for writing, it is refused with `NotWritten(SourceChanged)` and nothing moves. Remove the copy and its stamp (`store.sio` and `store.sio.source` in the copy's directory) and copy again. A source whose other volume slot is damaged is refused too, as the stamp cannot show a writer there ([FORMAT Part IV](FORMAT.md#part-iv-the-source-stamp-storesiosource)): open it for writing once, which heals the slot, then remove the copy and its stamp and copy again. The two directories must differ (`NotWritten(InvalidOptions)`).
 - **Who holds what.** A writer of the old store, any handle of the copy, another swap into the old store's directory, or a copy into the copy's directory makes it `Locked`. Readers of the old store are left alone: they keep reading the old store until they close. A writer that tries to open the old path while the swap runs gets `Locked`; one that opened it just before the swap and took its lock after the swap returned ends up on the new store (its open checks the file it locked).
 - **The new store is a different store.** It has the copy's volume id: receipts and tickets of the old store cover nothing in it.
-- **Losses.** A copy that left anything out (`accept_stale_pages`) is swapped in only with `accept_losses` (`--accept-losses`), else `NotWritten(LossyCopy)`; the counts come back in `SwapReport::losses`. Pass the copy's report as `expect` where you have it: a report whose loss counts differ from the stamp's is `SourceChanged` (a 0.6 report carries nothing else of the stamp).
+- **Losses.** A copy that left anything out (`accept_stale_pages`) is swapped in only with `accept_losses` (`--accept-losses`), else `NotWritten(LossyCopy)`; the counts come back in `SwapReport::losses`. Pass the copy's report as `expect` where you have it: it holds the stamp of the copy it reports, so the report of any other copy, one of the same source too, is `SourceChanged`.
 - **Crash-safe.** The source's directory is synced first, then the copy's, then the stamp removed. After a crash the old store or the new one is under the name; run the same swap again and it finishes (`SwapReport::resumed`) or, if the rename never happened, swaps. A swap that finished leaves no stamp, and run again is `NotWritten(NoStamp)`.
 - **One file system.** Both directories must be on the same volume (`Unsupported(Platform)` otherwise, nothing moved). The swap leaves a lock file, `store.sio.swap-lock`, in the old store's directory, created before any check (a refused swap leaves it too).
 
-**Sharing blocks instead of writing them.** On a file system that can share blocks between files (XFS with reflink, btrfs), `copy_store_shared` builds the same copy but lets each region's data share the source's blocks (a range clone) instead of writing it: fast, and almost no new space.
+**Sharing blocks instead of writing them.** On a file system that can share blocks between files (XFS with reflink, btrfs), `CopyOptions::share` builds the same copy but lets each region's data share the source's blocks (a range clone) instead of writing it: fast, and almost no new space.
 
 ```rust
 use store_io::{CopyOptions, ShareBlocks};
 
-let r = store_io::copy_store_shared(
-    "data/orders",
-    "data/orders-snap",
-    CopyOptions::default(),
-    ShareBlocks::Prefer,
-)?;
-println!("{} of {} bytes shared", r.shared_bytes, r.copy.bytes);
+let opts = CopyOptions::default().with_share(ShareBlocks::Prefer);
+let r = store_io::copy_store("data/orders", "data/orders-snap", opts)?;
+println!("{} of {} bytes shared", r.shared_bytes, r.bytes);
 ```
 
-- **When it shares.** Only from a format-2 source whose last close was clean, with nothing frozen, left out or uncertain, into a target on the same file system whose block the store's block is whole ones of. `ShareBlocks::Prefer` writes the copy as `copy_store` does whenever any of that does not hold, also when the first clone is refused (the file system cannot share blocks, or cannot share them between these two files: a btrfs directory with copy-on-write turned off for one of them, say); `ShareBlocks::Require` refuses it (`NotWritten(NotReady)` for the source, `Unsupported(Clone)` for the file system). A region whose source data has holes (a store restored by a sparse-aware tool) is written either way, or refused with `Require`. Slots' objects and region headers are always written. The shared data is durable before each region's header, as written data is.
-- **What it costs.** Both stores share blocks until either overwrites them, and an overwrite of a shared block allocates, so on XFS each store's next writable open finds the sharing and runs it at `FlushRequired` at most (section 8) until `Store::unshare` gives it blocks of its own (on btrfs every overwrite allocates anyway, so nothing more is reported). That is why `copy_store` never shares. A shared copy that fails leaves its temporary store, which shares the source's blocks too, until the next copy into the same directory removes it.
+- **When it shares.** Only from a format-2 source whose last close was clean, with nothing frozen, left out or uncertain, into a target on the same file system whose block the store's block is whole ones of. `ShareBlocks::Prefer` writes the copy as usual whenever any of that does not hold, also when the first clone is refused (the file system cannot share blocks, or cannot share them between these two files: a btrfs directory with copy-on-write turned off for one of them, say); `ShareBlocks::Require` refuses it (`NotWritten(NotReady)` for the source, `Unsupported(Clone)` for the file system). A region whose source data has holes (a store restored by a sparse-aware tool) is written either way, or refused with `Require`. Slots' objects and region headers are always written. The shared data is durable before each region's header, as written data is.
+- **What it costs.** Both stores share blocks until either overwrites them, and an overwrite of a shared block allocates, so on XFS each store's next writable open finds the sharing and runs it at `FlushRequired` at most (section 8) until `Store::unshare` gives it blocks of its own (on btrfs every overwrite allocates anyway, so nothing more is reported). That is why the default is `ShareBlocks::Never`. A shared copy that fails leaves its temporary store, which shares the source's blocks too, until the next copy into the same directory removes it.
 - **Not a backup of the media.** Both stores name the same blocks, and the source's data is never read, so a block the device can no longer read is not found by the copy (a written copy fails `Corruption(MediaError)` there) and is lost to both. Keep a written copy (`copy_store`, an export) where the copy must survive the source's device.
 - **Windows and macOS** have no range clone in store-io yet: `Prefer` writes the copy, `Require` returns `Unsupported`.
 
@@ -756,7 +752,7 @@ snap.read(7, &mut buf)?;              // a page never written reads as zeros
 
 **Damage.** A shadow region whose header slots cannot be judged (both unreadable, a fork, a header that belongs elsewhere) is listed by `store.unavailable_regions()` (kind `Shadow`) with its reason; its name stays reserved, a lookup returns `Corruption` naming it, and `repair_unavailable(id)` releases its entry. A region either of whose header slots shows a `ro_compat_flags` bit this version does not know is read-only: open it with the release that wrote it.
 
-**Copies and the limits of 0.6.** `copy_store` copies shadow regions from their version in use, checking the copied tree before the target region exists; the copy reports no rollback, and its header slots are fresh: what this release reads is carried, a header feature it does not know is not, and the copy is writable. A region with a rollback reported is refused, with or without `accept_stale_pages`: accept it first, then copy. `copy_store_shared` never shares a shadow region's blocks (refused before anything is created with `ShareBlocks::Require`, written by bytes otherwise). Export never carries a shadow region: `export` refuses a store holding one, and `export_with` a selection naming one; a selection without one exports as usual.
+**Copies and the limits of 0.6.** `copy_store` copies shadow regions from their version in use, checking the copied tree before the target region exists; the copy reports no rollback, and its header slots are fresh: what this release reads is carried, a header feature it does not know is not, and the copy is writable. A region with a rollback reported is refused, with or without `accept_stale_pages`: accept it first, then copy. A copy never shares a shadow region's blocks (refused before anything is created with `ShareBlocks::Require`, written by bytes otherwise). Export never carries a shadow region: `export` refuses a store holding one, and `export_with` a selection naming one; a selection without one exports as usual.
 
 ---
 

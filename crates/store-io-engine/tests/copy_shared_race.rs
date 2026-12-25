@@ -1,4 +1,4 @@
-//! `copy_store_shared` (D-198, V7e) as a background call: each clone is
+//! `copy_store` sharing blocks (D-198, V7e) as a background call: each clone is
 //! one of the call's pieces, admitted by its device group (a store of the
 //! same device sees it in flight); and a power cut at each clone leaves no
 //! store under the target name, the source as it was, and a copy made
@@ -14,9 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use store_io_engine::test_hook::{self, Step};
-use store_io_engine::{
-    CONTAINER, CopyOptions, ShareBlocks, Store, StoreOptions, copy_store_shared,
-};
+use store_io_engine::{CONTAINER, CopyOptions, ShareBlocks, Store, StoreOptions, copy_store};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
 const B: u64 = 4096;
@@ -72,15 +70,10 @@ fn world(seed: u64) -> SimPlatform {
 }
 
 fn copy(p: &SimPlatform) -> Result<u64, store_io_core::error::Error> {
-    let c = CopyOptions::default().with_store(opts());
-    copy_store_shared(
-        p.clone(),
-        Path::new(FROM),
-        Path::new(TO),
-        c,
-        ShareBlocks::Require,
-    )
-    .map(|r| r.shared_bytes)
+    let c = CopyOptions::default()
+        .with_store(opts())
+        .with_share(ShareBlocks::Require);
+    copy_store(p.clone(), Path::new(FROM), Path::new(TO), c).map(|r| r.shared_bytes)
 }
 
 /// The page region `a`'s data in the store at `dir`.

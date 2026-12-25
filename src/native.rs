@@ -9,8 +9,7 @@ use store_io_platform::{FileName, LinuxTier, Platform};
 
 use crate::{
     CopyOptions, CopyReport, FileSinkOptions, FileSourceOptions, ImportError, ImportOptions,
-    ImportReport, ImportSource, NativePlatform, Probe, ShareBlocks, SharedCopy, StoreOptions,
-    StoreSinkOptions, SwapReport,
+    ImportReport, ImportSource, NativePlatform, Probe, StoreOptions, StoreSinkOptions, SwapReport,
 };
 
 /// The native platform on the kernel interface `tier` asks for (D-082;
@@ -286,6 +285,24 @@ fn io(op: Op, raw: OsError) -> Error {
 /// # Ok::<(), store_io::Error>(())
 /// ```
 ///
+/// With [`CopyOptions::share`] the regions' data shares the source's blocks
+/// where the file system can (a reflink copy: Linux XFS with reflink,
+/// btrfs; D-198). Fast and nearly free of space, but both stores then share
+/// blocks: on XFS each one's next writable open runs it at `FlushRequired`
+/// at most until [`Store::unshare`](store_io_engine::Store::unshare), and
+/// the copy is no protection against losing the source's media (its shared
+/// data is never read). See [`store_io_engine::copy_store`] for when blocks
+/// are shared.
+///
+/// ```no_run
+/// use store_io::{CopyOptions, ShareBlocks};
+///
+/// let opts = CopyOptions::default().with_share(ShareBlocks::Prefer);
+/// let r = store_io::copy_store("data/orders", "data/orders-snap", opts)?;
+/// println!("{} of {} bytes shared", r.shared_bytes, r.bytes);
+/// # Ok::<(), store_io::Error>(())
+/// ```
+///
 /// # Errors
 ///
 /// As [`store_io_engine::copy_store`], among them: `AlreadyExists` if `to`
@@ -297,7 +314,13 @@ fn io(op: Op, raw: OsError) -> Error {
 /// or `Unsupported` opening the source; `UnsafeDevice`, `Unverified` (the
 /// target's device refused: see `StoreOptions::trust`), `NoSpace`, `Io`;
 /// `DurabilityUnknown` if the final rename or directory flush failed (the
-/// copy may or may not be in place).
+/// copy may or may not be in place). Sharing blocks, besides: with
+/// [`ShareBlocks::Require`](crate::ShareBlocks::Require),
+/// `NotWritten(NotReady)` for a source whose blocks cannot be shared and
+/// `Unsupported { what: Clone }` where the file system or the target's
+/// place cannot share them; with either, `Unsupported { what: Clone }` for
+/// a clone after the first that finds no sharing, `NoSpace` or `Io` for a
+/// clone that failed.
 ///
 /// # Before you remove the source
 ///
@@ -326,8 +349,8 @@ pub fn copy_store(
 /// `source_dir`, in the source's place, in one rename, only if neither
 /// store changed since the copy was made (copy-and-swap, PLANNING R5.7).
 /// The store under the source's name then has the copy's volume id.
-/// `expect` (the copy's report, where the caller has it) must match the
-/// copy's stamp; a copy with losses is swapped in only with
+/// `expect` (the copy's report, where the caller has it) must be this
+/// copy's; a copy with losses is swapped in only with
 /// `accept_losses`. Run again after a crash or a failure, it finishes or
 /// refuses. See the [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md).
 ///
@@ -353,52 +376,6 @@ pub fn swap_into(
         path_of(&source_dir),
         expect,
         accept_losses,
-    )
-}
-
-/// [`copy_store`], each region's data sharing the source's blocks where
-/// `share` asks for it and the file system can (a reflink copy: Linux XFS
-/// with reflink, btrfs; D-198). Fast and nearly free of space, but both
-/// stores then share blocks: on XFS each one's next writable open runs it
-/// at `FlushRequired` at most until
-/// [`Store::unshare`](store_io_engine::Store::unshare), and the copy is no
-/// protection against losing the source's media (its shared data is never
-/// read). See [`store_io_engine::copy_store_shared`] for when blocks are
-/// shared.
-///
-/// ```no_run
-/// use store_io::{CopyOptions, ShareBlocks};
-///
-/// let r = store_io::copy_store_shared(
-///     "data/orders",
-///     "data/orders-snap",
-///     CopyOptions::default(),
-///     ShareBlocks::Prefer,
-/// )?;
-/// println!("{} of {} bytes shared", r.shared_bytes, r.copy.bytes);
-/// # Ok::<(), store_io::Error>(())
-/// ```
-///
-/// # Errors
-///
-/// As [`copy_store`] (read errors only for the regions written); with
-/// [`ShareBlocks::Require`], `NotWritten(NotReady)` for a source whose
-/// blocks cannot be shared and `Unsupported { what: Clone }` where the file
-/// system or the target's place cannot share them; with either,
-/// `Unsupported { what: Clone }` for a clone after the first that finds no
-/// sharing, `NoSpace` or `Io` for a clone that failed.
-pub fn copy_store_shared(
-    from: impl AsRef<Path>,
-    to: impl AsRef<Path>,
-    opts: CopyOptions,
-    share: ShareBlocks,
-) -> Result<SharedCopy, Error> {
-    store_io_engine::copy_store_shared(
-        platform(opts.store.linux_tier)?,
-        path_of(&from),
-        path_of(&to),
-        opts,
-        share,
     )
 }
 

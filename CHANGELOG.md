@@ -126,6 +126,12 @@ The advice was wrong, not the code: no copy or import changes its source.
   kind (no export holds one yet). Migration: a `match` on `RegionKind`
   needs a wildcard arm, and code that acts on every region `regions()`
   returns must expect shadow regions among them.
+- Engine and facade: **one `copy_store`, one report**: whether a copy
+  shares the source's blocks is `CopyOptions::share`, and what it shared
+  is `CopyReport::shared_bytes`. A report also holds the stamp of the
+  copy it reports, so `swap_into`'s `expect` accepts only that copy's
+  report; in 0.6 it compared the loss counts alone, and every whole copy
+  of any store passed. Nothing on disk changes.
 - Platform: **`RangeState` carries `shared_bytes`**, from the one reading
   of the extent map; an open that finds sharing reads the map once, not
   twice.
@@ -145,6 +151,10 @@ The advice was wrong, not the code: no copy or import changes its source.
   `regions()`, `unavailable_regions()`, `StoreReport::unavailable`,
   `UnavailableRegion` and `Repair::EntryReleased`, and select
   `RegionKind::Shadow`.
+- Engine and facade: **`copy_store_shared`** and `SharedCopy`.
+  Migration: `copy_store_shared(from, to, opts, share)` becomes
+  `copy_store(from, to, opts.with_share(share))`, and `r.copy.bytes`
+  becomes `r.bytes`.
 - Engine and facade: **`HostOptions`**, `Store::create_with_host`,
   `open_with_host` and `open_readonly_with_host`. Migration:
   `create_with_host(path, opts, HostOptions::default().numa(p))` becomes

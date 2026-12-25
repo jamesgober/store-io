@@ -64,8 +64,9 @@ pub struct SwapReport {
 /// a source whose other volume slot is damaged, which could hide a writer
 /// (`docs/FORMAT.md` Part IV: open it for writing once, remove the copy
 /// and its stamp, and copy again).
-/// `expect`, the copy's report where the caller has it, must match the
-/// stamp's losses. A copy with losses is swapped in only with
+/// `expect`, the copy's report where the caller has it, must be that of the
+/// copy in `copy_dir`: its stamp is compared whole, so another copy's
+/// report, of the same source too, is refused. A copy with losses is swapped in only with
 /// `accept_losses`; they are returned either way.
 ///
 /// Run again after a crash or a failure, it finishes or refuses: a rename
@@ -80,7 +81,7 @@ pub struct SwapReport {
 /// the source; `NotWritten(NoStamp)` if `copy_dir` holds no source stamp
 /// (a finished swap removed it); `Corruption(Metadata)` for a stamp that
 /// does not decode; `NotWritten(SourceChanged)` for a store that differs
-/// from the stamp, or an `expect` whose losses differ;
+/// from the stamp, or an `expect` of another copy;
 /// `NotWritten(LossyCopy)` for losses not accepted; `Unsupported {
 /// Platform }` if the two directories are on different file systems or
 /// the platform cannot rename across them (nothing moved); `Io` for a
@@ -117,7 +118,7 @@ pub fn swap_into<P: Platform>(
         return Err(refused(NotWrittenCause::InvalidOptions));
     }
     if let Some(r) = expect {
-        if r.losses() != stamp.losses {
+        if r.stamp != stamp {
             return Err(refused(NotWrittenCause::SourceChanged));
         }
     }

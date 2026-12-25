@@ -460,17 +460,14 @@ fn put_stamp_new(p: &SimPlatform, bytes: &[u8]) {
 }
 
 /// Losses: a copy whose stamp records any is refused `LossyCopy` unless
-/// they are accepted, and returned; a report whose losses differ from the
-/// stamp's is `SourceChanged`.
+/// they are accepted, and returned; the report of a copy without them is
+/// `SourceChanged`.
 #[test]
 fn test_losses_are_swapped_in_only_when_accepted() {
     let p = SimPlatform::new(SimConfig::volatile(8240));
     drop(source(&p));
     let report = copy(&p);
     let mut st = stamp_in(&p);
-    let mut other = report.clone();
-    other.lost_pages.push(3);
-    assert!(changed(&swap(&p, Some(&other), true).unwrap_err()));
     st.losses.lost_pages = 1;
     put_stamp(&p, &st.encode().unwrap());
     let e = swap(&p, None, false).unwrap_err();
@@ -486,10 +483,28 @@ fn test_losses_are_swapped_in_only_when_accepted() {
     );
     assert!(changed(&swap(&p, Some(&report), true).unwrap_err()));
     assert_unmoved(&p, st.source_volume);
-    other.lost_pages = vec![3];
-    let r = swap(&p, Some(&other), true).unwrap();
+    let r = swap(&p, None, true).unwrap();
     assert_eq!(r.losses.lost_pages, 1);
     assert_eq!(volume_in(&p, DIR), st.copy_volume);
+}
+
+/// `expect` is the report of the copy being swapped in: that of another
+/// copy of the same source, as whole as this one, is `SourceChanged`, and
+/// nothing moves.
+#[test]
+fn test_another_copy_s_report_is_refused() {
+    let p = SimPlatform::new(SimConfig::volatile(8241));
+    drop(source(&p));
+    let report = copy(&p);
+    let st = stamp_in(&p);
+    let opts = CopyOptions::default().with_store(opts());
+    let other = copy_store(p.clone(), Path::new(DIR), Path::new("/other"), opts).unwrap();
+    assert_eq!(other.losses(), report.losses());
+    assert_ne!(other, report);
+    assert!(changed(&swap(&p, Some(&other), false).unwrap_err()));
+    assert_unmoved(&p, st.source_volume);
+    swap(&p, Some(&report), false).unwrap();
+    assert_swapped(&p, st.copy_volume);
 }
 
 /// A copy on another device than its source: `Unsupported(Platform)`,

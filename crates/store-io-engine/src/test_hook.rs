@@ -93,7 +93,7 @@ pub enum Step {
     /// `Store::unshare`, an unshare tried, before its poison check and its
     /// flush.
     UnshareFlush,
-    /// `copy_store_shared`, a clone piece admitted, before the platform's
+    /// `copy_store`, a clone piece admitted, before the platform's
     /// clone.
     ClonePiece,
 }

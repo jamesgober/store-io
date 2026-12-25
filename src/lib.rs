@@ -124,7 +124,7 @@ pub use store_io_engine::{
     CONTAINER, COPY_LOCK, COPYING, CommitHold, CopyLosses, CopyOptions, CopyReport, DomainStats,
     DurableReceipt, MAX_SET_STORES, Outstanding, Packed, QosReport, RegionKind, RegionOptions,
     RegionPos, Repair, SWAP_LOCK, ScanItem, ScanOptions, ScanSummary, SetStats, ShadowCause,
-    ShadowCommit, ShadowLoss, ShadowOptions, ShadowRollback, ShareBlocks, SharedCopy, SpaceReport,
+    ShadowCommit, ShadowLoss, ShadowOptions, ShadowRollback, ShareBlocks, SpaceReport,
     StoreOptions, StoreReport, SwapReport, TagSpace, Unavailable, UnavailableRegion, UnshareReport,
     WriteTicket,
 };
@@ -180,8 +180,8 @@ mod native;
 pub use native::{
     AppendBatch, AppendRegion, CombiningRegion, Directory, FileSink, FileSource, PageBatch,
     PageRegion, ReadStream, Reservation, ShadowRegion, ShadowSnapshot, ShadowTransaction, Slot,
-    Store, StoreSet, StoreSink, StreamRange, Submitter, copy_store, copy_store_shared, file_sink,
-    file_source, import, probe, store_sink, swap_into,
+    Store, StoreSet, StoreSink, StreamRange, Submitter, copy_store, file_sink, file_source, import,
+    probe, store_sink, swap_into,
 };
 
 /// What [`probe`] found out about a directory's device.

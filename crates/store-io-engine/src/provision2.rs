@@ -829,7 +829,7 @@ where
         }
     }
 
-    /// A region `copy_store_shared` recreates by sharing its source's
+    /// A region `copy_store` recreates by sharing its source's
     /// blocks (D-198, V7e): placed as [`Self::provision2`] places it, its
     /// data area cloned from `from`'s container ranges `runs` (its source's
     /// data, in order; whole blocks of the file system, as the caller

@@ -3032,7 +3032,7 @@ M = [
  (COPY_SRC, "            .find(|r| !shadows && r.kind == RegionKind::Shadow)", "            .find(|r| shadows && r.kind == RegionKind::Shadow)", F2SCP),
  (COPY_SRC, "        if now.rollback.is_some() {", "        if now.rollback.is_some() && false {", F2SCP),
  (META2, '    w.u8(h.kind.plain()?)?;', '    w.u8(h.kind.to_u8())?;', FORMAT),
- (COPY_SRC, "            shadow: h.shadow,", "            shadow: None,", F2SCP),
+ (COPY_SRC, "            shadow: h.shadow,", "            shadow: h.shadow.filter(|_| false),", F2SCP),
  # Require refused before the target is created; `recreate` checks again
  # (each alone leaves the copy refused; the early one is seen by the
  # target never created).

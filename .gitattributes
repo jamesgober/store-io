@@ -6,6 +6,8 @@
 
 # Test fixtures are binary containers: never converted.
 tests/data/** binary
+# Fuzz seeds are raw inputs (a seed may hold a CR or LF byte anywhere).
+fuzz/corpus/** binary
 
 # Keep development-only paths out of `git archive` source tarballs.
 /.dev             export-ignore

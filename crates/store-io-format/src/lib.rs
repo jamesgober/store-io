@@ -25,5 +25,6 @@ pub mod judge;
 pub mod meta;
 pub mod meta2;
 pub mod pair;
+pub mod shadow;
 pub mod slot;
 pub mod stamp;

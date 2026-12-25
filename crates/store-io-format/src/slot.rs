@@ -551,6 +551,41 @@ pub fn header_facts(slot: &[u8], e: &Expect) -> Option<HeaderFacts> {
     })
 }
 
+/// Who wrote a slot, and the flags that limit rewriting it, read from a
+/// header that passes every check before the payload CRC (the slot is
+/// `Valid` or `BadPayloadCrc`). What a shadow region's judge needs of a
+/// damaged slot (`docs/FORMAT.md` section 22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HeaderWriter {
+    /// The slot's generation.
+    pub generation: u64,
+    /// The owner generation of the open that wrote it.
+    pub owner_generation: u64,
+    /// Its `ro_compat_flags`.
+    pub ro_compat_flags: u32,
+}
+
+/// [`HeaderWriter`] for `slot`, or `None` when its header fails a check
+/// before the payload CRC (or the slot is blank or the wrong length).
+///
+/// Never panics and never allocates, whatever the input bytes.
+#[must_use]
+pub fn header_writer(slot: &[u8], e: &Expect) -> Option<HeaderWriter> {
+    if !(MIN_LOG2_SLOT_SIZE..=MAX_LOG2_SLOT_SIZE).contains(&e.log2_slot_size)
+        || slot.len() != 1usize << e.log2_slot_size
+        || slot[..HEADER_LEN].iter().all(|&b| b == 0)
+    {
+        return None;
+    }
+    let h = parse_header(slot, e).ok()?;
+    Some(HeaderWriter {
+        generation: h.generation,
+        owner_generation: h.owner_generation,
+        ro_compat_flags: h.ro_compat_flags,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,6 +635,52 @@ mod tests {
         assert_eq!(info.owner_generation, 3);
         assert_eq!(info.payload(&slot), b"hello");
         assert!(info.writable());
+    }
+
+    #[test]
+    fn test_header_writer_reads_a_damaged_slot() {
+        let e = expect(SlotIndex::A);
+        let mut slot = encoded(SlotIndex::A, 7, b"hello");
+        let want = Some(HeaderWriter {
+            generation: 7,
+            owner_generation: 3,
+            ro_compat_flags: 0,
+        });
+        assert_eq!(header_writer(&slot, &e), want);
+        let Some(at) = slot.windows(5).position(|w| w == b"hello") else {
+            panic!("no payload");
+        };
+        slot[at] ^= 1;
+        assert_eq!(validate(&slot, &e), SlotStatus::BadPayloadCrc);
+        assert_eq!(
+            header_writer(&slot, &e),
+            want,
+            "the payload's damage ignored"
+        );
+        slot[20] ^= 1;
+        assert_eq!(header_writer(&slot, &e), None, "a header that fails");
+        assert_eq!(header_writer(&[0u8; 4096], &e), None);
+        assert_eq!(header_writer(&slot[..4095], &e), None);
+        let mut other = expect(SlotIndex::A);
+        other.object_id = 43;
+        assert_eq!(header_writer(&encoded(SlotIndex::A, 7, b"x"), &other), None);
+
+        // A read-only flag reads back from a valid slot and a damaged one.
+        let mut ro = encoded(SlotIndex::A, 7, b"hello");
+        ro[20..24].copy_from_slice(&1u32.to_le_bytes());
+        reseal(&mut ro);
+        let flagged = Some(HeaderWriter {
+            generation: 7,
+            owner_generation: 3,
+            ro_compat_flags: 1,
+        });
+        assert_eq!(header_writer(&ro, &e), flagged);
+        let Some(at) = ro.windows(5).position(|w| w == b"hello") else {
+            panic!("no payload");
+        };
+        ro[at] ^= 1;
+        assert_eq!(validate(&ro, &e), SlotStatus::BadPayloadCrc);
+        assert_eq!(header_writer(&ro, &e), flagged);
     }
 
     #[test]

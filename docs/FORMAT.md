@@ -49,6 +49,7 @@
 19. [Crash consistency of each change](#19-crash-consistency-of-each-change)
 20. [Damage and the ways out](#20-damage-and-the-ways-out)
 21. [What format 2 does not check](#21-what-format-2-does-not-check)
+22. [Shadow regions (kind 4)](#22-shadow-regions-kind-4)
 
 **Part II: Format 1 (read-only from 0.5)**
 
@@ -265,13 +266,13 @@ The judgement of section 14 also reads what a slot's header shows when the slot 
 
 A slot of the volume record or a table page that passes checks 1&ndash;12 is a **numbered slot**: its `meta_seq` counts in section 14. A foreign, misplaced or malformed slot's number counts for nothing.
 
-Source: [`crates/store-io-format/src/slot.rs`](../crates/store-io-format/src/slot.rs) (`validate`, `parse_header`, `parse`, `header_facts`), [`crates/store-io-engine/src/slots.rs`](../crates/store-io-engine/src/slots.rs) (`read_one`, `read_pairs`, `reread_failed`)
+Source: [`crates/store-io-format/src/slot.rs`](../crates/store-io-format/src/slot.rs) (`validate`, `parse_header`, `parse`, `header_facts`, `header_writer`), [`crates/store-io-engine/src/slots.rs`](../crates/store-io-engine/src/slots.rs) (`read_one`, `read_pairs`, `reread_failed`)
 
 ---
 
 ## 6. The pair rule
 
-Both slots of a pair are read and validated, and a current version is chosen from the two statuses. Choosing never writes either slot. In format 2 this rule decides region header pairs, and it is how the volume record is first found (section 2); the volume record and the table pages are then judged by the store-wide rules of section 14.
+Both slots of a pair are read and validated, and a current version is chosen from the two statuses. Choosing never writes either slot. In format 2 this rule decides region header pairs (a shadow region's by section 22 instead), and it is how the volume record is first found (section 2); the volume record and the table pages are then judged by the store-wide rules of section 14.
 
 Rows are tried in order; "explained" means `Blank`, `BadHeaderCrc` or `BadPayloadCrc`, the states an ordinary crash during the latest write leaves behind.
 
@@ -363,13 +364,13 @@ Entries follow at offset `24 + 96 * i`, in any order. The payload is exactly `24
 | Offset | Size | Type | Field | Meaning |
 |---|---|---|---|---|
 | 0 | 4 | u32 | `seq` | Sequence number in the page; the region id is `p << 32 \| seq` |
-| 4 | 1 | u8 | `kind` | `1` append, `2` page, `3` slot |
+| 4 | 1 | u8 | `kind` | `1` append, `2` page, `3` slot, `4` shadow |
 | 5 | 1 | u8 | `state` | `1` Ready. A released region has no entry. |
 | 6 | 1 | u8 | `flags` | Must-understand flags (below) |
 | 7 | 1 | u8 | `compat_flags` | May-ignore flags: none is defined; kept byte for byte |
 | 8 | 24 | bytes | `name` | The region name, padded with zeros (section 11) |
 | 32 | 4 | u32 | `tag` | The caller's space-accounting tag; `0` when provisioned without a reservation |
-| 36 | 2 | u16 | `extent_count` | Committed extents: `0` for a slot region, at least `1` otherwise |
+| 36 | 2 | u16 | `extent_count` | Committed extents: `0` for a slot region, `1` for a shadow region, at least `1` otherwise |
 | 38 | 2 | &mdash; | reserved | must be `0` |
 | 40 | 8 | u64 | `header_a` | Offset of the region header's slot A |
 | 48 | 8 | u64 | `header_b` | Offset of the region header's slot B |
@@ -384,6 +385,7 @@ Entries follow at offset `24 + 96 * i`, in any order. The payload is exactly `24
 | `1` | Append region: store-io chooses positions from a tail; blocks are never rewritten. |
 | `2` | Page region: the caller chooses positions and overwrites in place. |
 | `3` | Slot region: a small object kept in the region's own header pair (section 9). |
+| `4` | Shadow region: pages changed only by transactions, never in place, through a root kept in the region's header pair (section 22). |
 
 | `flags` bit | Name | Meaning |
 |---|---|---|
@@ -405,7 +407,7 @@ A page whose winning copy fails any of these is **Lost** (section 14): its regio
 An entry that fails any of these makes **its region unavailable**; the page stands. The checks need the container's B, the table end, the file's length, and the `meta_seq` of the page copy holding the entry (section 14). Checked in this order; the first failure decides:
 
 1. `flags` has no bit other than `0x01` and `0x02` (checked first, so an entry from a newer release is recognised as such).
-2. `kind` is `1`, `2` or `3`.
+2. `kind` is `1`, `2`, `3` or `4`.
 3. `state` is `1`.
 4. The name is valid (section 11).
 5. `data_size <= capacity`.
@@ -415,7 +417,7 @@ An entry that fails any of these makes **its region unavailable**; the page stan
 9. For each of `header_a`, `header_b`: a multiple of B; `h + B` does not overflow; `h >= table end`, `h >= span_start` and `h + B <= span_end`.
 10. `header_a != header_b`.
 11. `footprint_seq` is at least 1 and at most the `meta_seq` of the page copy holding the entry.
-12. A slot region has `extent_count == 0`, `capacity == 0` and `data_size == 0`; any other region has `extent_count >= 1` and `capacity > 0`.
+12. A slot region has `extent_count == 0`, `capacity == 0` and `data_size == 0`; a shadow region has `extent_count == 1`, `flags == 0`, `capacity > 0` and `data_size == capacity`; any other region has `extent_count >= 1` and `capacity > 0`.
 13. `capacity` is a multiple of B; `data_size` is a multiple of B, or for an append region of 512 (the region's own data block, from its header, then decides: section 13).
 
 **A region cut short.** An entry whose `span_end` is past the file's length is a region **cut short** by a shorter file, reported `ContainerShort` whatever else it fails. When that is its only failure (it passes every check with the file's length taken as unlimited), its header pair is still read and judged alone, so what it may have written is its own header blocks and extents, not its whole span (section 15); otherwise it is treated as an entry that does not decode, its whole span reserved.
@@ -435,11 +437,11 @@ Source: [`crates/store-io-format/src/meta2.rs`](../crates/store-io-format/src/me
 
 ## 9. Region headers and slot objects (object 2^62 | id)
 
-Each region's header pair lies at its entry's `header_a` (slot A) and `header_b` (slot B), with slot size B and object id `2^62 | id`. It is judged by the pair rule (section 6); a Confirmed or Unconfirmed winner is used.
+Each region's header pair lies at its entry's `header_a` (slot A) and `header_b` (slot B), with slot size B and object id `2^62 | id`. It is judged by the pair rule (section 6); a Confirmed or Unconfirmed winner is used. A shadow region's pair is judged by section 22 instead.
 
 ### Header payload
 
-A 64-byte fixed part, then either the extents (append and page regions) or the slot object (slot regions).
+A 64-byte fixed part, then the extents (append and page regions), the slot object (slot regions), or one extent and the root (shadow regions, section 22).
 
 | Offset | Size | Type | Field | Meaning |
 |---|---|---|---|---|
@@ -453,12 +455,12 @@ A 64-byte fixed part, then either the extents (append and page regions) or the s
 | 14 | 2 | u16 | `extent_count` | Extents listed: the entry's `extent_count`, or one more after a crash inside a growth beyond capacity (never more for a slot region) |
 | 16 | 8 | u64 | `region_generation` | The region's generation: `1` at provisioning (a region `copy_store` recreates keeps its source's); one more at each recycle |
 | 24 | 16 | bytes | `fill_key` | Key of the keyed pattern; all zero when `fill = 0` |
-| 40 | 4 | u32 | `object_len` | Slot regions: the object's length (`0` is an empty object). Others: `0`. |
+| 40 | 4 | u32 | `object_len` | Slot regions: the object's length (`0` is an empty object). Shadow regions: the root's length. Others: `0`. |
 | 44 | 20 | &mdash; | reserved | must be `0` |
 | 64 | 16 each | (u64, u64) | extents | Append and page regions: `extent_count` extents, each `(offset, length)`, in data order |
 | 64 | `object_len` | bytes | object | Slot regions: the slot object |
 
-The payload is exactly `64 + 16 * extent_count` bytes for an append or page region and `64 + object_len` for a slot region.
+The payload is exactly `64 + 16 * extent_count` bytes for an append or page region, `64 + object_len` for a slot region and `80 + object_len` for a shadow region.
 
 | Container B | Most extents a header lists, `(B - 192) / 16` | Largest slot object, `B - 192` |
 |---|---|---|
@@ -473,12 +475,12 @@ The payload is exactly `64 + 16 * extent_count` bytes for an append or page regi
 Checks, in order; any failure makes the header invalid:
 
 1. `flags` has no bit other than `0x01` and `0x02` (first, so a header from a newer release is recognised as such).
-2. `kind` is 1&ndash;3, `state` is 1 or 2, `fill` is 0 or 1.
+2. `kind` is 1&ndash;4, `state` is 1 or 2, `fill` is 0 or 1.
 3. The reserved bytes `[44, 64)` are zero.
 4. `log2_block` equals `log2(B)`, or is `9` and the region is an append region.
 5. `region_generation != 0`.
 6. `fill = 0` implies an all-zero `fill_key`.
-7. A slot region: `extent_count == 0`, and the payload after the fixed part is exactly `object_len` bytes and at most `B - 192`. Any other region: `object_len == 0`, `1 <= extent_count <= (B - 192) / 16`, and the payload after the fixed part is exactly `16 * extent_count` bytes.
+7. A slot region: `extent_count == 0`, and the payload after the fixed part is exactly `object_len` bytes and at most `B - 192`. A shadow region: `flags == 0`, `extent_count == 1`, `48 <= object_len <= B - 208`, and the payload after the fixed part is exactly `16 + object_len` bytes (the root itself is validated as section 22 says). Any other region: `object_len == 0`, `1 <= extent_count <= (B - 192) / 16`, and the payload after the fixed part is exactly `16 * extent_count` bytes.
 8. Each extent: `length != 0`, `offset` and `length` are multiples of B (also in an append region with 512-byte blocks), and `offset + length` does not overflow (an overflow makes the header invalid, `HeaderInvalid`, not `ExtentsInvalid`).
 
 The decoder can also check that each extent ends within the file. The open does not apply that rule: it decodes headers by themselves, so that the verdict never depends on the file's length (a later growth of the file would change it). The entry's span bounds every committed extent instead (section 13), and only an extent listed past the entry's count may lie past the end of the file.
@@ -489,11 +491,12 @@ The header pair's slot generation counts every header write. The region's genera
 
 | Write | Header | `region_generation` |
 |---|---|---|
-| Provisioning | slot A, slot generation 1, Ready; one extent (none for a slot region) | 1 (or the copied region's) |
-| Growth beyond capacity | the entry's extents and the new one | unchanged |
+| Provisioning | slot A, slot generation 1, Ready; one extent (none for a slot region). A shadow region: slots A and B, generations 1 and 2, the same first root, slot A's flagged a twin (section 22) | 1 (or the copied region's) |
+| Growth beyond capacity (not a shadow region) | the entry's extents and the new one | unchanged |
 | Recycle | Ready, the entry's extents only | + 1 |
 | Slot commit | the same fixed part with the new `object_len`, then the object | unchanged |
-| Release | Released, the entry's extents only | unchanged |
+| Shadow commit or accepted rollback | the same fixed part with the new `object_len`, the extent, then the new root (section 22) | unchanged |
+| Release | Released, the entry's extents only (a shadow region's root kept) | unchanged |
 
 Every rewrite keeps `fill`, `fill_key`, `flags`, `compat_flags` and `log2_block` as they were, and lists only the entry's committed extents (dropping an extra one a header may list), except a growth beyond capacity's own write, which adds its extent.
 
@@ -524,6 +527,7 @@ Extents are never merged on disk. In memory, extents that follow each other in d
 | Append or page | the requested size rounded up to a multiple of B (at least B) | `data_size` | one: `(header_a + 2B, capacity)` | `0` |
 | Append or page with `max_size` | as above | `max_size` rounded up to B, and at least `data_size` | one: `(header_a + 2B, capacity)` | capped (`0x02`) |
 | Slot | `0` | `0` | none | `0` |
+| Shadow | `N * page_size` (section 22) | `data_size` | one: `(header_a + 2B, capacity)` | `0` |
 
 `capacity / B` must stay below `2^32 - 1`. The span is `[header_a, header_a + 2B + capacity)`. A region that `copy_store` recreates with a data size of 0 gets `data_size = 0` and `capacity = B`.
 
@@ -584,12 +588,12 @@ Source: [`crates/store-io-format/src/fill.rs`](../crates/store-io-format/src/fil
 Every entry on a page that is not Lost is checked, and the region is **usable** only if every rule below holds. Any other region is **unavailable**, with the reason in parentheses: it is not served, a lookup of its name returns `Corruption` naming it (never `NotFound`), its name stays reserved, and its span stays allocated.
 
 1. The entry passes the entry checks (section 8) (`EntryInvalid`; any entry whose `span_end` is past the file's length: `ContainerShort`, its header still read when that is its only failure).
-2. The header pair, read at `header_a` and `header_b` (section 9), has a Confirmed or Unconfirmed winner (`HeaderUnreadable`). A header pair Refused by the pair rule (a newer format) also counts as unreadable here: only the volume record and the table pages make an open fail on a newer format.
+2. The header pair, read at `header_a` and `header_b` (section 9), has a Confirmed or Unconfirmed winner (`HeaderUnreadable`); a shadow region's pair is judged by section 22 instead, which checks every `Valid` slot (its decoding, its agreement with the entry, its extent) in place of steps 3 to 6: either slot can decide. A header pair Refused by the pair rule (a newer format) also counts as unreadable here: only the volume record and the table pages make an open fail on a newer format.
 3. The winner's payload decodes as a region header (section 9), by itself, without the file's length (`HeaderInvalid`).
 4. The header agrees with the entry:
    - `region_id` is the entry's id, `kind` the entry's `kind`, `flags` the entry's `flags` (`HeaderMismatch`);
    - `state` is Ready (`HeaderReleased`);
-   - `extent_count` is the entry's or one more, and for a slot region exactly the entry's (`HeaderInvalid`);
+   - `extent_count` is the entry's or one more, and for a slot or shadow region exactly the entry's (`HeaderInvalid`);
    - `data_size` is a multiple of the header's data block, `2^log2_block` (`HeaderInvalid`).
 5. The first `extent_count` extents (the entry's count) each lie inside the entry's span and at or past the table end, and sum to exactly `capacity` (`ExtentsInvalid`).
 6. The footprint, the two header blocks and those extents, has no two ranges that overlap (`ExtentsInvalid`).
@@ -713,6 +717,8 @@ A region demoted by rules 1 or 2 keeps its whole span allocated, and supersedes 
 
 **Keeping the verdicts stable.** Removing an entry (a release, or `repair_unavailable`) could lift a verdict at the next open. Before removing one, store-io judges rules 1&ndash;3 again over what would remain, and refuses the removal (`NotWritten(Overlap)`, naming the region) if a region it demoted would be served, or one it made possibly superseded would not be. A page holding an entry whose `footprint_seq` is above the page copy's own `meta_seq` is never rewritten keeping that entry (a later `meta_seq` would change how the next open counts it): provisioning skips that page, growth and release of its regions are refused, the open does not heal it, and the only write it takes is one removing that entry.
 
+A shadow region (section 22) has no pair-rule winner: what it may have written is its two header blocks and the extent of each slot whose header decodes, and when neither does, its whole span.
+
 Source: [`crates/store-io-engine/src/footprint.rs`](../crates/store-io-engine/src/footprint.rs) (`settle`, `shares_reserved`), [`crates/store-io-engine/src/open2.rs`](../crates/store-io-engine/src/open2.rs) (`check_regions`), [`crates/store-io-engine/src/repair.rs`](../crates/store-io-engine/src/repair.rs) (`would_lift`), [`crates/store-io-engine/src/v2.rs`](../crates/store-io-engine/src/v2.rs) (`Page2::ahead`)
 
 ---
@@ -729,15 +735,15 @@ This is how store-io opens a format-2 container. An independent reader that foll
 6. **Judge** the volume record and every page (section 14). A Refused pair fails the open with `Unsupported(FormatVersion)`.
 7. **Decode every page** that is not Lost: its winner's payload must pass the page checks (section 8), else the page is Lost. Raise `next_seq` in memory for an Unconfirmed or possibly accepted page (section 14). Drop a page's heal if a page failed here or the page to heal holds an entry past its own write (the volume record's heal is never dropped).
 8. **Freeze** allocation if any page is Unconfirmed or Lost.
-9. **Check every region** on every Confirmed and Unconfirmed page (section 13): entry checks, then each header pair (both slots, each failed read retried once), then the header rules.
+9. **Check every region** on every Confirmed and Unconfirmed page (section 13): entry checks, then each header pair (both slots, each failed read retried once), then the header rules; for a shadow region, the root judge of section 22, every directory and map page its roots reach read (each failed read retried once) and checked.
 10. **Settle** the regions (section 15).
 11. **Free space** is the complement of everything allocated (section 17).
 12. **Decide read-only.** The open is read-only if it was asked to be; if section 14 forbids writing; if a metadata winner has an unknown `ro_compat_flags` bit; or if a usable append region has 512-byte blocks. Everything above writes nothing, so this verdict comes before the first write.
 13. **(Writable) Heal and take over.** Heal the in-flight write (section 14), then write the volume record's next version: `owner_generation` one higher, `clean_close = 0`, the next `meta_seq`, durably.
 
-A region is served **read-only** when its page is Unconfirmed; when its page is possibly accepted while some page is Unconfirmed or Lost; when it is possibly superseded; or when its header winner has an unknown `ro_compat_flags` bit. A region served read-only is neither recycled nor released (both would write its metadata).
+A shadow region with a rollback reported refuses commits until the rollback is accepted; it can still be released (section 22). A region is served **read-only** when its page is Unconfirmed; when its page is possibly accepted while some page is Unconfirmed or Lost; when it is possibly superseded; or when its header winner has an unknown `ro_compat_flags` bit (for a shadow region, either slot: section 22). A region served read-only is neither recycled nor released (both would write its metadata).
 
-The open's report lists every candidate and damaged slot, every Unconfirmed or Lost page, every entry that cannot be listed as a region, every extra extent, every possibly superseded region and every region that shares reserved bytes, the stale pages' agreement, every possibly lost header write, every unavailable region with its reason, and whether the last writer closed cleanly.
+The open's report lists every candidate and damaged slot, every Unconfirmed or Lost page, every entry that cannot be listed as a region, every extra extent, every possibly superseded region and every region that shares reserved bytes, the stale pages' agreement, every possibly lost header write, every shadow rollback with its loss and cause, every unavailable region with its reason, and whether the last writer closed cleanly.
 
 Source: [`crates/store-io-engine/src/open.rs`](../crates/store-io-engine/src/open.rs) (`open_inner`), [`crates/store-io-engine/src/v2.rs`](../crates/store-io-engine/src/v2.rs) (`open_metadata`, `read_retried`, `read_all_retried`), [`crates/store-io-engine/src/open2.rs`](../crates/store-io-engine/src/open2.rs) (`check_regions`)
 
@@ -784,7 +790,7 @@ Source: [`crates/store-io-engine/src/footprint.rs`](../crates/store-io-engine/sr
 |---|---|---|
 | `format_major` | Every slot, offset 14 | `2`. Fixes every layout in Part I. A change a format-2 reader must understand is a new `format_major` or a must-understand bit. A slot of another value in a format-2 container is `UnsupportedVersion`: the open fails `Unsupported(FormatVersion)` when it is in the volume record or a table page, and the region is unavailable (`HeaderUnreadable`) when it is in a region header. |
 | `incompat_flags` | Every slot, offset 16 | No bit is defined. Any set bit refuses the pair, as above. |
-| `ro_compat_flags` | Every slot, offset 20 | No bit is defined. An unknown bit in the winner of the volume record or a page opens the store read-only; in a region header's winner, that region read-only. Such a slot is never rewritten. |
+| `ro_compat_flags` | Every slot, offset 20 | No bit is defined. An unknown bit in the winner of the volume record or a page opens the store read-only; in a region header's winner (either slot of a shadow region, section 22), that region read-only. Such a slot is never rewritten. |
 | `compat_flags` | Every slot, offset 24 | No bit is defined. Unknown bits are ignored and kept: a pair's first write has `compat_flags = 0`, and every later write carries its winner's bits. A bit defined here may only assert what stays true when a release that does not know it rewrites the pair (its payload as that release writes it) or writes anything else; whatever else a new bit means belongs in `ro_compat_flags`. |
 | `header_len` | Every slot, offset 12 | Exactly 128 in format 2; any other value that passes the header CRC is `Malformed`. |
 | `features` | Volume record, offset 32 | Must be `0`: non-zero is `Unsupported(FormatVersion)`. |
@@ -792,7 +798,7 @@ Source: [`crates/store-io-engine/src/footprint.rs`](../crates/store-io-engine/sr
 | Payload lengths | Every payload | Exact. The volume record's is 64 bytes, and a longer one is a newer layout (`Unsupported(FormatVersion)`). A page's follows from `count` (otherwise the page is Lost), a region header's from `extent_count` or `object_len` (otherwise the region is unavailable). An entry is 96 bytes; a different size is a new `format_major`. |
 | `flags` | Entry, offset 6; region header, offset 11 | Must-understand. Known: `0x01` unwritten, `0x02` capped. An unknown bit makes the entry fail its checks, or the header fail to decode: that region is unavailable, never the store. An entry with an unknown bit is never changed by a writer. |
 | `compat_flags` | Entry, offset 7; region header, offset 12 | May-ignore. No bit is defined; kept byte for byte on every rewrite. |
-| `kind`, `state`, `fill` | Entries, region headers | Undefined values fail the entry checks or the header's decoding (that region unavailable). A new fill pattern gets a new `fill` value; version 1 never changes. |
+| `kind`, `state`, `fill` | Entries, region headers | Undefined values fail the entry checks or the header's decoding (that region unavailable). A new fill pattern gets a new `fill` value; version 1 never changes. Kind `4` (shadow, section 22) was added in a 0.6 release without a new `format_major`: an earlier reader finds such a region unavailable and the rest of the store usable. |
 
 Source: [`crates/store-io-format/src/slot.rs`](../crates/store-io-format/src/slot.rs) (`KNOWN_INCOMPAT`, `KNOWN_RO_COMPAT`, `SlotInfo::writable`), [`crates/store-io-format/src/meta2.rs`](../crates/store-io-format/src/meta2.rs) (`KNOWN_FLAGS`), [`crates/store-io-engine/src/v2.rs`](../crates/store-io-engine/src/v2.rs) (`decode_volume`, `open_metadata`), [`crates/store-io-engine/src/slots.rs`](../crates/store-io-engine/src/slots.rs) (`plan_next`)
 
@@ -844,7 +850,7 @@ Once every handle is gone (so every other write has completed), a writable store
 1. Under the metadata lock: claim the name and a table slot `(p, seq)` (the first Confirmed page with room, `seq` at least `next_seq`, skipping a page that holds an entry past its own write); place the footprint (section 17) and grow the file; mark the footprint allocated; charge the tag or hold the reservation's bytes.
 2. Without the lock: fill the whole footprint with direct writes, the two header blocks with zeros and the data with the region's pattern (a capped region's slack allocated instead, except on Windows and macOS). This blanks any older header at that place. A fill write that fails after submission poisons the store; running out of space is `NoSpace` and poisons nothing.
 3. Full flush, then verify the filled range: the region is refused (`NotWritten(NotReady)`) if the platform reports any part of it unwritten or shared, any of its pages in the operating system's page cache, or (Windows) any part of it above the valid data length.
-4. Write the header's slot A: slot generation 1, Ready, its extents.
+4. Write the header's slot A: slot generation 1, Ready, its extents. A shadow region writes slot B too, generation 2, and its first root in both, slot A's flagged a twin (section 22).
 5. Under the metadata lock: write the page as it is now with the new entry added, its `footprint_seq` this write's own `meta_seq`, `next_seq` past its `seq` (**commit**).
 
 | Crash after | State after reopen |
@@ -929,6 +935,7 @@ Apart from the failures of sections 2, 7 and 16 (no volume record found, a newer
 | A possibly superseded region | read-only | `copy_store` with `accept_stale_pages` (the copy marks it). |
 | An entry past its page's own write, or entries no repair can remove (a tie; one superseding a live region; two past their page's write on one page) | its page never rewritten keeping it | `repair_unavailable(id)` when it is the only such entry on its page and supersedes nothing; otherwise `copy_store` with `accept_stale_pages`. |
 | A region cut short | unavailable; growth of the file refused | `repair_unavailable(id)`. |
+| A shadow rollback (section 22) | the region refuses commits (a release is allowed); reads serve the root used | `accept_rollback` on the region: both slots are rewritten with the root used, stamped at least `S.version + 2`, giving up the lost commit. A region with a rollback and an unknown `ro_compat_flags` bit in either slot is read-only and cannot be accepted, released or copied here: open it with the release that wrote the bit. `copy_store` refuses a shadow region with a rollback reported, with or without `accept_stale_pages`: accept it first. |
 
 **What `copy_store` copies.** A slot object larger than a format-2 slot takes is refused before anything is created, with or without `accept_stale_pages`. Without it, so is a source with an unavailable region, an entry it cannot read, or a stale or lost page. With it: every usable region, by its recorded `data_size`; a usable region of an Unconfirmed page **in full**, `[0, capacity)`, plus the extra extent its header lists when that overlaps nothing any other bytes may belong to (the metadata, every other footprint and extra extent, every reserved span and what each unavailable entry may have written), never while a page is Lost, with its recorded `data_size` reported as the part known to be its data; unavailable regions and unreadable entries left out and reported; lost and stale pages reported; and every region that may hold another region's bytes (possibly superseded, or of a stale or possibly accepted page while another page is stale, lost or possibly accepted) copied and reported, since the copy's regions are writable.
 
@@ -944,12 +951,200 @@ A reader that wants to be stricter than store-io can add these checks; store-io 
 - The volume record's `device_index` and `created_unix_s`.
 - `owner_generation` in slot headers and in the volume record: recorded, never used to accept or refuse anything.
 - The generation-gap and chain-break anomalies of a pair (computed, not acted on).
-- A region header's `fill`, `fill_key`, `region_generation` and `compat_flags` against anything: the entry holds none of them.
+- A region header's `fill`, `fill_key`, `region_generation` and `compat_flags` against anything: the entry holds none of them (except a shadow region's `fill`, `fill_key` and `region_generation`, compared between its two slots: section 22).
 - That an extent listed past the entry's count lies within the file (section 9).
 - The order of entries in a page, and the relation of `next_seq` to the entries of other pages.
 - Region data, including `[data_size, capacity)`: the caller's records carry their own checksums.
 - A region header's own rollback (a damaged newer header copy): reported, not refused (section 13).
 - A lost release whose Released header was never written, brought back by a page rollback over space another region has used since (section 13).
+
+## 22. Shadow regions (kind 4)
+
+A shadow region holds `pages` **logical pages** of `page_size` bytes each and changes only by **transactions**. A transaction never overwrites a page in place: it writes each changed page, and the map pages that name it, into free **physical pages** of the region's data area, then writes a new **root** into the region's header pair. A reader follows the newest root it can validate. Every page a root reaches is named together with its version and CRC-32C, so a reader checks each page before it uses it, and a crash at any point leaves the previous root and everything it reaches whole.
+
+### Geometry
+
+| Quantity | Value |
+|---|---|
+| `page_size` | `2^log2_page`, from B to 16 MiB (`log2(B) <= log2_page <= 24`). Map and directory pages are `page_size` bytes too. |
+| `pages` | The logical pages, at least `1`. |
+| E | Entries a map or directory page holds: `(page_size - 32) / 16`. 254, 510, 1,022, 2,046 and 4,094 at 4, 8, 16, 32 and 64 KiB. |
+| M | Map pages: `ceil(pages / E)`. |
+| D | Directory pages: `ceil(M / E)`. |
+| N | Physical pages, recorded in the root: `N >= 2(pages + M + D) + 3`, and `N * page_size / B < 2^32 - 1` (section 10's capacity bound). Beside every page two roots may reach, that leaves room for a commit of one page, its map page and its directory page, so a region never runs out of room for every commit; a commit that rewrites every page always fits when `N >= 3(pages + M + D)`, the default, unless live snapshots keep older pages too. |
+
+The region has exactly one extent, `N * page_size` bytes long, its `data_size` and its `capacity`. Physical page `i` (`0 <= i < N`) lies at `extent.offset + i * page_size`. A physical page holds a data page, a map page or a directory page, whichever a root names it as; the same index is never named twice by one root.
+
+Logical page `x` is named by entry `x mod E` of map page `floor(x / E)`; map page `m` by entry `m mod E` of directory page `floor(m / E)`; directory page `d` by directory entry `d` of the root.
+
+### Header payload
+
+The fixed part of section 9 with `kind = 4`, then the region's one extent, then the root:
+
+| Offset | Size | Contents |
+|---|---|---|
+| 0 | 64 | The fixed part (section 9): `extent_count = 1`, `object_len` the root's length, `flags = 0` |
+| 64 | 16 | The extent `(offset, length)` |
+| 80 | `object_len` | The root |
+
+The payload is exactly `80 + object_len` bytes, so `48 <= object_len <= B - 208` (a root has at least one directory entry).
+
+### The root
+
+| Offset | Size | Type | Field | Meaning |
+|---|---|---|---|---|
+| 0 | 8 | u64 | `version` | The commit this root records, from `1` to `2^63 - 1`. Provisioning writes version `1`. |
+| 8 | 8 | u64 | `log_position` | The caller's log position for this commit; read only when `flags` bit 0 is set, else `0` |
+| 16 | 4 | u32 | `pages` | The logical pages |
+| 20 | 4 | u32 | `physical` | N |
+| 24 | 1 | u8 | `log2_page` | `log2(page_size)` |
+| 25 | 1 | u8 | `flags` | Bit 0 (`0x01`): `log_position` is present. Bit 1 (`0x02`): this slot is a **twin**: its **partner**, the slot written at this slot's generation + 1, holds the same root with this bit clear (provisioning, copy and accept write a twin and its partner; a commit never sets the bit). Every other bit must be `0`. |
+| 26 | 2 | u16 | `dir_count` | D |
+| 28 | 2 | u16 | `root_len` | Length of the caller's root bytes |
+| 30 | 2 | bytes | reserved | `0` |
+| 32 | 16 each | entry | directory entries | D entries, entry `d` naming directory page `d` |
+| `32 + 16D` | `root_len` | bytes | caller's root | The caller's own bytes for this commit |
+
+`object_len` is exactly `32 + 16D + root_len`, so the caller's root holds at most `B - 240 - 16D` bytes.
+
+| Container B | Most caller root bytes with D = 1 | Most directory entries (`root_len = 0`) | Logical pages they reach at `page_size = B` |
+|---|---|---|---|
+| 4 KiB | 3,840 | 241 | 15,548,356 (59 GiB) |
+| 8 KiB | 7,936 | 497 | 129,269,700 (986 GiB) |
+| 16 KiB | 16,128 | 1,009 | 1,053,884,356 (15.7 TiB) |
+
+### Entries (16 bytes)
+
+The root's directory entries, a directory page's entries and a map page's entries share one layout:
+
+| Offset | Size | Type | Field | Meaning |
+|---|---|---|---|---|
+| 0 | 8 | u64 | `version` | The commit that wrote the page it names; `0`: never written |
+| 8 | 4 | u32 | `physical` | The physical page holding it |
+| 12 | 4 | u32 | `crc32c` | CRC-32C of all `page_size` bytes of that physical page |
+
+An entry with `version = 0` has `physical = 0` and `crc32c = 0`, and names nothing: a logical page under it, at any level, reads as `page_size` zero bytes.
+
+### Directory and map pages
+
+A 32-byte header, then the entries, then zeros to the end of the page:
+
+| Offset | Size | Type | Field | Meaning |
+|---|---|---|---|---|
+| 0 | 8 | bytes | `magic` | `"SIOSHDIR"` for a directory page, `"SIOSHMAP"` for a map page |
+| 8 | 8 | u64 | `version` | The commit that wrote this page: equal to the `version` of the entry naming it |
+| 16 | 4 | u32 | `index` | `d` for directory page `d`, `m` for map page `m` |
+| 20 | 4 | u32 | `count` | Entries that follow: E, except in the last page of its level, which holds `M - d * E` (directory) or `pages - m * E` (map) |
+| 24 | 8 | bytes | reserved | `0` |
+| 32 | `16 * count` | entries | entries | Entry `j` names map page `d * E + j` (directory) or logical page `m * E + j` (map) |
+
+Every byte from `32 + 16 * count` to the end of the page is zero. The pages carry no region id or volume id: the chain of CRCs from the root, whose slot carries both, identifies them, and a copy can move the data area byte for byte.
+
+A data page is the caller's `page_size` bytes, with no header.
+
+### Validating a root
+
+Each slot of the header pair is read (a failed read retried once) and validated (section 5). A `Valid` slot's payload is checked against the entry, in this order: its `kind` is `4` and its `flags` `0` (else `HeaderMismatch`, checked before the payload is decoded, so a newer release's flag or a payload too short to hold these fields reads as a mismatch, not as `HeaderInvalid` as sections 9 and 13 would have it); it decodes as a kind-4 header (section 9; else `HeaderInvalid`); its `region_id` is the entry's id (else `HeaderMismatch`); its state is Ready (else `HeaderReleased`); its extent starts at or past the table end, lies inside the entry's span, overlaps neither header block and is exactly the entry's `capacity` long (else `ExtentsInvalid`). Its root is then checked by these rules, in order, every page read through **that slot's** extent:
+
+1. `flags` has no bit other than `0x01` and `0x02`; the reserved bytes `[30, 32)` are zero; with bit 0 clear, `log_position` is zero.
+2. `1 <= version < 2^63`.
+3. `log2(B) <= log2_page <= 24`; `pages >= 1`; `physical >= 2(pages + M + D) + 3`; `physical * page_size / B < 2^32 - 1`; `physical * page_size` equals the extent's length.
+4. `dir_count` is D for these `pages` and `page_size`, and `object_len == 32 + 16D + root_len`.
+5. Each directory entry: `version <= ` the root's `version`; a `version` of `0` has `physical` and `crc32c` zero; any other has `physical < N`.
+6. Each directory page a written directory entry names is read whole from its physical page (a failed read retried once): its CRC-32C is the entry's `crc32c`; the magic is `"SIOSHDIR"`; `version` is the entry's, and below `2^63`; `index` is its position `d`; `count` is as the table says; the reserved bytes and every byte after the entries are zero; each of its entries passes rule 5 against **this page's** `version`.
+7. Each map page a written directory-page entry names: the same checks, with `"SIOSHMAP"`, its index `m`, and each entry checked as rule 5 against this page's `version`.
+8. No physical page is named twice by the root: directory, map and data pages together, each counted once its own checks pass.
+
+Rules 6 to 8 are checked page by page, in this order: directory pages by index, and after each directory page the map pages it names, in entry order. Within a page: the CRC first, then rule 6's (or 7's) other checks in their order, then rule 8 for the page itself, then rule 8 for each data page a map page names. The first failure settles the slot: damaged for a CRC or read failure, deciding for any other.
+
+Data pages are not read here: a data page's CRC is checked at each read of it.
+
+The outcome makes each slot one of these:
+
+- **usable**: `Valid`, the header agreeing with the entry, every rule above passed;
+- **damaged**: its header passes checks 1 to 12 of section 5 but its payload CRC fails (`BadPayloadCrc`), or it is `Valid` but a directory or map page under its root fails its CRC or cannot be read after its retry. These are what decay, a torn write or a bad sector leave;
+- a slot that **decides**: `Valid`, so its bytes are as written, but its header names another region, kind or flags (`HeaderMismatch`), is Released (`HeaderReleased`), lists an extent the entry does not allow (`ExtentsInvalid`), or does not decode, or its root fails rules 1 to 5, or a page under it whose CRC matched fails any other check of rules 6 to 8 (`HeaderInvalid`). Such a slot was written by a newer release or a faulty writer, or is the Released header of a release whose page commit was rolled back; it is never treated as damage, and the region is unavailable with that reason;
+- `Blank`, `UnsupportedVersion` or `Incompatible`, or **unreadable** (any other status).
+
+Two slots of one region whose roots decode must agree on `pages`, `physical`, `log2_page`, the extent, `region_generation`, `fill` and `fill_key`; two roots of one `version` must be the same bytes apart from the twin bit; and a twin opposite a slot at its generation + 1 must have that slot's root, apart from the twin bit, and that slot's twin bit clear (a twin's claim, checked whenever its partner can be read). When any of these fails, the region is unavailable (`HeaderInvalid`). A slot that decides, and two roots that disagree, decide before any page is read. Only then are the pages under each root read (rules 6 to 8). A region cut short (section 8) is checked this far and no further: no page under its roots is read and no rollback is reported, so its verdict never depends on the file's length.
+
+### Choosing the root
+
+The shadow judge replaces the pair rule (section 6) for kind 4. Rows are tried in order, `S` being the usable slot when only one is:
+
+| Slot | Other slot | Root used | Reported |
+|---|---|---|---|
+| `UnsupportedVersion` or `Incompatible` | anything | none: the region unavailable (`HeaderUnreadable`) | the region |
+| a slot that decides | anything | none: the region unavailable, with that slot's reason | the region |
+| usable | usable, a different `version` | the higher `version` | nothing |
+| usable | usable, the same `version` | the higher slot generation; the same generation too: none, the region unavailable (`HeaderUnreadable`) | nothing |
+| usable | `Valid` but damaged under its root, a root of `version` `v > S.version` | `S` | a rollback, **`Lost(v)`** |
+| usable | `Valid` but damaged under its root, a root of `version <= S.version` | `S` | a rollback, **`NoneLost`** |
+| usable, a twin | damaged at `S`'s generation + 1 | `S` | a rollback, **`NoneLost`**: its partner |
+| usable | damaged, a higher generation than `S` | `S` | a rollback, **`Lost(S.version + 1)`** |
+| usable | damaged, a lower generation | `S` | a rollback, **`NoneLost`** |
+| usable | anything else (`Blank`, unreadable, damaged at the same generation) | `S` | a rollback, **`PossiblyLost(S.version + 1)`** |
+| not usable | not usable | none: the region unavailable (`HeaderUnreadable`) | the region |
+
+A store-io writer gives each commit the version one above the root used's, and writes the slot that does not hold the root used, so a later slot that is not the partner of a twin `S` held `S.version + 1` as a commit, or a higher number as an accept's stamp of `S` (one whose second write did not land): `Lost` and `PossiblyLost` name `S.version + 1` either way, on the safe side, and a slot whose root decoded names its own version. A number named for an unreadable slot is a lower bound: a stamp above `S.version + 2` is forgotten once its slot is lost, which is harmless, since such a stamp only ever named the state of `S`, never a commit. An unknown age is never read as nothing lost. A partner is the only slot of a higher generation that never holds a later state: the twin's flag says so, and while a twin survives no write takes its partner's generation ("Commit"), so the flag never stands for another slot.
+
+A rollback's **cause** is **`UncleanStop`** when the store was not closed cleanly (the volume record's clean-close flag, section 7), the damaged slot's header can be read (it passes checks 1 to 12 of section 5; `slot::header_writer` reads it) with an `owner_generation` equal to the volume record's as the open finds it (before its own take-over write), and the slot's root did not decode: the slot is the last write of the open that stopped, most often a commit torn in flight and never acknowledged. It is a likely cause, not a proof: a commit acknowledged and then decayed before that stop reads the same. In every other case it is **`Decayed`**: treat the lost root as acknowledged. A slot whose root decoded and whose tree is damaged is always `Decayed`: its tree was flushed before its root was written (step 2 of "Commit"), so no crash leaves it. Whatever the cause, a caller replays its log from the root used's `log_position`, and keeps its log back that far.
+
+While a rollback is reported the region refuses commits; reads serve the root used; `release` is allowed: it gives up the region, the rollback with it.
+
+A shadow region either of whose slots shows a `ro_compat_flags` bit this version does not know, in a header that passes checks 1 to 12 of section 5, is served read-only, whatever else holds: no commit, accept or release (section 4: such a pair is never rewritten).
+
+### Reading a page
+
+Logical page `x`: the root's directory entry `floor(x / E^2)`, then that directory page's entry `floor(x / E) mod E`, then that map page's entry `x mod E`, then the data page. An entry of version `0` on the way ends the walk: the page reads as zeros. The data page is read whole and its CRC-32C compared with its map entry's; a mismatch is `Corruption(Metadata)` at that page, never the bytes.
+
+### Free physical pages
+
+A physical page is **free** when neither slot's root reaches it: not when only the root used reaches it. Both versions the pair can hold therefore stay whole on the media: if the newer root decays, the older one opens intact with everything it reaches. A page that a commit of version `v` stopped naming (reached by `v - 1`, not by `v`) becomes free only once version `v + 1` is durable, when no slot holds `v - 1` any more. At open, the free set is every physical page that neither slot's usable root reaches, and when one slot is not usable, every page it might reach is unknown: only pages the usable root reaches are kept, and the accept that must come before any commit replaces the unusable slot. A writer also keeps every page a live reader's snapshot reaches, which nothing on the media records.
+
+store-io chooses `N = pages + reserve + 3 * (M + D)` at provisioning, `reserve` defaulting to `2 * pages` (and N never below rule 3's least): while a transaction builds `v + 1`, the pages `v` and `v - 1` reach stay whole, so a transaction that rewrites every page, after one that did too, needs three copies of every data, map and directory page.
+
+### Commit
+
+A transaction builds version `v + 1` on the root used, version `v` (refused when `v + 1` would reach `2^63`):
+
+1. Write each changed data page into a free physical page. Write the map pages that name changed pages, and the directory pages that name changed map pages, each as a whole new page into a free physical page, at version `v + 1`; entries the transaction did not change are written back as they were, with their versions.
+2. One flush (on a power-safe device, the completion of every write in step 1).
+3. Write the root, version `v + 1`, into the slot that does not hold the root used, durably (**commit**). Its slot generation is one above the highest generation either slot's readable header shows, and at least two above the root used's when that root is a twin, so no write takes a surviving twin's partner generation; a generation that would overflow refuses the write. Every header write of a shadow region takes its generation this way (commit, accept, release), replacing section 4's next write for kind 4.
+
+| Crash after | State after reopen |
+|---|---|
+| steps 1 and 2 | Version `v`, nothing reported; the pages written are free. |
+| step 3, its slot torn | Version `v`, a rollback reported: `Lost(v + 1)` or `PossiblyLost(v + 1)`, or `NoneLost` when the slot's old header survived over the new payload (it shows a lower generation); cause `UncleanStop` when the torn slot's header can be read and names the open that stopped, else `Decayed`. The commit was never acknowledged, and the caller's log decides. |
+| step 3, its slot durable | Version `v + 1`. |
+
+### Accepting a rollback
+
+First the pair is read and judged again, every page under each root read again; the accept is refused if the verdict is not the one reported (a read that failed at the open may have recovered: the slot it would overwrite may hold a commit). Then two writes, each durable:
+
+1. The slot not holding the root used is rewritten with the root used, its `version` stamped **`S.version + 2`**, or one above the number the loss names when that is higher (only a root that decoded can name more), and flagged a twin, at the next write's generation ("Commit").
+2. The root used's slot is rewritten with the same root, twin bit clear, at one generation above.
+
+Nothing either reaches changes, and every page version stays below the new `version`. The judge then picks the second with no report, and the next commit is one above the stamp. Skipping `S.version + 1` keeps a number that may have named an acknowledged commit from ever naming another state. (Against the pages a commit that never reached its root left in free pages, at any version, the CRC in each entry is the guard, as it is for every commit.) A crash before the first write is durable leaves the rollback reported, and it is accepted again. A crash that loses the second write whole leaves the first slot's root used with no report; one that tears it leaves a rollback reported (`NoneLost` when the torn slot's header can be read, `PossiblyLost` when not), accepted again. The accept checks both generations and the stamp before its first write, and is refused if either generation would overflow or the stamp would reach `2^63`. A torn first write may bring the rollback back as `Lost` or `PossiblyLost` rather than as first reported: the torn slot now shows a later generation.
+
+### Provisioning, release, recycle
+
+Provisioning is section 19's, with the whole data area filled with the region's pattern and **both** header slots written before the page commit, slot A at generation 1 with the first root flagged a twin, and slot B at generation 2 with the same root unflagged: version `1`, every directory entry `version = 0`, `root_len = 0`, no log position. The judge then uses slot B with no report, and every later loss of either slot is reported (a loss of slot B alone as `NoneLost` while its header can be read: slot A is the twin, slot B its partner). Release is section 19's; its Released header keeps the root. A shadow region is never recycled.
+
+`copy_store` copies a shadow region's data area byte for byte and writes both of the target's header slots as provisioning does, generations 1 (the twin) and 2 (its partner), with the root used at its own version (its entries name versions up to it). A source region with a rollback reported is refused, with or without `accept_stale_pages` (the copy's report has no place to list it in 0.6): `accept_rollback` comes first. A source region served read-only (above) is copied from its root used.
+
+### Older readers
+
+A reader that knows kinds 1 to 3 only (store-io 0.5 to 0.6.3) finds kind 4 failing entry check 2 (section 8): the region is unavailable, listed by place, its name and span reserved. `repair_unavailable` by its id removes its entry, giving up its contents, as for any kind such a reader does not know.
+
+### What shadow regions do not check
+
+- Data pages at open: each is checked when it is read.
+- The contents of free physical pages.
+- `log_position` and the caller's root bytes: they are the caller's.
+- A stale page left at a physical page that a root names, with the version the entry names and a CRC-32C that collides with the entry's.
+
+Source: [`crates/store-io-format/src/shadow.rs`](../crates/store-io-format/src/shadow.rs) (`check_entry`, `decode_shadow_header`, `Root`, `Entry`, `TreePage`, `walk`, `prepare`, `Prepared::judge`, `judge_roots`, `next_generation`, `commit_version`, `accept_generations`, `stamp_version`, `ShadowEntry::to_raw`), [`crates/store-io-format/src/slot.rs`](../crates/store-io-format/src/slot.rs) (`header_writer`)
 
 ---
 
@@ -1618,7 +1813,7 @@ The stamp is not part of a container and is never read by an open.
 | 136 | 4 | u32 | `stale_pages` | Its stale table pages |
 | 140 | 4 | u32 | `full_copies` | Regions of a stale page, copied in full |
 | 144 | 4 | u32 | `superseded` | Regions copied that may hold another region's bytes |
-| 148 | 4 | u32 | `shadow_rollbacks` | Shadow rollbacks carried (`0` before shadow paging) |
+| 148 | 4 | u32 | `shadow_rollbacks` | Shadow rollbacks carried: always `0` in 0.6, whose `copy_store` refuses a shadow region with a rollback reported (section 22); kept for 0.7 |
 | 152 | 36 | bytes | reserved | must be `0` |
 | 188 | 4 | u32 | `crc` | CRC-32C (section 1) of bytes 0 to 187 |
 

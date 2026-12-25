@@ -212,4 +212,82 @@ write("source_stamp", "lossy", stamp(True, 1, 41, 6, 12, 11, (1, 2, 3, 4, 5, 0))
 write("source_stamp", "format1", stamp(False, 0, 0, 1, 1, 0, (0,) * 6))
 write("source_stamp", "damaged", stamp(False, 2, 9, 3, 5, 0, (0,) * 6))
 
+# shadow_root, shadow_map, shadow_dir: shadow regions (docs/FORMAT.md
+# section 22), 4 KiB pages, 300 logical pages over 900 physical ones: two
+# map pages (254 and 46 entries) under one directory page.
+def sh_entry(version, physical, crc):
+    return struct.pack("<QII", version, physical, crc)
+
+
+def sh_page(magic, version, index, entries):
+    b = bytearray(4096)
+    b[0:8] = magic
+    struct.pack_into("<QII", b, 8, version, index, len(entries))
+    for j, e in enumerate(entries):
+        b[32 + 16 * j:48 + 16 * j] = e
+    return bytes(b)
+
+
+def sh_root(version, pages, physical, dirs, caller=b"", log_position=None):
+    flags = 1 if log_position is not None else 0
+    b = struct.pack("<QQIIBBHHH", version, log_position or 0, pages, physical, 12,
+                    flags, len(dirs), len(caller), 0)
+    return b + b"".join(dirs) + caller
+
+
+blank = sh_entry(0, 0, 0)
+m0 = [blank] * 254
+m0[0] = sh_entry(2, 10, 0x1234)
+m1 = [blank] * 46
+m1[6] = sh_entry(3, 11, 0x5678)
+map0 = sh_page(b"SIOSHMAP", 2, 0, m0)
+map1 = sh_page(b"SIOSHMAP", 3, 1, m1)
+dir0 = sh_page(b"SIOSHDIR", 3, 0, [sh_entry(2, 20, crc32c(map0)), sh_entry(3, 21, crc32c(map1))])
+root3 = sh_root(3, 300, 900, [sh_entry(3, 30, crc32c(dir0))], b"caller", 77)
+root1 = sh_root(1, 300, 900, [blank])
+for name, r in (("first", root1), ("third", root3)):
+    write("shadow_root", name + "-own", bytes([0x82]) + r)
+    write("shadow_root", name + "-given", bytes([0]) + struct.pack("<Q", 900 * 4096) + r)
+# A kind-4 region header payload (byte 0x40: header mode, 4 KiB blocks):
+# the fixed part, one extent, the first root.
+def sh_header(root, extent, released=False):
+    fixed = struct.pack("<QBBBBBBHQ", (3 << 32) | 7, 4, 2 if released else 1, 1, 0, 0, 12, 1, 1)
+    fixed += bytes([9] * 16) + struct.pack("<I", len(root)) + bytes(20)
+    return fixed + struct.pack("<QQ", *extent) + root
+
+
+write("shadow_root", "header", bytes([0x40]) + sh_header(root1, (1 << 20, 900 * 4096)))
+write("shadow_root", "header-released", bytes([0x40]) + sh_header(root3, (1 << 20, 900 * 4096), True))
+geo = struct.pack("<III", 300, 900, 0)
+write("shadow_map", "first", geo + bytes([1]) + map0)
+write("shadow_map", "last", struct.pack("<III", 300, 900, 1) + bytes([1]) + map1)
+write("shadow_dir", "page", bytes([0]) + geo + bytes([1]) + dir0)
+# Regions for the walk (sparse: N, pages, the root's version, a u32 per
+# directory entry, then (physical, length, bytes) per page given). First 128
+# physical pages, 46 logical (one map page): the map page at physical 3
+# under the directory page at physical 5.
+def sh_region(n, pages, version, picks, given):
+    b = struct.pack("<BIIQ", 1, n - 3, pages - 1, version)
+    b += b"".join(struct.pack("<I", p) for p in picks)
+    for p, page in given:
+        b += struct.pack("<IH", p, len(page)) + page
+    return b
+
+
+small_map = sh_page(b"SIOSHMAP", 2, 0, [sh_entry(2, 1, 0)] + [blank] * 45)
+small_dir = sh_page(b"SIOSHDIR", 2, 0, [sh_entry(2, 3, crc32c(small_map))])
+write("shadow_dir", "region", sh_region(128, 46, 2, [5], [(3, small_map), (5, small_dir)]))
+# The same region judged against each slot B (the version's top two bytes
+# pick it, the twin flag, the owner and the last writer).
+for pick, w in [(1, 1), (2, 0x12), (3, 2), (4, 0), (5, 1), (9, 0x11), (10, 2)]:
+    write("shadow_dir", f"region-b{pick}", sh_region(
+        128, 46, 2 | pick << 48 | w << 56, [5], [(3, small_map), (5, small_dir)]))
+# Then two directory pages: 64,816 logical pages (256 map pages), the
+# second directory page at physical 101 naming map page 255 at 100.
+big_pages = 254 * 254 + 300
+big_map = sh_page(b"SIOSHMAP", 4, 255, [blank] * 5 + [sh_entry(4, 7, 0)] + [blank] * 40)
+big_dir = sh_page(b"SIOSHDIR", 4, 1, [blank, sh_entry(4, 100, crc32c(big_map))])
+write("shadow_dir", "two-directories", sh_region(
+    2 * (big_pages + 256 + 2) + 3, big_pages, 4, [0xFFFFFFFF, 101], [(100, big_map), (101, big_dir)]))
+
 print("seeds written")

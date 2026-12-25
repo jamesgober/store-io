@@ -409,47 +409,10 @@ impl RawEntry {
     /// [`MetaError`] naming the first rule that fails (`flags` first, so an
     /// entry from a newer release is recognised as such).
     pub fn check(&self, lim: &EntryLimits) -> Result<Entry2, MetaError> {
-        if self.flags & !KNOWN_FLAGS != 0 {
-            return Err(MetaError::Field("flags"));
-        }
-        if !LOG2_RANGE.contains(&lim.log2_block) {
-            return Err(MetaError::Field("log2_block"));
-        }
+        self.check_flags(lim)?;
         let kind = RegionKind::from_u8(self.kind)?;
-        if RegionState::from_u8(self.state)? != RegionState::Ready {
-            return Err(MetaError::Field("state"));
-        }
-        let name = RegionName::from_padded(self.name)?;
-        if self.data_size > self.capacity {
-            return Err(MetaError::Field("data_size"));
-        }
+        let name = self.check_shared(lim)?;
         let block = 1u64 << lim.log2_block;
-        if self.span_start >= self.span_end || self.span_end > lim.file_len {
-            return Err(MetaError::Field("span"));
-        }
-        // The extents lie in the span (checked with the header), so their
-        // sum, the capacity, cannot exceed it.
-        if self.capacity > self.span_end - self.span_start {
-            return Err(MetaError::Field("capacity"));
-        }
-        if self.span_start % block != 0 || self.span_end % block != 0 {
-            return Err(MetaError::Unaligned);
-        }
-        for h in [self.header_a, self.header_b] {
-            if h % block != 0 {
-                return Err(MetaError::Unaligned);
-            }
-            let end = h.checked_add(block).ok_or(MetaError::Field("header"))?;
-            if h < lim.table_end || h < self.span_start || end > self.span_end {
-                return Err(MetaError::Field("header"));
-            }
-        }
-        if self.header_a == self.header_b {
-            return Err(MetaError::Field("header"));
-        }
-        if self.footprint_seq == 0 || self.footprint_seq > lim.page_meta_seq {
-            return Err(MetaError::Field("footprint_seq"));
-        }
         if kind == RegionKind::Slot {
             if self.extent_count != 0 || self.capacity != 0 || self.data_size != 0 {
                 return Err(MetaError::Field("slot"));
@@ -484,6 +447,67 @@ impl RawEntry {
             span_end: self.span_end,
             footprint_seq: self.footprint_seq,
         })
+    }
+
+    /// The per-entry check that comes before the kind (spec §8, check
+    /// 1), with the container's block checked too.
+    ///
+    /// # Errors
+    ///
+    /// [`MetaError::Field`] `flags` for an unknown must-understand flag,
+    /// `log2_block` for a block out of range.
+    pub fn check_flags(&self, lim: &EntryLimits) -> Result<(), MetaError> {
+        if self.flags & !KNOWN_FLAGS != 0 {
+            return Err(MetaError::Field("flags"));
+        }
+        if !LOG2_RANGE.contains(&lim.log2_block) {
+            return Err(MetaError::Field("log2_block"));
+        }
+        Ok(())
+    }
+
+    /// The per-entry checks every kind shares, after the kind (spec
+    /// §8, checks 3 to 11). Returns the name.
+    ///
+    /// # Errors
+    ///
+    /// [`MetaError`] naming the first rule that fails.
+    pub fn check_shared(&self, lim: &EntryLimits) -> Result<RegionName, MetaError> {
+        if RegionState::from_u8(self.state)? != RegionState::Ready {
+            return Err(MetaError::Field("state"));
+        }
+        let name = RegionName::from_padded(self.name)?;
+        if self.data_size > self.capacity {
+            return Err(MetaError::Field("data_size"));
+        }
+        let block = 1u64 << lim.log2_block;
+        if self.span_start >= self.span_end || self.span_end > lim.file_len {
+            return Err(MetaError::Field("span"));
+        }
+        // The extents lie in the span (checked with the header), so their
+        // sum, the capacity, cannot exceed it.
+        if self.capacity > self.span_end - self.span_start {
+            return Err(MetaError::Field("capacity"));
+        }
+        if self.span_start % block != 0 || self.span_end % block != 0 {
+            return Err(MetaError::Unaligned);
+        }
+        for h in [self.header_a, self.header_b] {
+            if h % block != 0 {
+                return Err(MetaError::Unaligned);
+            }
+            let end = h.checked_add(block).ok_or(MetaError::Field("header"))?;
+            if h < lim.table_end || h < self.span_start || end > self.span_end {
+                return Err(MetaError::Field("header"));
+            }
+        }
+        if self.header_a == self.header_b {
+            return Err(MetaError::Field("header"));
+        }
+        if self.footprint_seq == 0 || self.footprint_seq > lim.page_meta_seq {
+            return Err(MetaError::Field("footprint_seq"));
+        }
+        Ok(name)
     }
 
     /// The entry's name, when it decodes (whatever else fails): a name

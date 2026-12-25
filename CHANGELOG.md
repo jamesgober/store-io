@@ -11,6 +11,28 @@
 
 ## [Unreleased]
 
+### Added
+
+- Format: **`shadow`** (shadow paging, region kind 4, V10;
+  `docs/FORMAT.md` section 22): the root (version, log position, the
+  caller's root bytes, D directory entries) carried in a header slot's
+  payload, directory and map pages (`SIOSHDIR`, `SIOSHMAP`) of 16-byte
+  entries (version, physical page, CRC-32C), `Geometry`, the header
+  codec (`ShadowHeader`), the table entry (`ShadowEntry`, `check_entry`,
+  `to_raw`), and the judge in two steps (`prepare`, then
+  `Prepared::judge` walking both roots' trees through the caller's
+  reads into the caller's buffers): which root is used, and the
+  rollback (`Loss`, `RollbackCause`) or why the region cannot be used.
+  The version, generation and stamp rules (`next_generation`,
+  `commit_version`, `accept_generations`, `stamp_version`). A twin flag
+  (bit 1 of the root's flags) marks a slot whose partner, one generation
+  up, holds the same root, so provisioning, copy and accept never read
+  as a loss. `slot::header_writer` and `HeaderWriter` (a damaged slot's
+  generation, owner generation and `ro_compat_flags`);
+  `meta2::RawEntry::check_flags` and `check_shared` (the checks every
+  kind shares, factored out of `check`; unchanged for kinds 1 to 3).
+  Fuzz targets `shadow_root`, `shadow_dir`, `shadow_map`, with seeds.
+
 ## [0.6.4] - 2026-12-25
 
 ### Added

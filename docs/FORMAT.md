@@ -92,7 +92,7 @@ B is not known until the volume record is read, and the record's slot B lies at 
 5. If `format_major` is `2`, read the pair at `0` and `2^log2` as format-2 slots of size `2^log2`, object 0, that volume id, numbered (section 5), and choose its winner by the pair rule (section 6):
    - **Refused**: the open fails `Unsupported(FormatVersion)`.
    - **Empty**, **Lost** or **Fork**: move on.
-   - **Confirmed** or **Unconfirmed**: decode the winner's payload as a format-2 volume record (section 7). A payload longer than 64 bytes, or a non-zero `features` or `flags`, fails the open with `Unsupported(FormatVersion)`; any other decoding failure fails it with `Corruption(Metadata)`. If the record's `log2_block_size` is not the `log2` being tried, move on. Otherwise the record is found: B, T and P come from it.
+   - **Confirmed** or **Unconfirmed**: decode the winner's payload as a format-2 volume record (section 7). A payload longer than 64 bytes, a non-zero `features` or `flags`, or more table pages than a table of 4,194,304 regions has, fails the open with `Unsupported(FormatVersion)`; any other decoding failure fails it with `Corruption(Metadata)`. If the record's `log2_block_size` is not the `log2` being tried, move on. Otherwise the record is found: B, T and P come from it.
 6. Any other `format_major`: the candidate is read as format 1 (section F10).
 
 If no candidate succeeds, the open fails with `Corruption(MediaError)` when some read on the way failed with a media error, and `Corruption(HeaderCrc)` otherwise.
@@ -475,7 +475,7 @@ The payload is exactly `64 + 16 * extent_count` bytes for an append or page regi
 Checks, in order; any failure makes the header invalid:
 
 1. `flags` has no bit other than `0x01` and `0x02` (first, so a header from a newer release is recognised as such).
-2. `kind` is 1&ndash;4, `state` is 1 or 2, `fill` is 0 or 1.
+2. `kind` is 1&ndash;4, `state` is 1 or 2, `fill` is 0 or 1. (A payload whose kind is 4 is read by section 22's rules. Under an entry of kind 1 to 3 it does not decode as a region header, so that region is unavailable, `HeaderInvalid`; under a kind-4 entry only a kind-4 payload counts.)
 3. The reserved bytes `[44, 64)` are zero.
 4. `log2_block` equals `log2(B)`, or is `9` and the region is an append region.
 5. `region_generation != 0`.
@@ -704,7 +704,7 @@ The regions that passed section 13's rules (on Confirmed and Unconfirmed pages a
 
 **The sequence each entry counts for.** A usable region, and an unavailable one whose entry passed the entry checks, count for their `footprint_seq`. An entry that failed the entry checks counts for its `footprint_seq` if that is between 1 and its page copy's `meta_seq`, and as the highest possible value (newest of all) if it is 0 or above that `meta_seq`.
 
-**What an unavailable region may have written.** Its header blocks and every extent its header lists, when its header winner decodes by itself (section 9) and lists at least as many extents as its entry; otherwise its whole span. For an entry that failed the entry checks: its reserved span (section 8).
+**What an unavailable region may have written.** Its header blocks and every extent its header lists, when its header winner decodes by itself (section 9) and lists at least as many extents as its entry; otherwise its whole span (a header of kind 4 under an entry of kind 1 to 3 does not decode here). For an entry that failed the entry checks: its reserved span (section 8).
 
 The rules, each judged for every usable region against every other at once (a region demoted by one rule still demotes others):
 
@@ -717,7 +717,7 @@ A region demoted by rules 1 or 2 keeps its whole span allocated, and supersedes 
 
 **Keeping the verdicts stable.** Removing an entry (a release, or `repair_unavailable`) could lift a verdict at the next open. Before removing one, store-io judges rules 1&ndash;3 again over what would remain, and refuses the removal (`NotWritten(Overlap)`, naming the region) if a region it demoted would be served, or one it made possibly superseded would not be. A page holding an entry whose `footprint_seq` is above the page copy's own `meta_seq` is never rewritten keeping that entry (a later `meta_seq` would change how the next open counts it): provisioning skips that page, growth and release of its regions are refused, the open does not heal it, and the only write it takes is one removing that entry.
 
-A shadow region (section 22) has no pair-rule winner: what it may have written is its two header blocks and the extent of each slot whose header decodes, and when neither does, its whole span.
+A shadow region (section 22) has no pair-rule winner: what it may have written is its two header blocks and the extent of each slot whose header decodes as one of kind 4, and when neither does, its whole span.
 
 Source: [`crates/store-io-engine/src/footprint.rs`](../crates/store-io-engine/src/footprint.rs) (`settle`, `shares_reserved`), [`crates/store-io-engine/src/open2.rs`](../crates/store-io-engine/src/open2.rs) (`check_regions`), [`crates/store-io-engine/src/repair.rs`](../crates/store-io-engine/src/repair.rs) (`would_lift`), [`crates/store-io-engine/src/v2.rs`](../crates/store-io-engine/src/v2.rs) (`Page2::ahead`)
 
@@ -727,7 +727,7 @@ Source: [`crates/store-io-engine/src/footprint.rs`](../crates/store-io-engine/sr
 
 This is how store-io opens a format-2 container. An independent reader that follows it reads exactly what store-io reads; steps 1, 12 and 13 are what a writer does besides.
 
-1. **(Writable) Take ownership and drain.** Take the exclusive ownership lock; probe the device and refuse an unsafe or unverified one unless trusted; then make the whole file durable (a full flush) **before reading any slot**. A read-only open takes the shared lock and flushes nothing.
+1. **(Writable) Take ownership and drain.** Take the exclusive ownership lock; probe the device and refuse an unsafe or unverified one unless trusted; check that the container's path still names the file just locked (a swap may have replaced it: tried again, then `Locked`); then make the whole file durable (a full flush) and its directory (so the container's own name survives a power cut; `Unsupported(DirectoryFlush)` where a directory cannot be flushed, `DurabilityUnknown` where the flush fails), all **before reading any slot**. A read-only open takes the shared lock and flushes nothing.
 2. **Find the volume record** (section 2). B, T and P come from it.
 3. **Check the table area**: `2B + 2PT <=` the file's length, else `Corruption(Metadata)`.
 4. **Re-read** any slot of the volume pair whose read failed, once, and judge the pair again. A pair with no winner now (Fork or Lost) fails the open (`Corruption(Fork)`, `Corruption(HeaderCrc)` or `Corruption(MediaError)`). After any re-read the winner's record is decoded again (section 7) and must give the same B, T and P, else `Corruption(Metadata)`.
@@ -743,7 +743,7 @@ This is how store-io opens a format-2 container. An independent reader that foll
 
 A shadow region with a rollback reported refuses commits until the rollback is accepted; it can still be released (section 22). A region is served **read-only** when its page is Unconfirmed; when its page is possibly accepted while some page is Unconfirmed or Lost; when it is possibly superseded; or when its header winner has an unknown `ro_compat_flags` bit (for a shadow region, either slot: section 22). A region served read-only is neither recycled nor released (both would write its metadata).
 
-The open's report lists every candidate and damaged slot, every Unconfirmed or Lost page, every entry that cannot be listed as a region, every extra extent, every possibly superseded region and every region that shares reserved bytes, the stale pages' agreement, every possibly lost header write, every shadow rollback with its loss and cause, every unavailable region with its reason, and whether the last writer closed cleanly.
+The open's report lists every candidate and damaged slot, every Unconfirmed or Lost page, every entry that cannot be listed as a region, every extra extent, every possibly superseded region and every region that shares reserved bytes, the stale pages' agreement, every possibly lost header write, every shadow rollback with its loss and cause, every unavailable region with its reason, and whether the last writer closed cleanly. Each list holds at most 256 items and the report says when one was cut; the shadow rollbacks are never cut.
 
 Source: [`crates/store-io-engine/src/open.rs`](../crates/store-io-engine/src/open.rs) (`open_inner`), [`crates/store-io-engine/src/v2.rs`](../crates/store-io-engine/src/v2.rs) (`open_metadata`, `read_retried`, `read_all_retried`), [`crates/store-io-engine/src/open2.rs`](../crates/store-io-engine/src/open2.rs) (`check_regions`)
 
@@ -835,7 +835,7 @@ The file is then truncated to zero bytes; the truncation becomes durable with th
 
 ### Writable open
 
-1. Full flush (section 16, step 1).
+1. Full flush, then the directory's (section 16, step 1).
 2. Heal the in-flight write, if the judgement found one (section 14).
 3. The volume record's next version: `owner_generation` + 1, `clean_close` 0.
 
@@ -849,7 +849,7 @@ Once every handle is gone (so every other write has completed), a writable store
 
 1. Under the metadata lock: claim the name and a table slot `(p, seq)` (the first Confirmed page with room, `seq` at least `next_seq`, skipping a page that holds an entry past its own write); place the footprint (section 17) and grow the file; mark the footprint allocated; charge the tag or hold the reservation's bytes.
 2. Without the lock: fill the whole footprint with direct writes, the two header blocks with zeros and the data with the region's pattern (a capped region's slack allocated instead, except on Windows and macOS). This blanks any older header at that place. A fill write that fails after submission poisons the store; running out of space is `NoSpace` and poisons nothing.
-3. Full flush, then verify the filled range: the region is refused (`NotWritten(NotReady)`) if the platform reports any part of it unwritten or shared, any of its pages in the operating system's page cache, or (Windows) any part of it above the valid data length.
+3. Full flush, then verify the filled range: the region is refused (`NotWritten(NotReady)`) if the platform reports any part of it unwritten or shared (except the data area of a region that a shared copy has just cloned, which shares its source's blocks by design), any of its pages in the operating system's page cache, or (Windows) any part of it above the valid data length.
 4. Write the header's slot A: slot generation 1, Ready, its extents. A shadow region writes slot B too, generation 2, and its first root in both, slot A's flagged a twin (section 22).
 5. Under the metadata lock: write the page as it is now with the new entry added, its `footprint_seq` this write's own `meta_seq`, `next_seq` past its `seq` (**commit**).
 
@@ -1686,7 +1686,7 @@ A reader that wants to be stricter than store-io can add these checks; store-io 
 
 # Part III: The export record (`regions.info`)
 
-A file export (`FileSink`, from 0.6) writes a directory: one data file per exported region, holding the region's bytes as exported, and `regions.info`, the record described here, which says what each data file is and how to restore it. `FileSource` reads the record back for `import`. The record is not part of a container and is never read by an open.
+A file export (`FileSink`, from 0.6) writes a directory: one data file per exported region, holding the region's bytes as exported, and `regions.info`, the record described here, which says what each data file is and how to restore it. The data file of the region at position `i` of the record, counted from 0, is `region-` and `i` in decimal, at least five digits with leading zeros, then `.data`: `region-00000.data`, `region-00001.data`. `FileSource` reads the record back for `import`. The record is not part of a container and is never read by an open. Shadow regions (kind 4) are not exported: an export of a store that has one is refused unless it names other regions.
 
 ## E1. Layout
 
@@ -1713,7 +1713,7 @@ Integers are little-endian. The record is, in order:
 | 13 | 3 | bytes | reserved | must be `0` |
 | 16 | 4 | u32 | `region_count` | Region records that follow |
 | 20 | 4 | u32 | `lend` | Chunks the export lent its sink at once |
-| 24 | 8 | u64 | `total` | The most bytes a restore needs (an upper bound) |
+| 24 | 8 | u64 | `total` | The most bytes a restore needs (an upper bound): where the data starts in a new store of the default options with this block size and room for the regions, plus, per region, `2B` and its data: the larger of `cap` and `data_size`, or `B - 192` for a slot |
 | 32 | 4 | u32 | `omitted_count` | |
 | 36 | 4 | u32 | `lost_count` | |
 | 40 | 4 | u32 | `stale_count` | |
@@ -1743,15 +1743,15 @@ Integers are little-endian. The record is, in order:
 |---|---|---|
 | 0 (`0x0001`) | capped | `cap` holds its growth cap |
 | 1 (`0x0002`) | durable | `durable_len` holds an append region's durable length (clear: exported unpositioned, as read, its stream its `data_size`); only for an append region not copied in full |
-| 2 (`0x0004`) | full copy | A region of a stale page, copied over its whole capacity; never a slot |
-| 3 (`0x0008`) | superseded | Possibly superseded: its source held it read-only |
+| 2 (`0x0004`) | full copy | A region of a stale page, copied over its whole capacity (an extra extent its header lists and that is safe to read included, so `data_size` can be larger than the source's entry says); never a slot |
+| 3 (`0x0008`) | superseded | Its bytes may be another region's: possibly superseded (section 15), or on a page that is Unconfirmed or possibly accepted while another page is one of those or Lost |
 | 4 (`0x0010`) | object | A slot with a committed object, an empty one included (clear: none committed); only on a slot |
 
 The record is followed by its span CRCs: one u32 CRC-32C per 1 MiB (2^20 bytes) of its data file, in order, the last covering what is left: `ceil(stream_len / 2^20)` of them, none for an empty file. A reader checks each span of a data file against its CRC as it reads it, whatever its read sizes.
 
 ## E4. Decoding
 
-A reader takes nothing on trust:
+A reader takes nothing on trust. The checks, whose order decides only which failure is named (store-io's own reader takes the CRC first and reads a large record in pieces):
 
 1. It refuses a file longer than 1 GiB before reading it, and one shorter than the header and the CRC.
 2. It checks the magic and the version (a foreign file, or another version whose framing it does not know, is named as such), then the CRC over every byte before it.
@@ -1760,13 +1760,17 @@ A reader takes nothing on trust:
 5. For each region it decodes the record: the name by section 11's rules, a known kind and fill, no unknown flag, each reserved byte zero, `cap`, `durable_len` and `object_len` zero unless their flags say otherwise, and the fields agreeing with each other and the kind as the table above gives them. Then it bounds the region's span count by the bytes left.
 6. Nothing may follow the last region but the CRC.
 
-A record that passes has exactly one encoding: decoding and encoding it again gives the same bytes. What needs the whole record is the restore's to check, before it creates anything:
+A record that passes has exactly one encoding: decoding and encoding it again gives the same bytes. What needs the whole record, or what the framing cannot say, is the restore's to check:
 
+- `region_count`, `omitted_count`, `lost_count`, `stale_count` and `verified_count` are each at most 4,194,304;
+- each region's `data_size`, and its `cap` when capped, is a multiple of the block size, its `object_len` is at most `B - 192`, and `2B` plus the larger of `cap` and `data_size` does not overflow;
 - each name is used once;
 - each verified name names a region copied in full, with its verified length at most that region's `stream_len`;
-- each data file is `stream_len` bytes before its spans are checked;
-- `total` agrees with the regions' sizes before anything is sized from it;
+- each data file is `stream_len` bytes long before its spans are checked;
+- `2B` plus each region's data, summed as for `total`, never passes `total`;
 - the target can hold the block size.
+
+A restore checks the counts, and the target's free space against `total`, before it creates anything. It then builds the store under a temporary name, and what fails later (the target's block size, a region's record, a span's CRC) leaves no store under the target's own name.
 
 Source: [`crates/store-io-format/src/exportinfo.rs`](../crates/store-io-format/src/exportinfo.rs); fuzz target `fuzz/fuzz_targets/export_info.rs`.
 

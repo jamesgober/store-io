@@ -24,6 +24,7 @@ use crate::layout::Layout;
 use crate::slots::{PairRead, read_pair};
 use crate::space::Accounting;
 use crate::store::*;
+use crate::{HostOptions, NumaReport};
 
 impl<P: Platform> Store<P>
 where
@@ -55,8 +56,25 @@ where
     /// `NotWritten(InvalidOptions)` for pacing options out of range
     /// ([`StoreOptions::background_io`] and the fields after it).
     pub fn open(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {
+        Self::open_with_host(platform, path, opts, HostOptions::default())
+    }
+
+    /// [`Self::open`], placed and registered as `host` asks (PLANNING
+    /// R5.11, R5.12; see [`Self::create_with_host`]). What placement did is
+    /// in [`StoreReport::numa`](crate::StoreReport::numa); it never fails
+    /// the open.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_with_host(
+        platform: P,
+        path: &Path,
+        opts: StoreOptions,
+        host: HostOptions,
+    ) -> Result<Self, Error> {
         crate::store::check_pacing(&opts)?;
-        Self::open_inner(platform, path, opts, false)
+        Self::open_inner(platform, path, opts, false, &host)
     }
 
     /// Opens an existing store read-only: no write rights, nothing modified,
@@ -66,8 +84,24 @@ where
     ///
     /// As [`Store::open`], without the refusal errors.
     pub fn open_readonly(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {
+        Self::open_readonly_with_host(platform, path, opts, HostOptions::default())
+    }
+
+    /// [`Self::open_readonly`], placed and registered as `host` asks
+    /// (PLANNING R5.11, R5.12; see [`Self::create_with_host`]). A
+    /// read-only store runs no flush thread: only its pool is placed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_readonly`].
+    pub fn open_readonly_with_host(
+        platform: P,
+        path: &Path,
+        opts: StoreOptions,
+        host: HostOptions,
+    ) -> Result<Self, Error> {
         crate::store::check_pacing(&opts)?;
-        Self::open_inner(platform, path, opts, true)
+        Self::open_inner(platform, path, opts, true, &host)
     }
 
     fn open_inner(
@@ -75,6 +109,7 @@ where
         path: &Path,
         opts: StoreOptions,
         read_only: bool,
+        host: &HostOptions,
     ) -> Result<Self, Error> {
         let dir = platform
             .open_dir(path, false)
@@ -152,12 +187,12 @@ where
         let queues = make_queues(&platform, &opts, lanes)?;
         // Geometry is in the volume record; the record's own location depends
         // on it, so try every legal block size.
-        let boot_pool = make_pool(&evidence, &Layout::v1(16, 16), &opts, false)?;
+        let boot_pool = make_pool(&evidence, &Layout::v1(16, 16), &opts, false, host)?;
         let (volume, layout, found, volume_pair) = {
             let mut q = queues.get(0);
             find_volume(&mut q, &file, &boot_pool)?
         };
-        let pool = make_pool(&evidence, &layout, &opts, true)?;
+        let pool = make_pool(&evidence, &layout, &opts, true, host)?;
         let vmeta = match found {
             // Format 1 is read-only from 0.5 (D-112, D-116): refused before
             // any write (nothing above wrote).
@@ -194,6 +229,8 @@ where
                     )?
                 };
                 let report = StoreReport {
+                    // Before `evidence` moves in.
+                    numa: NumaReport::new(host, &evidence, pool.binding()),
                     evidence,
                     decision,
                     block_size: layout.block(),
@@ -229,7 +266,8 @@ where
                     opts,
                     opened.found_seq,
                     None,
-                ));
+                )
+                .with_flush_placement());
             }
         };
         let tat = pair_table(volume, &layout);
@@ -339,6 +377,8 @@ where
         debug_assert!(read_only, "a writable format-1 open was refused");
         let owner_generation = 0;
         let report = StoreReport {
+            // Before `evidence` moves in.
+            numa: NumaReport::new(host, &evidence, pool.binding()),
             evidence,
             decision,
             block_size: layout.block(),
@@ -374,7 +414,23 @@ where
             // Format 1, read-only: nothing is recorded.
             None,
             None,
-        ))
+        )
+        .with_flush_placement())
+    }
+
+    /// Starts the flush thread now when the store is asked to place it
+    /// (PLANNING R5.11) and runs one, so it has placed itself before
+    /// create or open returns. Nothing is recorded when no thread starts:
+    /// the report reads `NoThread` until one does, and a thread started
+    /// later (on a first flush) places itself and records that then.
+    pub(crate) fn with_flush_placement(self) -> Self {
+        if self.inner.report.numa.thread_node().is_some()
+            && !self.inner.read_only
+            && self.inner.policy.flush
+        {
+            let _started = self.flusher();
+        }
+        self
     }
 
     #[allow(clippy::too_many_arguments)]

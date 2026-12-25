@@ -864,6 +864,25 @@ pub trait Platform: Send + Sync + 'static {
         None
     }
 
+    /// Restricts the calling thread to the CPUs of NUMA node `node`
+    /// (PLANNING R5.11: a store's flush thread, beside its buffers, when
+    /// the store is asked to place them). Linux: the node's `cpulist` from
+    /// sysfs, then `sched_setaffinity`; Windows: the node's processors in
+    /// its primary processor group (`GetNumaNodeProcessorMaskEx`, then
+    /// `SetThreadGroupAffinity`), so a node spanning several groups is
+    /// limited to its first. `None` where the platform cannot (the
+    /// default; macOS has no thread placement), never an error the
+    /// engine fails on: it reports the outcome.
+    ///
+    /// # Errors
+    ///
+    /// `Some(Err)`: the raw error (a node that does not exist, or whose
+    /// CPUs this process may not run on).
+    fn set_thread_node(&self, node: u16) -> Option<RawResult<()>> {
+        let _ = node;
+        None
+    }
+
     /// The scope device identities of this backend are unique in: two
     /// identities, file-system devices or volumes from backends of
     /// different scopes never name one device. 0 for every backend on real

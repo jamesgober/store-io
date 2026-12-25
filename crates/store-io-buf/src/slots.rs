@@ -47,12 +47,13 @@ impl core::fmt::Debug for Slots {
 impl Slots {
     /// `count` slots of `size` bytes (a power of two at least `align`, a
     /// power of two) in an arena of their own, each slot aligned to
-    /// `align`.
+    /// `align`, placed and registered as `placement` says (the pool's).
     pub(crate) fn new(
         count: usize,
         size: usize,
         align: usize,
         sensitive: bool,
+        placement: &crate::pool::Placement,
     ) -> Result<Self, crate::PoolError> {
         use crate::PoolError::Config;
         if count == 0 {
@@ -65,7 +66,7 @@ impl Slots {
             .checked_mul(count)
             .and_then(|b| b.checked_add(align))
             .ok_or(Config("slots size overflows"))?;
-        let arena = Arena::new(mapped).map_err(crate::PoolError::Arena)?;
+        let mut arena = Arena::placed(mapped, placement.node).map_err(crate::PoolError::Arena)?;
         let addr = arena.base().as_ptr() as usize;
         let offset = first_slot(addr, align);
         let protection = if sensitive {
@@ -73,6 +74,9 @@ impl Slots {
         } else {
             Protection::default()
         };
+        if let Some(r) = &placement.registrar {
+            arena.register(r);
+        }
         Ok(Self {
             marks: (0..count)
                 .map(|_| CachePadded::new(AtomicU64::new(0)))
@@ -252,7 +256,7 @@ mod tests {
     use super::Slots;
 
     fn set(count: usize) -> Slots {
-        Slots::new(count, 4096, 4096, false).unwrap()
+        Slots::new(count, 4096, 4096, false, &crate::Placement::default()).unwrap()
     }
 
     #[test]
@@ -288,7 +292,7 @@ mod tests {
 
     #[test]
     fn test_slots_are_aligned_disjoint_and_keep_their_bytes() {
-        let s = Slots::new(3, 8192, 4096, false).unwrap();
+        let s = Slots::new(3, 8192, 4096, false, &crate::Placement::default()).unwrap();
         let mut held: Vec<_> = (0..3).map(|i| s.claim(i).unwrap()).collect();
         for (k, slot) in held.iter_mut().enumerate() {
             let b = slot.as_mut_capacity();
@@ -320,7 +324,7 @@ mod tests {
         // Miri, which zeroes each mapping slowly.
         const SIZE: usize = if cfg!(miri) { 256 << 10 } else { 4 << 20 };
         let sets: Vec<Slots> = (0..8)
-            .map(|_| Slots::new(2, SIZE, SIZE, false).unwrap())
+            .map(|_| Slots::new(2, SIZE, SIZE, false, &crate::Placement::default()).unwrap())
             .collect();
         for s in &sets {
             assert_eq!(s.protection(), crate::arena::Protection::default());
@@ -344,7 +348,7 @@ mod tests {
 
     #[test]
     fn test_a_sensitive_set_wipes_on_release() {
-        let s = Slots::new(1, 4096, 4096, true).unwrap();
+        let s = Slots::new(1, 4096, 4096, true, &crate::Placement::default()).unwrap();
         s.claim(0).unwrap().as_mut_capacity().fill(0xAB);
         let mut a = s.claim(0).unwrap();
         assert!(a.as_mut_capacity().iter().all(|&x| x == 0));
@@ -380,17 +384,27 @@ mod tests {
 
     #[test]
     fn test_bad_shapes_are_refused() {
-        assert!(Slots::new(0, 4096, 4096, false).is_err(), "no slot");
         assert!(
-            Slots::new(1, 3000, 1024, false).is_err(),
+            Slots::new(0, 4096, 4096, false, &crate::Placement::default()).is_err(),
+            "no slot"
+        );
+        assert!(
+            Slots::new(1, 3000, 1024, false, &crate::Placement::default()).is_err(),
             "not a power of two"
         );
         assert!(
-            Slots::new(1, 2048, 4096, false).is_err(),
+            Slots::new(1, 2048, 4096, false, &crate::Placement::default()).is_err(),
             "below the alignment"
         );
         assert!(
-            Slots::new(usize::MAX / 2, 4096, 4096, false).is_err(),
+            Slots::new(
+                usize::MAX / 2,
+                4096,
+                4096,
+                false,
+                &crate::Placement::default()
+            )
+            .is_err(),
             "overflow"
         );
     }
@@ -432,7 +446,8 @@ mod loom_tests {
     #[test]
     fn loom_slot_claims_are_exclusive_and_ordered() {
         loom::model(|| {
-            let s = Arc::new(Slots::new(1, 4096, 4096, false).unwrap());
+            let s =
+                Arc::new(Slots::new(1, 4096, 4096, false, &crate::Placement::default()).unwrap());
             let t: Vec<_> = (1..=2u8)
                 .map(|k| {
                     let s = Arc::clone(&s);

@@ -175,6 +175,12 @@ CREATE = "crates/store-io-engine/src/create.rs"
 DIR_SRC = "crates/store-io-engine/src/directory.rs"
 DIRMODE = "crates/store-io-engine/src/dirmode.rs"
 DIRB = ["-p", "store-io-engine", "--test", "directory_batch"]
+# V12's placement tests: the buffer crate's (any system; Windows and Linux
+# ones run only there, by name) and the engine's.
+BUF_PLACE = ["-p", "store-io-buf", "--lib", "pool::placement_tests::"]
+BUF_PLACE_WIN = ["-p", "store-io-buf", "--lib", "pool::placement_tests::test_windows"]
+BUF_PLACE_LINUX = ["-p", "store-io-buf", "--lib", "pool::placement_tests::test_linux"]
+NUMA_T = ["-p", "store-io-engine", "--test", "numa"]
 DIRMODE_T = ["-p", "store-io-engine", "--lib", "dirmode::"]
 # Crash enumeration (v0.5 E7).
 SIMW = "crates/store-io-sim/src/world.rs"
@@ -1285,7 +1291,7 @@ M = [
  ("crates/store-io-buf/src/slots.rs", "        if len > self.slots.size {", "        if len >= self.slots.size {", ["-p", "store-io-buf", "--lib", "slots::"]),
  ("crates/store-io-buf/src/slots.rs", "        if self.slots.sensitive {\n            wipe(", "        if false {\n            wipe(", ["-p", "store-io-buf", "--lib", "slots::"]),
  ("crates/store-io-buf/src/slots.rs", "            mark.store(self.busy.wrapping_add(1), Ordering::Release);", "            mark.store(self.busy, Ordering::Release);", ["-p", "store-io-buf", "--lib", "slots::"]),
- ("crates/store-io-buf/src/pool.rs", "        Slots::new(count, size, self.inner.align, self.inner.sensitive)", "        Slots::new(count, size, self.inner.align, false)", ["-p", "store-io-buf", "--lib", "slots::"]),
+ ("crates/store-io-buf/src/pool.rs", "            self.inner.align,\n            self.inner.sensitive,\n", "            self.inner.align,\n            false,\n", ["-p", "store-io-buf", "--lib", "slots::"]),
  (EXEC_SRC, "        self.slots.as_ref()?.claim_from(hint)", "        self.slots.as_ref()?.claim_from(hint & 0)", ["-p", "store-io-engine", "--lib", "stats::"]),
  (EXEC_SRC, "            Some(k) if k < n => self.slots.as_ref().and_then(|s| s.mark(k)).unwrap_or(0),", "            Some(k) if k < n => 0,", ["-p", "store-io-engine", "--lib", "stats::"]),
  (EXEC_SRC, "            Some(_) => self.marks[i - n].get(),", "            Some(_) => self.marks[i - n - 1].get(),", ["-p", "store-io-engine", "--lib", "stats::"]),
@@ -1868,8 +1874,8 @@ M = [
  ("crates/store-io-engine/src/store.rs", '    if ev.fs.kind == store_io_core::evidence::FsKind::Tmpfs {', '    if ev.fs.kind == store_io_core::evidence::FsKind::Tmpfs && false {', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        pacing: opts.background_pacing,', '        pacing: true,', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        background_io: (piece / block * block).max(block),', '        background_io: piece.max(block * 0),', QOS_STORE_T),
- ("crates/store-io-engine/src/open.rs", '    pub fn open(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {\n        crate::store::check_pacing(&opts)?;', '    pub fn open(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {\n        let _ = crate::store::check_pacing(&opts);', QOS_STORE_T),
- ("crates/store-io-engine/src/create.rs", '    pub fn create(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {\n        crate::store::check_pacing(&opts)?;', '    pub fn create(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {\n        let _ = crate::store::check_pacing(&opts);', QOS_STORE_T),
+ ("crates/store-io-engine/src/open.rs", '        crate::store::check_pacing(&opts)?;\n        Self::open_inner(platform, path, opts, false, &host)', '        let _ = crate::store::check_pacing(&opts);\n        Self::open_inner(platform, path, opts, false, &host)', QOS_STORE_T),
+ ("crates/store-io-engine/src/create.rs", '        crate::store::check_pacing(&opts)?;\n        Self::create_as(', '        let _ = crate::store::check_pacing(&opts);\n        Self::create_as(', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        platform.identity_scope(),\n        &placement(ev),', '        0,\n        &placement(ev),', QOS_STORE_T),
  # QOS_CLASS (V3c2): only a commit-class barrier marks activity; the pump
  # never submits a piece to a poisoned store, and reports the stop.
@@ -3152,6 +3158,46 @@ M = [
  (DIRMODE, "        '\\u{FE63}' => return Some(\"-\".to_owned()),", "        '\\u{FE62}' => return Some(\"-\".to_owned()),", DIRMODE_T),
  (DIRMODE, "        '\\u{FE63}' => return Some(\"-\".to_owned()),", "        '\\u{FE63}' => return Some(\"_\".to_owned()),", DIRB),
  (DIRMODE, "        '\\u{FF01}'..='\\u{FF5E}' => {", "        '\\u{FF02}'..='\\u{FF5E}' => {", DIRMODE_T),
+ # V12: NUMA placement (R5.11) and the memory registrar (R5.12). The pool
+ # placed and registered, its slots as it is, the registration paired
+ # with the unmap; the report's outcomes; the flush thread placed by the
+ # create or open; Windows and Linux placement calls.
+ (POOL_SRC, "        let mut arena = Arena::placed(mapped, placement.node).map_err(PoolError::Arena)?;", "        let mut arena = Arena::placed(mapped, None).map_err(PoolError::Arena)?;", BUF_PLACE),
+ (POOL_SRC, "        if let Some(r) = &placement.registrar {\n            arena.register(r);\n        }\n", "        if let Some(r) = placement.registrar.as_ref().filter(|_| false) {\n            arena.register(r);\n        }\n", BUF_PLACE),
+ (POOL_SRC, "            self.inner.sensitive,\n            &self.inner.placement,\n", "            self.inner.sensitive,\n            &Placement { node: None, ..self.inner.placement.clone() },\n", BUF_PLACE),
+ (POOL_SRC, "            self.inner.sensitive,\n            &self.inner.placement,\n", "            self.inner.sensitive,\n            &Placement { registrar: None, ..self.inner.placement.clone() },\n", BUF_PLACE),
+ ("crates/store-io-buf/src/slots.rs", "        let mut arena = Arena::placed(mapped, placement.node).map_err(crate::PoolError::Arena)?;", "        let mut arena = Arena::placed(mapped, None).map_err(crate::PoolError::Arena)?;", BUF_PLACE),
+ ("crates/store-io-buf/src/slots.rs", "        if let Some(r) = &placement.registrar {\n            arena.register(r);\n        }\n", "        if let Some(r) = placement.registrar.as_ref().filter(|_| false) {\n            arena.register(r);\n        }\n", BUF_PLACE),
+ (ARENA_SRC, "        if let Some(r) = self.registrar.take() {\n            r.unregister(self.ptr, self.len);", "        if let Some(r) = self.registrar.take().filter(|_| false) {\n            r.unregister(self.ptr, self.len);", BUF_PLACE),
+ (ARENA_SRC, "            Some(n) => sys::map_on(len, n)?,", "            Some(n) => {\n                let _ = sys::map_on;\n                (sys::map(len)?, NodeBinding::Placed(n))\n            }", BUF_PLACE),
+ (ARENA_SRC, "                u32::from(node),\n", "                u32::from(node) + 1,\n", BUF_PLACE_WIN),
+ (ARENA_SRC, "            return Ok((p, super::NodeBinding::Placed(node)));", "            return Ok((p, super::NodeBinding::Unsupported));", BUF_PLACE_WIN),
+ (ARENA_SRC, "    const MPOL_PREFERRED: libc::c_ulong = 1;", "    const MPOL_PREFERRED: libc::c_ulong = 2;", BUF_PLACE_LINUX),
+ (ARENA_SRC, "            *w |= 1 << (at % BITS);", "            *w |= 1 << ((at + 1) % BITS);", BUF_PLACE_LINUX),
+ ("crates/store-io-engine/src/numa.rs", "        if let Some(node) = self.node(ev) {\n", "        if let Some(node) = self.node(ev).filter(|_| false) {\n", NUMA_T),
+ ("crates/store-io-engine/src/numa.rs", "            p = p.with_registrar(Arc::clone(r));", "            let _ = r;", NUMA_T),
+ ("crates/store-io-engine/src/numa.rs", "            (NumaPolicy::DeviceNode, None) => (NodePlacement::NoNode, Some(NodePlacement::NoNode)),", "            (NumaPolicy::DeviceNode, None) => (NodePlacement::NoNode, None),", NUMA_T),
+ ("crates/store-io-engine/src/numa.rs", "            (NumaPolicy::Off, _) => (NodePlacement::NotAsked, Some(NodePlacement::NotAsked)),", "            (NumaPolicy::Off, _) => (NodePlacement::NotAsked, None),", NUMA_T),
+ ("crates/store-io-engine/src/numa.rs", "            None => Self::Unsupported,\n            Some(Ok(())) => Self::Placed { node },", "            None => Self::NoThread,\n            Some(Ok(())) => Self::Placed { node },", NUMA_T),
+ ("crates/store-io-engine/src/numa.rs", "            Some(Err(e)) => Self::Failed { node, code: e.code },", "            Some(Err(_e)) => Self::Failed { node, code: 0 },", NUMA_T),
+ ("crates/store-io-engine/src/open.rs", "            && !self.inner.read_only\n            && self.inner.policy.flush\n", "            && false\n", NUMA_T),
+ ("crates/store-io-engine/src/open.rs", "            && !self.inner.read_only\n            && self.inner.policy.flush\n", "            && !self.inner.read_only\n", NUMA_T),
+ ("crates/store-io-engine/src/open.rs", "            && !self.inner.read_only\n            && self.inner.policy.flush\n", "            && self.inner.policy.flush\n", NUMA_T),
+ ("crates/store-io-engine/src/open.rs", "let boot_pool = make_pool(&evidence, &Layout::v1(16, 16), &opts, false, host)?;", "let boot_pool = make_pool(&evidence, &Layout::v1(16, 16), &opts, false, &HostOptions::default())?;", NUMA_T),
+ ("crates/store-io-engine/src/open.rs", "let pool = make_pool(&evidence, &layout, &opts, true, host)?;", "let pool = make_pool(&evidence, &layout, &opts, true, &HostOptions::default())?;", NUMA_T),
+ ("crates/store-io-engine/src/create.rs", "            Creator::Commit,\n            &host,\n", "            Creator::Commit,\n            &{\n                let _ = &host;\n                HostOptions::default()\n            },\n", NUMA_T),
+ ("crates/store-io-engine/src/store.rs", "    BufPool::with_placement(&cfg, &host.placement(ev)).map_err(|_| Error::NotWritten {", "    BufPool::with_placement(&cfg, &{\n        let _ = host.placement(ev);\n        store_io_buf::Placement::default()\n    }).map_err(|_| Error::NotWritten {", NUMA_T),
+ ("crates/store-io-engine/src/flusher.rs", "                        inner\n                            .report\n                            .numa\n                            .set_flush_thread(crate::NodePlacement::of_thread(node, r));", "                        inner\n                            .report\n                            .numa\n                            .set_flush_thread(crate::NodePlacement::of_thread(node, r.and(None)));", NUMA_T),
+ ("crates/store-io-engine/src/report.rs", "        if self.numa.policy != crate::NumaPolicy::Off {", "        if self.numa.policy == crate::NumaPolicy::Off {", NUMA_T),
+ ("crates/store-io-win/src/sys.rs", "    if ga.Mask == 0 {", "    if ga.Mask != 0 {", ["-p", "store-io-win", "--lib", "sys::tests::test_a_thread_is_restricted"]),
+ ("crates/store-io-posix/src/node.rs", "        if lo > hi {", "        if false && lo > hi {", ["-p", "store-io-posix", "--lib", "node::"]),
+ ("crates/store-io-posix/src/node.rs", "            s.parse::<usize>().ok().filter(|&n| n <= MAX_CPU)", "            s.parse::<usize>().ok().filter(|&n| n <= MAX_CPU + 1)", ["-p", "store-io-posix", "--lib", "node::"]),
+ ("crates/store-io-posix/src/sys.rs", "            *w |= 1 << (cpu % BITS);", "            *w |= 1 << ((cpu + 1) % BITS);", ["-p", "store-io-posix", "--lib", "node::"]),
+ # (No entry for `Flusher::start` waiting for the placement: without the
+ # wait the report is set a moment later, which a test sees only by
+ # timing. None for the arena's once-only `register` guard: every caller
+ # registers once. None for the reclaim path's boot pool placement: the
+ # same `make_pool` call as the open's, which has its entry.)
 ]
 
 def kill_stuck_tests():
@@ -3196,6 +3242,10 @@ def platform_of(f, pkgs):
         return "huge-unplaced"
     if any(k.startswith(("arena::huge_tests", "pool::tests::test_only_a_pool")) for k in pkgs):
         return "huge"
+    if any(k.startswith("pool::placement_tests::test_windows") for k in pkgs):
+        return "win32"
+    if any(k.startswith("pool::placement_tests::test_linux") for k in pkgs):
+        return "linux"
     if f.startswith("crates/store-io-posix/src/mac/"):
         return "darwin"
     if f.startswith("crates/store-io-win/"):

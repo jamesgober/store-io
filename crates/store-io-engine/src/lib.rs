@@ -53,6 +53,7 @@ mod lifecycle;
 mod lifecycle2;
 mod mapped;
 mod multi;
+mod numa;
 mod open;
 mod open2;
 mod optable;
@@ -121,6 +122,7 @@ pub use file_source::{FileSource, FileSourceOptions};
 pub use flusher::SubmitterWaker;
 pub use import::{ImportError, ImportOptions, ImportReport, import};
 pub use multi::{MAX_SET_STORES, SetStats, StoreSet};
+pub use numa::{HostOptions, NodePlacement, NumaPolicy, NumaReport};
 pub use options::{RegionOptions, ShadowOptions};
 pub use qos::{CommitHold, QosReport};
 pub use receipt::{DurableReceipt, RegionPos, WriteTicket};
@@ -135,6 +137,7 @@ pub use store::{
     ShadowRollback, SlotDamage, Store, StoreOptions, StoreReport, Unavailable, UnavailableRegion,
     UnavailableShadow,
 };
+pub use store_io_buf::Registrar;
 pub use store_io_format::meta::{FillPattern, RegionKind};
 pub use store_io_format::stamp::Losses as CopyLosses;
 pub use store_sink::{StoreSink, StoreSinkOptions};

@@ -12,15 +12,50 @@
 //! - **Miri**: the global allocator with the same alignment, so the pool's
 //!   pointer logic is checked under Miri.
 //!
+//! An arena may be placed on a NUMA node ([`Arena::placed`], PLANNING
+//! R5.11) before anything touches it: on Linux `mbind(MPOL_PREFERRED)`
+//! right after the mapping (pages are placed when first touched, and
+//! nothing has touched them yet); on Windows `VirtualAllocExNuma` maps and
+//! places in one call. Elsewhere placement is [`NodeBinding::Unsupported`].
+//! A placement that fails is reported, never fatal: the arena is mapped as
+//! it would be without one.
+//!
 //! The arena hands out raw pointers into itself; the pool guarantees that each
 //! slot is owned by at most one [`crate::IoBuf`] at a time.
 
 use core::ptr::NonNull;
+use std::sync::Arc;
+
+use crate::Registrar;
 
 /// An owned, page-aligned, zero-initialised memory mapping.
 pub struct Arena {
     ptr: NonNull<u8>,
     len: usize,
+    binding: NodeBinding,
+    /// Told of the mapping once registered, and again before the unmap.
+    registrar: Option<Arc<dyn Registrar>>,
+}
+
+/// Where an arena's memory was placed (PLANNING R5.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NodeBinding {
+    /// No node was asked for.
+    NotAsked,
+    /// Placed on the node: pages are taken from it when first touched
+    /// (from another node only when it has none free).
+    Placed(u16),
+    /// The platform places no memory (macOS, other systems, Miri).
+    Unsupported,
+    /// The system refused the placement (a node that does not exist, or is
+    /// offline); the arena is mapped without one.
+    Failed {
+        /// The node asked for.
+        node: u16,
+        /// Raw OS error code (errno or Win32).
+        code: i32,
+    },
 }
 
 // SAFETY: the arena is plain memory with no thread affinity. Access to its
@@ -32,6 +67,17 @@ unsafe impl Send for Arena {}
 // SAFETY: as above; shared references to the arena only read its base pointer
 // and length.
 unsafe impl Sync for Arena {}
+
+// Unwind safety, as before the registrar was added (0.6.2's `Arena` had
+// both traits; `dyn Registrar` has neither, which would remove them, a
+// breaking change). Sound: these traits concern logic, not memory safety,
+// and the registrar holds no arena state. The arena keeps it only after
+// `register` returns, so a panic inside `register` leaves an unregistered
+// arena that `Drop` unmaps without calling `unregister`; a panic in
+// `unregister` leaks the mapping and leaves no half-changed arena behind.
+// Whatever the registrar's own state is after a panic is the registrar's.
+impl std::panic::UnwindSafe for Arena {}
+impl std::panic::RefUnwindSafe for Arena {}
 
 /// Protections applied to a sensitive arena.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -57,11 +103,54 @@ impl Arena {
     ///
     /// [`ArenaError`] if `len` is zero or the mapping fails.
     pub fn new(len: usize) -> Result<Self, ArenaError> {
+        Self::placed(len, None)
+    }
+
+    /// As [`Self::new`], placed on NUMA node `node` when one is given,
+    /// before anything touches the memory ([`Self::binding`] says how it
+    /// went; a failed placement leaves an arena mapped as [`Self::new`]
+    /// maps one).
+    ///
+    /// # Errors
+    ///
+    /// [`ArenaError`] if `len` is zero or the mapping fails.
+    pub fn placed(len: usize, node: Option<u16>) -> Result<Self, ArenaError> {
         if len == 0 {
             return Err(ArenaError { code: 0 });
         }
-        let ptr = sys::map(len)?;
-        Ok(Self { ptr, len })
+        let (ptr, binding) = match node {
+            None => (sys::map(len)?, NodeBinding::NotAsked),
+            Some(n) => sys::map_on(len, n)?,
+        };
+        trace::note(trace::Event::Map);
+        if node.is_some() {
+            trace::note(trace::Event::Place);
+        }
+        Ok(Self {
+            ptr,
+            len,
+            binding,
+            registrar: None,
+        })
+    }
+
+    /// Where the arena was placed.
+    #[inline]
+    #[must_use]
+    pub fn binding(&self) -> NodeBinding {
+        self.binding
+    }
+
+    /// Tells `registrar` of the whole arena now, and again, with the same
+    /// range, before the arena is unmapped. Once per arena: a second call
+    /// does nothing.
+    pub(crate) fn register(&mut self, registrar: &Arc<dyn Registrar>) {
+        if self.registrar.is_some() {
+            return;
+        }
+        registrar.register(self.ptr, self.len);
+        trace::note(trace::Event::Register);
+        self.registrar = Some(Arc::clone(registrar));
     }
 
     /// Base pointer of the mapping.
@@ -83,6 +172,7 @@ impl Arena {
     /// which protections were applied.
     #[must_use]
     pub fn protect_sensitive(&self) -> Protection {
+        trace::note(trace::Event::Protect);
         sys::protect(self.ptr, self.len)
     }
 
@@ -101,6 +191,7 @@ impl Arena {
     /// 4 KiB base pages and 2 MiB transparent huge pages; elsewhere
     /// nothing is advised. Returns whether any range was advised.
     pub fn advise_huge(&self, from: usize) -> bool {
+        trace::note(trace::Event::Advise);
         sys::advise_huge(self.ptr, self.len, from)
     }
 
@@ -114,10 +205,53 @@ impl Arena {
 
 impl Drop for Arena {
     fn drop(&mut self) {
-        // SAFETY: `ptr`/`len` come from the matching `sys::map` call, the
-        // arena owns the mapping, and every `IoBuf` holds an `Arc` to the pool
+        // The registrar lets go of the range while it is still mapped.
+        if let Some(r) = self.registrar.take() {
+            r.unregister(self.ptr, self.len);
+            trace::note(trace::Event::Unregister);
+        }
+        // SAFETY: `ptr`/`len` come from the matching `sys::map` or
+        // `sys::map_on` call (`Arena::placed`), the arena owns the mapping, and every `IoBuf` holds an `Arc` to the pool
         // that owns this arena, so no slot is still in use.
         unsafe { sys::unmap(self.ptr, self.len) };
+        trace::note(trace::Event::Unmap);
+    }
+}
+
+/// What happened to the arenas this thread made, in order: for the tests
+/// that check placement precedes every touch and registration pairs with
+/// the unmap. Nothing is kept outside this crate's tests.
+pub(crate) mod trace {
+    /// One step of an arena's life.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Event {
+        Map,
+        Place,
+        Protect,
+        Advise,
+        Register,
+        Unregister,
+        Unmap,
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        static EVENTS: core::cell::RefCell<Vec<Event>> = const { core::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Records `e` (tests only).
+    #[inline]
+    pub(crate) fn note(e: Event) {
+        #[cfg(test)]
+        EVENTS.with(|v| v.borrow_mut().push(e));
+        #[cfg(not(test))]
+        let _ = e;
+    }
+
+    /// This thread's events since the last call, cleared.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn take() -> Vec<Event> {
+        EVENTS.with(|v| core::mem::take(&mut *v.borrow_mut()))
     }
 }
 
@@ -136,6 +270,13 @@ mod sys {
         NonNull::new(unsafe { alloc_zeroed(l) }).ok_or(ArenaError { code: 12 })
     }
 
+    pub(super) fn map_on(
+        len: usize,
+        _node: u16,
+    ) -> Result<(NonNull<u8>, super::NodeBinding), ArenaError> {
+        Ok((map(len)?, super::NodeBinding::Unsupported))
+    }
+
     pub(super) fn protect(_ptr: NonNull<u8>, _len: usize) -> super::Protection {
         super::Protection::default()
     }
@@ -146,7 +287,8 @@ mod sys {
 
     /// # Safety
     ///
-    /// `ptr` and `len` must come from `map`.
+    /// `ptr` and `len` must come from `map` (or `map_on`, which maps with
+    /// it).
     pub(super) unsafe fn unmap(ptr: NonNull<u8>, len: usize) {
         if let Ok(l) = layout(len) {
             // SAFETY: allocated by `map` with the same layout (caller contract).
@@ -189,6 +331,66 @@ mod sys {
         }
         dont_fork(p, len);
         NonNull::new(p.cast::<u8>()).ok_or(ArenaError { code: 0 })
+    }
+
+    /// `len` bytes as [`map`] maps them, then placed on `node` before
+    /// anything touches them.
+    pub(super) fn map_on(
+        len: usize,
+        node: u16,
+    ) -> Result<(NonNull<u8>, super::NodeBinding), ArenaError> {
+        let p = map(len)?;
+        Ok((p, place(p, len, node)))
+    }
+
+    /// The memory policy `place` sets: the node first, another node when it
+    /// has no free page (`MPOL_BIND` would reclaim, or call the OOM killer,
+    /// on that node alone).
+    #[cfg(target_os = "linux")]
+    const MPOL_PREFERRED: libc::c_ulong = 1;
+
+    /// Sets `[ptr, ptr + len)`'s memory policy to `node`, preferred
+    /// (`mbind(2)`; the libc crate has no wrapper). Pages are placed when
+    /// first touched, so this must come before any touch.
+    #[cfg(target_os = "linux")]
+    fn place(ptr: NonNull<u8>, len: usize, node: u16) -> super::NodeBinding {
+        const BITS: usize = libc::c_ulong::BITS as usize;
+        let at = usize::from(node);
+        let words = at / BITS + 1;
+        let mut mask: Vec<libc::c_ulong> = vec![0; words];
+        if let Some(w) = mask.get_mut(at / BITS) {
+            *w |= 1 << (at % BITS);
+        }
+        // The kernel reads `maxnode - 1` bits.
+        let maxnode = (words * BITS + 1) as libc::c_ulong;
+        // SAFETY: `[ptr, ptr + len)` is the mapping just made, untouched,
+        // owned by the caller; `mask` holds `maxnode - 1` bits and outlives
+        // the call. mbind only sets the range's placement policy; every
+        // argument is passed full width, as the kernel reads them.
+        let r = unsafe {
+            libc::syscall(
+                libc::SYS_mbind,
+                ptr.as_ptr() as libc::c_ulong,
+                len as libc::c_ulong,
+                MPOL_PREFERRED,
+                mask.as_ptr() as libc::c_ulong,
+                maxnode,
+                0 as libc::c_ulong,
+            )
+        };
+        if r == 0 {
+            super::NodeBinding::Placed(node)
+        } else {
+            super::NodeBinding::Failed {
+                node,
+                code: errno(),
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn place(_ptr: NonNull<u8>, _len: usize, _node: u16) -> super::NodeBinding {
+        super::NodeBinding::Unsupported
     }
 
     /// Whether huge pages are taken here: 4 KiB base pages (the arena
@@ -357,7 +559,8 @@ mod sys {
 
     /// # Safety
     ///
-    /// `ptr` and `len` must come from `map`.
+    /// `ptr` and `len` must come from `map` (or `map_on`, which maps with
+    /// it and then sets the range's policy).
     pub(super) unsafe fn unmap(ptr: NonNull<u8>, len: usize) {
         // SAFETY: caller contract; the whole mapping is released once. A
         // failure leaks the mapping and cannot be reported from Drop.
@@ -384,9 +587,10 @@ mod sys {
 mod sys {
     use super::{ArenaError, NonNull};
     use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
-        VirtualLock,
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualAllocExNuma,
+        VirtualFree, VirtualLock,
     };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
     pub(super) fn protect(ptr: NonNull<u8>, len: usize) -> super::Protection {
         // SAFETY: `ptr`/`len` is a live committed region owned by the arena;
@@ -421,12 +625,42 @@ mod sys {
         })
     }
 
+    /// `len` bytes reserved, committed and placed on `node` in one call
+    /// (`VirtualAllocExNuma`: the node preferred when the pages are first
+    /// touched); where it refuses (a node that does not exist), mapped as
+    /// [`map`] maps them and the refusal reported.
+    pub(super) fn map_on(
+        len: usize,
+        node: u16,
+    ) -> Result<(NonNull<u8>, super::NodeBinding), ArenaError> {
+        // SAFETY: reserves and commits a fresh region in this process (the
+        // current-process pseudo handle needs no closing); no existing
+        // memory is touched. Committed pages are zero-filled by the OS.
+        let p = unsafe {
+            VirtualAllocExNuma(
+                GetCurrentProcess(),
+                core::ptr::null(),
+                len,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+                u32::from(node),
+            )
+        };
+        if let Some(p) = NonNull::new(p.cast::<u8>()) {
+            return Ok((p, super::NodeBinding::Placed(node)));
+        }
+        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        Ok((map(len)?, super::NodeBinding::Failed { node, code }))
+    }
+
     /// # Safety
     ///
-    /// `ptr` must come from `map`.
+    /// `ptr` must come from `map` (`VirtualAlloc`) or `map_on`
+    /// (`VirtualAllocExNuma` in this process, or `map` when that is
+    /// refused): both reserve and commit one region at `ptr`.
     pub(super) unsafe fn unmap(ptr: NonNull<u8>, _len: usize) {
         // SAFETY: caller contract; MEM_RELEASE with size 0 releases the whole
-        // reservation made by `map`. A failure leaks the region and cannot be
+        // reservation made by `map` or `map_on`. A failure leaks the region and cannot be
         // reported from Drop.
         let _free_status = unsafe { VirtualFree(ptr.as_ptr().cast(), 0, MEM_RELEASE) };
     }

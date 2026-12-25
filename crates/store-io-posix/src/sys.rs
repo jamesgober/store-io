@@ -320,6 +320,32 @@ pub(crate) fn ofd_setlk(fd: RawFd, lock_type: c_int) -> RawResult<()> {
     check(unsafe { libc::fcntl(fd, libc::F_OFD_SETLK, &raw const fl) })
 }
 
+/// Restricts the calling thread to `cpus` (`sched_setaffinity(2)` on
+/// thread 0, the caller), in a mask as large as the highest CPU needs (the
+/// kernel's `cpu_set_t` of 1024 CPUs may be too small). The kernel refuses
+/// (`EINVAL`) a set naming no CPU this thread may run on.
+pub(crate) fn set_affinity(cpus: &[usize]) -> RawResult<()> {
+    const BITS: usize = libc::c_ulong::BITS as usize;
+    let words = cpus.iter().max().map_or(1, |&m| m / BITS + 1);
+    let mut mask: Vec<libc::c_ulong> = vec![0; words];
+    for &cpu in cpus {
+        if let Some(w) = mask.get_mut(cpu / BITS) {
+            *w |= 1 << (cpu % BITS);
+        }
+    }
+    // SAFETY: sched_setaffinity(2) reads `words * size_of::<c_ulong>()`
+    // bytes through the pointer, all inside `mask`, which outlives the
+    // call; a `cpu_set_t` is an array of `c_ulong` bits, so the cast keeps
+    // the layout and the alignment. Thread 0 is the caller.
+    check(unsafe {
+        libc::sched_setaffinity(
+            0,
+            words * size_of::<libc::c_ulong>(),
+            mask.as_ptr().cast::<libc::cpu_set_t>(),
+        )
+    })
+}
+
 /// `clock_gettime(CLOCK_MONOTONIC)` in nanoseconds: a vDSO read where the
 /// clock source has one (TSC, arch timer), a system call otherwise. 0 if the
 /// call fails (it cannot for a valid clock id and pointer).

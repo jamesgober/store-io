@@ -84,6 +84,8 @@ mod lock;
 #[cfg(target_os = "macos")]
 #[path = "mac/platform.rs"]
 mod mac_platform;
+#[cfg(target_os = "linux")]
+mod node;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -564,6 +566,10 @@ mod platform {
 
         fn monotonic_ns(&self) -> u64 {
             sys::monotonic_ns()
+        }
+
+        fn set_thread_node(&self, node: u16) -> Option<RawResult<()>> {
+            Some(crate::node::cpus(node).and_then(|cpus| sys::set_affinity(&cpus)))
         }
 
         fn clock(&self) -> store_io_platform::Clock {

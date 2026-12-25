@@ -40,6 +40,14 @@ impl core::fmt::Display for StoreReport {
                 None => writeln!(f, "shared blocks    {:?}", self.shared)?,
             }
         }
+        if self.numa.policy != crate::NumaPolicy::Off {
+            writeln!(
+                f,
+                "numa             pool {}, flush thread {}",
+                self.numa.arena,
+                self.numa.flush_thread()
+            )?;
+        }
         writeln!(f, "bus              {:?}", self.evidence.device.bus)?;
         writeln!(f, "internal         {:?}", self.evidence.device.internal)?;
         if let Some(m) = &self.evidence.device.model {

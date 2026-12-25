@@ -721,6 +721,38 @@ fn sentinel_overlapped(ev: &Handle) -> OVERLAPPED {
     ov
 }
 
+/// Restricts the calling thread to the processors of NUMA node `node` in
+/// the node's primary processor group (`GetNumaNodeProcessorMaskEx`, then
+/// `SetThreadGroupAffinity` on the current thread). A node that does not
+/// exist is `ERROR_INVALID_PARAMETER`; a node with no processor
+/// (memory only) too.
+///
+/// # Errors
+///
+/// The Win32 error of either call.
+pub fn set_thread_node(node: u16) -> RawResult<()> {
+    use windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, GetNumaNodeProcessorMaskEx, SetThreadGroupAffinity,
+    };
+    // SAFETY: GROUP_AFFINITY is plain integers; all-zero is a valid value.
+    let mut ga: GROUP_AFFINITY = unsafe { core::mem::zeroed() };
+    // SAFETY: writes one GROUP_AFFINITY through the pointer, valid and
+    // exclusively borrowed for the call.
+    if unsafe { GetNumaNodeProcessorMaskEx(node, &mut ga) } == 0 {
+        return Err(last_error());
+    }
+    if ga.Mask == 0 {
+        return Err(win32(ERROR_INVALID_PARAMETER));
+    }
+    // SAFETY: the current-thread pseudo handle needs no closing; `ga` is
+    // read for the call; no previous affinity is asked for (null).
+    if unsafe { SetThreadGroupAffinity(GetCurrentThread(), &ga, ptr::null_mut()) } == 0 {
+        return Err(last_error());
+    }
+    Ok(())
+}
+
 /// `QueryPerformanceCounter` in nanoseconds: a user-space read of the
 /// invariant TSC on current Windows, never decreasing. The frequency is read
 /// once. 0 if the counter cannot be read (it cannot since Windows XP).
@@ -1094,6 +1126,18 @@ pub fn is_unsupported(e: OsError) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// Node 0 exists on every machine: a thread restricted to its
+    /// processors keeps running; a node that does not exist is refused.
+    #[test]
+    fn test_a_thread_is_restricted_to_node_zero() {
+        let r = std::thread::spawn(|| (set_thread_node(0), set_thread_node(65_000)))
+            .join()
+            .unwrap_or_else(|_| panic!("the thread panicked"));
+        assert_eq!(r.0, Ok(()));
+        assert!(r.1.is_err());
+    }
+
     #[test]
     fn test_a_file_id_of_zero_or_minus_one_identifies_nothing() {
         use super::id_identifies;

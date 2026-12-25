@@ -106,7 +106,31 @@ impl Store {
     ///
     /// `AlreadyExists`, `UnsafeDevice`, `Unverified`, `NoSpace`, `Io`.
     pub fn create(path: impl AsRef<Path>, opts: StoreOptions) -> Result<Self, Error> {
-        store_io_engine::Store::create(platform(opts.linux_tier)?, path_of(&path), opts).map(Self)
+        Self::create_with_host(path, opts, crate::HostOptions::default())
+    }
+
+    /// [`Self::create`], placed and registered as `host` asks: with
+    /// [`NumaPolicy::DeviceNode`](crate::NumaPolicy::DeviceNode) the pool
+    /// on the device's NUMA node and the flush thread on its CPUs, and
+    /// `host`'s [`Registrar`](crate::Registrar) told of every arena the
+    /// store maps. What placement did is in `report().numa`; it never fails
+    /// the create.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::create`].
+    pub fn create_with_host(
+        path: impl AsRef<Path>,
+        opts: StoreOptions,
+        host: crate::HostOptions,
+    ) -> Result<Self, Error> {
+        store_io_engine::Store::create_with_host(
+            platform(opts.linux_tier)?,
+            path_of(&path),
+            opts,
+            host,
+        )
+        .map(Self)
     }
 
     /// Opens an existing store for writing, with default options. Takes the
@@ -132,7 +156,27 @@ impl Store {
     ///
     /// As [`Self::open`].
     pub fn open_with(path: impl AsRef<Path>, opts: StoreOptions) -> Result<Self, Error> {
-        store_io_engine::Store::open(platform(opts.linux_tier)?, path_of(&path), opts).map(Self)
+        Self::open_with_host(path, opts, crate::HostOptions::default())
+    }
+
+    /// [`Self::open_with`], placed and registered as `host` asks (see
+    /// [`Self::create_with_host`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_with_host(
+        path: impl AsRef<Path>,
+        opts: StoreOptions,
+        host: crate::HostOptions,
+    ) -> Result<Self, Error> {
+        store_io_engine::Store::open_with_host(
+            platform(opts.linux_tier)?,
+            path_of(&path),
+            opts,
+            host,
+        )
+        .map(Self)
     }
 
     /// Opens an existing store for reading and recovery only: no write
@@ -152,8 +196,28 @@ impl Store {
     ///
     /// As [`Self::open_readonly`].
     pub fn open_readonly_with(path: impl AsRef<Path>, opts: StoreOptions) -> Result<Self, Error> {
-        store_io_engine::Store::open_readonly(platform(opts.linux_tier)?, path_of(&path), opts)
-            .map(Self)
+        Self::open_readonly_with_host(path, opts, crate::HostOptions::default())
+    }
+
+    /// [`Self::open_readonly_with`], placed and registered as `host` asks
+    /// (see [`Self::create_with_host`]; a read-only store runs no flush
+    /// thread, so only its pool is placed).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_readonly`].
+    pub fn open_readonly_with_host(
+        path: impl AsRef<Path>,
+        opts: StoreOptions,
+        host: crate::HostOptions,
+    ) -> Result<Self, Error> {
+        store_io_engine::Store::open_readonly_with_host(
+            platform(opts.linux_tier)?,
+            path_of(&path),
+            opts,
+            host,
+        )
+        .map(Self)
     }
 
     /// The engine store underneath.

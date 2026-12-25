@@ -521,6 +521,12 @@ pub struct World {
     pub(crate) step_probe: StepProbe,
     /// `Platform::renames_by_name` ([`World::set_renames_by_name`]).
     pub(crate) renames_by_name: bool,
+    /// What `Platform::set_thread_node` answers
+    /// ([`World::set_thread_node_result`]).
+    pub(crate) thread_node: Option<Result<(), OsError>>,
+    /// Every `Platform::set_thread_node` call: the calling thread's name
+    /// and the node ([`World::thread_node_calls`]).
+    pub(crate) thread_node_calls: Vec<(String, u16)>,
     /// The power is off ([`World::set_step_probe`]): every step and every
     /// completion fails with EIO, changing nothing, until the next crash.
     pub(crate) powered_off: bool,
@@ -606,6 +612,8 @@ impl World {
             lock_probe: SubmitProbe::default(),
             step_probe: StepProbe::default(),
             renames_by_name: false,
+            thread_node: None,
+            thread_node_calls: Vec::new(),
             powered_off: false,
             flushes_completed: 0,
             dir_syncs: 0,
@@ -851,6 +859,21 @@ impl World {
     /// default (by handle, as Windows does).
     pub fn set_renames_by_name(&mut self, on: bool) {
         self.renames_by_name = on;
+    }
+
+    /// Sets what `Platform::set_thread_node` answers from now on: `None`
+    /// (the default) as a platform without thread placement, `Some(Ok)` as
+    /// one that placed the thread, `Some(Err)` as one that refused. The
+    /// simulator moves no thread either way.
+    pub fn set_thread_node_result(&mut self, r: Option<Result<(), OsError>>) {
+        self.thread_node = r;
+    }
+
+    /// Every `Platform::set_thread_node` call so far, in order: the calling
+    /// thread's name (empty for an unnamed thread) and the node.
+    #[must_use]
+    pub fn thread_node_calls(&self) -> Vec<(String, u16)> {
+        self.thread_node_calls.clone()
     }
 
     /// The power is off ([`World::set_step_probe`]).

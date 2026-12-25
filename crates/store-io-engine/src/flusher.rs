@@ -202,7 +202,7 @@ where
     pub(crate) fn flusher(&self) -> Option<&Flusher<P>> {
         self.inner
             .flusher
-            .get_or_init(|| Flusher::start(Arc::downgrade(&self.inner)))
+            .get_or_init(|| Flusher::start(&self.inner))
             .as_ref()
     }
 }
@@ -251,11 +251,17 @@ where
     P::Queue: Send,
 {
     /// Starts the thread; `None` if the OS refused it (the caller then
-    /// flushes on its own thread).
-    pub(crate) fn start(store: Weak<Inner<P>>) -> Option<Self> {
+    /// flushes on its own thread). A store asked to place its flush thread
+    /// (PLANNING R5.11) has the thread place itself on the device's node
+    /// first, its outcome recorded in the store's report, and waits for
+    /// that before returning.
+    pub(crate) fn start(inner: &Arc<Inner<P>>) -> Option<Self> {
         if !crate::test_hook::flush_threads() {
             return None;
         }
+        let store = Arc::downgrade(inner);
+        let node = inner.report.numa.thread_node();
+        let (placed_tx, placed_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 requests: Vec::new(),
@@ -267,8 +273,27 @@ where
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("store-io-flush".into())
-            .spawn(move || run(&store, &worker))
+            .spawn(move || {
+                if let Some(node) = node {
+                    // The starter holds the store until this is sent, so
+                    // the store is never dropped (and closed) here.
+                    if let Some(inner) = store.upgrade() {
+                        let r = inner.platform.set_thread_node(node);
+                        inner
+                            .report
+                            .numa
+                            .set_flush_thread(crate::NodePlacement::of_thread(node, r));
+                    }
+                    let _sent = placed_tx.send(());
+                }
+                drop(placed_tx);
+                run(&store, &worker);
+            })
             .ok()?;
+        if node.is_some() {
+            // Placed, refused or unsupported: recorded before this returns.
+            let _placed = placed_rx.recv();
+        }
         Some(Self {
             shared,
             thread: Some(thread),

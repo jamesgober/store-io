@@ -26,6 +26,7 @@ A local test box is approved (2026-10-20), not yet bought: a bare-metal Linux ma
 - [ ] Linux: io_uring wake-up and reap costs; null_blk per-core ceilings (bare metal).
 - [ ] Linux: G1 (QD1 4 KiB durable write p50 within the raw primitive + 2 us) on bare metal. On CI's VM it is NOT RESOLVABLE: 20 alternated rounds drift +-5 us against each other. store-io's own cost is 0.1-0.35 us per write (simulator; CI A/B against the raw call on the store's own container, 2026-10-19).
 - [ ] Probe golden captures from real drives (bare metal + PLP drive).
+- [ ] NUMA placement (V12, PLANNING R5.11) on a two-node machine (a rented two-socket instance): `/proc/self/numa_maps` or `move_pages` showing a placed store's pool pages on the device's node after first touch, the flush thread's CPUs, and the commit latency with and without `NumaPolicy::DeviceNode`. Tested so far only as a no-op on one node (E7).
 - [ ] macOS: flush costs per model, directory flush support (Mac).
 - [ ] Windows: does a flush stall writes in the driver or the drive? (ETW timeline; can run on the dev box later).
 - [x] (2026-10-29, `crates/store-io-win/tests/kill.rs`) Windows: kill a process with writes in flight and prove the ownership lock is not released until they have landed (can run on the dev box). Until it passes, fencing on Windows rests on the lock alone and is not certified. (Now: no late write in 250 rounds at 512 MiB in flight on the dev box, NTFS; the test runs once per CI run on Windows' runner.)

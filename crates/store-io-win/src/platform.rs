@@ -138,6 +138,10 @@ impl Platform for WinPlatform {
         sys::monotonic_ns()
     }
 
+    fn set_thread_node(&self, node: u16) -> Option<RawResult<()>> {
+        Some(sys::set_thread_node(node))
+    }
+
     fn clock(&self) -> store_io_platform::Clock {
         std::sync::Arc::new(sys::monotonic_ns)
     }

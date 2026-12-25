@@ -35,7 +35,7 @@ Source: [`src/lib.rs`](../src/lib.rs), [`crates/store-io-platform/src/lib.rs`](.
 
 ## 2. Durability primitives per platform
 
-The engine asks a backend for nine things. The table lists what each backend does for each, and what it guarantees.
+The engine asks a backend for ten things. The table lists what each backend does for each, and what it guarantees.
 
 | Primitive | Used for | Windows | Linux | macOS | Guarantee |
 |---|---|---|---|---|---|
@@ -51,6 +51,15 @@ The engine asks a backend for nine things. The table lists what each backend doe
 | **Commit clock pre-check** (`coarse_clock`) | Commit barriers and power-safe commit writes on a store that did not ask for auto-tuning: whether the commit's activity mark (stored at most once a millisecond) is due, so that most commits read no fine clock (D-188) | None: every commit reads the fine clock | `clock_gettime(CLOCK_MONOTONIC_COARSE)` in nanoseconds | None: every commit reads the fine clock | The fine clock's origin, never ahead of it, normally at most one tick behind. A store whose `commit_quiet` is under 100 ms, or whose device group shares a scope with a store of unknown device, reads the fine clock at every commit. |
 
 How the engine combines them: on a power-safe store every write is a durable write and a barrier issues nothing; on every other class writes are plain and a barrier is one data flush shared between concurrent writers ([Durability](./DURABILITY.md), sections 7&ndash;8). No backend asks for FUA (forced unit access) writes directly: the Linux kernel may use FUA inside `RWF_DSYNC` as it chooses, the Windows backend never relies on write-through, whose FUA path is not certified, and macOS has no write-through primitive that flushes the drive.
+
+**NUMA placement** (PLANNING R5.11; asked only through `HostOptions::numa(NumaPolicy::DeviceNode)`, never a durability primitive: it changes where buffers and the flush thread live, never bytes or durability, and never fails an open):
+
+| | Windows | Linux | macOS | Simulator |
+|---|---|---|---|---|
+| Pool arena on the device's node | `VirtualAllocExNuma` (the node preferred when pages are first touched); a refused node falls back to `VirtualAlloc`, reported `Failed` | `mbind(MPOL_PREFERRED)` right after `mmap`, before any page is touched (the node first, another only when it has no free page); a refused node is reported `Failed` | `Unsupported` | the host's real placement (the pool is real memory) |
+| Flush thread on the node's CPUs (`set_thread_node`) | `GetNumaNodeProcessorMaskEx`, then `SetThreadGroupAffinity`: the node's primary processor group only | `/sys/devices/system/node/nodeN/cpulist`, then `sched_setaffinity` | `Unsupported` (no thread placement) | recorded, answering as `World::set_thread_node_result` says (`Unsupported` by default) |
+
+The device's node comes from the probe (`DeviceFacts::numa_node`: Windows `StorageDeviceNumaProperty`, Linux the nearest `numa_node` up the sysfs device path); a device that reports none places nothing (`NoNode`). On one node placement is a no-op. Checking where pages actually landed (`numa_maps`, `move_pages`) on a two-node machine is not yet done (`dev/TODO.md`).
 
 Source: [`crates/store-io-win/src/queue.rs`](../crates/store-io-win/src/queue.rs), [`crates/store-io-win/src/file.rs`](../crates/store-io-win/src/file.rs), [`crates/store-io-win/src/dir.rs`](../crates/store-io-win/src/dir.rs), [`crates/store-io-win/src/lock.rs`](../crates/store-io-win/src/lock.rs), [`crates/store-io-posix/src/queue.rs`](../crates/store-io-posix/src/queue.rs), [`crates/store-io-posix/src/lock.rs`](../crates/store-io-posix/src/lock.rs), [`crates/store-io-posix/src/lib.rs`](../crates/store-io-posix/src/lib.rs), [`crates/store-io-posix/src/mac/`](../crates/store-io-posix/src/mac/)
 

@@ -779,6 +779,13 @@ impl Platform for SimPlatform {
         lock(&self.world).clock_ns()
     }
 
+    fn set_thread_node(&self, node: u16) -> Option<RawResult<()>> {
+        let name = std::thread::current().name().unwrap_or("").to_owned();
+        let mut w = lock(&self.world);
+        w.thread_node_calls.push((name, node));
+        w.thread_node
+    }
+
     fn clock(&self) -> store_io_platform::Clock {
         let world = Arc::clone(&self.world);
         Arc::new(move || lock(&world).clock_ns())

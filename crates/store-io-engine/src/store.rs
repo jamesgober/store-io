@@ -371,6 +371,9 @@ pub struct StoreReport {
     /// The container's bytes in shared extents: `Some(0)` where none is
     /// shared, the count where the platform gives one, else `None`.
     pub shared_bytes: Option<u64>,
+    /// Where the store placed its pool and flush thread (PLANNING R5.11;
+    /// `NumaPolicy::Off` unless asked through `HostOptions`).
+    pub numa: crate::NumaReport,
 }
 
 /// In-memory metadata, guarded by the metadata lock.
@@ -1019,6 +1022,7 @@ pub(crate) fn make_pool(
     layout: &Layout,
     opts: &StoreOptions,
     large: bool,
+    host: &crate::HostOptions,
 ) -> Result<BufPool, Error> {
     let align = [
         4096usize,
@@ -1042,7 +1046,7 @@ pub(crate) fn make_pool(
             count: opts.large_buffers,
         });
     }
-    BufPool::new(&cfg).map_err(|_| Error::NotWritten {
+    BufPool::with_placement(&cfg, &host.placement(ev)).map_err(|_| Error::NotWritten {
         cause: NotWrittenCause::PoolExhausted,
         ctx: ErrorContext::default(),
     })

@@ -11,6 +11,45 @@
 
 ## [Unreleased]
 
+### Added
+
+- Engine and facade: **NUMA placement** (V12, PLANNING R5.11) and a
+  **memory registrar** (R5.12's cluster hook), through
+  **`HostOptions`** (`#[non_exhaustive]`; `numa(NumaPolicy)`,
+  `registrar(Arc<dyn Registrar>)`) and **`Store::create_with_host`**,
+  **`open_with_host`** and **`open_readonly_with_host`** (engine and
+  facade; the existing entry points equal them with
+  `HostOptions::default()`). A separate type because `StoreOptions`
+  cannot gain fields in 0.6.x without breaking literal constructors; its
+  fields join `StoreOptions` at 0.7. **`NumaPolicy::DeviceNode`** places
+  the store's pool on the NUMA node the device reports before anything
+  touches it (Linux `mbind(MPOL_PREFERRED)`: the node first, another
+  only when it has no free page; Windows `VirtualAllocExNuma`) and
+  restricts its flush thread, started at create or open, to the node's
+  CPUs; macOS places nothing. Never a failed open: what placement came
+  to is in **`StoreReport::numa`** (**`NumaReport`**: `policy`, `node`,
+  `arena`, `flush_thread()`, each a **`NodePlacement`**: `NotAsked`,
+  `NoNode`, `NoThread`, `Unsupported`, `Placed`, `Failed`), printed by
+  the report when asked. On a one-node machine whose device reports
+  node 0 it binds to the only node, which changes nothing (reported
+  `Placed { node: 0 }`). The registrar
+  (**`Registrar`**, from `store-io-buf`: `register(base, len)` and
+  `unregister(base, len)`, no-op defaults) hears every arena the store
+  maps (its pool, the open's metadata pool, its direct-write slots) once
+  after it is placed and protected, and the same range again before it
+  is unmapped (when the last buffer taken from it drops), on every path,
+  failed opens included; it must not panic or call back into the store.
+  Nothing for persistent memory.
+- Buffers: **`BufPool::with_placement`**, **`Placement`** (`on_node`,
+  `with_registrar`), **`BufPool::binding`** and **`NodeBinding`**,
+  **`Arena::placed`** and **`Arena::binding`**; a pool's `Slots` are
+  placed and registered as the pool is. **`Registrar`**.
+- Platform: provided method **`Platform::set_thread_node`** (default
+  `None`): Linux the node's sysfs `cpulist` and `sched_setaffinity`;
+  Windows `GetNumaNodeProcessorMaskEx` and `SetThreadGroupAffinity`
+  (the node's primary processor group). Simulator:
+  `World::set_thread_node_result`, `World::thread_node_calls`.
+
 ## [0.6.6] - 2026-12-26
 
 ### Added

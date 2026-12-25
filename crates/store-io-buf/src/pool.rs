@@ -5,7 +5,8 @@ use core::fmt;
 use core::ptr::NonNull;
 use std::sync::Arc;
 
-use crate::arena::{Arena, ArenaError, Protection};
+use crate::Registrar;
+use crate::arena::{Arena, ArenaError, NodeBinding, Protection};
 use crate::slots::Slots;
 use crate::stack::IndexStack;
 use crate::sync::{AtomicU32, Ordering};
@@ -57,6 +58,45 @@ impl PoolConfig {
             classes,
             sensitive: false,
         }
+    }
+}
+
+/// Where a pool's memory goes, and who is told of it (PLANNING R5.11,
+/// R5.12). The default places nothing and tells no one, as
+/// [`BufPool::new`] does.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct Placement {
+    /// The NUMA node the arena is placed on before anything touches it
+    /// (`None`: none asked).
+    pub node: Option<u16>,
+    /// Told of every arena the pool maps (its own and its [`Slots`]'),
+    /// once each, and again before each is unmapped.
+    pub registrar: Option<Arc<dyn Registrar>>,
+}
+
+impl Placement {
+    /// Places the arena on NUMA node `node`.
+    #[must_use]
+    pub fn on_node(mut self, node: u16) -> Self {
+        self.node = Some(node);
+        self
+    }
+
+    /// Tells `registrar` of every arena the pool maps.
+    #[must_use]
+    pub fn with_registrar(mut self, registrar: Arc<dyn Registrar>) -> Self {
+        self.registrar = Some(registrar);
+        self
+    }
+}
+
+impl fmt::Debug for Placement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Placement")
+            .field("node", &self.node)
+            .field("registrar", &self.registrar.is_some())
+            .finish()
     }
 }
 
@@ -154,7 +194,19 @@ struct Inner {
     classes: Box<[Class]>,
     sensitive: bool,
     protection: Protection,
+    /// Where the pool's arenas go, and who is told of them: its slots'
+    /// too.
+    placement: Placement,
 }
+
+// Unwind safety for the pool and everything holding it (`BufPool`,
+// `IoBuf`, `Slots`), as in 0.6.2: the placement's registrar is the only
+// field without it, and holding it changes no pool state (see `Arena`'s
+// impls for why a panicking registrar leaves nothing half-changed).
+impl std::panic::UnwindSafe for Inner {}
+impl std::panic::RefUnwindSafe for Inner {}
+impl std::panic::UnwindSafe for Placement {}
+impl std::panic::RefUnwindSafe for Placement {}
 
 /// A pool of aligned I/O buffers. Cheap to clone (shared).
 #[derive(Clone)]
@@ -186,6 +238,22 @@ impl BufPool {
     ///
     /// [`PoolError`] for an invalid configuration or a failed mapping.
     pub fn new(cfg: &PoolConfig) -> Result<Self, PoolError> {
+        Self::with_placement(cfg, &Placement::default())
+    }
+
+    /// As [`Self::new`], the arena placed on `placement`'s NUMA node
+    /// before anything touches it, and `placement`'s registrar told of it
+    /// once it is placed and protected, before any buffer is handed out
+    /// (and again before it is unmapped, when the pool's last handle
+    /// drops). A placement that fails is reported by [`Self::binding`],
+    /// never an error.
+    ///
+    /// # Errors
+    ///
+    /// [`PoolError`] for an invalid configuration or a failed mapping
+    /// (checked before anything is mapped, so the registrar is never told
+    /// of a pool that fails).
+    pub fn with_placement(cfg: &PoolConfig, placement: &Placement) -> Result<Self, PoolError> {
         if cfg.align == 0 || !cfg.align.is_power_of_two() {
             return Err(PoolError::Config("alignment must be a power of two"));
         }
@@ -225,7 +293,7 @@ impl BufPool {
         let mapped = total
             .checked_add(cfg.align)
             .ok_or(PoolError::Config("pool size overflows"))?;
-        let arena = Arena::new(mapped).map_err(PoolError::Arena)?;
+        let mut arena = Arena::placed(mapped, placement.node).map_err(PoolError::Arena)?;
         let addr = arena.base().as_ptr() as usize;
         let offset = addr.next_multiple_of(cfg.align) - addr;
         let mut base = 0usize;
@@ -262,6 +330,10 @@ impl BufPool {
             }
             Protection::default()
         };
+        // Placed and protected: the registrar may pin it now.
+        if let Some(r) = &placement.registrar {
+            arena.register(r);
+        }
         Ok(Self {
             inner: Arc::new(Inner {
                 arena,
@@ -270,8 +342,15 @@ impl BufPool {
                 classes: classes.into_boxed_slice(),
                 sensitive: cfg.sensitive,
                 protection,
+                placement: placement.clone(),
             }),
         })
+    }
+
+    /// Where the pool's arena was placed ([`Self::with_placement`]).
+    #[must_use]
+    pub fn binding(&self) -> NodeBinding {
+        self.inner.arena.binding()
     }
 
     /// Takes a buffer of at least `len` bytes, from the smallest class that
@@ -431,7 +510,13 @@ impl BufPool {
     ///
     /// [`PoolError`] for no slot, a bad size, or a failed mapping.
     pub fn slots(&self, count: usize, size: usize) -> Result<Slots, PoolError> {
-        Slots::new(count, size, self.inner.align, self.inner.sensitive)
+        Slots::new(
+            count,
+            size,
+            self.inner.align,
+            self.inner.sensitive,
+            &self.inner.placement,
+        )
     }
 
     /// Protections applied to a sensitive pool.
@@ -985,5 +1070,249 @@ mod tests {
         for h in handles {
             assert!(h.join().is_ok());
         }
+    }
+}
+
+#[cfg(all(test, not(loom)))]
+mod placement_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::arena::trace::{self, Event};
+    use std::sync::Mutex;
+
+    /// Every call a registrar received: register or not, base, length.
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<(bool, usize, usize)>>);
+
+    impl Registrar for Recorder {
+        fn register(&self, base: NonNull<u8>, len: usize) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((true, base.as_ptr() as usize, len));
+        }
+        fn unregister(&self, base: NonNull<u8>, len: usize) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((false, base.as_ptr() as usize, len));
+        }
+    }
+
+    impl Recorder {
+        fn calls(&self) -> Vec<(bool, usize, usize)> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    fn cfg(sensitive: bool) -> PoolConfig {
+        let mut c = PoolConfig::uniform(4096, 4096, 256 << 10, 2);
+        c.sensitive = sensitive;
+        c
+    }
+
+    /// The binding node 0 gets where placement exists: the node every
+    /// machine has.
+    fn on_node_zero() -> NodeBinding {
+        if cfg!(all(any(target_os = "linux", windows), not(miri))) {
+            NodeBinding::Placed(0)
+        } else {
+            NodeBinding::Unsupported
+        }
+    }
+
+    /// Linux where `mbind` is refused outright: a container's seccomp
+    /// filter (`EPERM`) or a kernel built without NUMA (`ENOSYS`). The
+    /// refusal is reported, and the placement checks have nothing to see.
+    fn mbind_refused(b: NodeBinding) -> bool {
+        cfg!(target_os = "linux")
+            && matches!(b, NodeBinding::Failed { node: 0, code } if code == 1 || code == 38)
+    }
+
+    /// The arena is placed before anything can touch it (protection's
+    /// `mlock`, the registrar, a buffer), and registered once it is placed
+    /// and protected; its registration pairs with the unmap, with the same
+    /// range, after the last buffer is gone.
+    #[test]
+    fn test_placement_precedes_every_touch_and_registration_pairs_with_the_unmap() {
+        let _ = trace::take();
+        let rec = Arc::new(Recorder::default());
+        let placement = Placement::default()
+            .on_node(0)
+            .with_registrar(Arc::clone(&rec) as Arc<dyn Registrar>);
+        let pool = BufPool::with_placement(&cfg(false), &placement).unwrap();
+        assert_eq!(
+            trace::take(),
+            [Event::Map, Event::Place, Event::Advise, Event::Register]
+        );
+        if !mbind_refused(pool.binding()) {
+            assert_eq!(pool.binding(), on_node_zero());
+        }
+        let (base, len) = (
+            pool.inner.arena.base().as_ptr() as usize,
+            pool.inner.arena.len(),
+        );
+        assert_eq!(rec.calls(), [(true, base, len)]);
+        // A sensitive pool: placed before `mlock` faults its pages in.
+        let sensitive = BufPool::with_placement(&cfg(true), &placement).unwrap();
+        assert_eq!(
+            trace::take(),
+            [Event::Map, Event::Place, Event::Protect, Event::Register]
+        );
+        drop(sensitive);
+        assert_eq!(trace::take(), [Event::Unregister, Event::Unmap]);
+        // Slots of the pool: placed and registered as the pool is.
+        let slots = pool.slots(2, 4096).unwrap();
+        assert_eq!(trace::take(), [Event::Map, Event::Place, Event::Register]);
+        drop(slots);
+        assert_eq!(trace::take(), [Event::Unregister, Event::Unmap]);
+        // A buffer keeps the arena, and its registration, alive.
+        let mut buf = pool.take(4096).unwrap();
+        buf.as_mut_slice()[0] = 7;
+        drop(pool);
+        assert!(trace::take().is_empty(), "unregistered under a live buffer");
+        drop(buf);
+        assert_eq!(trace::take(), [Event::Unregister, Event::Unmap]);
+        // Every register paired with one unregister of the same range.
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 6);
+        assert_eq!(calls.last(), Some(&(false, base, len)));
+        for c in calls.iter().filter(|c| c.0) {
+            let n = calls
+                .iter()
+                .filter(|u| !u.0 && (u.1, u.2) == (c.1, c.2))
+                .count();
+            assert_eq!(n, 1, "{c:?}");
+        }
+    }
+
+    /// Holding a registrar keeps every public buffer type unwind safe, as
+    /// it was in 0.6.2 (losing it is a breaking change).
+    #[test]
+    fn test_buffer_types_stay_unwind_safe() {
+        fn unwind_safe<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+        unwind_safe::<crate::arena::Arena>();
+        unwind_safe::<BufPool>();
+        unwind_safe::<IoBuf>();
+        unwind_safe::<crate::Slots>();
+        unwind_safe::<crate::Slot<'static>>();
+        unwind_safe::<Placement>();
+    }
+
+    /// No placement asked: nothing placed, nothing registered.
+    #[test]
+    fn test_a_pool_without_placement_places_and_registers_nothing() {
+        let _ = trace::take();
+        let pool = BufPool::new(&cfg(false)).unwrap();
+        assert_eq!(pool.binding(), NodeBinding::NotAsked);
+        let slots = pool.slots(1, 4096).unwrap();
+        drop((slots, pool));
+        assert_eq!(
+            trace::take(),
+            [
+                Event::Map,
+                Event::Advise,
+                Event::Map,
+                Event::Unmap,
+                Event::Unmap
+            ]
+        );
+    }
+
+    /// A refused configuration maps nothing, so its registrar hears
+    /// nothing.
+    #[test]
+    fn test_a_refused_pool_tells_its_registrar_nothing() {
+        let _ = trace::take();
+        let rec = Arc::new(Recorder::default());
+        let placement = Placement::default().with_registrar(Arc::clone(&rec) as Arc<dyn Registrar>);
+        let mut bad = cfg(false);
+        bad.classes[0].count = 0;
+        assert!(BufPool::with_placement(&bad, &placement).is_err());
+        assert!(rec.calls().is_empty());
+        assert!(trace::take().is_empty());
+    }
+
+    /// A node that does not exist is reported where placement exists, and
+    /// the pool works as one without placement.
+    #[test]
+    fn test_a_node_that_does_not_exist_is_reported_and_the_pool_works() {
+        let pool =
+            BufPool::with_placement(&cfg(false), &Placement::default().on_node(65_000)).unwrap();
+        match pool.binding() {
+            NodeBinding::Failed { node, code } => {
+                assert_eq!(node, 65_000);
+                assert_ne!(code, 0);
+            }
+            other => assert_eq!(other, NodeBinding::Unsupported, "{other:?}"),
+        }
+        assert!(
+            cfg!(not(all(any(target_os = "linux", windows), not(miri))))
+                || matches!(pool.binding(), NodeBinding::Failed { .. })
+        );
+        let mut b = pool.take(8192).unwrap();
+        b.as_mut_slice().fill(0x5A);
+        assert!(b.as_slice().iter().all(|&x| x == 0x5A));
+    }
+
+    /// On Windows `VirtualAllocExNuma` places the arena on node 0 in the
+    /// call that maps it; a node that does not exist falls back to a plain
+    /// mapping, reported.
+    #[cfg(all(windows, not(miri)))]
+    #[test]
+    fn test_windows_places_the_arena_on_node_zero() {
+        let pool = BufPool::with_placement(&cfg(false), &Placement::default().on_node(0)).unwrap();
+        assert_eq!(pool.binding(), NodeBinding::Placed(0));
+        let pool =
+            BufPool::with_placement(&cfg(false), &Placement::default().on_node(65_000)).unwrap();
+        assert!(matches!(
+            pool.binding(),
+            NodeBinding::Failed { node: 65_000, code } if code != 0
+        ));
+        let mut b = pool.take(4096).unwrap();
+        b.as_mut_slice().fill(1);
+    }
+
+    /// On Linux the placement is set on pages nothing has touched: none is
+    /// resident after the pool is made, and the policy of its first byte
+    /// prefers node 0.
+    #[cfg(all(target_os = "linux", not(miri)))]
+    #[test]
+    fn test_linux_places_untouched_pages_on_the_node() {
+        let pool = BufPool::with_placement(&cfg(false), &Placement::default().on_node(0)).unwrap();
+        if mbind_refused(pool.binding()) {
+            return;
+        }
+        assert_eq!(pool.binding(), NodeBinding::Placed(0));
+        let base = pool.inner.arena.base().as_ptr();
+        let len = pool.inner.arena.len();
+        let pages = len.div_ceil(4096);
+        let mut resident = vec![0u8; pages];
+        // SAFETY: `[base, base + len)` is the pool's live mapping and
+        // `resident` has a byte per page; mincore only reads residency.
+        let r = unsafe { libc::mincore(base.cast(), len, resident.as_mut_ptr()) };
+        assert_eq!(r, 0);
+        assert!(resident.iter().all(|&p| p & 1 == 0), "a page was touched");
+        let mut mode: libc::c_int = -1;
+        let mut mask: [libc::c_ulong; 16] = [0; 16];
+        const MPOL_F_ADDR: libc::c_ulong = 2;
+        // SAFETY: `mode` and `mask` (1024 bits) are writable and outlive
+        // the call; `base` is inside a live mapping; get_mempolicy only
+        // reads the range's policy.
+        let r = unsafe {
+            libc::syscall(
+                libc::SYS_get_mempolicy,
+                &raw mut mode,
+                mask.as_mut_ptr(),
+                (16 * 64 + 1) as libc::c_ulong,
+                base as libc::c_ulong,
+                MPOL_F_ADDR,
+            )
+        };
+        assert_eq!(r, 0);
+        // MPOL_PREFERRED: the node first, another when it has no free page.
+        assert_eq!(mode, 1);
+        assert_eq!(mask[0] & 1, 1, "node 0 in the policy's mask");
     }
 }

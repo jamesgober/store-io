@@ -160,7 +160,9 @@ Mirror writes, dependent writes, multi-device barriers, flush-sharing certificat
 
 **0.6.2 released 2026-12-12** (`docs/release/v0.6.2.md`): range clone and unshare: a store knows when its container shares blocks with another file and caps its class at `FlushRequired` while it does (XFS), `Store::unshare` ends the sharing, and `copy_store_shared` copies a closed store by sharing its blocks where the file system can (XFS with reflink, btrfs). ReFS block cloning moves to 0.8 (D-199).
 
-The 0.6.x releases, in order: the export's speed, with G21 gated at 80% (0.6.1); range clone and unshare (0.6.2); copy-and-swap; write-combining append regions; shadow paging; many-file mode; NUMA and the registration hook; flush-sharing conformance per file system, then the exit gate.
+**0.6.3 released 2026-12-25** (`docs/release/v0.6.3.md`): copy-and-swap: `copy_store` leaves a source stamp beside its copy, and `swap_into` (`store-io swap`) puts the copy in its source's place in one rename, only if neither store changed since the copy, and finishes after a crash when run again. `Platform::rename_across`.
+
+The 0.6.x releases, in order: the export's speed, with G21 gated at 80% (0.6.1); range clone and unshare (0.6.2); copy-and-swap (0.6.3); write-combining append regions; shadow paging; many-file mode; NUMA and the registration hook; flush-sharing conformance per file system, then the exit gate.
 
 Exit criteria:
 - [ ] At least 90% of summed per-device fio on the devices available.

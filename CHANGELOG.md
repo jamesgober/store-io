@@ -134,6 +134,10 @@ The advice was wrong, not the code: no copy or import changes its source.
   `FirstCause::new` and `IoPath::new` build one. Migration: a `match` on one of the enums
   needs a wildcard arm, a pattern on one of the structs `..`. What stays
   open on purpose, and why, is listed in `docs/API.md` section 20.
+- Core: **`Reason::MountUnread`** says that the mount options or the
+  file's flags could not be read; 0.6.6 gave `FsUnqualified` for it. The
+  class is the same (`Unverified`). `Reason` and `Missing` are
+  `#[non_exhaustive]`.
 - Engine and facade: **one `copy_store`, one report**: whether a copy
   shares the source's blocks is `CopyOptions::share`, and what it shared
   is `CopyReport::shared_bytes`. A report also holds the stamp of the

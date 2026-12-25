@@ -77,7 +77,7 @@ A reason says why a device is below power-safe, or why it was refused. The repor
 | Reason | Text | Effect | Raised when |
 |---|---|---|---|
 | `FsUnsafe` | filesystem cannot provide durable direct I/O (tmpfs, FUSE, network, 9p, FAT, RAM disk) | Unsafe | The file system is tmpfs/ramfs, FUSE, network, overlay, FAT/exFAT, pass-through or bcachefs; or the device is a RAM disk; or direct I/O is known not to be honoured. |
-| `FsUnqualified` | filesystem not yet qualified for durable writes, or its mount options or file flags could not be read | Unverified | ReFS, HFS+, btrfs, ZFS, F2FS, Linux ntfs3, or an unrecognised file system; or any file system whose mount options or file flags could not be read (`MountOptions` or `InodeFlags` is then listed as missing): one of them may be what drops flushes. Qualified today: NTFS, ext4 (including ext3 mounts), XFS, APFS, a raw block device. |
+| `FsUnqualified` | filesystem not yet qualified for durable writes | Unverified | ReFS, HFS+, btrfs, ZFS, F2FS, Linux ntfs3, or an unrecognised file system. Qualified today: NTFS, ext4 (including ext3 mounts), XFS, APFS, a raw block device. |
 | `DataJournal` | mounted with data journaling | Unsafe | ext4 `data=journal`, or the file's `+j` attribute. |
 | `NoBarrier` | mounted without write barriers | Unsafe | `nobarrier`, `barrier=0`/`none`/`off`, F2FS `fsync_mode=nobarrier`. |
 | `SyncDisabled` | filesystem syncs disabled (for example ZFS sync=disabled) | Unsafe | `sync=disabled`, or an overlay mounted `volatile`. |
@@ -95,6 +95,7 @@ A reason says why a device is below power-safe, or why it was refused. The repor
 | `UntrustedBus` | device bus (USB) commonly drops or reorders flushes | Unverified | The device is attached over USB. (An unknown bus does not raise it.) |
 | `RemoteTarget` | device kept by another system: over a network or fabric (NVMe over fabrics, iSCSI, Fibre Channel, NBD, RBD) or a user-space server | Unverified | What it acknowledges is the remote target's to keep, and no evidence of that target's storage reaches the probe. Linux: an NVMe namespace with a controller whose `transport` is not `pcie` (or Apple silicon's `apple-nvme`), every controller of a multipath subsystem counted; a SCSI disk under an iSCSI session or a Fibre Channel remote port, or on an SRP, iSCSI or Fibre Channel host driver; NBD, Ceph RBD, RNBD, DRBD, ATA-over-Ethernet, ublk, s390 DASD, PowerFlex and Portworx devices. Windows: the iSCSI and Fibre Channel bus types. An NVMe transport that cannot be read leaves the bus unknown instead, and the namespace's Identify and SMART data unused (so not power-safe from them). |
 | `StoragePool` | a storage pool (Windows Storage Spaces) with its own resiliency and caching sits under the volume | Unverified | Windows: the disk's bus type is Storage Spaces. (It is not a hypervisor's disk, and the pool's own disks are not probed.) |
+| `MountUnread` | mount options or file flags could not be read (one of them may drop flushes) | Unverified | The mount options or the file's flags could not be read, on any file system (`MountOptions` or `InodeFlags` is then listed as missing): an option such as `nobarrier` would have gone unseen. |
 | `BackupFailed` | SMART reports the volatile-memory backup has failed | Demotes power-safe to flush-required; Unverified where the OS is not known to pass flushes, Unsafe where it passes none | NVMe SMART critical warning bit 4 is set on a device that reports no volatile cache. |
 | `CacheStateUnknown` | volatile write cache state could not be read | Unverified | Write-through reported over a cache of unknown presence, or no rule could show that flushes reach the device. |
 | `FullFlushUnsupported` | the full-flush primitive (macOS F_FULLFSYNC) is not supported, or was not checked | Unsafe if known unsupported, Unverified if unknown | macOS only: `F_FULLFSYNC` refused on the store's file or directory; unknown on a read-only open, which makes no flush check. |
@@ -107,7 +108,7 @@ Source: [`crates/store-io-core/src/class.rs`](../crates/store-io-core/src/class.
 
 ## 5. Missing evidence
 
-Evidence a backend could not obtain is listed in the report and in the `Unverified` error. Two items decide by themselves: without `MountOptions` or `InodeFlags` the store is `Unverified` (`FsUnqualified`), because an option such as `nobarrier` would have gone unseen; and on Linux, without `Stack` it is never `PowerSafe`. Any other only means that a rule that needed the fact could not promote the device.
+Evidence a backend could not obtain is listed in the report and in the `Unverified` error. Two items decide by themselves: without `MountOptions` or `InodeFlags` the store is `Unverified` (`MountUnread`), because an option such as `nobarrier` would have gone unseen; and on Linux, without `Stack` it is never `PowerSafe`. Any other only means that a rule that needed the fact could not promote the device.
 
 | Missing | Text | Typically missing when |
 |---|---|---|

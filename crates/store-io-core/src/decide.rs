@@ -347,9 +347,9 @@ fn unverified_reasons(ev: &Evidence) -> ReasonSet {
         r.insert(Reason::FsUnqualified);
     }
     // An option or flag that was not read may be the one that drops
-    // flushes: the file system is not shown to be a qualified one.
+    // flushes.
     if ev.missing.contains(Missing::MountOptions) || ev.missing.contains(Missing::InodeFlags) {
-        r.insert(Reason::FsUnqualified);
+        r.insert(Reason::MountUnread);
     }
     if fs.weak_error_mode {
         r.insert(Reason::WeakErrorMode);
@@ -699,7 +699,8 @@ mod tests {
                 let d = decide(&ev, &Trust::default());
                 assert_eq!(d.class, DurabilityClass::Unverified, "{m:?}");
                 assert_eq!(d.durable_open, DurableOpen::RefusedUnverified);
-                assert!(d.reasons.contains(Reason::FsUnqualified));
+                assert!(d.reasons.contains(Reason::MountUnread));
+                assert!(!d.reasons.contains(Reason::FsUnqualified));
                 assert!(d.missing.contains(m), "the error names it");
                 let mut t = Trust {
                     certificate: Some(CertId(1)),

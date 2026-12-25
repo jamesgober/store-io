@@ -101,10 +101,11 @@ impl fmt::Display for DurabilityClass {
 
 flag_enum! {
     /// Why a device was classed below power-safe, or refused.
+    #[non_exhaustive]
     pub enum Reason {
         /// filesystem cannot provide durable direct I/O (tmpfs, FUSE, network, 9p, FAT, RAM disk)
         FsUnsafe = 0,
-        /// filesystem not yet qualified for durable writes, or its mount options or file flags could not be read
+        /// filesystem not yet qualified for durable writes
         FsUnqualified = 1,
         /// mounted with data journaling
         DataJournal = 2,
@@ -150,11 +151,14 @@ flag_enum! {
         RemoteTarget = 22,
         /// a storage pool (Windows Storage Spaces) with its own resiliency and caching sits under the volume
         StoragePool = 23,
+        /// mount options or file flags could not be read (one of them may drop flushes)
+        MountUnread = 24,
     }
 }
 
 flag_enum! {
     /// Evidence the probe could not obtain.
+    #[non_exhaustive]
     pub enum Missing {
         /// device identify data (needs a readable device node)
         Identify = 0,

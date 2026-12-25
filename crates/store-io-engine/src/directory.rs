@@ -440,7 +440,7 @@ impl<P: Platform> Directory<P> {
     }
 
     fn poison(&self, op: Op, raw: Option<OsError>) -> Error {
-        let _first_kept = self.poisoned.set(FirstCause { op: Some(op), raw });
+        let _first_kept = self.poisoned.set(FirstCause::new(Some(op), raw));
         Error::DurabilityUnknown {
             op,
             raw,

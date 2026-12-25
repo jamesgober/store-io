@@ -1118,10 +1118,10 @@ where
 {
     fn drop(&mut self) {
         if !self.was && std::thread::panicking() {
-            self.store.inner.domain.poison(FirstCause {
-                op: Some(Op::Write),
-                raw: None,
-            });
+            self.store
+                .inner
+                .domain
+                .poison(FirstCause::new(Some(Op::Write), None));
             self.store.wake_frontiers();
         }
     }
@@ -1180,10 +1180,10 @@ where
         if self.core.table.live > 0
             && (self.core.table.writes_live() || !self.core.table.consistent())
         {
-            self.store.inner.domain.poison(FirstCause {
-                op: Some(Op::Write),
-                raw: failed,
-            });
+            self.store
+                .inner
+                .domain
+                .poison(FirstCause::new(Some(Op::Write), failed));
             self.store.wake_frontiers();
         }
         self.store.unregister_submitter(self.id);

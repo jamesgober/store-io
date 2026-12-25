@@ -134,6 +134,7 @@ pub enum OtherSlot {
 /// What a copy could not carry across: each count is zero for a copy of
 /// every region of a source with nothing uncertain.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Losses {
     /// Regions left out (unavailable, or of a kind the copy cannot make).
     pub omitted: u32,

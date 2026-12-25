@@ -126,6 +126,13 @@ The advice was wrong, not the code: no copy or import changes its source.
   kind (no export holds one yet). Migration: a `match` on `RegionKind`
   needs a wildcard arm, and code that acts on every region `regions()`
   returns must expect shadow regions among them.
+- Core and format: **what may gain a member is `#[non_exhaustive]`**:
+  `ErrorContext`, `FirstCause`, `CopyLosses`, `OsErrorSource`, `Named`,
+  `PlatformKind`, `Bus`, `FsKind`, `StackLayer`, `Hypervisor`,
+  `observe::Stage` and `observe::Counter`. `ErrorContext::new` and
+  `FirstCause::new` build one. Migration: a `match` on one of the enums
+  needs a wildcard arm, a pattern on one of the structs `..`. What stays
+  open on purpose, and why, is listed in `docs/API.md` section 20.
 - Engine and facade: **one `copy_store`, one report**: whether a copy
   shares the source's blocks is `CopyOptions::share`, and what it shared
   is `CopyReport::shared_bytes`. A report also holds the stamp of the
@@ -143,6 +150,8 @@ The advice was wrong, not the code: no copy or import changes its source.
   handle can be fenced. Migration: delete the match arm (`Error` is
   `#[non_exhaustive]`, so a wildcard arm is already there).
 - Core: **`decide_shared`**: set `FsFacts::shared` and call `decide`.
+- Core: **`observe::STAGES`** and `observe::COUNTERS`, array sizes no
+  caller needs: `Snapshot` answers by `Stage` and `Counter`.
 - Platform: **`Platform::shared_bytes`**: `RangeState::shared_bytes`. A
   backend that had it returns the count from `range_state`.
 - Engine and facade: **`Store::shadow_regions`** and

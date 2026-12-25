@@ -31,10 +31,9 @@ fn store(seed: u64) -> (SimPlatform, Store<SimPlatform>) {
 /// first, so a barrier stuck in it returns and the test fails, never hangs.
 fn finish(s: &Store<SimPlatform>, r: Result<bool, mpsc::RecvTimeoutError>) {
     if r.is_err() {
-        s.inner.domain.poison(store_io_core::error::FirstCause {
-            op: None,
-            raw: None,
-        });
+        s.inner
+            .domain
+            .poison(store_io_core::error::FirstCause::new(None, None));
     }
     assert_eq!(r, Ok(true));
 }

@@ -100,10 +100,7 @@ where
     /// a region since recycled or released, `NotWritten(QueueFull |
     /// ReadOnly)`.
     pub fn barrier(&mut self, ticket: &WriteTicket, tag: u64) -> Result<(), Rejected> {
-        let c = ErrorContext {
-            region: Some(ticket.region),
-            range: None,
-        };
+        let c = ErrorContext::new(Some(ticket.region), None);
         let refuse = |cause| Rejected {
             error: not_written(cause, c),
             buf: None,

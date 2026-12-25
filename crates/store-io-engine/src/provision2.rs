@@ -821,10 +821,7 @@ where
             }
             _ => Err(Error::Corruption {
                 kind: store_io_core::error::CorruptionKind::Metadata,
-                ctx: ErrorContext {
-                    region: Some(source),
-                    ..ErrorContext::default()
-                },
+                ctx: ErrorContext::new(Some(source), None),
             }),
         }
     }
@@ -986,10 +983,7 @@ where
             self.store
                 .inner
                 .domain
-                .poison(store_io_core::error::FirstCause {
-                    op: None,
-                    raw: None,
-                });
+                .poison(store_io_core::error::FirstCause::new(None, None));
             return;
         }
         if self.store.inner.domain.poisoned().is_some() {

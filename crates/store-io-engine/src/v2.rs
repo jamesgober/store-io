@@ -440,12 +440,12 @@ pub(crate) fn write_page<P: Platform>(
         // Named: the entry to repair first.
         return Err(Error::NotWritten {
             cause: store_io_core::error::NotWrittenCause::Frozen,
-            ctx: ErrorContext {
-                region: Some(store_io_core::id::RegionId::from_raw(
+            ctx: ErrorContext::new(
+                Some(store_io_core::id::RegionId::from_raw(
                     (u64::from(pi) << 32) | u64::from(kept.seq),
                 )),
-                ..ErrorContext::default()
-            },
+                None,
+            ),
         });
     }
     let mut next = plan_next(&page.pair, payload, owner_generation)?;
@@ -1136,10 +1136,10 @@ pub(crate) fn accept_page<P: Platform>(
         } else {
             Err(Error::Corruption {
                 kind: store_io_core::error::CorruptionKind::MediaError,
-                ctx: ErrorContext {
-                    range: Some(page_range(layout, u32::try_from(p).map_err(|_| corrupt())?)),
-                    ..ErrorContext::default()
-                },
+                ctx: ErrorContext::new(
+                    None,
+                    Some(page_range(layout, u32::try_from(p).map_err(|_| corrupt())?)),
+                ),
             })
         }
     });
@@ -1150,10 +1150,10 @@ pub(crate) fn accept_page<P: Platform>(
             Ok(())
         }
         Err(e) => {
-            domain.poison(store_io_core::error::FirstCause {
-                op: Some(store_io_core::error::Op::Read),
-                raw: None,
-            });
+            domain.poison(store_io_core::error::FirstCause::new(
+                Some(store_io_core::error::Op::Read),
+                None,
+            ));
             Err(e)
         }
     }

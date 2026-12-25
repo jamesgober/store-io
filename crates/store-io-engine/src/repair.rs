@@ -152,10 +152,7 @@ where
     pub fn repair_unavailable(&self, id: RegionId) -> Result<(), Error> {
         self.ready()?;
         let inner = &self.inner;
-        let ctx = ErrorContext {
-            region: Some(id),
-            ..ErrorContext::default()
-        };
+        let ctx = ErrorContext::new(Some(id), None);
         if inner.layout.format != store_io_format::slot::FORMAT_2 {
             return Err(Error::Unsupported {
                 what: Capability::FormatVersion,
@@ -176,10 +173,7 @@ where
             if let Some(region) = crate::repair::would_lift(self, v2, id.get()) {
                 return Err(not_written(
                     NotWrittenCause::Overlap,
-                    ErrorContext {
-                        region: Some(region),
-                        ..ErrorContext::default()
-                    },
+                    ErrorContext::new(Some(region), None),
                 ));
             }
             let page = v2.pages.get(hold.page).ok_or_else(corrupt)?;
@@ -332,22 +326,20 @@ where
                     Standing::Lost | Standing::Refused => {
                         return Err(not_written(
                             NotWrittenCause::NotReady,
-                            ErrorContext {
-                                range: Some(crate::v2::page_range(&inner.layout, page)),
-                                ..ErrorContext::default()
-                            },
+                            ErrorContext::new(
+                                None,
+                                Some(crate::v2::page_range(&inner.layout, page)),
+                            ),
                         ));
                     }
                 }
                 if let Some((seq, _)) = pg.ahead().next() {
                     return Err(not_written(
                         NotWrittenCause::Frozen,
-                        ErrorContext {
-                            region: Some(RegionId::from_raw(
-                                (u64::from(page) << 32) | u64::from(seq),
-                            )),
-                            ..ErrorContext::default()
-                        },
+                        ErrorContext::new(
+                            Some(RegionId::from_raw((u64::from(page) << 32) | u64::from(seq))),
+                            None,
+                        ),
                     ));
                 }
                 if !todo.iter().any(|&(_, at)| at == p) {

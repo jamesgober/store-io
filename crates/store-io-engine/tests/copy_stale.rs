@@ -70,14 +70,12 @@ fn copy(p: &SimPlatform, accept: bool) -> Result<CopyReport, Error> {
             .to_vec()
     });
     let n = |v: usize| u32::try_from(v).unwrap();
-    let want = Losses {
-        omitted: n(r.omitted.len()),
-        lost_pages: n(r.lost_pages.len()),
-        stale_pages: n(r.stale_pages.len()),
-        full_copies: n(r.verified_up_to.len()),
-        superseded: n(r.superseded.len()),
-        shadow_rollbacks: 0,
-    };
+    let mut want = Losses::default();
+    want.omitted = n(r.omitted.len());
+    want.lost_pages = n(r.lost_pages.len());
+    want.stale_pages = n(r.stale_pages.len());
+    want.full_copies = n(r.verified_up_to.len());
+    want.superseded = n(r.superseded.len());
     assert_eq!(stamp::decode(&bytes).unwrap().losses, want, "{r:?}");
     assert_eq!(r.losses(), want, "{r:?}");
     Ok(r)

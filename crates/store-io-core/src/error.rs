@@ -31,6 +31,7 @@ pub struct OsError {
 
 /// Numbering space of an [`OsError`] code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OsErrorSource {
     /// POSIX `errno`.
     Errno,
@@ -124,11 +125,20 @@ pub struct ByteRange {
 
 /// Where an error happened. The volume is the store the call was made on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ErrorContext {
     /// The region.
     pub region: Option<RegionId>,
     /// The byte range.
     pub range: Option<ByteRange>,
+}
+
+impl ErrorContext {
+    /// The region and byte range, as far as each is known.
+    #[must_use]
+    pub const fn new(region: Option<RegionId>, range: Option<ByteRange>) -> Self {
+        Self { region, range }
+    }
 }
 
 impl fmt::Display for ErrorContext {
@@ -295,11 +305,20 @@ impl fmt::Display for NotWrittenCause {
 
 /// What the domain was poisoned by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FirstCause {
     /// The failed operation (or the caller's explicit poison).
     pub op: Option<Op>,
     /// The raw error, if any.
     pub raw: Option<OsError>,
+}
+
+impl FirstCause {
+    /// The failed operation and its raw error, as far as each is known.
+    #[must_use]
+    pub const fn new(op: Option<Op>, raw: Option<OsError>) -> Self {
+        Self { op, raw }
+    }
 }
 
 /// Corruption store-io detected in its own metadata or on media.
@@ -345,6 +364,7 @@ pub enum Capability {
 
 /// What a lookup did not find, or found already existing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Named {
     /// A store at the given path.
     Store,
@@ -590,10 +610,7 @@ mod tests {
                 code: 5,
                 source: OsErrorSource::Errno,
             }),
-            ctx: ErrorContext {
-                region: Some(RegionId::from_raw(2)),
-                ..ErrorContext::default()
-            },
+            ctx: ErrorContext::new(Some(RegionId::from_raw(2)), None),
         };
         assert_eq!(
             e.to_string(),

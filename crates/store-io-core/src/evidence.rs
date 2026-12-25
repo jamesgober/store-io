@@ -22,6 +22,7 @@ pub enum Tri {
 
 /// Operating system the evidence comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PlatformKind {
     /// Linux.
     Linux,
@@ -35,6 +36,7 @@ pub enum PlatformKind {
 
 /// Device interconnect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Bus {
     /// NVMe (PCIe).
     Nvme,
@@ -145,6 +147,7 @@ pub struct AtomicFields {
 
 /// Filesystem kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum FsKind {
     /// A raw block device or owned namespace, no filesystem.
     Raw,
@@ -275,6 +278,7 @@ pub struct FsFacts {
 
 /// One layer of the storage stack between the filesystem and the device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StackLayer {
     /// A pass-through mapping (dm-linear, partitions).
     Linear,
@@ -307,6 +311,7 @@ pub enum StackLayer {
 
 /// A hypervisor or cloud environment detected under the OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Hypervisor {
     /// KVM / QEMU.
     Kvm,

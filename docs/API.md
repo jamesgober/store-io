@@ -27,6 +27,7 @@
 17. [Read streams and prefetch](#17-read-streams-and-prefetch)
 18. [Export and import](#18-export-and-import)
 19. [Copies that share blocks](#19-copies-that-share-blocks)
+20. [What may grow](#20-what-may-grow)
 
 Every call blocks until its I/O is done (the `Submitter`, read streams and exports keep I/O in flight within or between calls). Handles (`Store`, regions, slots) are cheap to clone and safe to share between threads.
 
@@ -317,7 +318,7 @@ A caller's `scan` is a background call (I/O class `Background`): it reads in `ba
 | `NotFound { what }`, `AlreadyExists { what }` | Store, region or slot lookups. `NotFound` means no such name exists in the store at all. From a copy or an import, `AlreadyExists` means a file named `store.sio` is in the target (or, on Windows, still being deleted there), never that it is a copy of the source. |
 | `Io { op, raw, ctx }` | A setup or metadata failure; durable data unaffected. |
 
-`ErrorContext` names the region and byte range (`ByteRange`) where known; `OsError` keeps the raw errno, Win32 or NTSTATUS code (`OsErrorSource`: `Errno`, `Win`, `NtStatus`, `Sim`). `Error` is at most 64 bytes.
+`ErrorContext` names the region and byte range (`ByteRange`) where known; `OsError` keeps the raw errno, Win32 or NTSTATUS code (`OsErrorSource`: `Errno`, `Win32`, `NtStatus`, `Sim`). `Error` is at most 64 bytes.
 
 The variants' payloads: `NotWrittenCause` (above); `CorruptionKind` (the `Corruption` kinds above); `Capability` (what `Unsupported` names: `FormatVersion`, `DirectoryFlush`, `TrimInPlace`, `Unshare`, `AtomicWrite`, `Platform`, `Clone`); `Op` (the operation that failed, in `DurabilityUnknown` and `Io`); `Named` (`Store`, `Region`, `Slot`: what `NotFound` and `AlreadyExists` name); `ReserveTag` (what ran out, in `NoSpace`: `Caller`, `Table`, `RegionLimit`, `Extents`, `Growth`); `FirstCause` (what `Poisoned` carries).
 
@@ -535,3 +536,22 @@ Sharing costs both stores: a shared copy is no protection against losing the sou
 ---
 
 <div align="center"><sub>Apache-2.0 OR MIT &middot; &copy; 2026 James Gober</sub></div>
+
+---
+
+## 20. What may grow
+
+Most option and report structs, and most enums, are `#[non_exhaustive]`: a later release can add a field or a variant without breaking your build. Build them from `default()` (or `new`) and the `with_*` methods, end a pattern on a report with `..`, and give a `match` on such an enum a wildcard arm.
+
+These stay open on purpose, so that a new member stops your build instead of passing unseen:
+
+| Type | Why |
+|---|---|
+| `DurabilityClass`, `ReceiptLabel`, `DurableOpen`, `Tri` | What a store promises. Code that decides on one must answer every case. |
+| `ScanItem` | What a scan read. A kind of item a consumer skipped without knowing would be data missed. |
+| `FillPattern` | How the bytes past a region's data read. A restore that filled an unknown pattern as another one would write the wrong bytes. |
+| `DeviceId`, `DeviceIdentity` | Whether two stores share a device. Every backend must answer a new part. |
+| `IoOp`, `Performed`, `FileMode`, `ReleaseHow` | What the engine asks of a `Platform`. A backend must carry out or refuse each one. |
+| `ByteRange`, `OsError`, `FileIdentity`, `OsCacheMode`, `Privilege`, `UntornPath` | Complete as they are. |
+| The records of `store-io-format` | They follow the on-disk format ([FORMAT](FORMAT.md)), which has its own version and feature flags. |
+| The settings of `store-io-sim` | A test tool: its fields are for struct literals in tests. |

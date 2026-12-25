@@ -470,10 +470,7 @@ where
         let domain = &s.inner.domain;
         if !f.wait_completed(ticket.end, || domain.poisoned().is_some()) {
             return Err(Error::Poisoned {
-                first: domain.poisoned().unwrap_or(FirstCause {
-                    op: None,
-                    raw: None,
-                }),
+                first: domain.poisoned().unwrap_or(FirstCause::new(None, None)),
             });
         }
         // Snapshot the completed prefix BEFORE the barrier takes its ticket.

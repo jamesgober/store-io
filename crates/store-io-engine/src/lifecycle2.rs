@@ -70,10 +70,7 @@ where
         {
             return Err(refused(not_written(
                 NotWrittenCause::Overlap,
-                store_io_core::error::ErrorContext {
-                    region: Some(d),
-                    ..store_io_core::error::ErrorContext::default()
-                },
+                store_io_core::error::ErrorContext::new(Some(d), None),
             )));
         }
         // 1. The commit: the page without the entry.

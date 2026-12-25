@@ -444,10 +444,9 @@ where
     let SlotStatus::Valid(info) = written.status else {
         // Durable, yet not what was meant: never. The state cannot follow,
         // so nothing may write after it.
-        s.inner.domain.poison(FirstCause {
-            op: Some(Op::Write),
-            raw: None,
-        });
+        s.inner
+            .domain
+            .poison(FirstCause::new(Some(Op::Write), None));
         return Err(corrupt(r));
     };
     Ok((written, info.header_crc32c))

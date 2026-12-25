@@ -904,10 +904,8 @@ impl Domain {
                 None if self.poison.get().is_none() => self.record(&mut st, k),
                 None => {}
                 Some(raw) => {
-                    let _first_cause_kept = self.poison.set(FirstCause {
-                        op: Some(Op::FlushData),
-                        raw,
-                    });
+                    let _first_cause_kept =
+                        self.poison.set(FirstCause::new(Some(Op::FlushData), raw));
                 }
             }
             let mut wakes = Wakes::new();
@@ -1018,10 +1016,7 @@ impl Domain {
     /// Poisons the domain (a flush whose outcome is unknown), frees its slot
     /// and wakes every waiter.
     fn poison_unknown_flush(&self, slot: u32) {
-        let _first_cause_kept = self.poison.set(FirstCause {
-            op: Some(Op::FlushData),
-            raw: None,
-        });
+        let _first_cause_kept = self.poison.set(FirstCause::new(Some(Op::FlushData), None));
         let mut st = self.lock();
         st.busy &= !(1 << slot);
         let mut wakes = Wakes::new();
@@ -1371,10 +1366,7 @@ mod loom_tests {
             };
             let a = spawn();
             let b = spawn();
-            d.poison(FirstCause {
-                op: None,
-                raw: None,
-            });
+            d.poison(FirstCause::new(None, None));
             for t in [a, b] {
                 let (need, ok) = t.join().unwrap_or((0, false));
                 if ok {
@@ -1479,10 +1471,7 @@ mod loom_tests {
             let poisoner = {
                 let d = d.clone();
                 loom::thread::spawn(move || {
-                    d.poison(FirstCause {
-                        op: None,
-                        raw: None,
-                    });
+                    d.poison(FirstCause::new(None, None));
                 })
             };
             let (need, ok) = leader.join().unwrap_or((0, false));

@@ -29,17 +29,11 @@ use crate::store::{LiveRegion, Store, flush_data, flushed};
 const SPARES: usize = 8;
 
 pub(crate) fn ctx(r: &LiveRegion) -> ErrorContext {
-    ErrorContext {
-        region: Some(r.id),
-        range: None,
-    }
+    ErrorContext::new(Some(r.id), None)
 }
 
 pub(crate) fn ctx_range(r: &LiveRegion, start: u64, end: u64) -> ErrorContext {
-    ErrorContext {
-        region: Some(r.id),
-        range: Some(ByteRange { start, end }),
-    }
+    ErrorContext::new(Some(r.id), Some(ByteRange { start, end }))
 }
 
 pub(crate) fn not_written(cause: NotWrittenCause, ctx: ErrorContext) -> Error {
@@ -201,10 +195,10 @@ where
 {
     fn drop(&mut self) {
         if self.r.take().is_some() {
-            self.store.inner.domain.poison(FirstCause {
-                op: Some(Op::Write),
-                raw: None,
-            });
+            self.store
+                .inner
+                .domain
+                .poison(FirstCause::new(Some(Op::Write), None));
             self.store.wake_frontiers();
         }
     }
@@ -632,7 +626,7 @@ where
     /// Poisons the domain after a failure past submission and returns the
     /// matching error.
     pub(crate) fn unknown(&self, op: Op, raw: Option<OsError>, c: ErrorContext) -> Error {
-        self.inner.domain.poison(FirstCause { op: Some(op), raw });
+        self.inner.domain.poison(FirstCause::new(Some(op), raw));
         self.wake_frontiers();
         Error::DurabilityUnknown { op, raw, ctx: c }
     }

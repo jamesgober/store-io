@@ -458,13 +458,13 @@ where
         let end = first
             .saturating_add(count)
             .min(u64::from(self.geometry.pages()));
-        ErrorContext {
-            region: Some(self.state.id),
-            range: Some(ByteRange {
+        ErrorContext::new(
+            Some(self.state.id),
+            Some(ByteRange {
                 start: first.saturating_mul(ps),
                 end: end.saturating_mul(ps),
             }),
-        }
+        )
     }
 
     /// Entry `at` of tree page `index` of `level`, named by `named`.
@@ -593,10 +593,7 @@ fn spanned(e: Error, span: ErrorContext) -> Error {
 fn corrupt(r: &LiveRegion, range: Option<ByteRange>) -> Error {
     Error::Corruption {
         kind: CorruptionKind::Metadata,
-        ctx: ErrorContext {
-            region: Some(r.id),
-            range,
-        },
+        ctx: ErrorContext::new(Some(r.id), range),
     }
 }
 

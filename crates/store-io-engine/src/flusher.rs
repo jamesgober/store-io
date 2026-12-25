@@ -443,10 +443,7 @@ where
     fn answer(&mut self) {
         while let Some(mut r) = self.batch.pop() {
             let outcome = r.outcome.take().unwrap_or(Err(Error::Poisoned {
-                first: FirstCause {
-                    op: Some(Op::FlushData),
-                    raw: None,
-                },
+                first: FirstCause::new(Some(Op::FlushData), None),
             }));
             r.answer.post(r.tag, outcome);
             self.sent.push(r);
@@ -467,10 +464,7 @@ where
         if self.answered {
             return;
         }
-        let first = FirstCause {
-            op: Some(Op::FlushData),
-            raw: None,
-        };
+        let first = FirstCause::new(Some(Op::FlushData), None);
         if let Some(inner) = self.store.upgrade() {
             let store = Store { inner };
             store.inner.domain.poison(first);

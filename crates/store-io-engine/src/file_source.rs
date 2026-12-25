@@ -86,10 +86,7 @@ fn data_name(index: u32) -> String {
 fn bad(range: Option<(u64, u64)>) -> Error {
     Error::Corruption {
         kind: CorruptionKind::Metadata,
-        ctx: ErrorContext {
-            region: None,
-            range: range.map(|(start, end)| ByteRange { start, end }),
-        },
+        ctx: ErrorContext::new(None, range.map(|(start, end)| ByteRange { start, end })),
     }
 }
 

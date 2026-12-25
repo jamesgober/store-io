@@ -605,20 +605,14 @@ impl From<Error> for Stop {
 fn refused(cause: NotWrittenCause, region: Option<RegionId>) -> Error {
     Error::NotWritten {
         cause,
-        ctx: ErrorContext {
-            region,
-            ..ErrorContext::default()
-        },
+        ctx: ErrorContext::new(region, None),
     }
 }
 
 /// The sink's error as the export's, naming `region`.
 fn sunk(region: Option<RegionId>) -> impl Fn(SinkError) -> Stop {
     move |e| {
-        let ctx = ErrorContext {
-            region,
-            ..ErrorContext::default()
-        };
+        let ctx = ErrorContext::new(region, None);
         let error = match e {
             SinkError::Io(raw) => Error::Io {
                 op: Op::Write,

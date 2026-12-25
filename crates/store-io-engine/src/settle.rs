@@ -188,13 +188,13 @@ pub(crate) fn in_range(e: Error, t: &WriteTicket) -> Error {
         Error::DurabilityUnknown { op, raw, .. } => Error::DurabilityUnknown {
             op,
             raw,
-            ctx: ErrorContext {
-                region: Some(t.region),
-                range: Some(ByteRange {
+            ctx: ErrorContext::new(
+                Some(t.region),
+                Some(ByteRange {
                     start: t.start,
                     end: t.end,
                 }),
-            },
+            ),
         },
         other => other,
     }

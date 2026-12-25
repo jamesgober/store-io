@@ -19,6 +19,7 @@
 /// A timed stage of an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum Stage {
     /// A write, from the first submission to its last completion.
     Write = 0,
@@ -36,11 +37,12 @@ pub enum Stage {
 }
 
 /// Number of [`Stage`] values.
-pub const STAGES: usize = 6;
+const STAGES: usize = 6;
 
 /// A counted event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum Counter {
     /// Data writes (appends, page writes, batches) submitted to the device.
     /// Metadata writes (slot commits, headers, the region table) and
@@ -77,7 +79,7 @@ pub enum Counter {
 }
 
 /// Number of [`Counter`] values.
-pub const COUNTERS: usize = 10;
+const COUNTERS: usize = 10;
 
 /// One span in this many is timed, per block.
 pub const SAMPLE: u32 = 64;

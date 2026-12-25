@@ -1001,10 +1001,11 @@ where
             let store = &self.set.stores[i];
             part.outcome = Some(st.slots[i].take().unwrap_or_else(|| {
                 Err(Error::Poisoned {
-                    first: store.inner.domain.poisoned().unwrap_or(FirstCause {
-                        op: None,
-                        raw: None,
-                    }),
+                    first: store
+                        .inner
+                        .domain
+                        .poisoned()
+                        .unwrap_or(FirstCause::new(None, None)),
                 })
             }));
         }
@@ -1033,16 +1034,14 @@ where
             if let Some(Ok(n)) = part.outcome {
                 if n < part.need {
                     let store = &self.set.stores[i];
-                    store.inner.domain.poison(FirstCause {
-                        op: None,
-                        raw: None,
-                    });
+                    store.inner.domain.poison(FirstCause::new(None, None));
                     store.wake_frontiers();
                     part.outcome = Some(Err(Error::Poisoned {
-                        first: store.inner.domain.poisoned().unwrap_or(FirstCause {
-                            op: None,
-                            raw: None,
-                        }),
+                        first: store
+                            .inner
+                            .domain
+                            .poisoned()
+                            .unwrap_or(FirstCause::new(None, None)),
                     }));
                 }
             }
@@ -1066,10 +1065,7 @@ where
                     }
                     Some(Err(e)) => failed_append(store, &region, t, synced, e),
                     None => Err(Error::Poisoned {
-                        first: FirstCause {
-                            op: None,
-                            raw: None,
-                        },
+                        first: FirstCause::new(None, None),
                     }),
                 },
                 Ticket::Page { synced } => match &part.outcome {
@@ -1079,10 +1075,7 @@ where
                     }
                     Some(Err(e)) => failed_page(store, t, e),
                     None => Err(Error::Poisoned {
-                        first: FirstCause {
-                            op: None,
-                            raw: None,
-                        },
+                        first: FirstCause::new(None, None),
                     }),
                 },
             });
@@ -1158,13 +1151,13 @@ where
 }
 
 fn ctx(t: &WriteTicket) -> ErrorContext {
-    ErrorContext {
-        region: Some(t.region),
-        range: Some(store_io_core::error::ByteRange {
+    ErrorContext::new(
+        Some(t.region),
+        Some(store_io_core::error::ByteRange {
             start: t.start,
             end: t.end,
         }),
-    }
+    )
 }
 
 #[cfg(all(test, not(loom)))]
@@ -1293,10 +1286,7 @@ mod loom_tests {
             let poisoner = {
                 let d = Arc::clone(&d);
                 loom::thread::spawn(move || {
-                    d.poison(FirstCause {
-                        op: None,
-                        raw: None,
-                    });
+                    d.poison(FirstCause::new(None, None));
                 })
             };
             let key = d.on_poison(Arc::clone(&a) as Arc<dyn PoisonWaker>);

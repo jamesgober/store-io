@@ -490,10 +490,7 @@ where
             }
             result => {
                 let raw = result.err();
-                inner.domain.poison(FirstCause {
-                    op: Some(Op::Write),
-                    raw,
-                });
+                inner.domain.poison(FirstCause::new(Some(Op::Write), raw));
                 self.wake_frontiers();
                 Err(Error::DurabilityUnknown {
                     op: Op::Write,
@@ -515,10 +512,9 @@ where
         let flushed = inner.domain.exclusive_main(|| {
             let r = inner.platform.flush_all(&inner.file);
             if let Err(raw) = r {
-                inner.domain.poison(FirstCause {
-                    op: Some(Op::FlushAll),
-                    raw: Some(raw),
-                });
+                inner
+                    .domain
+                    .poison(FirstCause::new(Some(Op::FlushAll), Some(raw)));
             }
             r
         });

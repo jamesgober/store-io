@@ -200,14 +200,14 @@ fn loss_counts(
     superseded: usize,
 ) -> Losses {
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    Losses {
-        omitted: count(omitted),
-        lost_pages: count(lost_pages),
-        stale_pages: count(stale_pages),
-        full_copies: count(full_copies),
-        superseded: count(superseded),
-        shadow_rollbacks: 0,
-    }
+    // A source with a shadow rollback reported is refused: none carried.
+    let mut losses = Losses::default();
+    losses.omitted = count(omitted);
+    losses.lost_pages = count(lost_pages);
+    losses.stale_pages = count(stale_pages);
+    losses.full_copies = count(full_copies);
+    losses.superseded = count(superseded);
+    losses
 }
 
 /// Whether [`copy_store`] shares the source's blocks with the copy
@@ -316,10 +316,7 @@ impl CopyPlan {
 fn refused(cause: NotWrittenCause, region: Option<RegionId>) -> Error {
     Error::NotWritten {
         cause,
-        ctx: ErrorContext {
-            region,
-            ..ErrorContext::default()
-        },
+        ctx: ErrorContext::new(region, None),
     }
 }
 
@@ -459,10 +456,7 @@ impl Feed {
             .map_err(|e| Error::Io {
                 op: Op::Queue,
                 raw: os_error(&e),
-                ctx: ErrorContext {
-                    region: Some(r.id),
-                    ..ErrorContext::default()
-                },
+                ctx: ErrorContext::new(Some(r.id), None),
             })?;
         Ok((
             handle,
@@ -511,10 +505,10 @@ impl Feed {
     fn wrong(&self, start: u64, end: u64) -> Error {
         let mut e = crate::store::corrupt();
         if let Error::Corruption { ctx, .. } = &mut e {
-            *ctx = ErrorContext {
-                region: Some(self.region),
-                range: Some(store_io_core::error::ByteRange { start, end }),
-            };
+            *ctx = ErrorContext::new(
+                Some(self.region),
+                Some(store_io_core::error::ByteRange { start, end }),
+            );
         }
         e
     }
@@ -1401,10 +1395,7 @@ where
         if f.kind != RegionKind::Slot && f.data_size % self.block() != 0 {
             return Err(Error::NotWritten {
                 cause: NotWrittenCause::Misaligned,
-                ctx: ErrorContext {
-                    region: Some(f.source.id),
-                    ..ErrorContext::default()
-                },
+                ctx: ErrorContext::new(Some(f.source.id), None),
             });
         }
         // A region whose data area can share the source's blocks (D-198):

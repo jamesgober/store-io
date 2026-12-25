@@ -468,10 +468,9 @@ where
             // Durable, yet not what was meant: never. The state cannot
             // follow, so nothing may write after it.
             self.done = true;
-            s.inner.domain.poison(FirstCause {
-                op: Some(Op::Write),
-                raw: None,
-            });
+            s.inner
+                .domain
+                .poison(FirstCause::new(Some(Op::Write), None));
             return Err(corrupt(&r));
         };
         *header = header.after(written);

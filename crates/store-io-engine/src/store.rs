@@ -863,10 +863,7 @@ where
     /// device is hung). Every later write and barrier fails with
     /// [`Error::Poisoned`]; reads keep working.
     pub fn poison(&self) {
-        self.inner.domain.poison(FirstCause {
-            op: None,
-            raw: None,
-        });
+        self.inner.domain.poison(FirstCause::new(None, None));
         for r in self.regions_snapshot() {
             if let Some(f) = &r.frontier {
                 f.wake_all();
@@ -937,10 +934,7 @@ where
         match gone {
             Some((id, reason)) => Err(Error::Corruption {
                 kind: reason.corruption_kind(),
-                ctx: ErrorContext {
-                    region: Some(id),
-                    range: None,
-                },
+                ctx: ErrorContext::new(Some(id), None),
             }),
             None => Err(Error::NotFound { what }),
         }
@@ -1114,10 +1108,7 @@ pub(crate) fn slot_write<P: Platform>(
 ) -> Result<Written, Error> {
     write_slot(q, file, pool, at, next, policy.dsync, domain.pace()).inspect_err(|e| {
         if matches!(e, Error::DurabilityUnknown { .. }) {
-            domain.poison(FirstCause {
-                op: Some(Op::Write),
-                raw: None,
-            });
+            domain.poison(FirstCause::new(Some(Op::Write), None));
         }
     })
 }

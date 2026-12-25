@@ -232,10 +232,7 @@ where
                 .inner
                 .domain
                 .poisoned()
-                .unwrap_or(FirstCause {
-                    op: Some(Op::Write),
-                    raw: None,
-                }),
+                .unwrap_or(FirstCause::new(Some(Op::Write), None)),
         }
     }
 
@@ -528,10 +525,9 @@ where
             // appends overwrite the span its records announced: the store is
             // poisoned instead and the claim kept.
             let s = self.region.store();
-            s.inner.domain.poison(FirstCause {
-                op: Some(Op::Write),
-                raw: None,
-            });
+            s.inner
+                .domain
+                .poison(FirstCause::new(Some(Op::Write), None));
             s.wake_frontiers();
             return;
         }
@@ -895,10 +891,9 @@ mod tests {
     fn test_an_empty_tails_last_drop_on_a_poisoned_store_gives_the_claim_back() {
         let (s, wal) = region();
         let c = wal.combining().unwrap();
-        s.inner.domain.poison(FirstCause {
-            op: Some(Op::Write),
-            raw: None,
-        });
+        s.inner
+            .domain
+            .poison(FirstCause::new(Some(Op::Write), None));
         drop(c);
         assert!(!frontier(&wal).claimed());
     }
@@ -924,10 +919,9 @@ mod tests {
         let c = wal.combining().unwrap();
         let _p = c.append(b"staged").unwrap();
         let pass = c.pass().unwrap();
-        s.inner.domain.poison(FirstCause {
-            op: Some(Op::Write),
-            raw: None,
-        });
+        s.inner
+            .domain
+            .poison(FirstCause::new(Some(Op::Write), None));
         let mut t = c.tail().lock();
         let e = c.write_tail(&mut t, &pass).unwrap_err();
         assert!(matches!(e, Error::Poisoned { .. }), "{e:?}");

@@ -157,10 +157,7 @@ fn test_satisfied_barrier_keeps_its_result_after_later_poison() {
 #[test]
 fn test_explicit_poison_wakes_and_fails_followers() {
     let d = Arc::new(Domain::new());
-    d.poison(FirstCause {
-        op: None,
-        raw: None,
-    });
+    d.poison(FirstCause::new(None, None));
     assert!(matches!(
         d.barrier(d.ticket(), |_, _| Ok(())),
         Err(Error::Poisoned { .. })
@@ -364,10 +361,7 @@ fn test_a_flush_finishing_after_poison_satisfies_nothing() {
     let d = Domain::new();
     let need = d.ticket();
     let r = d.barrier(need, |_, _| {
-        d.poison(FirstCause {
-            op: Some(Op::Write),
-            raw: None,
-        });
+        d.poison(FirstCause::new(Some(Op::Write), None));
         Ok(())
     });
     assert!(matches!(r, Err(Error::Poisoned { .. })), "{r:?}");
@@ -416,10 +410,7 @@ fn test_flushes_behind_an_unfinished_one_stay_within_the_window() {
         let (need, r) = h.join().unwrap_or((
             0,
             Err(Error::Poisoned {
-                first: FirstCause {
-                    op: None,
-                    raw: None,
-                },
+                first: FirstCause::new(None, None),
             }),
         ));
         assert!(r.is_ok(), "barrier {need}: {r:?}");
@@ -583,10 +574,7 @@ fn test_a_waiting_full_flush_goes_before_new_leaders() {
     let (f, r) = (on_full.recv_timeout(LONG), on_data.recv_timeout(LONG));
     if f.is_err() || r.is_err() {
         // Free whatever is stuck before failing, so the test never hangs.
-        d.poison(FirstCause {
-            op: None,
-            raw: None,
-        });
+        d.poison(FirstCause::new(None, None));
         d.drop_leadership();
     }
     assert_eq!((f, r), (Ok(()), Ok(true)));
@@ -622,10 +610,7 @@ fn test_every_poisoning_wakes_the_poison_wakers() {
     type Poisoning = fn(&Domain);
     let ways: [Poisoning; 3] = [
         |d| {
-            d.poison(FirstCause {
-                op: None,
-                raw: None,
-            });
+            d.poison(FirstCause::new(None, None));
         },
         |d| {
             let r = d.barrier(d.ticket(), |_, _| Err(None));

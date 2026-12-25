@@ -72,13 +72,13 @@ pub(crate) struct Passes {
 }
 
 fn dep_ctx(d: &DurableReceipt) -> ErrorContext {
-    ErrorContext {
-        region: Some(d.region),
-        range: Some(ByteRange {
+    ErrorContext::new(
+        Some(d.region),
+        Some(ByteRange {
             start: d.start,
             end: d.through,
         }),
-    }
+    )
 }
 
 /// Checks `deps` for a write that can reach `reach` (the written region's

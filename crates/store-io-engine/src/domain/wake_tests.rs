@@ -283,10 +283,7 @@ fn test_poison_wakes_barriers_asleep_in_a_bucket() {
     until_issued(&d, 1);
     let followers: Vec<_> = (0..2).map(|_| barrier(&d, need)).collect();
     until_waiting(&d, 2);
-    d.poison(FirstCause {
-        op: None,
-        raw: None,
-    });
+    d.poison(FirstCause::new(None, None));
     for f in &followers {
         assert_eq!(
             f.recv_timeout(LONG),
@@ -426,10 +423,7 @@ fn test_yields_that_run_out_are_counted() {
     assert_eq!(missed(&d), 1, "ran out, and not counted");
     d.yield_to(0);
     assert_eq!(missed(&d), 0, "reached, and not forgotten");
-    d.poison(FirstCause {
-        op: None,
-        raw: None,
-    });
+    d.poison(FirstCause::new(None, None));
     d.yield_to(1);
     assert_eq!(missed(&d), 0, "poison counted as a miss");
 }

@@ -4,6 +4,7 @@
 //! can be opened. Unprivileged throughout; what cannot be read is listed in
 //! `missing`.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -17,9 +18,9 @@ use crate::sys;
 /// Most layers walked below a filesystem.
 const MAX_DEPTH: usize = 16;
 /// Most sysfs nodes visited in one walk.
-const MAX_NODES: usize = 64;
+const MAX_NODES: usize = 1024;
 /// Most `slaves/` entries considered per node.
-const MAX_SLAVES: usize = 64;
+const MAX_SLAVES: usize = 512;
 /// Longest sysfs attribute read.
 const SYSFS_READ_MAX: usize = 4096;
 /// Longest string kept from a device (model, firmware).
@@ -40,31 +41,68 @@ pub(crate) fn read_sysfs(path: &Path) -> Option<String> {
 
 // ----- the walk -------------------------------------------------------------
 
+/// A disk a walk reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Leaf {
+    /// Its sysfs node.
+    pub node: PathBuf,
+    /// Whether the devices above it hand flushes down: `WriteBack` when all
+    /// do (or none is above), `WriteThrough` when one of them drops them.
+    /// The block layer drops a flush at the queue it enters, and a volume's
+    /// queue keeps the mode its disks had when it was set up: a disk whose
+    /// cache was turned on later gets none.
+    pub above: OsCacheMode,
+}
+
 /// Result of a stack walk.
 #[derive(Debug, Default)]
 pub(crate) struct StackWalk {
     /// Layers in first-seen order, without duplicates.
     pub layers: Vec<StackLayer>,
-    /// The first leaf disk reached (members of a mirror share one report).
-    pub leaf: Option<PathBuf>,
-    /// Every leaf reached, in walk order (the device identity lists them
-    /// all, PLANNING R5.2).
-    pub leaves: Vec<PathBuf>,
+    /// Every leaf disk reached, in walk order: the class is the weakest
+    /// one's, and the device identity lists them all (PLANNING R5.2).
+    pub leaves: Vec<Leaf>,
+    /// The cache mode of the device the walk started at, when it is one
+    /// built from others: `WriteBack` when a flush reaches its driver.
+    top: Option<OsCacheMode>,
+    /// A flush is dropped above a layer that may hold writes itself: it
+    /// does not reach all that needs it, whatever `top` says.
+    stopped: bool,
     /// A node could not be classified with confidence.
     pub uncertain: bool,
-    /// A node has members the walk cannot see as slaves: a bcache device
-    /// lists only its backing device, never its cache device, which in
-    /// writeback mode holds acknowledged writes alone.
+    /// An LVM RAID volume: its level, and so whether it has a write hole,
+    /// is not known (its members all are).
+    pub level_unknown: bool,
+    /// A disk under the store was not reached: nothing is known of it.
+    pub unseen: bool,
+    /// A node has members the walk does not rely on seeing as slaves: a
+    /// bcache device's cache, which in writeback mode holds acknowledged
+    /// writes alone.
     pub hidden_members: bool,
+}
+
+impl StackWalk {
+    /// The mode of the queue the file system's flushes enter, where that is
+    /// a device built from others and one it takes reaches every layer that
+    /// may hold writes; else `None`.
+    pub(crate) fn top(&self) -> Option<OsCacheMode> {
+        self.top.filter(|_| !self.stopped)
+    }
 }
 
 /// Walks `/sys/dev/block/<major>:<minor>` down to the leaf devices.
 pub(crate) fn walk(major: u32, minor: u32) -> Option<StackWalk> {
     let start = fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).ok()?;
+    Some(walk_at(start))
+}
+
+/// Walks from the canonical sysfs node `start` down to the leaf devices
+/// (a test's fixture tree, or `walk`'s node).
+pub(crate) fn walk_at(start: PathBuf) -> StackWalk {
     let mut w = StackWalk::default();
-    let mut visited = 0;
-    visit(&mut w, start, 0, &mut visited);
-    Some(w)
+    let mut seen = HashMap::new();
+    visit(&mut w, start, 0, OsCacheMode::WriteBack, &mut seen);
+    w
 }
 
 fn push(w: &mut StackWalk, layer: StackLayer) {
@@ -73,35 +111,84 @@ fn push(w: &mut StackWalk, layer: StackLayer) {
     }
 }
 
-fn visit(w: &mut StackWalk, node: PathBuf, depth: usize, visited: &mut usize) {
-    if depth > MAX_DEPTH || *visited >= MAX_NODES {
-        w.uncertain = true;
-        return;
+/// The mode that hands down fewer flushes.
+fn fewer_flushes(a: OsCacheMode, b: OsCacheMode) -> OsCacheMode {
+    match (a, b) {
+        (OsCacheMode::WriteThrough, _) | (_, OsCacheMode::WriteThrough) => {
+            OsCacheMode::WriteThrough
+        }
+        (OsCacheMode::WriteBack, OsCacheMode::WriteBack) => OsCacheMode::WriteBack,
+        _ => OsCacheMode::Unknown,
     }
-    *visited += 1;
+}
+
+/// `node`'s `queue/write_cache`.
+fn queue_mode(node: &Path) -> Option<OsCacheMode> {
+    read_sysfs(&node.join("queue/write_cache"))
+        .as_deref()
+        .map(parse_cache_mode)
+}
+
+/// Visits `node`, `above` telling what the devices over it do with flushes
+/// ([`Leaf::above`]). `seen` holds every node visited with the least it was
+/// visited with: a node is visited again only with less.
+fn visit(
+    w: &mut StackWalk,
+    node: PathBuf,
+    depth: usize,
+    above: OsCacheMode,
+    seen: &mut HashMap<PathBuf, OsCacheMode>,
+) {
     // A partition is a linear window onto its parent disk.
     let node = if node.join("partition").is_file() {
         push(w, StackLayer::Linear);
         match node.parent() {
             Some(p) => p.to_path_buf(),
             None => {
-                w.uncertain = true;
+                w.unseen = true;
                 return;
             }
         }
     } else {
         node
     };
+    let above = match seen.get(&node) {
+        Some(&before) => {
+            let least = fewer_flushes(before, above);
+            if least == before {
+                return;
+            }
+            least
+        }
+        None if depth > MAX_DEPTH || seen.len() >= MAX_NODES => {
+            w.unseen = true;
+            return;
+        }
+        None => above,
+    };
+    let _before = seen.insert(node.clone(), above);
 
-    if let Some(uuid) = read_sysfs(&node.join("dm/uuid")) {
+    // A mapped device or an array is never itself a disk. One whose kind
+    // cannot be read is one of unknown kind.
+    let mut composed = false;
+    // Whether it may keep a write in memory until a flush.
+    let mut holds = false;
+    if node.join("dm").is_dir() {
+        composed = true;
         let name = read_sysfs(&node.join("dm/name")).unwrap_or_default();
+        let uuid = read_sysfs(&node.join("dm/uuid")).unwrap_or_default();
+        holds = dm_holds_writes(&name, &uuid);
         match classify_dm(&name, &uuid) {
             Some(l) => push(w, l),
+            None if lvm_raid_member(&name, &uuid) => w.level_unknown = true,
             None => w.uncertain = true,
         }
-    } else if let Some(level) = read_sysfs(&node.join("md/level")) {
+    } else if node.join("md").is_dir() {
+        composed = true;
+        let level = read_sysfs(&node.join("md/level")).unwrap_or_default();
         let policy = read_sysfs(&node.join("md/consistency_policy"));
-        let backlog = read_sysfs(&node.join("md/bitmap/backlog"));
+        let at = node.join("md/bitmap/backlog");
+        let backlog = read_sysfs(&at);
         let c = classify_md(&level, policy.as_deref(), backlog.as_deref());
         if let Some(l) = c.layer {
             push(w, l);
@@ -109,49 +196,77 @@ fn visit(w: &mut StackWalk, node: PathBuf, depth: usize, visited: &mut usize) {
         if c.write_behind {
             push(w, StackLayer::WriteBehind);
         }
-        if c.uncertain {
+        // A backlog that is there and unreadable may be write-behind.
+        if c.uncertain || (backlog.is_none() && at.exists()) {
             w.uncertain = true;
+            holds = true;
         }
     } else if node.join("loop").is_dir() {
         push(w, StackLayer::Loop);
     }
     if node.join("bcache").is_dir() {
         w.hidden_members = true;
-    }
-    if let Some(mode) = read_sysfs(&node.join("bcache/cache_mode")) {
-        if mode.contains("[writeback]") {
-            push(w, StackLayer::WriteBackCache);
+        holds = true;
+        match read_sysfs(&node.join("bcache/cache_mode")) {
+            Some(mode) if mode.contains("[writeback]") => push(w, StackLayer::WriteBackCache),
+            // Its mode can be changed to writeback while the store is open.
+            _ => w.uncertain = true,
         }
     }
 
-    let mut slaves: Vec<PathBuf> = match fs::read_dir(node.join("slaves")) {
-        Ok(rd) => rd
-            .take(MAX_SLAVES + 1)
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+    let mut slaves: Vec<PathBuf> = Vec::new();
+    match fs::read_dir(node.join("slaves")) {
+        Ok(rd) => {
+            for e in rd.take(MAX_SLAVES + 1) {
+                match e {
+                    Ok(e) => slaves.push(e.path()),
+                    Err(_) => w.unseen = true,
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => w.unseen = true,
+    }
     // More members than the walk follows: the leaves it reports are not all
     // of them.
     if slaves.len() > MAX_SLAVES {
-        w.uncertain = true;
+        w.unseen = true;
         slaves.truncate(MAX_SLAVES);
     }
     slaves.sort();
     if slaves.is_empty() {
-        if !w.leaves.contains(&node) {
-            w.leaves.push(node.clone());
-        }
-        if w.leaf.is_none() {
-            w.leaf = Some(node);
+        // Members the walk cannot see.
+        w.unseen |= composed;
+        match w.leaves.iter_mut().find(|l| l.node == node) {
+            Some(l) => l.above = above,
+            None => w.leaves.push(Leaf { node, above }),
         }
         return;
     }
+    // Built from other disks by a driver this walk does not know, which may
+    // be a network's.
+    if !composed && !node.join("bcache").is_dir() {
+        w.uncertain = true;
+        holds = true;
+        if name_bus(&file_name(&node)) == Some(Bus::Remote)
+            && !w.leaves.iter().any(|l| l.node == node)
+        {
+            w.leaves.push(Leaf {
+                node: node.clone(),
+                above,
+            });
+        }
+    }
+    let own = queue_mode(&node).unwrap_or_default();
+    if depth == 0 {
+        w.top = Some(own);
+    }
+    let below = fewer_flushes(above, own);
+    w.stopped |= holds && below != OsCacheMode::WriteBack;
     for s in slaves {
         match fs::canonicalize(&s) {
-            Ok(real) => visit(w, real, depth + 1, visited),
-            Err(_) => w.uncertain = true,
+            Ok(real) => visit(w, real, depth + 1, below, seen),
+            Err(_) => w.unseen = true,
         }
     }
 }
@@ -161,6 +276,11 @@ fn visit(w: &mut StackWalk, node: PathBuf, depth: usize, visited: &mut usize) {
 pub(crate) fn classify_dm(name: &str, uuid: &str) -> Option<StackLayer> {
     let n = name.to_ascii_lowercase();
     let u = uuid.to_ascii_lowercase();
+    // dm-integrity (alone, or under LUKS2) keeps its journal in memory
+    // until a flush or its timer commits it.
+    if u.starts_with("crypt-integrity-") || u.starts_with("crypt-subdev-") {
+        return Some(StackLayer::WriteBackCache);
+    }
     if u.starts_with("crypt-") {
         return Some(StackLayer::Crypt);
     }
@@ -169,6 +289,12 @@ pub(crate) fn classify_dm(name: &str, uuid: &str) -> Option<StackLayer> {
     }
     if u.starts_with("mpath-") || u.starts_with("part") {
         return Some(StackLayer::Linear);
+    }
+    if u.starts_with("lvm-") && (u.ends_with("-vpool") || n.ends_with("_vdata")) {
+        return Some(StackLayer::Dedupe);
+    }
+    if lvm_raid_member(name, uuid) {
+        return None;
     }
     if u.starts_with("lvm-") {
         let thin = u.ends_with("-tpool")
@@ -197,6 +323,30 @@ pub(crate) fn classify_dm(name: &str, uuid: &str) -> Option<StackLayer> {
         return Some(StackLayer::Linear);
     }
     None
+}
+
+/// Whether a device-mapper node is a member of an LVM RAID volume, whose
+/// level (parity or not) needs `dmsetup table`.
+fn lvm_raid_member(name: &str, uuid: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    uuid.to_ascii_lowercase().starts_with("lvm-")
+        && (n.contains("_rimage_") || n.contains("_rmeta_"))
+}
+
+/// Whether a device-mapper node may keep a write, or what finds it again,
+/// in memory until a flush reaches it: dm-integrity, VDO, a thin pool, a
+/// node of unknown kind. The hidden volumes LVM builds a pool from
+/// (`_tdata`, `_vdata`, a RAID member) are plain windows onto their disks.
+fn dm_holds_writes(name: &str, uuid: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let u = uuid.to_ascii_lowercase();
+    match classify_dm(name, uuid) {
+        None => !lvm_raid_member(name, uuid),
+        Some(StackLayer::Dedupe) => !n.ends_with("_vdata"),
+        Some(StackLayer::Thin) => u.ends_with("-tpool") || n.ends_with("-tpool"),
+        Some(StackLayer::WriteBackCache) => u.starts_with("crypt-"),
+        Some(_) => false,
+    }
 }
 
 /// What an md array contributes.
@@ -286,11 +436,8 @@ pub(crate) struct LeafFacts {
 /// Reads the leaf's attributes.
 pub(crate) fn leaf_facts(leaf: &Path) -> LeafFacts {
     let q = leaf.join("queue");
-    let name = leaf
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let cache = read_sysfs(&q.join("write_cache"));
+    let name = file_name(leaf);
+    let cache = queue_mode(leaf);
     let dev = leaf.join("device");
     let model = read_sysfs(&dev.join("model")).and_then(|s| clean(&s));
     let vendor = read_sysfs(&dev.join("vendor")).and_then(|s| clean(&s));
@@ -307,7 +454,7 @@ pub(crate) fn leaf_facts(leaf: &Path) -> LeafFacts {
         .first()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
     LeafFacts {
-        cache_mode: cache.as_deref().map(parse_cache_mode).unwrap_or_default(),
+        cache_mode: cache.unwrap_or_default(),
         cache_mode_read: cache.is_some(),
         fua: read_sysfs(&q.join("fua"))
             .as_deref()
@@ -508,6 +655,34 @@ fn controller_transports(ctrls: &[PathBuf]) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The bus a kernel name alone tells.
+fn name_bus(name: &str) -> Option<Bus> {
+    // Memory only: RAM disks, and null_blk (in memory, or nowhere).
+    if name.starts_with("ram") || name.starts_with("zram") || name.starts_with("nullb") {
+        return Some(Bus::Ram);
+    }
+    // Devices another system or a server keeps: NBD, Ceph RBD, RNBD (RDMA),
+    // DRBD (replicated over the network), ATA over Ethernet, ublk (a
+    // user-space server), s390 DASD (channel-attached), PowerFlex and
+    // Portworx volumes.
+    if [
+        "nbd", "rbd", "rnbd", "drbd", "etherd!", "ublkb", "dasd", "scini", "pxd",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p))
+    {
+        return Some(Bus::Remote);
+    }
+    (name.starts_with("vd") || name.starts_with("xvd")).then_some(Bus::Virtual)
+}
+
+/// The last component of a sysfs node's path: its kernel name.
+fn file_name(node: &Path) -> String {
+    node.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// The interconnect from the kernel name, the sysfs device path, the NVMe
 /// controllers' transports (empty if unknown), and the SCSI vendor and
 /// model.
@@ -537,24 +712,8 @@ pub(crate) fn bus_for(
             Bus::Remote
         };
     }
-    // Memory only: RAM disks, and null_blk (in memory, or nowhere).
-    if name.starts_with("ram") || name.starts_with("zram") || name.starts_with("nullb") {
-        return Bus::Ram;
-    }
-    // Devices another system or a server keeps: NBD, Ceph RBD, RNBD (RDMA),
-    // DRBD (replicated over the network), ATA over Ethernet, ublk (a
-    // user-space server), s390 DASD (channel-attached), PowerFlex and
-    // Portworx volumes.
-    if [
-        "nbd", "rbd", "rnbd", "drbd", "etherd!", "ublkb", "dasd", "scini", "pxd",
-    ]
-    .iter()
-    .any(|p| name.starts_with(p))
-    {
-        return Bus::Remote;
-    }
-    if name.starts_with("vd") || name.starts_with("xvd") {
-        return Bus::Virtual;
+    if let Some(bus) = name_bus(name) {
+        return bus;
     }
     // An iSCSI session (`session3`) or a Fibre Channel remote port
     // (`rport-5:0-2`) above the SCSI target.
@@ -850,7 +1009,8 @@ fn ascii(b: &[u8]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+#[allow(clippy::unwrap_used)]
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -889,6 +1049,21 @@ mod tests {
             Some(StackLayer::Linear)
         );
         assert_eq!(classify_dm("vdo0", "VDO-abc"), Some(StackLayer::Dedupe));
+        for (name, uuid) in [
+            ("vg-vpool0-vpool", "LVM-abcdef-vpool"),
+            ("vg-vpool0_vdata", "LVM-abcdef"),
+        ] {
+            assert_eq!(classify_dm(name, uuid), Some(StackLayer::Dedupe), "{name}");
+        }
+        // An integrity journal is held in memory until a flush.
+        for uuid in ["CRYPT-INTEGRITY-a", "CRYPT-SUBDEV-0123-a_dif"] {
+            let layer = classify_dm("a", uuid);
+            assert_eq!(layer, Some(StackLayer::WriteBackCache), "{uuid}");
+        }
+        // An LVM RAID member: with parity or without is not known.
+        for name in ["vg-lv_rimage_0", "vg-lv_rmeta_1"] {
+            assert_eq!(classify_dm(name, "LVM-abcdef"), None, "{name}");
+        }
         assert_eq!(classify_dm("mystery", ""), None);
         assert_eq!(classify_dm("", "garbage\u{0}\u{FFFD}"), None);
     }
@@ -919,6 +1094,283 @@ mod tests {
         assert_eq!(c.layer, None);
         assert!(c.uncertain);
         assert!(classify_md("", None, None).uncertain);
+    }
+
+    /// A sysfs tree: `(path, contents)`, a path ending in `/` a directory.
+    pub(crate) fn sysfs(tag: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("sio-walk-{tag}-{}", std::process::id()));
+        let _gone = fs::remove_dir_all(&root);
+        for (path, text) in files {
+            let at = root.join(path);
+            if path.ends_with('/') {
+                fs::create_dir_all(&at).unwrap();
+                continue;
+            }
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(&at, text).unwrap();
+        }
+        root
+    }
+
+    pub(crate) fn link(root: &Path, from: &str, to: &str) {
+        let at = root.join(from);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(root.join(to), at).unwrap();
+    }
+
+    fn names(w: &StackWalk) -> Vec<String> {
+        w.leaves
+            .iter()
+            .map(|l| l.node.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Every member of an array is a leaf, each with its own facts.
+    #[test]
+    fn test_walk_lists_every_member() {
+        let root = sysfs(
+            "members",
+            &[
+                ("md0/md/level", "raid1"),
+                ("sda/slaves/", ""),
+                ("sda/queue/write_cache", "write through"),
+                ("sdb/slaves/", ""),
+                ("sdb/queue/write_cache", "write back"),
+            ],
+        );
+        link(&root, "md0/slaves/sda", "sda");
+        link(&root, "md0/slaves/sdb", "sdb");
+        let w = walk_at(root.join("md0"));
+        assert_eq!(names(&w), ["sda", "sdb"]);
+        assert_eq!(w.layers, [StackLayer::Mirror]);
+        assert!(!w.uncertain);
+        let modes: Vec<OsCacheMode> = w
+            .leaves
+            .iter()
+            .map(|l| leaf_facts(&l.node).cache_mode)
+            .collect();
+        assert_eq!(modes, [OsCacheMode::WriteThrough, OsCacheMode::WriteBack]);
+        let _gone = fs::remove_dir_all(&root);
+    }
+
+    /// A flush is dropped at the first queue that takes none: a disk under a
+    /// volume set up while it had no cache, on any of the paths to it.
+    #[test]
+    fn test_walk_follows_flushes_down() {
+        let root = sysfs(
+            "flushes",
+            &[
+                ("dm-0/dm/uuid", "CRYPT-LUKS2-a"),
+                ("dm-0/queue/write_cache", "write back"),
+                ("dm-1/dm/uuid", "LVM-a"),
+                ("dm-1/queue/write_cache", "write through"),
+                ("dm-2/dm/uuid", "LVM-b"),
+                ("dm-2/queue/write_cache", "write back"),
+                ("dm-3/dm/uuid", "LVM-c"),
+                ("sda/queue/write_cache", "write back"),
+                ("sdb/queue/write_cache", "write back"),
+            ],
+        );
+        for (from, to) in [
+            ("dm-0/slaves/dm-2", "dm-2"),
+            ("dm-0/slaves/dm-1", "dm-1"),
+            ("dm-1/slaves/sda", "sda"),
+            ("dm-2/slaves/sda", "sda"),
+            ("dm-2/slaves/sdb", "sdb"),
+            ("dm-3/slaves/sdb", "sdb"),
+        ] {
+            link(&root, from, to);
+        }
+        let above = |node: &str| {
+            let w = walk_at(root.join(node));
+            let mut v: Vec<_> = names(&w)
+                .into_iter()
+                .zip(w.leaves.iter().map(|l| l.above))
+                .collect();
+            v.sort_by(|a, b| a.0.cmp(&b.0));
+            (w.top, v)
+        };
+        let (wb, wt, unknown) = (
+            OsCacheMode::WriteBack,
+            OsCacheMode::WriteThrough,
+            OsCacheMode::Unknown,
+        );
+        let at = |n: &str, m| (n.to_owned(), m);
+        assert_eq!(above("sda"), (None, vec![at("sda", wb)]));
+        assert_eq!(above("dm-1"), (Some(wt), vec![at("sda", wt)]));
+        assert_eq!(
+            above("dm-2"),
+            (Some(wb), vec![at("sda", wb), at("sdb", wb)])
+        );
+        assert_eq!(
+            above("dm-0"),
+            (Some(wb), vec![at("sda", wt), at("sdb", wb)])
+        );
+        assert_eq!(above("dm-3"), (Some(unknown), vec![at("sdb", unknown)]));
+        // Dropped two devices up.
+        link(&root, "dm-5/slaves/dm-2", "dm-2");
+        fs::create_dir_all(root.join("dm-5/queue")).unwrap();
+        fs::write(root.join("dm-5/queue/write_cache"), "write through").unwrap();
+        assert_eq!(
+            above("dm-5"),
+            (Some(wt), vec![at("sda", wt), at("sdb", wt)])
+        );
+        // The other way round: the path that drops them is walked last.
+        link(&root, "dm-4/slaves/a", "dm-2");
+        link(&root, "dm-4/slaves/b", "dm-1");
+        fs::create_dir_all(root.join("dm-4/queue")).unwrap();
+        fs::write(root.join("dm-4/queue/write_cache"), "write back").unwrap();
+        assert_eq!(
+            above("dm-4"),
+            (Some(wb), vec![at("sda", wt), at("sdb", wb)])
+        );
+        let _gone = fs::remove_dir_all(&root);
+    }
+
+    /// A layer that may hold writes itself, under a queue that drops
+    /// flushes: said, wherever the queue is; the windows a pool is built
+    /// from hold nothing.
+    #[test]
+    fn test_walk_says_when_a_flush_stops_above_what_holds_writes() {
+        let root = sysfs("stopped", &[("sda/queue/write_cache", "write through")]);
+        for (holder, name, uuid, stops) in [
+            ("dm-9", "a", "CRYPT-INTEGRITY-a", true),
+            ("dm-9", "a", "strange", true),
+            ("dm-9", "vg-p-tpool", "LVM-a-tpool", true),
+            ("dm-9", "vg-v-vpool", "LVM-a-vpool", true),
+            ("dm-9", "vg-p_tdata", "LVM-a-tdata", false),
+            ("dm-9", "vg-v_vdata", "LVM-a", false),
+            ("dm-9", "vg-r_rimage_0", "LVM-a", false),
+            ("dm-9", "vg-lv", "LVM-a", false),
+        ] {
+            for (top, own) in [("back", "through"), ("through", "back"), ("back", "back")] {
+                for (path, text) in [
+                    ("dm-8/dm/uuid", "LVM-b"),
+                    ("dm-8/queue/write_cache", &*format!("write {top}")),
+                    (&*format!("{holder}/dm/uuid"), uuid),
+                    (&*format!("{holder}/dm/name"), name),
+                    (
+                        &*format!("{holder}/queue/write_cache"),
+                        &*format!("write {own}"),
+                    ),
+                ] {
+                    fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+                    fs::write(root.join(path), text).unwrap();
+                }
+                if !root.join("dm-8/slaves").exists() {
+                    link(&root, "dm-8/slaves/x", holder);
+                    link(&root, &format!("{holder}/slaves/x"), "sda");
+                }
+                let w = walk_at(root.join("dm-8"));
+                let want = stops && (top, own) != ("back", "back");
+                assert_eq!(w.stopped, want, "{name} {uuid}: {top} over {own}");
+                assert_eq!(w.top().is_none(), want);
+            }
+        }
+        let _gone = fs::remove_dir_all(&root);
+    }
+
+    /// A device built from others by a driver the walk does not know is of
+    /// unknown kind, and one that replicates over a network is judged as
+    /// such.
+    #[test]
+    fn test_walk_does_not_pass_through_an_unknown_driver() {
+        let root = sysfs("driver", &[("sda/slaves/", "")]);
+        link(&root, "drbd0/slaves/sda", "sda");
+        link(&root, "odd0/slaves/sda", "sda");
+        let w = walk_at(root.join("odd0"));
+        assert_eq!((names(&w), w.uncertain), (vec!["sda".to_owned()], true));
+        let w = walk_at(root.join("drbd0"));
+        assert!(w.uncertain);
+        assert_eq!(names(&w), ["drbd0", "sda"]);
+        assert_eq!(leaf_facts(&w.leaves[0].node).bus, Bus::Remote);
+        let _gone = fs::remove_dir_all(&root);
+    }
+
+    /// A disk the walk does not reach is told apart from a layer it does not
+    /// know, and a large array is followed whole.
+    #[test]
+    fn test_walk_reaches_every_disk_or_says_so() {
+        let root = sysfs(
+            "many",
+            &[("md0/md/level", "raid10"), ("md1/md/level", "raid10")],
+        );
+        for i in 0..200 {
+            fs::create_dir_all(root.join(format!("sd{i}/slaves"))).unwrap();
+            link(&root, &format!("md0/slaves/sd{i}"), &format!("sd{i}"));
+        }
+        for i in 0..=MAX_SLAVES {
+            link(&root, &format!("md1/slaves/{i}"), "sd0");
+        }
+        let w = walk_at(root.join("md0"));
+        assert_eq!((w.leaves.len(), w.unseen, w.uncertain), (200, false, false));
+        assert!(walk_at(root.join("md1")).unseen);
+        // Deeper than the walk goes.
+        for i in 0..=MAX_DEPTH {
+            link(&root, &format!("d{i}/slaves/n"), &format!("d{}", i + 1));
+        }
+        fs::create_dir_all(root.join(format!("d{}", MAX_DEPTH + 1))).unwrap();
+        let w = walk_at(root.join("d0"));
+        assert!(w.unseen && w.leaves.is_empty());
+        assert!(!walk_at(root.join("d1")).unseen);
+        let _gone = fs::remove_dir_all(&root);
+    }
+
+    /// An array or mapped device whose members are not listed or whose kind
+    /// cannot be read, a member that leads nowhere, and a bcache: the walk
+    /// says what it does not know.
+    #[test]
+    fn test_walk_is_uncertain_about_what_it_cannot_see() {
+        let root = sysfs(
+            "unseen",
+            &[
+                ("md0/md/level", "raid1"),
+                ("md0/slaves/", ""),
+                ("dm-0/dm/uuid", "LVM-abc"),
+                ("dm-0/dm/name", "vg-lv"),
+                ("dm-1/dm/uuid", "LVM-abc"),
+                ("dm-1/dm/name", "vg-lv2"),
+                ("bcache0/bcache/", ""),
+                ("bcache0/slaves/", ""),
+                ("bcache1/bcache/cache_mode", "[writethrough] writeback"),
+                ("bcache1/slaves/", ""),
+                ("bcache2/bcache/cache_mode", "writethrough [writeback]"),
+                ("bcache2/slaves/", ""),
+                ("sda/slaves/", ""),
+                ("sdb/queue/", ""),
+                ("dm-2/dm/", ""),
+                ("dm-3/dm/uuid", "LVM-abc"),
+                ("dm-3/dm/name", "vg-lv_rimage_0"),
+                ("md1/md/", ""),
+                ("md2/md/level", "raid1"),
+                ("md2/md/bitmap/backlog/", ""),
+            ],
+        );
+        link(&root, "dm-1/slaves/gone", "nowhere");
+        for n in ["dm-2", "dm-3", "md1", "md2"] {
+            link(&root, &format!("{n}/slaves/sda"), "sda");
+        }
+        for (node, uncertain, unseen) in [
+            ("md0", false, true),
+            ("dm-0", false, true),
+            ("dm-1", false, true),
+            ("dm-2", true, false),
+            ("dm-3", false, false),
+            ("md1", true, false),
+            ("md2", true, false),
+            ("bcache0", true, false),
+            ("bcache1", true, false),
+            ("bcache2", false, false),
+            ("sda", false, false),
+            ("sdb", false, false),
+        ] {
+            let w = walk_at(root.join(node));
+            assert_eq!((w.uncertain, w.unseen), (uncertain, unseen), "{node}");
+            assert_eq!(w.level_unknown, node == "dm-3", "{node}");
+        }
+        let w = walk_at(root.join("bcache2"));
+        assert_eq!(w.layers, [StackLayer::WriteBackCache]);
+        let _gone = fs::remove_dir_all(&root);
     }
 
     #[test]

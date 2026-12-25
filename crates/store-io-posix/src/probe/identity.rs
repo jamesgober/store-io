@@ -122,9 +122,16 @@ pub(crate) fn fs_counts(
 /// Whether an XFS mount keeps part of the file system on another device
 /// (`logdev=`, `rtdev=` in its super options).
 pub(crate) fn xfs_uses_other_devices(super_options: &str) -> bool {
-    super_options
-        .split(',')
-        .any(|o| o.starts_with("logdev=") || o.starts_with("rtdev="))
+    xfs_other_devices(super_options).next().is_some()
+}
+
+/// The devices an XFS mount names in its super options besides its own
+/// (`logdev=`, `rtdev=`).
+pub(crate) fn xfs_other_devices(super_options: &str) -> impl Iterator<Item = &str> {
+    super_options.split(',').filter_map(|o| {
+        o.strip_prefix("logdev=")
+            .or_else(|| o.strip_prefix("rtdev="))
+    })
 }
 
 fn add(id: &mut DeviceIdentity, dev: (u32, u32), hosted: bool, depth: usize) {
@@ -136,10 +143,10 @@ fn add(id: &mut DeviceIdentity, dev: (u32, u32), hosted: bool, depth: usize) {
         id.complete = false;
         return;
     };
-    if walk.uncertain || walk.hidden_members || walk.leaves.is_empty() {
+    if walk.uncertain || walk.unseen || walk.hidden_members || walk.leaves.is_empty() {
         id.complete = false;
     }
-    for leaf in &walk.leaves {
+    for block::Leaf { node: leaf, .. } in &walk.leaves {
         if leaf.join("loop").is_dir() {
             // A loop device is a file on another device: that device is
             // named (so two loop devices on one disk are one device), but

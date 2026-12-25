@@ -716,7 +716,8 @@ fn test_two_files_in_one_directory_share_a_device_and_differ_as_files() {
 
 /// Whether the block stack under `dev` (an `st_dev`) holds a device-mapper
 /// node whose uuid has none of the prefixes the probe classifies
-/// unprivileged (`CRYPT-`, `VDO-`, `mpath-`, `part`, `LVM-`).
+/// unprivileged (`CRYPT-`, `VDO-`, `mpath-`, `part`, `LVM-`), an LVM RAID
+/// volume, or a bcache.
 fn unclassified_dm(dev: u64) -> bool {
     let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
     let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
@@ -739,9 +740,12 @@ fn unclassified_dm(dev: u64) -> bool {
                 .iter()
                 .any(|k| u.starts_with(k))
                 || name.trim().to_ascii_lowercase().starts_with("vdo");
-            if !known {
+            // An LVM RAID volume's level is not known either.
+            if !known || name.contains("_rimage_") || name.contains("_rmeta_") {
                 return true;
             }
+        } else if node.join("bcache").is_dir() {
+            return true;
         }
         let Ok(rd) = std::fs::read_dir(node.join("slaves")) else {
             return false;

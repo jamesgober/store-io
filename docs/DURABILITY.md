@@ -52,17 +52,19 @@ Source: [`crates/store-io-core/src/class.rs`](../crates/store-io-core/src/class.
 The decision is a pure function of the evidence and the caller's trust inputs (section 6), with no I/O, so the same report always gives the same class. The rules apply in this order:
 
 1. **Unsafe**, if any unsafe reason applies (section 4): an unsafe file system (tmpfs, ramfs, FUSE, a network file system, overlayfs, FAT or exFAT, a pass-through file system such as 9p, drvfs or virtiofs, bcachefs), a RAM disk, direct I/O that is not honoured, data journaling, no write barriers, disabled syncs, compressed or software-encrypted files, flushes the OS reports unsupported or suppresses, Windows "turn off write-cache buffer flushing", parity RAID with a write hole, or a missing full-flush primitive on macOS. The unverified reasons that also apply are reported alongside.
-2. **Unverified**, if any unverified reason applies: an unqualified file system, a weak error mode, write-through reported over a cache whose presence is unknown, a USB device, a write-behind mirror member, a filter driver, a loop device, or a hypervisor; on macOS, a device not known to be internal, or a full-flush primitive not checked. An attestation lifts this to `FlushRequired`.
-3. Otherwise the stack is clean, and two facts can still block power-safe without making the stack unsafe: a layer that may allocate on overwrite (thin provisioning, deduplication, a virtual-disk file, a copy-on-write file system, a sparse file, or a container whose blocks a writable open found shared with another file or could not read whole: a reflink copy, D-198) and a write-back cache layer. Each adds its reason to the report; macOS also blocks power-safe.
+2. **Unverified**, if any unverified reason applies: an unqualified file system, a weak error mode, write-through reported over a cache whose presence is unknown, a USB device, a write-behind mirror member, a filter driver, a loop device, a remote target, a storage pool, a hypervisor, or mount options or file flags that could not be read; on macOS, a device not known to be internal, or a full-flush primitive not checked. An attestation lifts this to `FlushRequired`.
+3. Otherwise nothing known makes the stack unsafe, and three facts can still block power-safe: a layer that may allocate on overwrite (thin provisioning, deduplication, a virtual-disk file, a copy-on-write file system, a sparse file, or a container whose blocks a writable open found shared with another file or could not read whole: a reflink copy, D-198), a write-back cache layer, and, on Linux, a stack that could not be followed whole (`Stack` is listed as missing). The first two add their reason to the report; macOS also blocks power-safe.
 4. **PowerSafe (certified)**, if the caller supplies a certificate, nothing blocks power-safe, and the device has not reported a failed backup.
 5. If the device reports **no volatile write cache** and nothing blocks power-safe:
    - health readable and the backup working: **PowerSafe**;
-   - health reports a failed backup: **FlushRequired** (reason `BackupFailed`);
+   - health reports a failed backup: **FlushRequired** where the OS passes flushes, **Unverified** where that is not known (reason `BackupFailed`; known to pass none is `Unsafe`, step 1);
    - health unreadable: **FlushRequired**, flagged in the report as a *power-safe candidate*.
 6. **FlushRequired**, if the operating system is known to pass flushes to the device: on Windows, the class driver reports flush support; on Linux, the block queue's cache mode is `write back`; on macOS, the full-flush primitive is supported (on an internal device: step 2).
-7. Otherwise **Unverified**, with reason `CacheStateUnknown`.
+7. Otherwise **Unverified**, with reason `CacheStateUnknown` (an attestation lifts it as in step 2).
 
-Missing evidence never raises the class: a fact that cannot be read stays unknown, and every rule needs a known fact to promote. A device that reports a volatile cache, under an OS that passes flushes, is therefore `FlushRequired` however much else is missing, and a device whose cache state cannot be read at all is `Unverified`.
+A store over several disks is decided on its weakest member ([Platforms](./PLATFORMS.md), Linux).
+
+Missing evidence never raises the class: a fact that cannot be read stays unknown, and every rule needs a known fact to promote. A device that reports a volatile cache, under an OS that passes flushes, on a file system whose options and flags were read, is therefore `FlushRequired` however much else is missing, and a device whose cache state cannot be read at all is `Unverified`.
 
 Source: [`crates/store-io-core/src/decide.rs`](../crates/store-io-core/src/decide.rs) (`decide`, `unsafe_reasons`, `unverified_reasons`, `flushes_reach_device`), [`crates/store-io-core/src/evidence.rs`](../crates/store-io-core/src/evidence.rs)
 
@@ -75,25 +77,25 @@ A reason says why a device is below power-safe, or why it was refused. The repor
 | Reason | Text | Effect | Raised when |
 |---|---|---|---|
 | `FsUnsafe` | filesystem cannot provide durable direct I/O (tmpfs, FUSE, network, 9p, FAT, RAM disk) | Unsafe | The file system is tmpfs/ramfs, FUSE, network, overlay, FAT/exFAT, pass-through or bcachefs; or the device is a RAM disk; or direct I/O is known not to be honoured. |
-| `FsUnqualified` | filesystem not yet qualified for durable writes | Unverified | ReFS, HFS+, btrfs, ZFS, F2FS, Linux ntfs3, or an unrecognised file system. Qualified today: NTFS, ext4 (including ext3 mounts), XFS, APFS, a raw block device. |
+| `FsUnqualified` | filesystem not yet qualified for durable writes, or its mount options or file flags could not be read | Unverified | ReFS, HFS+, btrfs, ZFS, F2FS, Linux ntfs3, or an unrecognised file system; or any file system whose mount options or file flags could not be read (`MountOptions` or `InodeFlags` is then listed as missing): one of them may be what drops flushes. Qualified today: NTFS, ext4 (including ext3 mounts), XFS, APFS, a raw block device. |
 | `DataJournal` | mounted with data journaling | Unsafe | ext4 `data=journal`, or the file's `+j` attribute. |
 | `NoBarrier` | mounted without write barriers | Unsafe | `nobarrier`, `barrier=0`/`none`/`off`, F2FS `fsync_mode=nobarrier`. |
 | `SyncDisabled` | filesystem syncs disabled (for example ZFS sync=disabled) | Unsafe | `sync=disabled`, or an overlay mounted `volatile`. |
 | `InodeFlags` | file has data journaling, compression or software encryption enabled | Unsafe | The file is compressed or encrypted (inode flags, `statx` attributes, mount-level compression on Linux; compressed or EFS-encrypted attributes on Windows). |
-| `WeakErrorMode` | errors=continue or no journal: metadata errors may be ignored | Unverified | `errors=continue`, `journal_async_commit`, `noload`, `norecovery`, or an external journal (`journal_dev=`, `journal_path=`). |
+| `WeakErrorMode` | errors=continue or no journal: metadata errors may be ignored | Unverified | `errors=continue`, `journal_async_commit`, `noload`, `norecovery`, an ext4 without a journal, or an external journal (`journal_dev=`, `journal_path=`). |
 | `FlushSuppressed` | operating system reports write-through over a device with a volatile cache | Unsafe | The OS cache mode is write-through while the device reports a volatile cache that is not known to be disabled. |
 | `FlushUnsupported` | operating system reports that cache flushes are not supported | Unsafe | Windows only: the class driver reports no flush support. |
 | `UserPowerProtection` | "turn off write-cache buffer flushing" is set and no power protection is attested | Unsafe | Windows only: the user-defined power protection setting is on. An attestation does not lift it; only an override does. |
 | `ParityWriteHole` | parity RAID without a write journal or partial parity log | Unsafe | An MD RAID 4/5/6 array whose consistency policy is neither `journal` nor `ppl`, or cannot be read. |
 | `WriteBehind` | mirror member acknowledges before writing (write-behind) | Unverified | An MD array whose write-intent bitmap has a non-zero write-behind backlog. |
-| `CacheLayer` | a write-back cache layer sits in the stack | Blocks power-safe | An LVM cache or writecache volume, or bcache in write-back mode. |
+| `CacheLayer` | a write-back cache layer sits in the stack | Blocks power-safe | An LVM cache or writecache volume, bcache in write-back mode, or dm-integrity (its journal is held in memory until a flush). |
 | `AllocatingLayer` | a thin, copy-on-write or virtual-disk layer may allocate on overwrite | Blocks power-safe; Unverified for a loop device | An LVM thin pool or snapshot, VDO deduplication, a copy-on-write file system, a sparse file (Windows), or a container that shares blocks with a reflink copy or whose extent map cannot be read whole (`StoreReport::shared`; for sharing found, `Store::unshare` ends it at the next open); a loop device makes it Unverified. A virtual-disk-file layer is reported for a macOS disk image. |
 | `Hypervisor` | running under a hypervisor without a certificate for this volume type | Unverified | A hypervisor is detected, or the disk is a virtual device. |
 | `FilterDriver` | a filter driver or software encryption layer sits in the stack | Unverified | A filter layer in the stack. Defined, but no backend detects one yet. |
 | `UntrustedBus` | device bus (USB) commonly drops or reorders flushes | Unverified | The device is attached over USB. (An unknown bus does not raise it.) |
 | `RemoteTarget` | device kept by another system: over a network or fabric (NVMe over fabrics, iSCSI, Fibre Channel, NBD, RBD) or a user-space server | Unverified | What it acknowledges is the remote target's to keep, and no evidence of that target's storage reaches the probe. Linux: an NVMe namespace with a controller whose `transport` is not `pcie` (or Apple silicon's `apple-nvme`), every controller of a multipath subsystem counted; a SCSI disk under an iSCSI session or a Fibre Channel remote port, or on an SRP, iSCSI or Fibre Channel host driver; NBD, Ceph RBD, RNBD, DRBD, ATA-over-Ethernet, ublk, s390 DASD, PowerFlex and Portworx devices. Windows: the iSCSI and Fibre Channel bus types. An NVMe transport that cannot be read leaves the bus unknown instead, and the namespace's Identify and SMART data unused (so not power-safe from them). |
 | `StoragePool` | a storage pool (Windows Storage Spaces) with its own resiliency and caching sits under the volume | Unverified | Windows: the disk's bus type is Storage Spaces. (It is not a hypervisor's disk, and the pool's own disks are not probed.) |
-| `BackupFailed` | SMART reports the volatile-memory backup has failed | Demotes power-safe to flush-required | NVMe SMART critical warning bit 4 is set on a device that reports no volatile cache. |
+| `BackupFailed` | SMART reports the volatile-memory backup has failed | Demotes power-safe to flush-required; Unverified where the OS is not known to pass flushes, Unsafe where it passes none | NVMe SMART critical warning bit 4 is set on a device that reports no volatile cache. |
 | `CacheStateUnknown` | volatile write cache state could not be read | Unverified | Write-through reported over a cache of unknown presence, or no rule could show that flushes reach the device. |
 | `FullFlushUnsupported` | the full-flush primitive (macOS F_FULLFSYNC) is not supported, or was not checked | Unsafe if known unsupported, Unverified if unknown | macOS only: `F_FULLFSYNC` refused on the store's file or directory; unknown on a read-only open, which makes no flush check. |
 | `KnownBug` | known kernel or driver bug affecting this configuration | &mdash; | Reserved: no rule raises it yet. |
@@ -105,7 +107,7 @@ Source: [`crates/store-io-core/src/class.rs`](../crates/store-io-core/src/class.
 
 ## 5. Missing evidence
 
-Evidence a backend could not obtain is listed in the report and in the `Unverified` error. Missing evidence is never a reason by itself; it only means a rule that needed the fact could not promote the device.
+Evidence a backend could not obtain is listed in the report and in the `Unverified` error. Two items decide by themselves: without `MountOptions` or `InodeFlags` the store is `Unverified` (`FsUnqualified`), because an option such as `nobarrier` would have gone unseen; and on Linux, without `Stack` it is never `PowerSafe`. Any other only means that a rule that needed the fact could not promote the device.
 
 | Missing | Text | Typically missing when |
 |---|---|---|
@@ -116,8 +118,8 @@ Evidence a backend could not obtain is listed in the report and in the `Unverifi
 | `OsCacheMode` | operating-system cache mode | Linux: no readable `queue/write_cache`; Windows: no write-cache property. |
 | `AtomicFields` | device atomic-write fields | The NVMe namespace data cannot be read. |
 | `DioAlignment` | direct-I/O alignment | Linux: `statx` does not report it (before 6.1, or not supported by the file system); Windows: no storage information. |
-| `Stack` | storage stack layers below the filesystem | Always on Windows (the stack below the volume is not walked); on Linux when the sysfs walk is incomplete or there is no block device to walk from (btrfs, overlay, network, FUSE). |
-| `MountOptions` | filesystem mount options | The mount, or ext4's effective options, cannot be found. |
+| `Stack` | storage stack layers below the filesystem | Always on Windows (the stack below the volume is not walked); on Linux when the sysfs walk met a layer it does not know or a disk it could not reach, or there is no block device to walk from (btrfs, overlay, network, FUSE). |
+| `MountOptions` | filesystem mount options | Linux: ext4's effective options (`/proc/fs/ext4/<dev>/options`), or for another file system the mount in `/proc/self/mountinfo`, cannot be read: a process whose `/proc` is hidden or cut down (systemd's `ProcSubset=pid`, a bare chroot). |
 | `InodeFlags` | file attribute flags | The file system has no inode flags, or they cannot be read. |
 | `PageCache` | page-cache residency of a range (Linux `cachestat`) | Always on Windows; on Linux when `cachestat` is unavailable (before 6.5). |
 

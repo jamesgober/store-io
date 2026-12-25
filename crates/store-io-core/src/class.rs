@@ -104,7 +104,7 @@ flag_enum! {
     pub enum Reason {
         /// filesystem cannot provide durable direct I/O (tmpfs, FUSE, network, 9p, FAT, RAM disk)
         FsUnsafe = 0,
-        /// filesystem not yet qualified for durable writes
+        /// filesystem not yet qualified for durable writes, or its mount options or file flags could not be read
         FsUnqualified = 1,
         /// mounted with data journaling
         DataJournal = 2,

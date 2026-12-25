@@ -258,6 +258,9 @@ pub(crate) fn basename(s: &str) -> Option<&str> {
 /// Durability-relevant mount facts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct MountFacts {
+    /// A data mode is named (`data=`): ext4 has a journal. Without one it
+    /// prints none.
+    pub journaled: bool,
     /// `data=journal`.
     pub data_journal: bool,
     /// `nobarrier` / `barrier=0` / f2fs `fsync_mode=nobarrier`.
@@ -277,6 +280,7 @@ pub(crate) struct MountFacts {
 impl MountFacts {
     /// Unions `other` into `self` (the ext4 options file adds to mountinfo).
     pub(crate) fn merge(&mut self, other: &Self) {
+        self.journaled |= other.journaled;
         self.data_journal |= other.data_journal;
         self.no_barrier |= other.no_barrier;
         self.weak_error_mode |= other.weak_error_mode;
@@ -312,7 +316,11 @@ pub(crate) fn ext4_options_facts(text: &str) -> MountFacts {
 
 fn apply(f: &mut MountFacts, fstype: &str, tok: &str) {
     match tok {
-        "data=journal" => f.data_journal = true,
+        "data=journal" => {
+            f.data_journal = true;
+            f.journaled = true;
+        }
+        "data=ordered" | "data=writeback" => f.journaled = true,
         "nobarrier" | "barrier=0" | "barrier=none" | "barrier=off" | "fsync_mode=nobarrier" => {
             f.no_barrier = true;
         }
@@ -590,7 +598,13 @@ mod tests {
             "rw,relatime",
             "rw,discard,errors=remount-ro,data=ordered",
         );
-        assert_eq!(f, MountFacts::default());
+        assert_eq!(
+            f,
+            MountFacts {
+                journaled: true,
+                ..MountFacts::default()
+            }
+        );
         let f = mount_facts("ext4", "", "");
         assert_eq!(f, MountFacts::default());
         let f = mount_facts("ext4", ",,,=,data=,journal_dev", "");
@@ -600,7 +614,13 @@ mod tests {
     #[test]
     fn test_ext4_options_file() {
         let text = "rw\nbsddf\nnogrpid\nblock_validity\ndioread_nolock\ndelalloc\njournal_checksum\nbarrier\nuser_xattr\nacl\nauto_da_alloc\ndata=ordered\ncommit=5\nmax_batch_time=15000\n";
-        assert_eq!(ext4_options_facts(text), MountFacts::default());
+        assert_eq!(
+            ext4_options_facts(text),
+            MountFacts {
+                journaled: true,
+                ..MountFacts::default()
+            }
+        );
         let text = "rw\nnobarrier\ndata=journal\njournal_async_commit\n";
         let f = ext4_options_facts(text);
         assert!(f.no_barrier && f.data_journal && f.weak_error_mode);

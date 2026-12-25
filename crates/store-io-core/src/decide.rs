@@ -14,20 +14,21 @@
 //! 2. **Unverified** when the evidence could hide suppressed flushes: an
 //!    unqualified filesystem, weak error modes, write-through reported over an
 //!    unreadable cache state, USB bridges, write-behind mirrors, filter
-//!    drivers, loop devices, or a hypervisor without a certificate. An
-//!    attestation lifts this to flush-required.
+//!    drivers, loop devices, a hypervisor without a certificate, or mount
+//!    options or file flags that could not be read. An attestation lifts
+//!    this to flush-required.
 //! 3. Otherwise **power-safe** only when the device itself reports no volatile
 //!    cache, its health shows the backup capacitors working, and no layer can
-//!    allocate on overwrite or cache writes; or when an exact-model
-//!    certificate says so. A device reporting no cache with unreadable health
-//!    is flush-required, flagged as a power-safe candidate. macOS is never
-//!    power-safe.
+//!    allocate on overwrite, cache writes, or (Linux) is unknown; or when an
+//!    exact-model certificate says so. A device reporting no cache with
+//!    unreadable health is flush-required, flagged as a power-safe
+//!    candidate. macOS is never power-safe.
 //! 4. Otherwise **flush-required** when the OS passes flushes to a device with
 //!    a volatile cache.
 //!
 //! Operating-system cache toggles, vendor tables and timings never promote.
 
-use crate::class::{CertId, DurabilityClass, MissingSet, Reason, ReasonSet, ReceiptLabel};
+use crate::class::{CertId, DurabilityClass, Missing, MissingSet, Reason, ReasonSet, ReceiptLabel};
 use crate::evidence::{
     Bus, Evidence, FsKind, OsCacheMode, PlatformKind, SharedExtents, StackLayer, Tri,
 };
@@ -118,17 +119,7 @@ pub fn decide_shared(ev: &Evidence, trust: &Trust, shared: SharedExtents) -> Cla
         );
     }
     if !unverified_r.is_empty() {
-        if let Some(id) = trust.attestation {
-            return ClassDecision {
-                class: DurabilityClass::FlushRequired,
-                label: ReceiptLabel::Attested(id),
-                reasons: unverified_r,
-                missing,
-                power_safe_candidate: false,
-                durable_open: DurableOpen::Allowed,
-            };
-        }
-        return refused(DurabilityClass::Unverified, unverified_r, missing, trust);
+        return unverified(unverified_r, missing, trust);
     }
 
     let d = &ev.device;
@@ -147,7 +138,12 @@ pub fn decide_shared(ev: &Evidence, trust: &Trust, shared: SharedExtents) -> Cla
     if cache_layer {
         reasons.insert(Reason::CacheLayer);
     }
-    let ps_blocked_other = allocating || cache_layer || ev.platform == PlatformKind::MacOs;
+    // A layer the walk could not name, or a disk it could not reach, may
+    // hold writes the others do not (Windows never lists its layers: its
+    // class driver's answers cover the volume).
+    let unknown_layer = ev.platform == PlatformKind::Linux && missing.contains(Missing::Stack);
+    let ps_blocked_other =
+        allocating || cache_layer || unknown_layer || ev.platform == PlatformKind::MacOs;
     let ps_blocked = ps_blocked_other || sharing;
     // Sharing alone keeps the class from PowerSafe: FlushRequired.
     let only_sharing = sharing && !ps_blocked_other;
@@ -173,10 +169,14 @@ pub fn decide_shared(ev: &Evidence, trust: &Trust, shared: SharedExtents) -> Cla
             );
         }
     }
-    if d.cache_present == Tri::No && only_sharing {
-        if d.backup_failed == Tri::Yes {
-            reasons.insert(Reason::BackupFailed);
+    if d.cache_present == Tri::No && d.backup_failed == Tri::Yes {
+        reasons.insert(Reason::BackupFailed);
+        // What it acknowledged may be lost, and no flush is known to reach it.
+        if !flushes_reach_device(ev) {
+            return unverified(reasons, missing, trust);
         }
+    }
+    if d.cache_present == Tri::No && only_sharing {
         // Still a power-safe candidate where its health could not be read.
         return allowed(
             DurabilityClass::FlushRequired,
@@ -195,16 +195,13 @@ pub fn decide_shared(ev: &Evidence, trust: &Trust, shared: SharedExtents) -> Cla
                 missing,
                 false,
             ),
-            Tri::Yes => {
-                reasons.insert(Reason::BackupFailed);
-                allowed(
-                    DurabilityClass::FlushRequired,
-                    ReceiptLabel::Evidence,
-                    reasons,
-                    missing,
-                    false,
-                )
-            }
+            Tri::Yes => allowed(
+                DurabilityClass::FlushRequired,
+                ReceiptLabel::Evidence,
+                reasons,
+                missing,
+                false,
+            ),
             Tri::Unknown => allowed(
                 DurabilityClass::FlushRequired,
                 ReceiptLabel::Evidence,
@@ -224,7 +221,22 @@ pub fn decide_shared(ev: &Evidence, trust: &Trust, shared: SharedExtents) -> Cla
         );
     }
     reasons.insert(Reason::CacheStateUnknown);
-    refused(DurabilityClass::Unverified, reasons, missing, trust)
+    unverified(reasons, missing, trust)
+}
+
+/// `Unverified` for `reasons`: refused, or `FlushRequired` where the caller
+/// attests that flushes reach the device.
+fn unverified(reasons: ReasonSet, missing: MissingSet, trust: &Trust) -> ClassDecision {
+    let Some(id) = trust.attestation else {
+        return refused(DurabilityClass::Unverified, reasons, missing, trust);
+    };
+    allowed(
+        DurabilityClass::FlushRequired,
+        ReceiptLabel::Attested(id),
+        reasons,
+        missing,
+        false,
+    )
 }
 
 /// Whether the OS is known to pass flushes to the device.
@@ -285,6 +297,15 @@ fn unsafe_reasons(ev: &Evidence) -> ReasonSet {
     {
         r.insert(Reason::FlushSuppressed);
     }
+    // What it acknowledged may be lost, and no flush is sent to it (Windows
+    // answers for its flushes above).
+    if matches!(ev.platform, PlatformKind::Linux | PlatformKind::Sim)
+        && d.os_cache_mode == OsCacheMode::WriteThrough
+        && d.cache_present == Tri::No
+        && d.backup_failed == Tri::Yes
+    {
+        r.insert(Reason::BackupFailed);
+    }
     if ev.stack.contains(&StackLayer::ParityUnprotected) {
         r.insert(Reason::ParityWriteHole);
     }
@@ -305,6 +326,11 @@ fn unverified_reasons(ev: &Evidence) -> ReasonSet {
             | FsKind::Ntfs3
             | FsKind::Other
     ) {
+        r.insert(Reason::FsUnqualified);
+    }
+    // An option or flag that was not read may be the one that drops
+    // flushes: the file system is not shown to be a qualified one.
+    if ev.missing.contains(Missing::MountOptions) || ev.missing.contains(Missing::InodeFlags) {
         r.insert(Reason::FsUnqualified);
     }
     if fs.weak_error_mode {
@@ -450,6 +476,19 @@ mod tests {
     fn test_failed_backup_demotes_power_safe() {
         let mut ev = plp_linux();
         ev.device.backup_failed = Tri::Yes;
+        let d = decide(&ev, &Trust::default());
+        assert_eq!(d.class, DurabilityClass::Unsafe, "no flush is sent");
+        assert!(d.reasons.contains(Reason::BackupFailed));
+        let t = Trust {
+            attestation: Some(CertId(3)),
+            ..Trust::default()
+        };
+        assert_eq!(decide(&ev, &t).class, DurabilityClass::Unsafe);
+        ev.device.os_cache_mode = OsCacheMode::Unknown;
+        let d = decide(&ev, &Trust::default());
+        assert_eq!(d.class, DurabilityClass::Unverified, "not known to be");
+        assert!(d.reasons.contains(Reason::BackupFailed));
+        ev.device.os_cache_mode = OsCacheMode::WriteBack;
         let d = decide(&ev, &Trust::default());
         assert_eq!(d.class, DurabilityClass::FlushRequired);
         assert!(d.reasons.contains(Reason::BackupFailed));
@@ -634,6 +673,72 @@ mod tests {
         assert_eq!(d.label, ReceiptLabel::Certified(CertId(3)));
     }
 
+    /// A file system whose options or flags were not read is not shown to
+    /// keep its barriers: refused, unless attested or overridden.
+    #[test]
+    fn test_unread_options_or_flags_are_unverified() {
+        for m in [Missing::MountOptions, Missing::InodeFlags] {
+            for base in [plp_linux(), consumer_linux()] {
+                let mut ev = base;
+                ev.missing.insert(m);
+                let d = decide(&ev, &Trust::default());
+                assert_eq!(d.class, DurabilityClass::Unverified, "{m:?}");
+                assert_eq!(d.durable_open, DurableOpen::RefusedUnverified);
+                assert!(d.reasons.contains(Reason::FsUnqualified));
+                assert!(d.missing.contains(m), "the error names it");
+                let mut t = Trust {
+                    certificate: Some(CertId(1)),
+                    ..Trust::default()
+                };
+                assert_eq!(decide(&ev, &t).class, DurabilityClass::Unverified);
+                t.attestation = Some(CertId(2));
+                let d = decide(&ev, &t);
+                assert_eq!(d.class, DurabilityClass::FlushRequired);
+                assert_eq!(d.label, ReceiptLabel::Attested(CertId(2)));
+            }
+        }
+    }
+
+    /// Linux: a stack the walk could not follow whole is never power-safe,
+    /// whatever its disks report and with a certificate too; flushed where
+    /// the kernel flushes it.
+    #[test]
+    fn test_an_unknown_layer_blocks_power_safe_on_linux() {
+        let mut ev = plp_linux();
+        ev.missing.insert(Missing::Stack);
+        assert_eq!(class(&ev).0, DurabilityClass::Unverified);
+        let t = Trust {
+            certificate: Some(CertId(1)),
+            ..Trust::default()
+        };
+        assert_eq!(decide(&ev, &t).class, DurabilityClass::Unverified);
+        ev.device.os_cache_mode = OsCacheMode::WriteBack;
+        assert_eq!(class(&ev).0, DurabilityClass::FlushRequired);
+        assert_eq!(decide(&ev, &t).class, DurabilityClass::FlushRequired);
+        // Windows never lists its layers.
+        ev.platform = PlatformKind::Windows;
+        assert_eq!(class(&ev).0, DurabilityClass::PowerSafe);
+    }
+
+    /// An attestation lifts every `Unverified`, a cache whose state no rule
+    /// could show included.
+    #[test]
+    fn test_attestation_lifts_an_unreadable_cache_state() {
+        let mut ev = consumer_linux();
+        ev.device.cache_present = Tri::Unknown;
+        ev.device.os_cache_mode = OsCacheMode::Unknown;
+        assert_eq!(class(&ev).0, DurabilityClass::Unverified);
+        let t = Trust {
+            attestation: Some(CertId(9)),
+            ..Trust::default()
+        };
+        let d = decide(&ev, &t);
+        assert_eq!(d.class, DurabilityClass::FlushRequired);
+        assert_eq!(d.label, ReceiptLabel::Attested(CertId(9)));
+        assert_eq!(d.durable_open, DurableOpen::Allowed);
+        assert!(d.reasons.contains(Reason::CacheStateUnknown));
+    }
+
     #[test]
     fn test_missing_evidence_never_raises_the_class() {
         // Removing knowledge (turning facts to Unknown) must never move the
@@ -718,6 +823,9 @@ mod tests {
         assert!(d.power_safe_candidate, "still a candidate, health unread");
         let mut failed = plp_linux();
         failed.device.backup_failed = Tri::Yes;
+        let d = decide_shared(&failed, &Trust::default(), SharedExtents::Yes);
+        assert_eq!(d.class, DurabilityClass::Unsafe, "no flush is sent");
+        failed.device.os_cache_mode = OsCacheMode::WriteBack;
         let d = decide_shared(&failed, &Trust::default(), SharedExtents::Yes);
         assert_eq!(d.class, DurabilityClass::FlushRequired);
         assert!(d.reasons.contains(Reason::AllocatingLayer));

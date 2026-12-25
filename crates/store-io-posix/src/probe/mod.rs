@@ -9,8 +9,10 @@
 pub(crate) mod block;
 pub(crate) mod fs;
 pub(crate) mod identity;
+pub(crate) mod members;
 pub(crate) mod virt;
 
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 
 use store_io_core::class::Missing;
@@ -38,6 +40,7 @@ pub(crate) fn probe(dir: &PosixDir, file: &PosixFile) -> RawResult<Evidence> {
     let sx = sys::statx(fd, sys::STATX_PROBE_MASK).ok();
     let bdev = file.is_block_device();
     let dev = device_number(&st, sx.as_ref(), bdev);
+    let mut others = Vec::new();
 
     if bdev {
         ev.fs.kind = FsKind::Raw;
@@ -45,7 +48,7 @@ pub(crate) fn probe(dir: &PosixDir, file: &PosixFile) -> RawResult<Evidence> {
         ev.fs.full_flush = Tri::Yes;
         ev.fs.dir_flush = Tri::Yes;
     } else {
-        filesystem(dir, fd, dev, sx.as_ref(), &mut ev);
+        others = filesystem(dir, fd, dev, sx.as_ref(), &mut ev);
     }
 
     match sx {
@@ -72,7 +75,7 @@ pub(crate) fn probe(dir: &PosixDir, file: &PosixFile) -> RawResult<Evidence> {
         None => ev.missing.insert(Missing::DioAlignment),
     }
 
-    stack_and_device(dev, &mut ev);
+    stack_and_device(dev, &others, block::walk, &mut ev);
     ev.device.identity = identity::of(
         dev,
         identity::Context {
@@ -140,21 +143,25 @@ fn single_device_fs(fd: std::os::fd::RawFd, dev: (u32, u32), bdev: bool) -> bool
             .map(|e| e.super_options)
     };
     let ext4_internal = || {
-        let devname = block::read_sysfs(
-            &Path::new(&format!("/sys/dev/block/{}:{}", dev.0, dev.1)).join("uevent"),
-        )
-        .and_then(|u| fs::uevent_devname(&u));
-        let entries: Vec<String> = std::fs::read_dir("/proc/fs/jbd2")
-            .map(|rd| {
-                rd.take(4096)
-                    .filter_map(Result::ok)
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        devname.is_some_and(|n| identity::jbd2_internal(&entries, &n))
+        let uevent = Path::new(&format!("/sys/dev/block/{}:{}", dev.0, dev.1)).join("uevent");
+        block::read_sysfs(&uevent)
+            .and_then(|u| fs::uevent_devname(&u))
+            .is_some_and(|n| journal_inside(&n))
     };
     identity::fs_counts(fs::fs_kind(magic, None), options, ext4_internal)
+}
+
+/// Whether jbd2 runs a journal inside the ext4 on `devname`.
+fn journal_inside(devname: &str) -> bool {
+    let entries: Vec<String> = std::fs::read_dir("/proc/fs/jbd2")
+        .map(|rd| {
+            rd.take(4096)
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    identity::jbd2_internal(&entries, devname)
 }
 
 /// The device the file lives on: for a block device its own number, else
@@ -175,14 +182,15 @@ pub(crate) fn split_dev(dev: u64) -> (u32, u32) {
     (major as u32, minor as u32)
 }
 
-/// Filesystem kind, mount options, ext4 effective options and inode flags.
+/// Filesystem kind, mount options, ext4 effective options and inode flags;
+/// returns the other devices the file system uses ([`other_devices`]).
 fn filesystem(
     dir: &PosixDir,
     fd: std::os::fd::RawFd,
     dev: (u32, u32),
     sx: Option<&sys::Statx>,
     ev: &mut Evidence,
-) {
+) -> Vec<Option<(u32, u32)>> {
     let magic = sys::fstatfs(fd)
         .ok()
         .map(|s| (s.f_type as u64) & 0xFFFF_FFFF);
@@ -203,11 +211,10 @@ fn filesystem(
 
     let mut m = match &entry {
         Some(e) => fs::mount_facts(&e.fstype, &e.options, &e.super_options),
-        None => {
-            ev.missing.insert(Missing::MountOptions);
-            fs::MountFacts::default()
-        }
+        None => fs::MountFacts::default(),
     };
+    let mut effective = false;
+    let mut internal = false;
     if kind == FsKind::Ext4 {
         let devname = block::read_sysfs(
             &Path::new(&format!("/sys/dev/block/{}:{}", dev.0, dev.1)).join("uevent"),
@@ -218,12 +225,18 @@ fn filesystem(
                 .as_ref()
                 .and_then(|e| fs::basename(&e.source).map(str::to_owned))
         });
-        match devname.and_then(|n| {
+        internal = devname.as_deref().is_some_and(journal_inside);
+        if let Some(text) = devname.and_then(|n| {
             block::read_bounded(Path::new(&format!("/proc/fs/ext4/{n}/options")), 1 << 16)
         }) {
-            Some(text) => m.merge(&fs::ext4_options_facts(&text)),
-            None => ev.missing.insert(Missing::MountOptions),
+            m.merge(&fs::ext4_options_facts(&text));
+            // Without a journal its metadata has no order at a crash.
+            m.weak_error_mode |= !m.journaled;
+            effective = true;
         }
+    }
+    if !options_known(kind, entry.is_some(), effective) {
+        ev.missing.insert(Missing::MountOptions);
     }
 
     let inode = match sys::inode_flags(fd) {
@@ -262,97 +275,245 @@ fn filesystem(
         ev.fs.full_flush = Tri::Yes;
         ev.fs.dir_flush = Tri::Yes;
     }
+    let super_options = entry.as_ref().map_or("", |e| &e.super_options);
+    other_devices(kind, m.journaled, internal, super_options)
 }
 
-/// The sysfs stack walk, the leaf's queue attributes and NVMe Identify.
-fn stack_and_device(dev: (u32, u32), ev: &mut Evidence) {
-    let walk = if dev.0 == 0 {
-        // Anonymous device: btrfs, overlay, network or FUSE. No block node to
-        // walk from (btrfs's own device list is not read yet).
-        None
+/// Whether every mount option that weakens durability would have been seen,
+/// `mounted` telling whether `mountinfo` has the mount and `effective`
+/// whether ext4's own list was read. That list holds every option in force,
+/// the superblock's defaults included, which `mountinfo` leaves out: an ext4
+/// mount needs it, and needs nothing else.
+fn options_known(kind: FsKind, mounted: bool, effective: bool) -> bool {
+    if kind == FsKind::Ext4 {
+        effective
     } else {
-        block::walk(dev.0, dev.1)
-    };
-    let Some(w) = walk else {
-        for m in [
-            Missing::Stack,
-            Missing::OsCacheMode,
-            Missing::Identify,
-            Missing::Smart,
-            Missing::CachePresence,
-            Missing::CacheEnabled,
-            Missing::AtomicFields,
-        ] {
-            ev.missing.insert(m);
-        }
+        mounted
+    }
+}
+
+/// No disk was found under the store: every device fact is missing.
+fn nothing_read(ev: &mut Evidence) {
+    for m in [
+        Missing::Stack,
+        Missing::OsCacheMode,
+        Missing::Identify,
+        Missing::Smart,
+        Missing::CachePresence,
+        Missing::CacheEnabled,
+        Missing::AtomicFields,
+    ] {
+        ev.missing.insert(m);
+    }
+}
+
+/// The devices a file system uses besides the one it is mounted from, `None`
+/// for one that cannot be found: ext4's external journal (`journaled`: its
+/// options name a data mode, which they do only with a journal; `internal`:
+/// jbd2 has one inside), or what an XFS mount's `super_options` name.
+fn other_devices(
+    kind: FsKind,
+    journaled: bool,
+    internal: bool,
+    super_options: &str,
+) -> Vec<Option<(u32, u32)>> {
+    match kind {
+        FsKind::Ext4 if journaled && !internal => vec![None],
+        FsKind::Xfs => identity::xfs_other_devices(super_options)
+            .map(|path| {
+                let m = std::fs::metadata(fs::unescape(path)).ok()?;
+                m.file_type().is_block_device().then(|| split_dev(m.rdev()))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The sysfs stack walk from the store's device and from each `other` one
+/// its file system uses, judged as one ([`judge`]).
+fn stack_and_device(
+    dev: (u32, u32),
+    others: &[Option<(u32, u32)>],
+    walk: impl Fn(u32, u32) -> Option<block::StackWalk>,
+    ev: &mut Evidence,
+) {
+    // Major 0 is an anonymous device: btrfs, overlay, network or FUSE. No
+    // block node to walk from (btrfs's own device list is not read yet).
+    let Some(w) = Some(dev).filter(|d| d.0 != 0).and_then(|d| walk(d.0, d.1)) else {
+        nothing_read(ev);
         return;
     };
-    ev.stack = w.layers;
-    if w.uncertain {
-        ev.missing.insert(Missing::Stack);
-    }
-    let Some(leaf) = w.leaf else {
-        for m in [
-            Missing::Stack,
-            Missing::OsCacheMode,
-            Missing::Identify,
-            Missing::Smart,
-            Missing::CachePresence,
-            Missing::CacheEnabled,
-            Missing::AtomicFields,
-        ] {
-            ev.missing.insert(m);
+    let mut walks = vec![Some(w)];
+    walks.extend(others.iter().map(|o| o.and_then(|d| walk(d.0, d.1))));
+    judge(walks, ev);
+}
+
+/// Every leaf's queue attributes and NVMe Identify, joined: each holds part
+/// of the store, so the weakest decides ([`members::weakest`]). `None` is a
+/// device that was not found.
+fn judge(walks: Vec<Option<block::StackWalk>>, ev: &mut Evidence) {
+    let mut all = Vec::new();
+    for w in walks {
+        let Some(w) = w else {
+            all.push(members::Member::unseen());
+            continue;
+        };
+        for l in &w.layers {
+            if !ev.stack.contains(l) {
+                ev.stack.push(*l);
+            }
         }
+        if w.uncertain || w.level_unknown {
+            ev.missing.insert(Missing::Stack);
+        }
+        if w.unseen {
+            all.push(members::Member::unseen());
+        }
+        all.extend(w.leaves.iter().map(|l| {
+            let leaf = block::leaf_facts(&l.node);
+            let nv = block::nvme_facts(&leaf);
+            members::Member::new(&leaf, l.above, w.top(), nv)
+        }));
+    }
+    let Some(m) = members::weakest(all) else {
+        nothing_read(ev);
         return;
     };
-
-    let leaf = block::leaf_facts(&leaf);
-    let d = &mut ev.device;
-    d.os_cache_mode = leaf.cache_mode;
-    if !leaf.cache_mode_read {
-        ev.missing.insert(Missing::OsCacheMode);
-    }
-    d.os_flush_supported = match leaf.cache_mode {
-        store_io_core::evidence::OsCacheMode::WriteBack => Tri::Yes,
-        store_io_core::evidence::OsCacheMode::WriteThrough => Tri::No,
-        store_io_core::evidence::OsCacheMode::Unknown => Tri::Unknown,
-    };
-    d.fua_supported = leaf.fua;
-    d.logical_block = leaf.logical;
-    d.physical_block = leaf.physical;
-    d.optimal_write = leaf.io_min;
-    d.max_transfer = leaf.max_transfer;
-    d.numa_node = leaf.numa;
-    d.bus = leaf.bus;
-    // SCSI reports vendor and model separately ("Msft" + "Virtual Disk").
-    d.model = match (&leaf.vendor, &leaf.model) {
-        (Some(v), Some(m)) if !m.to_ascii_lowercase().starts_with(&v.to_ascii_lowercase()) => {
-            Some(format!("{v} {m}"))
-        }
-        (Some(v), None) => Some(v.clone()),
-        (_, m) => m.clone(),
-    };
-    d.firmware = leaf.firmware.clone();
-
-    let nv = block::nvme_facts(&leaf);
-    d.cache_present = nv.cache_present;
-    d.cache_enabled = nv.cache_enabled;
-    d.backup_failed = nv.backup_failed;
-    d.atomic = nv.atomic;
-    d.multi_controller = nv.multi_controller;
-    if nv.model.is_some() {
-        d.model = nv.model;
-    }
-    if nv.firmware.is_some() {
-        d.firmware = nv.firmware;
-    }
-    ev.privilege = nv.privilege;
-    ev.missing = ev.missing.union(nv.missing);
+    ev.device = m.device;
+    ev.privilege = m.privilege;
+    ev.missing = ev.missing.union(m.missing);
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
+    use store_io_core::class::DurabilityClass;
+    use store_io_core::decide::{Trust, decide};
+    use store_io_core::evidence::{OsCacheMode, StackLayer};
+
+    use super::block::tests::{link, sysfs};
     use super::*;
+
+    #[test]
+    fn test_mount_options_are_known_only_where_all_would_show() {
+        for mounted in [false, true] {
+            assert!(options_known(FsKind::Ext4, mounted, true));
+            assert!(!options_known(FsKind::Ext4, mounted, false));
+            assert_eq!(options_known(FsKind::Xfs, mounted, false), mounted);
+        }
+    }
+
+    /// The class of an ext4 store over what the walks reached.
+    fn class_of(walks: Vec<Option<block::StackWalk>>) -> (Evidence, DurabilityClass) {
+        let mut ev = Evidence::unknown(PlatformKind::Linux);
+        ev.fs.kind = FsKind::Ext4;
+        ev.fs.cow = Tri::No;
+        judge(walks, &mut ev);
+        let class = decide(&ev, &Trust::default()).class;
+        (ev, class)
+    }
+
+    /// From a sysfs tree to the class: every member counts, on every path,
+    /// and so does a device of the file system's that was not found.
+    #[test]
+    fn test_every_disk_under_the_store_is_judged() {
+        let root = sysfs(
+            "judge",
+            &[
+                ("md0/md/level", "raid1"),
+                ("md0/queue/write_cache", "write back"),
+                ("md1/md/level", "raid1"),
+                ("md1/queue/write_cache", "write back"),
+                ("md2/md/level", "raid1"),
+                ("md2/queue/write_cache", "write back"),
+                ("dm-0/dm/uuid", "LVM-a"),
+                ("dm-0/queue/write_cache", "write through"),
+                ("sda/queue/write_cache", "write back"),
+                ("sdb/queue/write_cache", "write through"),
+                ("sdc/queue/write_cache", "write back"),
+            ],
+        );
+        for (from, to) in [
+            ("md0/slaves/sda", "sda"),
+            ("md0/slaves/sdb", "sdb"),
+            ("md1/slaves/sda", "sda"),
+            ("md1/slaves/sdc", "sdc"),
+            ("dm-0/slaves/sda", "sda"),
+        ] {
+            link(&root, from, to);
+        }
+        let walk = |n: &str| Some(block::walk_at(root.join(n)));
+        let flush = DurabilityClass::FlushRequired;
+        let unverified = DurabilityClass::Unverified;
+        assert_eq!(class_of(vec![walk("sda")]).1, flush);
+        assert_eq!(class_of(vec![walk("md1")]).1, flush);
+        let (ev, class) = class_of(vec![walk("md0")]);
+        assert_eq!(class, unverified, "its second disk gets no flush");
+        assert_eq!(ev.device.os_cache_mode, OsCacheMode::WriteThrough);
+        assert_eq!(ev.stack, [StackLayer::Mirror]);
+        assert_eq!(class_of(vec![walk("dm-0")]).1, unverified, "dropped above");
+        // A log or realtime device: judged, or not found.
+        assert_eq!(class_of(vec![walk("sda"), walk("sdc")]).1, flush);
+        assert_eq!(class_of(vec![walk("sda"), walk("sdb")]).1, unverified);
+        let (ev, class) = class_of(vec![walk("sda"), None]);
+        assert_eq!(class, unverified);
+        assert!(ev.missing.contains(Missing::Stack));
+        // A member the walk could not follow.
+        link(&root, "md2/slaves/sda", "sda");
+        link(&root, "md2/slaves/sdx", "gone");
+        let (ev, class) = class_of(vec![walk("md2")]);
+        assert_eq!(class, unverified);
+        assert!(ev.missing.contains(Missing::Stack));
+        // The probe walks the other devices too.
+        let by_minor = |major, minor| match (major, minor) {
+            (8, 0) => walk("sda"),
+            (8, 16) => walk("sdb"),
+            (8, 32) => walk("sdc"),
+            _ => None,
+        };
+        for (dev, others, want) in [
+            ((8, 0), vec![], OsCacheMode::WriteBack),
+            ((8, 0), vec![Some((8, 32))], OsCacheMode::WriteBack),
+            ((8, 0), vec![Some((8, 16))], OsCacheMode::WriteThrough),
+            ((8, 0), vec![Some((8, 99))], OsCacheMode::Unknown),
+            ((8, 0), vec![None], OsCacheMode::Unknown),
+            ((0, 0), vec![Some((8, 0))], OsCacheMode::Unknown),
+        ] {
+            let mut ev = Evidence::unknown(PlatformKind::Linux);
+            stack_and_device(dev, &others, by_minor, &mut ev);
+            assert_eq!(ev.device.os_cache_mode, want, "{dev:?} {others:?}");
+        }
+        // A layer of unknown kind is named, and flushed where flushes pass.
+        std::fs::write(root.join("md1/md/level"), "raid9").unwrap();
+        let (ev, class) = class_of(vec![walk("md1")]);
+        assert_eq!(class, flush);
+        assert!(ev.missing.contains(Missing::Stack));
+        // LVM RAID: its level is not known, and says so.
+        std::fs::create_dir_all(root.join("dm-1/dm")).unwrap();
+        std::fs::write(root.join("dm-1/dm/uuid"), "LVM-a").unwrap();
+        std::fs::write(root.join("dm-1/dm/name"), "vg-r_rimage_0").unwrap();
+        link(&root, "dm-1/slaves/sda", "sda");
+        let (ev, class) = class_of(vec![walk("dm-1")]);
+        assert_eq!(class, unverified, "a mode above that was not read");
+        assert!(ev.missing.contains(Missing::OsCacheMode));
+        assert!(ev.missing.contains(Missing::Stack));
+        let _gone = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_a_file_system_names_its_other_devices() {
+        let of = other_devices;
+        assert_eq!(of(FsKind::Ext4, true, true, ""), []);
+        assert_eq!(of(FsKind::Ext4, false, false, ""), [], "no journal at all");
+        assert_eq!(of(FsKind::Ext4, true, false, ""), [None], "one elsewhere");
+        assert_eq!(of(FsKind::Xfs, false, false, "rw,noquota"), []);
+        assert_eq!(
+            of(FsKind::Xfs, false, false, "rw,logdev=/dev/null,rtdev=/none"),
+            [None, None],
+            "not a block device, and not there"
+        );
+        assert_eq!(of(FsKind::Btrfs, true, false, "logdev=/none"), []);
+    }
 
     #[test]
     fn test_split_dev_decodes_glibc_layout() {

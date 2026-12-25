@@ -20,12 +20,10 @@ const DIR: &str = "/db";
 const BLOCK: u64 = 4096;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        append_window: 256 << 12,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_append_window(256 << 12)
 }
 
 /// A store with one page region holding 16 written blocks; returns the
@@ -341,15 +339,7 @@ fn test_a_media_error_that_does_not_repeat_is_still_reported() {
 #[test]
 fn test_a_one_buffer_pool_still_names_the_exact_unreadable_block() {
     let p = SimPlatform::new(SimConfig::volatile(77));
-    let s = Store::create(
-        p.clone(),
-        Path::new(DIR),
-        StoreOptions {
-            buffers_per_class: 1,
-            ..opts()
-        },
-    )
-    .unwrap();
+    let s = Store::create(p.clone(), Path::new(DIR), opts().with_buffers_per_class(1)).unwrap();
     // One largest buffer (1 MiB): the size class the rescan takes from too.
     let pages = s.provision_page_region("pages", 2 << 20).unwrap();
     let mut data = vec![7u8; 1 << 20];

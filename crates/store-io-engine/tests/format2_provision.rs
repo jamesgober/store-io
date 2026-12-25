@@ -19,7 +19,7 @@ use format2_util::audit::audit;
 use format2_util::craft::{region, tear_newer_copy_of, write_regions};
 use format2_util::*;
 use store_io_core::error::{CorruptionKind, Error, NotWrittenCause, ReserveTag};
-use store_io_engine::{Store, StoreOptions};
+use store_io_engine::Store;
 use store_io_format::meta::{RegionKind, RegionState};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
@@ -176,10 +176,7 @@ fn test_a_large_regions_data_is_aligned() {
 #[test]
 fn test_a_full_table_is_refused_before_any_io() {
     let p = SimPlatform::new(SimConfig::volatile(307));
-    let o = StoreOptions {
-        region_capacity: 1,
-        ..opts()
-    };
+    let o = opts().with_region_capacity(1);
     drop(Store::create(p.clone(), Path::new(DIR), o.clone()).unwrap());
     let s = Store::open(p.clone(), Path::new(DIR), o).unwrap();
     let per_page = store_io_format::meta2::entries_per_page(LOG2_TABLE) as usize;
@@ -446,10 +443,7 @@ fn test_reservations_and_caps_in_format_2() {
 #[test]
 fn test_keyed_fill_in_format_2() {
     let p = SimPlatform::new(SimConfig::volatile(312));
-    let o = StoreOptions {
-        keyed_fill: true,
-        ..opts()
-    };
+    let o = opts().with_keyed_fill(true);
     drop(Store::create(p.clone(), Path::new(DIR), o.clone()).unwrap());
     let s = Store::open(p.clone(), Path::new(DIR), o.clone()).unwrap();
     s.provision_page_region("keyed", 2 * B).unwrap();

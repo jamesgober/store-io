@@ -15,10 +15,7 @@ const MIB: u64 = 1 << 20;
 const DIR: &str = "/db";
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 1,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default().with_queues(1)
 }
 
 fn flushes(p: &SimPlatform) -> u64 {

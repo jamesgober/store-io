@@ -1,0 +1,86 @@
+//! `StoreOptions`' builders: each sets its own field and no other.
+
+use std::time::Duration;
+
+use store_io_core::decide::Trust;
+use store_io_engine::{RegionOptions, StoreOptions};
+use store_io_platform::LinuxTier;
+
+/// Every line of the options' `Debug` output (one per field at least) that
+/// differs from the default's.
+fn changed(o: &StoreOptions) -> Vec<String> {
+    let (a, b) = (format!("{:#?}", StoreOptions::default()), format!("{o:#?}"));
+    b.lines()
+        .filter(|l| !a.lines().any(|m| m == *l))
+        .map(|l| l.trim().trim_end_matches(',').to_owned())
+        .collect()
+}
+
+#[test]
+fn test_each_builder_sets_its_own_field_only() {
+    let d = StoreOptions::default;
+    let cases = [
+        (
+            d().with_block_size(8192),
+            vec!["block_size: Some(", "8192", ")"],
+        ),
+        (d().with_log2_table_slot(15), vec!["log2_table_slot: 15"]),
+        (d().with_max_io(2 << 20), vec!["max_io: 2097152"]),
+        (d().with_buffers_per_class(9), vec!["buffers_per_class: 9"]),
+        (d().with_max_write(8 << 20), vec!["max_write: 8388608"]),
+        (d().with_large_buffers(3), vec!["large_buffers: 3"]),
+        (d().with_queues(5), vec!["queues: 5"]),
+        (d().with_queue_depth(7), vec!["queue_depth: 7"]),
+        (d().with_t3_pool_threads(2), vec!["t3_pool_threads: 2"]),
+        (
+            d().with_append_window(1 << 20),
+            vec!["append_window: 1048576"],
+        ),
+        (d().with_keyed_fill(true), vec!["keyed_fill: true"]),
+        (
+            d().with_linux_tier(LinuxTier::Sync),
+            vec!["linux_tier: Sync"],
+        ),
+        (d().with_register_file(false), vec!["register_file: false"]),
+        (d().with_flushes_in_flight(2), vec!["flushes_in_flight: 2"]),
+        (d().with_region_capacity(400), vec!["region_capacity: 400"]),
+        (d().with_container_format(1), vec!["container_format: 1"]),
+        (d().with_background_io(4096), vec!["background_io: 4096"]),
+        (
+            d().with_background_unpaced(4),
+            vec!["background_unpaced: 4"],
+        ),
+        (
+            d().with_background_pacing(false),
+            vec!["background_pacing: false"],
+        ),
+        (
+            d().with_commit_quiet(Duration::from_secs(9)),
+            vec!["commit_quiet: 9s"],
+        ),
+        (
+            d().with_background_autotune(true),
+            vec!["background_autotune: true"],
+        ),
+        (
+            d().with_background_depth_max(6),
+            vec!["background_depth_max: 6"],
+        ),
+        (
+            d().with_trust(Trust {
+                override_refusal: true,
+                ..Trust::default()
+            }),
+            vec!["override_refusal: true"],
+        ),
+    ];
+    for (o, want) in cases {
+        assert_eq!(changed(&o), want);
+    }
+    // Its value prints on many lines: the field, and no other field's line.
+    let o = d().with_region_defaults(RegionOptions::default().size(1 << 20));
+    assert!(o.region_defaults.is_some());
+    let mut back = o;
+    back.region_defaults = None;
+    assert!(changed(&back).is_empty());
+}

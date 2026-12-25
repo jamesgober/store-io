@@ -209,10 +209,7 @@ fn test_an_unshare_gives_the_container_its_own_blocks_and_the_next_open_its_clas
 fn test_an_unshare_runs_only_over_pieces_that_share() {
     let p = closed_store(6);
     clone_prefix(&p, 65536);
-    let opts = StoreOptions {
-        background_io: 65536,
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default().with_background_io(65536);
     let s = Store::open(p.clone(), Path::new("/db"), opts).unwrap();
     assert_eq!(s.report().shared, SharedExtents::Yes);
     assert_eq!(s.report().shared_bytes, Some(65536));
@@ -233,11 +230,9 @@ fn test_an_unshare_runs_over_a_map_it_cannot_read() {
     let p = closed_store(13);
     let len = clone_container(&p);
     p.with_world(|w| w.set_shared_map_unreadable(true));
-    let opts = StoreOptions {
-        background_io: 256 << 10,
-        max_io: 4 << 20,
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default()
+        .with_background_io(256 << 10)
+        .with_max_io(4 << 20);
     let s = Store::open(p.clone(), Path::new("/db"), opts).unwrap();
     assert_eq!(s.report().shared, SharedExtents::Unknown);
     let r = s.unshare().unwrap();
@@ -265,10 +260,7 @@ fn test_an_unshare_runs_over_a_map_it_cannot_read() {
 fn test_an_unshare_out_of_space_poisons_nothing_and_keeps_what_it_did() {
     let p = closed_store(7);
     let len = clone_container(&p);
-    let opts = StoreOptions {
-        background_io: 65536,
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default().with_background_io(65536);
     let s = Store::open(p.clone(), Path::new("/db"), opts).unwrap();
     let (used, flushes) = p.with_world(|w| (w.allocated_bytes(), w.flushes()));
     p.with_world(|w| w.faults_mut().capacity = Some(used));

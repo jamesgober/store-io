@@ -259,10 +259,8 @@ When a device is refused, you have three ways forward, each recorded in every re
 ```rust
 use store_io::{StoreOptions, Trust};
 
-let opts = StoreOptions {
-    trust: Trust { override_refusal: true, ..Trust::default() },
-    ..StoreOptions::default()
-};
+let opts = StoreOptions::default()
+    .with_trust(Trust { override_refusal: true, ..Trust::default() });
 ```
 
 Use an override for development on virtual machines, CI runners and laptops, never for data you cannot lose.

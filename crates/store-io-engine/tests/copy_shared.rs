@@ -35,11 +35,9 @@ const TO: &str = "/to";
 const OBJECT: &[u8] = b"the manifest";
 
 fn opts(format: u16) -> StoreOptions {
-    StoreOptions {
-        container_format: format,
-        keyed_fill: true,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_container_format(format)
+        .with_keyed_fill(true)
 }
 
 /// A power-safe world (with `cfg`'s devices) whose file system shares

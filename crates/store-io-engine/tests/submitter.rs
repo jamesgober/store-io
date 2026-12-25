@@ -28,10 +28,7 @@ const EIO: i32 = 5;
 const EINVAL: i32 = 22;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 1,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default().with_queues(1)
 }
 
 fn store(seed: u64, reorder: bool) -> (SimPlatform, Store<SimPlatform>) {
@@ -410,11 +407,7 @@ fn test_drop_drains_and_releases_everything() {
         reorder: true,
         ..SimConfig::volatile(760)
     });
-    let o = StoreOptions {
-        buffers_per_class: 4,
-        large_buffers: 4,
-        ..opts()
-    };
+    let o = opts().with_buffers_per_class(4).with_large_buffers(4);
     let s = Store::create(p.clone(), Path::new("/db"), o).unwrap();
     let wal = s.provision_append_region("wal", 32 * MIB).unwrap();
     let mut sub = sub(&s, 8);
@@ -819,15 +812,7 @@ fn test_release_waiting_for_a_submitter_never_blocks_provisioning() {
 #[test]
 fn test_an_append_waiting_for_room_holds_no_lane() {
     let p = SimPlatform::new(SimConfig::volatile(830));
-    let s = Store::create(
-        p,
-        Path::new("/db"),
-        StoreOptions {
-            append_window: 4 << 12,
-            ..opts()
-        },
-    )
-    .unwrap();
+    let s = Store::create(p, Path::new("/db"), opts().with_append_window(4 << 12)).unwrap();
     let wal = s.provision_append_region("wal", MIB).unwrap();
     let (done_tx, done_rx) = mpsc::channel();
     let owner = {

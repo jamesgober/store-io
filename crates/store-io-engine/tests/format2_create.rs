@@ -62,10 +62,7 @@ fn test_format_1_create_does_not_take_over_format_2_pages() {
     let p = SimPlatform::new(SimConfig::volatile(80));
     crash_open(&p, create(&p));
     put(&p, 0, &vec![0u8; CHUNK]);
-    let v1 = StoreOptions {
-        container_format: store_io_format::slot::FORMAT_1,
-        ..opts()
-    };
+    let v1 = opts().with_container_format(store_io_format::slot::FORMAT_1);
     let r = Store::create(p.clone(), Path::new(DIR), v1);
     assert!(
         matches!(r, Err(Error::AlreadyExists { .. })),
@@ -322,10 +319,7 @@ fn test_a_power_failure_inside_a_create_is_taken_over() {
     // so the next create must take over whatever is left.
     // 64 KiB blocks: the table's slots (and so a leftover's place) follow
     // the block size.
-    let big = || StoreOptions {
-        block_size: Some(65536),
-        ..opts()
-    };
+    let big = || opts().with_block_size(65536);
     let cases = (1..=u64::from(PAGES) + 1)
         .flat_map(|k| (0..6).map(move |seed| (opts(), k, seed)))
         .chain((1..=3).flat_map(|k| (0..3).map(move |seed| (opts_large(), k, seed))))
@@ -381,10 +375,7 @@ fn test_a_large_file_with_nothing_recognisable_is_not_taken_over() {
 fn test_a_crashed_create_with_small_table_pages_is_taken_over() {
     // At 4 KiB table pages a small block size gives the largest table area
     // (more pages, each with its header): the size bound must cover it.
-    let o = StoreOptions {
-        log2_table_slot: 12,
-        ..opts_large()
-    };
+    let o = opts_large().with_log2_table_slot(12);
     let p = SimPlatform::new(SimConfig::volatile(116));
     power_fails_in_create(&p, &o, 2, true);
     // Larger than the table area at 64 KiB blocks: only the bound over every

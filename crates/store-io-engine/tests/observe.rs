@@ -20,12 +20,10 @@ const DIR: &str = "/db";
 const BLOCK: u64 = 4096;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        append_window: 256 << 12,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_append_window(256 << 12)
 }
 
 #[cfg(feature = "observe")]

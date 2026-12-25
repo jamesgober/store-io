@@ -35,10 +35,7 @@ mod cost {
     }
 
     fn opts() -> StoreOptions {
-        let mut o = StoreOptions {
-            container_format: FORMAT_2,
-            ..StoreOptions::default()
-        };
+        let mut o = StoreOptions::default().with_container_format(FORMAT_2);
         // A device without the evidence for default trust (a VM disk).
         o.trust.override_refusal = true;
         o

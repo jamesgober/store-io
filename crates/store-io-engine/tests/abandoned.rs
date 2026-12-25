@@ -18,10 +18,7 @@ const MIB: usize = 1 << 20;
 const EIO: i32 = 5;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 1,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default().with_queues(1)
 }
 
 /// Fails the next queue wait.
@@ -281,11 +278,9 @@ fn test_a_committed_release_never_fails_unpoisoned() {
 }
 
 fn committed_release_never_fails_unpoisoned(format: u16) {
-    let opts = StoreOptions {
-        queues: 2,
-        container_format: format,
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default()
+        .with_queues(2)
+        .with_container_format(format);
     let mut cleared_failed = false;
     for nth in 1..=12u64 {
         let p = SimPlatform::new(waited(620));
@@ -390,11 +385,11 @@ fn test_a_read_only_open_with_a_failed_wait_fails_io() {
         let p = SimPlatform::new(waited(seed));
         // A small table (format 2's default reads 388 pages: a wait failing
         // at each of them is the same case 388 times).
-        let opts = || StoreOptions {
-            queues: 1,
-            region_capacity: 400,
-            container_format: format,
-            ..StoreOptions::default()
+        let opts = || {
+            StoreOptions::default()
+                .with_queues(1)
+                .with_region_capacity(400)
+                .with_container_format(format)
         };
         let s = Store::create(p.clone(), Path::new("/db"), opts()).unwrap();
         // Several generations of every pair: the table's (format 1) and the

@@ -35,7 +35,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use store_io_format::shadow::{
-    Entry, Invalid, Loss, NoRoot, RootParts, RootSlot, RootVerdict, RollbackCause, Side,
+    Entry, Invalid, Loss, NoRoot, RollbackCause, RootParts, RootSlot, RootVerdict, Side,
     caller_capacity, decode_root, decode_shadow_header, encode_root, encode_shadow_header,
     judge_roots,
 };
@@ -108,7 +108,15 @@ fn check_judge(tail: &[u8]) {
             assert_eq!(got, want, "two usable roots");
         }
         (None, None) => {
-            let damaged = |s| matches!(s, RootSlot::Damaged { version: Some(_), .. });
+            let damaged = |s| {
+                matches!(
+                    s,
+                    RootSlot::Damaged {
+                        version: Some(_),
+                        ..
+                    }
+                )
+            };
             let want = if damaged(a) || damaged(b) {
                 NoRoot::Damaged
             } else {
@@ -178,8 +186,8 @@ fuzz_target!(|data: &[u8]| {
         let log2_block = 12 + (mode & 0x3F) % 5;
         if let Ok(h) = decode_shadow_header(rest, log2_block) {
             let mut out = vec![0u8; rest.len()];
-            let n = encode_shadow_header(&h, log2_block, &mut out)
-                .expect("an accepted header encodes");
+            let n =
+                encode_shadow_header(&h, log2_block, &mut out).expect("an accepted header encodes");
             assert_eq!(&out[..n], rest, "header not canonical");
         }
         return;
@@ -207,8 +215,14 @@ fuzz_target!(|data: &[u8]| {
         .map(|d| r.dir(d).expect("each directory entry is there"))
         .collect();
     for e in &dirs {
-        assert!(e.version <= r.version(), "a directory entry newer than its root");
-        assert!(!e.written() || e.physical < g.physical(), "a directory entry past N");
+        assert!(
+            e.version <= r.version(),
+            "a directory entry newer than its root"
+        );
+        assert!(
+            !e.written() || e.physical < g.physical(),
+            "a directory entry past N"
+        );
     }
     let mut out = vec![0u8; root.len()];
     let n = encode_root(

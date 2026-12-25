@@ -100,12 +100,10 @@ impl Drop for Hooked {
 
 fn store(seed: u64) -> (SimPlatform, Store<SimPlatform>) {
     let p = SimPlatform::new(SimConfig::volatile(seed));
-    let o = StoreOptions {
-        queues: 2,
-        buffers_per_class: 64,
-        max_io: CHUNK,
-        ..StoreOptions::default()
-    };
+    let o = StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(64)
+        .with_max_io(CHUNK);
     let s = Store::create(p.clone(), Path::new(DIR), o).unwrap();
     (p, s)
 }

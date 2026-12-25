@@ -90,7 +90,11 @@ fn runs_map_like(ext: &[(u64, u64)]) {
                 .iter()
                 .find(|r| pos >= r.start && pos - r.start < r.len)
                 .expect("an extent outside every run");
-            assert_eq!(run.file + (pos - run.start), want, "an extent mapped elsewhere");
+            assert_eq!(
+                run.file + (pos - run.start),
+                want,
+                "an extent mapped elsewhere"
+            );
         }
         at += len;
     }

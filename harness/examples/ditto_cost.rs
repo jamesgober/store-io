@@ -55,11 +55,9 @@ mod cost {
         }
         let _ = std::fs::remove_dir_all(dir);
         std::fs::create_dir_all(dir).unwrap();
-        let mut opts = StoreOptions {
-            container_format: FORMAT_2,
-            region_capacity: 16,
-            ..StoreOptions::default()
-        };
+        let mut opts = StoreOptions::default()
+            .with_container_format(FORMAT_2)
+            .with_region_capacity(16);
         let p = platform();
         match Store::create(p.clone(), dir, opts.clone()) {
             Ok(s) => s,

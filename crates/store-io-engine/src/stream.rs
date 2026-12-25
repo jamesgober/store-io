@@ -1676,10 +1676,7 @@ mod collect_tests {
         Vec<u8>,
     ) {
         let p = SimPlatform::new(SimConfig::volatile(seed));
-        let opts = StoreOptions {
-            background_unpaced: 4,
-            ..StoreOptions::default()
-        };
+        let opts = StoreOptions::default().with_background_unpaced(4);
         let s = Store::create(p.clone(), Path::new("/s"), opts).unwrap();
         let log = s.provision_append_region("log", LEN as u64).unwrap();
         let data: Vec<u8> = (0..LEN).map(|i| (i % 251) as u8).collect();
@@ -1877,10 +1874,7 @@ mod collect_tests {
         Vec<u8>,
     ) {
         let p = SimPlatform::new(SimConfig::volatile(seed));
-        let opts = StoreOptions {
-            max_io: 128 << 10,
-            ..StoreOptions::default()
-        };
+        let opts = StoreOptions::default().with_max_io(128 << 10);
         let s = Store::create(p.clone(), Path::new("/s"), opts).unwrap();
         let log = s.provision_append_region("log", LEN as u64).unwrap();
         let data: Vec<u8> = (0..LEN).map(|i| (i % 251) as u8).collect();
@@ -1961,10 +1955,7 @@ mod collect_tests {
             evidence: Some(ram),
             ..SimConfig::volatile(81)
         });
-        let mut o = StoreOptions {
-            max_io: 128 << 10,
-            ..StoreOptions::default()
-        };
+        let mut o = StoreOptions::default().with_max_io(128 << 10);
         o.trust.override_refusal = true;
         let s = Store::create(p.clone(), Path::new("/s"), o).unwrap();
         let log = s.provision_append_region("log", LEN as u64).unwrap();

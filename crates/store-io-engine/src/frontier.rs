@@ -851,12 +851,10 @@ mod tests {
         use crate::store::{Store, StoreOptions};
 
         let p = SimPlatform::new(SimConfig::volatile(62));
-        let opts = StoreOptions {
-            container_format: store_io_format::slot::FORMAT_2,
-            region_capacity: 64,
-            append_window: 1 << 20,
-            ..StoreOptions::default()
-        };
+        let opts = StoreOptions::default()
+            .with_container_format(store_io_format::slot::FORMAT_2)
+            .with_region_capacity(64)
+            .with_append_window(1 << 20);
         let window = ring_for(1 << 20, u64::MAX, 12);
         assert_eq!(window, 256);
         let s = Store::create(p.clone(), Path::new("/db"), opts.clone()).unwrap();

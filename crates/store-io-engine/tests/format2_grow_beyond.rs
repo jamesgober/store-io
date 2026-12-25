@@ -39,10 +39,7 @@ const EXT: u64 = 1 << 20;
 const NEW: u64 = CAP + 2 * B;
 
 fn kopts() -> StoreOptions {
-    StoreOptions {
-        keyed_fill: true,
-        ..opts()
-    }
+    opts().with_keyed_fill(true)
 }
 
 fn fresh_with(cfg: SimConfig, o: &StoreOptions) -> SimPlatform {

@@ -84,16 +84,14 @@ impl Drop for TempDir {
 fn options(dir: &Path, keyed: bool) -> StoreOptions {
     let probe = store_io::probe(dir).unwrap();
     let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
-    StoreOptions {
-        trust: Trust {
+    StoreOptions::default()
+        .with_trust(Trust {
             override_refusal: refused,
             ..Trust::default()
-        },
-        block_size: Some(B as u32),
-        region_capacity: 256,
-        keyed_fill: keyed,
-        ..StoreOptions::default()
-    }
+        })
+        .with_block_size(B as u32)
+        .with_region_capacity(256)
+        .with_keyed_fill(keyed)
 }
 
 /// Block `i` of the page region: a pattern of its own.

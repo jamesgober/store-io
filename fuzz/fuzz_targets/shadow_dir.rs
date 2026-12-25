@@ -197,14 +197,27 @@ fn walk_region(data: &[u8]) {
     if let Ok(reach) = first {
         assert_eq!(seen, seen_again, "walk marked differently");
         let marked: u32 = seen.iter().map(|w| w.count_ones()).sum();
-        assert_eq!(marked, reach.tree_pages + reach.data_pages, "marks not the count");
+        assert_eq!(
+            marked,
+            reach.tree_pages + reach.data_pages,
+            "marks not the count"
+        );
         for p in n..(seen.len() as u32 * 64) {
             assert_eq!(seen[p as usize / 64] & (1 << (p % 64)), 0, "a mark past N");
         }
     }
     let newer = newer_len.map(|n| &newer[..n]);
     let walked = first.map(|_| seen);
-    judge(data, &raw[..len], newer, g, &walked, &fetch, &failed, fail_times);
+    judge(
+        data,
+        &raw[..len],
+        newer,
+        g,
+        &walked,
+        &fetch,
+        &failed,
+        fail_times,
+    );
 }
 
 /// `prepare` and `judge` on the walked root in slot A and a slot B the
@@ -324,7 +337,11 @@ fn judge(
     // false claim, refused before any page is read.
     let false_twin = kind == 3 && pick & 8 != 0;
     if false_twin {
-        assert_eq!(j.verdict, RootVerdict::Unavailable(NoRoot::Disagree), "a false twin used");
+        assert_eq!(
+            j.verdict,
+            RootVerdict::Unavailable(NoRoot::Disagree),
+            "a false twin used"
+        );
         assert_eq!(j.reach, [None, None], "a false twin walked");
         return;
     }
@@ -337,9 +354,16 @@ fn judge(
             };
             let reach = reach.expect("a used root has a reach");
             let marked: u32 = seen.iter().map(|w| w.count_ones()).sum();
-            assert_eq!(marked, reach.tree_pages + reach.data_pages, "marks not the reach");
+            assert_eq!(
+                marked,
+                reach.tree_pages + reach.data_pages,
+                "marks not the reach"
+            );
             let walk_seen = walked.as_ref().expect("a root used whose walk failed");
-            assert_eq!(seen, walk_seen, "the judge marked other pages than the walk");
+            assert_eq!(
+                seen, walk_seen,
+                "the judge marked other pages than the walk"
+            );
         }
         RootVerdict::Unavailable(NoRoot::Invalid(w)) if kind >= 4 => {
             let want = if kind == 4 {

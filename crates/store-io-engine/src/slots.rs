@@ -831,10 +831,7 @@ mod tests {
     #[test]
     fn test_after_a_write_matches_a_fresh_read() {
         let p = SimPlatform::new(SimConfig::volatile(41));
-        let opts = StoreOptions {
-            container_format: store_io_format::slot::FORMAT_1,
-            ..StoreOptions::default()
-        };
+        let opts = StoreOptions::default().with_container_format(store_io_format::slot::FORMAT_1);
         let s = Store::create(p, Path::new("/db"), opts).unwrap();
         let inner = &s.inner;
         let at = pair_volume(inner.volume, &inner.layout);
@@ -863,10 +860,7 @@ mod tests {
     #[test]
     fn test_read_both_keeps_both_slots_and_their_writers() {
         let p = SimPlatform::new(SimConfig::volatile(43));
-        let opts = StoreOptions {
-            container_format: store_io_format::slot::FORMAT_1,
-            ..StoreOptions::default()
-        };
+        let opts = StoreOptions::default().with_container_format(store_io_format::slot::FORMAT_1);
         let s = Store::create(p, Path::new("/db"), opts).unwrap();
         let inner = &s.inner;
         let at = pair_volume(inner.volume, &inner.layout);

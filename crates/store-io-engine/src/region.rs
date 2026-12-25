@@ -79,10 +79,8 @@ where
     /// # use std::path::Path;
     /// # use store_io_engine::{RegionOptions, Store, StoreOptions};
     /// # use store_io_sim::{SimConfig, SimPlatform};
-    /// let opts = StoreOptions {
-    ///     region_defaults: Some(RegionOptions::default().size(1 << 20)),
-    ///     ..StoreOptions::default()
-    /// };
+    /// let opts = StoreOptions::default()
+    ///     .with_region_defaults(RegionOptions::default().size(1 << 20));
     /// let store = Store::create(SimPlatform::new(SimConfig::volatile(1)), Path::new("/db"), opts)?;
     /// let log = store.provision_append_region_default("log")?;
     /// assert_eq!(log.len(), 1 << 20);

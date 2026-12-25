@@ -24,12 +24,10 @@ const DIR: &str = "/db";
 const BLOCK: u64 = 4096;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        max_io: 1 << 17,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_max_io(1 << 17)
 }
 
 fn media(p: &SimPlatform) -> Vec<u8> {
@@ -81,11 +79,9 @@ fn test_a_full_table_refuses_before_any_io_and_poisons_nothing() {
     let s = Store::create(
         p.clone(),
         Path::new(DIR),
-        StoreOptions {
-            log2_table_slot: 12,
-            container_format: store_io_format::slot::FORMAT_1,
-            ..opts()
-        },
+        opts()
+            .with_log2_table_slot(12)
+            .with_container_format(store_io_format::slot::FORMAT_1),
     )
     .unwrap();
     let capacity = s.report().table_capacity;
@@ -123,15 +119,7 @@ fn test_a_full_table_refuses_before_any_io_and_poisons_nothing() {
 #[test]
 fn test_a_full_format_2_table_refuses_before_any_io_and_poisons_nothing() {
     let p = SimPlatform::new(SimConfig::volatile(73));
-    let s = Store::create(
-        p.clone(),
-        Path::new(DIR),
-        StoreOptions {
-            region_capacity: 64,
-            ..opts()
-        },
-    )
-    .unwrap();
+    let s = Store::create(p.clone(), Path::new(DIR), opts().with_region_capacity(64)).unwrap();
     let capacity = s.report().table_capacity;
     assert!((64..1000).contains(&capacity), "{capacity}");
     for i in 0..capacity {
@@ -198,15 +186,7 @@ fn test_a_region_skipped_at_open_keeps_its_name() {
 #[test]
 fn test_keyed_fill_covers_the_whole_data_area() {
     let p = SimPlatform::new(SimConfig::volatile(73));
-    let s = Store::create(
-        p,
-        Path::new(DIR),
-        StoreOptions {
-            keyed_fill: true,
-            ..opts()
-        },
-    )
-    .unwrap();
+    let s = Store::create(p, Path::new(DIR), opts().with_keyed_fill(true)).unwrap();
     let pages = s.provision_page_region("pages", 3 << 20).unwrap();
     let mut zero_blocks = 0;
     pages

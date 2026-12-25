@@ -54,11 +54,9 @@ fn setup(
     usize,
 ) {
     let p = platform(seed);
-    let opts = StoreOptions {
-        queues: 1,
-        queue_depth: depth,
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default()
+        .with_queues(1)
+        .with_queue_depth(depth);
     let s = Store::create(p.clone(), Path::new("/db"), opts).unwrap();
     let pages = s.provision_page_region("pages", 8 * MIB as u64).unwrap();
     let bs = pages.block_size() as usize;
@@ -232,10 +230,10 @@ fn test_an_open_with_a_failed_wait_never_opens_an_older_state() {
     let p = platform(500);
     // A small table (format 2's default of 65,536 regions reads 388 pages:
     // a wait failing at each of them is the same case 388 times).
-    let opts = || StoreOptions {
-        queues: 1,
-        region_capacity: 400,
-        ..StoreOptions::default()
+    let opts = || {
+        StoreOptions::default()
+            .with_queues(1)
+            .with_region_capacity(400)
     };
     let s = Store::create(p.clone(), Path::new("/db"), opts()).unwrap();
     for name in ["r0", "r1", "r2"] {

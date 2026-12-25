@@ -37,7 +37,10 @@ fn main() {
     fn cpu() -> Duration {
         // SAFETY: clock_gettime fills the struct it is given.
         let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
-        assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) }, 0);
+        assert_eq!(
+            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) },
+            0
+        );
         Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
     }
 
@@ -77,10 +80,7 @@ fn main() {
             let p = store_io_posix::PosixPlatform::with_tier(tier).unwrap();
             // As the harness: the documented override for a device class
             // the runner cannot prove (a hypervisor's disk).
-            let mut opts = StoreOptions {
-                linux_tier: tier,
-                ..StoreOptions::default()
-            };
+            let mut opts = StoreOptions::default().with_linux_tier(tier);
             opts.trust.override_refusal = true;
             let s = Store::create(p, dir, opts).unwrap();
             let pages = s.provision_page_region("g1", SPAN).unwrap();

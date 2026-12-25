@@ -28,13 +28,11 @@ const B: u64 = 4096;
 const SPAN: u64 = 1 << 20;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 64,
-        max_io: CHUNK,
-        keyed_fill: true,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(64)
+        .with_max_io(CHUNK)
+        .with_keyed_fill(true)
 }
 
 fn import_opts() -> ImportOptions {
@@ -1212,10 +1210,7 @@ fn test_an_import_of_blocks_under_the_source_s_piece() {
 /// and every read of a data file in whole blocks, every byte restored.
 fn blocks_against_pieces(seed: u64, block: u64) {
     let p = SimPlatform::new(SimConfig::volatile(seed));
-    let big = StoreOptions {
-        block_size: Some(block as u32),
-        ..opts()
-    };
+    let big = opts().with_block_size(block as u32);
     let want = {
         let s = Store::create(p.clone(), Path::new(DIR), big.clone()).unwrap();
         assert_eq!(s.report().block_size, block);

@@ -14,12 +14,10 @@ use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 const DIR: &str = "/db";
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        append_window: 256 << 12,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_append_window(256 << 12)
 }
 
 fn record(i: u32, len: usize) -> Vec<u8> {

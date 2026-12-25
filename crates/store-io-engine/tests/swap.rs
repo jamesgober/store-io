@@ -224,10 +224,7 @@ fn test_a_format_1_source_is_swapped() {
     let s = Store::create(
         p.clone(),
         Path::new(DIR),
-        store_io_engine::StoreOptions {
-            container_format: FORMAT_1,
-            ..opts()
-        },
+        opts().with_container_format(FORMAT_1),
     )
     .unwrap();
     let _receipt = s.provision_slot("manifest").unwrap().commit(b"m").unwrap();

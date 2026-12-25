@@ -23,13 +23,11 @@ const CHUNK: usize = 1 << 17;
 const BLOCK: u64 = 4096;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        append_window: 256 << 12,
-        max_io: CHUNK,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_append_window(256 << 12)
+        .with_max_io(CHUNK)
 }
 
 fn create(seed: u64) -> (SimPlatform, Store<SimPlatform>) {

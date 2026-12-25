@@ -26,13 +26,11 @@ const NEW: &str = "/db2";
 const B: u64 = 4096;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        append_window: 256 << 12,
-        region_capacity: 400,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_append_window(256 << 12)
+        .with_region_capacity(400)
 }
 
 fn media(p: &SimPlatform) -> Vec<u8> {
@@ -52,10 +50,7 @@ fn test_a_format_1_store_opens_read_only_and_copies_to_a_writable_one() {
     let s = Store::create(
         p.clone(),
         Path::new(DIR),
-        StoreOptions {
-            container_format: FORMAT_1,
-            ..opts()
-        },
+        opts().with_container_format(FORMAT_1),
     )
     .unwrap();
     assert_eq!(s.report().format, 1);
@@ -159,10 +154,7 @@ fn test_format_1_header_damage_has_its_reason() {
         let s = Store::create(
             p.clone(),
             Path::new(DIR),
-            StoreOptions {
-                container_format: FORMAT_1,
-                ..opts()
-            },
+            opts().with_container_format(FORMAT_1),
         )
         .unwrap();
         s.provision_append_region("keep", 64 * B).unwrap();

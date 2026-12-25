@@ -28,7 +28,7 @@ use format2_util::enumerate::{
 };
 use format2_util::*;
 use store_io_core::error::Error;
-use store_io_engine::{CONTAINER, CopyOptions, RegionOptions, Store, StoreOptions, copy_store};
+use store_io_engine::{CONTAINER, CopyOptions, RegionOptions, Store, copy_store};
 use store_io_format::fill::fill_keyed_v1;
 use store_io_format::meta::RegionKind;
 use store_io_platform::Platform;
@@ -104,10 +104,7 @@ fn test_the_fates_of_a_crash_point() {
 #[test]
 fn test_every_crash_of_a_create() {
     for capacity in [1, 400, 4096] {
-        let o = store_io_engine::StoreOptions {
-            region_capacity: capacity,
-            ..opts()
-        };
+        let o = opts().with_region_capacity(capacity);
         let seed = 1730 + u64::from(capacity);
         let seen = Outcomes::default();
         let covered = enumerate_with(
@@ -276,10 +273,7 @@ fn test_every_crash_of_each_kind_of_provisioning() {
 #[test]
 fn test_every_crash_of_a_keyed_provisioning_into_freed_space() {
     const N: u64 = 8 * B;
-    let keyed = || StoreOptions {
-        keyed_fill: true,
-        ..opts()
-    };
+    let keyed = || opts().with_keyed_fill(true);
     let seen = Outcomes::default();
     let reused = std::cell::Cell::new(None);
     let covered = enumerate_settled(
@@ -967,10 +961,7 @@ fn test_every_crash_of_a_copy_from_format_1() {
         1741,
         "copy from format 1",
         |p| {
-            let o = StoreOptions {
-                container_format: 1,
-                ..opts()
-            };
+            let o = opts().with_container_format(1);
             Store::create(p.clone(), Path::new(DIR), o).unwrap()
         },
         CopyOptions::default,

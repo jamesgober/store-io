@@ -20,15 +20,13 @@ use store_io_sim::{CrashMode, FaultPlan, SimConfig, SimPlatform};
 const DIR: &str = "/db";
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        append_window: 256 << 12,
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_append_window(256 << 12)
         // A small table: the store stays inside a crashed create's
         // takeover bound (format 2's is its table area).
-        region_capacity: 400,
-        ..StoreOptions::default()
-    }
+        .with_region_capacity(400)
 }
 
 /// `create` on an existing small store whose volume record cannot be read
@@ -61,10 +59,7 @@ fn test_create_never_truncates_a_store_whose_volume_record_is_unreadable() {
     // A create whose own bound covers the store (a table of 65,536
     // regions, about 12.1 MiB), so the refusal comes from its scan of the
     // unreadable blocks, not from the file's size.
-    let large = StoreOptions {
-        region_capacity: 65_536,
-        ..opts()
-    };
+    let large = opts().with_region_capacity(65_536);
     let created = Store::create(p.clone(), Path::new(DIR), large);
     assert!(
         matches!(created, Err(Error::AlreadyExists { .. })),
@@ -170,10 +165,7 @@ fn test_slot_reads_its_own_acknowledged_commit_when_the_new_copy_is_unreadable()
 #[test]
 fn test_slot_commits_and_barriers_on_one_queue_never_deadlock() {
     let p = SimPlatform::new(SimConfig::volatile(43));
-    let o = StoreOptions {
-        queues: 1,
-        ..opts()
-    };
+    let o = opts().with_queues(1);
     let s = Store::create(p.clone(), Path::new(DIR), o).unwrap();
     let slot = s.provision_slot("manifest").unwrap();
     let wal = s.provision_append_region("wal", 4 << 20).unwrap();

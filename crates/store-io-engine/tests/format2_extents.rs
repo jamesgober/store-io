@@ -34,10 +34,7 @@ const X: u64 = 16 * B;
 /// One device read is at most 128 KiB, so a read of three extents is
 /// pipelined.
 fn small_io() -> StoreOptions {
-    StoreOptions {
-        max_io: 128 << 10,
-        ..opts()
-    }
+    opts().with_max_io(128 << 10)
 }
 
 fn fresh(seed: u64) -> SimPlatform {

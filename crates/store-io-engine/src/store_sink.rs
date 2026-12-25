@@ -1064,12 +1064,10 @@ mod tests {
     /// simulator's chunk of 128 KiB.
     fn pages_store(seed: u64, lens: &[u64]) -> (SimPlatform, Store<SimPlatform>) {
         let p = SimPlatform::new(SimConfig::volatile(seed));
-        let o = StoreOptions {
-            queues: 2,
-            buffers_per_class: 64,
-            max_io: 1 << 17,
-            ..StoreOptions::default()
-        };
+        let o = StoreOptions::default()
+            .with_queues(2)
+            .with_buffers_per_class(64)
+            .with_max_io(1 << 17);
         let s = Store::create(p.clone(), Path::new("/db"), o).unwrap();
         for (i, &len) in lens.iter().enumerate() {
             let data: Vec<u8> = (0..len).map(|j| (j as u8) ^ (j >> 9) as u8).collect();
@@ -1462,11 +1460,9 @@ mod tests {
     /// is that piece, never the buffer's 256 KiB, and each is charged.
     #[test]
     fn test_an_odd_paced_piece_cuts_every_write_and_charges_each() {
-        let o = StoreOptions {
-            background_io: 192 << 10,
-            max_io: 1 << 20,
-            ..StoreOptions::default()
-        };
+        let o = StoreOptions::default()
+            .with_background_io(192 << 10)
+            .with_max_io(1 << 20);
         let mut t = begun_in_flight_on(5714, o);
         assert_eq!(t.sink.piece, 192 << 10);
         let from = t.p.with_world(|w| w.trace().len());

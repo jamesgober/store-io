@@ -26,13 +26,11 @@ const DIR: &str = "/db";
 const MIB: u64 = 1 << 20;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        max_io: 1 << 17,
-        container_format: FORMAT_1,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_max_io(1 << 17)
+        .with_container_format(FORMAT_1)
 }
 
 fn create(p: &SimPlatform) -> Store<SimPlatform> {
@@ -205,11 +203,9 @@ fn test_release_waiting_for_a_submitter_never_blocks_provisioning() {
     let s = Store::create(
         p,
         Path::new(DIR),
-        StoreOptions {
-            queues: 1,
-            container_format: FORMAT_1,
-            ..StoreOptions::default()
-        },
+        StoreOptions::default()
+            .with_queues(1)
+            .with_container_format(FORMAT_1),
     )
     .unwrap();
     let wal = s.provision_append_region("wal", MIB).unwrap();

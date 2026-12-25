@@ -66,16 +66,14 @@ const WATCHDOG: Duration = Duration::from_secs(120);
 /// device: a group's window is its members' longest), so the unpaced runs
 /// need no long sleep; `UNPACED` pieces while quiet.
 fn opts() -> StoreOptions {
-    StoreOptions {
-        trust: Trust {
+    StoreOptions::default()
+        .with_trust(Trust {
             override_refusal: true,
             ..Trust::default()
-        },
-        linux_tier: LinuxTier::Uring,
-        commit_quiet: Duration::from_millis(50),
-        background_unpaced: UNPACED as u32,
-        ..StoreOptions::default()
-    }
+        })
+        .with_linux_tier(LinuxTier::Uring)
+        .with_commit_quiet(Duration::from_millis(50))
+        .with_background_unpaced(UNPACED as u32)
 }
 
 /// One scenario at a time (the module's docs); a failed one does not

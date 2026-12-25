@@ -1840,10 +1840,7 @@ mod tests {
     #[test]
     fn test_an_unpaced_feed_sends_pieces_at_their_offsets() {
         let p = SimPlatform::new(SimConfig::volatile(59));
-        let opts = StoreOptions {
-            max_io: 4 << 20,
-            ..StoreOptions::default()
-        };
+        let opts = StoreOptions::default().with_max_io(4 << 20);
         let s = Store::create(p.clone(), Path::new("/s"), opts).unwrap();
         assert!(s.chunk() > super::FEED_PIECE, "a chunk of several parts");
         let len = 8usize << 20;
@@ -1889,10 +1886,7 @@ mod plan_tests {
     /// and a committed slot.
     fn store(seed: u64, format: u16) -> Store<SimPlatform> {
         let p = SimPlatform::new(SimConfig::volatile(seed));
-        let opts = StoreOptions {
-            container_format: format,
-            ..StoreOptions::default()
-        };
+        let opts = StoreOptions::default().with_container_format(format);
         let s = Store::create(p, Path::new("/s"), opts).unwrap();
         let _a = s.provision_append_region("a", 1 << 20).unwrap();
         let _p = s.provision_page_region("p", 1 << 20).unwrap();
@@ -2110,10 +2104,7 @@ mod plan_tests {
         assert_eq!(winner, closed.generation, "the drop wrote after the close");
         not_ready(ro.close_clean(), "read-only");
 
-        let f1 = StoreOptions {
-            container_format: store_io_format::slot::FORMAT_1,
-            ..StoreOptions::default()
-        };
+        let f1 = StoreOptions::default().with_container_format(store_io_format::slot::FORMAT_1);
         let s = Store::create(p.clone(), Path::new("/b"), f1).unwrap();
         not_ready(s.close_clean(), "format 1");
 

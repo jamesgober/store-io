@@ -71,10 +71,7 @@ fn under_hook<R>(
 /// A store whose writes go out in 1 MiB pieces.
 fn store(seed: u64) -> (SimPlatform, Store<SimPlatform>) {
     let p = SimPlatform::new(SimConfig::volatile(seed));
-    let opts = StoreOptions {
-        max_io: 1 << 20,
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default().with_max_io(1 << 20);
     let s = Store::create(p.clone(), Path::new("/db"), opts).unwrap();
     (p, s)
 }

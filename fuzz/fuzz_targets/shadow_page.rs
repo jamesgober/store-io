@@ -51,7 +51,11 @@ pub fn check(data: &[u8], level: Level) {
         return;
     };
     assert_eq!(t.version(), named.version, "page version not its entry's");
-    assert_eq!(Some(t.count()), g.count(level, index), "count not the geometry's");
+    assert_eq!(
+        Some(t.count()),
+        g.count(level, index),
+        "count not the geometry's"
+    );
     let entries: Vec<Entry> = (0..t.count())
         .map(|j| t.entry(j).expect("each entry is there"))
         .collect();

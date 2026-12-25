@@ -86,10 +86,7 @@ pub fn create(dir: &Path, opts: &StoreOptions) -> Result<SioStore, String> {
 ///
 /// When even the overridden create fails.
 pub fn probe(dir: &Path, tier: store_io_platform::LinuxTier) -> Result<Setup, String> {
-    let mut opts = StoreOptions {
-        linux_tier: tier,
-        ..StoreOptions::default()
-    };
+    let mut opts = StoreOptions::default().with_linux_tier(tier);
     let (store, refusal) = match Store::create(platform(&opts)?, dir, opts.clone()) {
         Ok(s) => (s, None),
         Err(e) => {

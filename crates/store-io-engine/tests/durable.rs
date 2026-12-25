@@ -23,10 +23,7 @@ const MIB: u64 = 1 << 20;
 const DIR: &str = "/db";
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default().with_queues(2)
 }
 
 fn platform(cfg: SimConfig) -> (SimPlatform, Store<SimPlatform>) {

@@ -23,7 +23,7 @@ use format2_util::craft::{lose_page, region, tear_newer_copy_of, write_regions};
 use format2_util::*;
 use store_io_core::error::{Error, NotWrittenCause};
 use store_io_core::id::RegionId;
-use store_io_engine::{CopyOptions, CopyReport, Store, StoreOptions, copy_store};
+use store_io_engine::{CopyOptions, CopyReport, Store, copy_store};
 use store_io_format::meta::{RegionKind, RegionState};
 use store_io_format::stamp::{self, Losses};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
@@ -466,10 +466,7 @@ fn test_a_large_region_and_a_distant_extra_extent_are_copied_piece_by_piece() {
         Path::new(DIR),
         Path::new(OTHER),
         CopyOptions {
-            store: store_io_engine::StoreOptions {
-                max_io: 128 << 10,
-                ..opts()
-            },
+            store: opts().with_max_io(128 << 10),
             accept_stale_pages: true,
         },
     )
@@ -654,10 +651,7 @@ fn test_a_full_copy_writes_in_background_pieces() {
         Path::new(DIR),
         Path::new(OTHER),
         CopyOptions {
-            store: StoreOptions {
-                background_io: piece as u32,
-                ..opts()
-            },
+            store: opts().with_background_io(piece as u32),
             accept_stale_pages: true,
         },
     )

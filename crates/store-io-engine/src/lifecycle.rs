@@ -352,10 +352,9 @@ mod tests {
     /// 0.5 a format-1 store reopens read-only).
     #[test]
     fn test_a_format_1_release_holds_the_metadata_lock_until_its_space_is_deallocated() {
-        release_holds_the_metadata_lock(StoreOptions {
-            container_format: store_io_format::slot::FORMAT_1,
-            ..StoreOptions::default()
-        });
+        release_holds_the_metadata_lock(
+            StoreOptions::default().with_container_format(store_io_format::slot::FORMAT_1),
+        );
     }
 
     fn release_holds_the_metadata_lock(opts: StoreOptions) {

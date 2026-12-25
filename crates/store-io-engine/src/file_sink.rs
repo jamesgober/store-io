@@ -1559,12 +1559,10 @@ mod tests {
         regions: &[(u64, Kind)],
     ) -> (SimPlatform, Store<SimPlatform>, Vec<Vec<u8>>) {
         let p = SimPlatform::new(SimConfig::volatile(seed));
-        let o = StoreOptions {
-            queues: 2,
-            buffers_per_class: 64,
-            max_io: 1 << 17,
-            ..StoreOptions::default()
-        };
+        let o = StoreOptions::default()
+            .with_queues(2)
+            .with_buffers_per_class(64)
+            .with_max_io(1 << 17);
         let s = Store::create(p.clone(), Path::new("/db"), o).unwrap();
         let mut datas = Vec::new();
         for (i, &(len, kind)) in regions.iter().enumerate() {

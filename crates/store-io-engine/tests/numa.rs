@@ -382,10 +382,7 @@ fn test_the_registrar_hears_every_arena_once_with_matching_ranges() {
     assert!(rec.live().is_empty());
     // A format-1 store's writable open is refused after both its pools
     // were made: both unregistered.
-    let opts = StoreOptions {
-        container_format: store_io_format::slot::FORMAT_1,
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default().with_container_format(store_io_format::slot::FORMAT_1);
     drop(Store::create(p.clone(), Path::new("/old"), opts).unwrap());
     let before = rec.calls().len();
     let refused =

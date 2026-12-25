@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use format2_util::craft::{Region, region, slot, write_regions};
 use format2_util::*;
 use store_io_core::error::Error;
-use store_io_engine::{CONTAINER, Store, StoreOptions, Unavailable};
+use store_io_engine::{CONTAINER, Store, Unavailable};
 use store_io_format::meta::RegionKind;
 use store_io_format::meta2::encode_region_header;
 use store_io_format::slot::SlotIndex;
@@ -313,10 +313,7 @@ fn test_more_regions_than_a_batch_on_a_shallow_queue_or_pool() {
     const N: u32 = 4100;
     // 169 entries a page.
     const PER_PAGE: u32 = 169;
-    let o = StoreOptions {
-        region_capacity: PER_PAGE * N.div_ceil(PER_PAGE),
-        ..opts()
-    };
+    let o = opts().with_region_capacity(PER_PAGE * N.div_ceil(PER_PAGE));
     // Completions out of order: each is matched to its pair by its tag.
     let p = SimPlatform::new(SimConfig {
         reorder: true,
@@ -376,11 +373,10 @@ fn test_more_regions_than_a_batch_on_a_shallow_queue_or_pool() {
     }
     put(&p, base, &area);
     for (depth, buffers) in [(2, 64), (64, 4)] {
-        let o = StoreOptions {
-            queue_depth: depth,
-            buffers_per_class: buffers,
-            ..o.clone()
-        };
+        let o = o
+            .clone()
+            .with_queue_depth(depth)
+            .with_buffers_per_class(buffers);
         let before = p.with_world(|w| w.reads());
         let s = Store::open_readonly(p.clone(), Path::new(DIR), o).unwrap();
         let reads = p.with_world(|w| w.reads()) - before;

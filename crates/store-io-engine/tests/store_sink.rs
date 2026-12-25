@@ -34,13 +34,11 @@ const SPAN: u64 = 1 << 20;
 const SECOND: u64 = 1_000_000_000;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 64,
-        max_io: CHUNK,
-        keyed_fill: true,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(64)
+        .with_max_io(CHUNK)
+        .with_keyed_fill(true)
 }
 
 fn sink_opts() -> StoreSinkOptions {
@@ -1190,11 +1188,9 @@ fn test_a_restore_of_blocks_under_the_source_s_piece() {
 /// every write to the new store's container in whole blocks.
 fn blocks_against_pieces(seed: u64, block: u64, max_io: usize) {
     let p = SimPlatform::new(SimConfig::volatile(seed));
-    let big = StoreOptions {
-        block_size: Some(block as u32),
-        background_io: 20 << 10,
-        ..opts()
-    };
+    let big = opts()
+        .with_block_size(block as u32)
+        .with_background_io(20 << 10);
     let s = Store::create(p.clone(), Path::new(DIR), big.clone()).unwrap();
     assert_eq!(s.report().block_size, block);
     let r = s.provision_page_region("p", 64 * block).unwrap();
@@ -1279,10 +1275,7 @@ fn test_a_refused_header_write_is_the_sink_s_failure() {
 #[test]
 fn test_a_write_failing_inside_a_chunk_counts_none_of_it() {
     let p = SimPlatform::new(SimConfig::volatile(5610));
-    let src = StoreOptions {
-        max_io: 256 << 10,
-        ..opts()
-    };
+    let src = opts().with_max_io(256 << 10);
     let s = Store::create(p.clone(), Path::new(DIR), src).unwrap();
     let r = s.provision_page_region("pages", 1 << 20).unwrap();
     let _d = r
@@ -1631,11 +1624,7 @@ fn test_a_hold_taken_mid_export_keeps_every_write_within_the_piece() {
 /// completes, its writes in whole blocks of at most the piece.
 #[test]
 fn test_an_odd_group_piece_with_the_fewest_buffers_completes() {
-    let src = StoreOptions {
-        background_io: 192 << 10,
-        max_io: 1 << 20,
-        ..opts()
-    };
+    let src = opts().with_background_io(192 << 10).with_max_io(1 << 20);
     let mut so = sink_opts();
     so.store.max_io = 1 << 20;
     so.store.buffers_per_class = 1;

@@ -61,13 +61,10 @@ impl Drop for TempDir {
 fn options_for(dir: &Path) -> (StoreOptions, bool) {
     let probe = store_io::probe(dir).unwrap();
     let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
-    let opts = StoreOptions {
-        trust: Trust {
-            override_refusal: refused,
-            ..Trust::default()
-        },
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default().with_trust(Trust {
+        override_refusal: refused,
+        ..Trust::default()
+    });
     (opts, refused)
 }
 
@@ -321,10 +318,7 @@ fn test_parallel_page_batches_and_large_reads_round_trip() {
     let (opts, _) = options_for(t.path());
     // A store opened through the simple API has a platform, and so a pool,
     // of its own: its size is this store's choice.
-    let opts = StoreOptions {
-        t3_pool_threads: 3,
-        ..opts
-    };
+    let opts = opts.with_t3_pool_threads(3);
     let store = Store::create(t.path().join("pages"), opts).unwrap();
     let pages = store.provision_page_region("pages", 16 << 20).unwrap();
     let bs = pages.block_size() as usize;
@@ -580,11 +574,7 @@ fn test_the_io_tier_is_chosen_and_reported() {
     // D-104), and tests running beside this one could otherwise exhaust the
     // process's limit and make `Auto` fall back (correctly, but not what is
     // checked here).
-    let at = |tier| StoreOptions {
-        linux_tier: tier,
-        queues: 2,
-        ..opts.clone()
-    };
+    let at = |tier| opts.clone().with_linux_tier(tier).with_queues(2);
     let path = t.path().join("tiers");
     let store = Store::create(&path, at(LinuxTier::Sync)).unwrap();
     let io = store.report().io.clone();
@@ -653,11 +643,10 @@ fn test_a_registered_file_round_trips_and_is_reported() {
     let t = TempDir::new("registered");
     let (opts, _) = options_for(t.path());
     for on in [true, false] {
-        let opts = StoreOptions {
-            linux_tier: LinuxTier::Uring,
-            register_file: on,
-            ..opts.clone()
-        };
+        let opts = opts
+            .clone()
+            .with_linux_tier(LinuxTier::Uring)
+            .with_register_file(on);
         let store = match Store::create(t.path().join(format!("s-{on}")), opts) {
             Ok(s) => s,
             Err(e) => {

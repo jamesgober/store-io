@@ -23,7 +23,7 @@ use format2_util::enumerate::{Outcomes, enumerate_settled};
 use format2_util::*;
 use store_io_core::error::{Error, NotWrittenCause};
 use store_io_engine::test_hook::shadow_probe;
-use store_io_engine::{ShadowOptions, Store, StoreOptions};
+use store_io_engine::{ShadowOptions, Store};
 use store_io_format::fill::fill_keyed_v1;
 use store_io_format::shadow::{decode_root, decode_shadow_header};
 use store_io_format::slot::{Expect, FORMAT_1, FORMAT_2, SlotIndex, SlotStatus, validate};
@@ -92,15 +92,7 @@ fn slot_on_media(
 fn test_provision_then_read() {
     for keyed in [false, true] {
         let p = SimPlatform::new(SimConfig::volatile(1301));
-        let s = Store::create(
-            p.clone(),
-            Path::new(DIR),
-            StoreOptions {
-                keyed_fill: keyed,
-                ..opts()
-            },
-        )
-        .unwrap();
+        let s = Store::create(p.clone(), Path::new(DIR), opts().with_keyed_fill(keyed)).unwrap();
         let r = s.provision_shadow_region("sh", 4).unwrap();
         assert_eq!((r.name(), r.pages(), r.page_size()), ("sh", 4, B as usize));
         // Four pages: one map page, one directory page, N = 3 (4 + 2).
@@ -247,15 +239,7 @@ fn test_options_at_each_bound() {
 #[test]
 fn test_a_page_past_the_largest_write_is_refused() {
     let p = SimPlatform::new(SimConfig::volatile(1309));
-    let s = Store::create(
-        p.clone(),
-        Path::new(DIR),
-        StoreOptions {
-            max_io: 128 << 10,
-            ..opts()
-        },
-    )
-    .unwrap();
+    let s = Store::create(p.clone(), Path::new(DIR), opts().with_max_io(128 << 10)).unwrap();
     let e = s
         .provision_shadow_region_with("sh", ShadowOptions::new(4).page_size(256 << 10))
         .unwrap_err();
@@ -334,10 +318,7 @@ fn test_refusals() {
     let s1 = Store::create(
         p1.clone(),
         Path::new(DIR),
-        StoreOptions {
-            container_format: FORMAT_1,
-            ..opts()
-        },
+        opts().with_container_format(FORMAT_1),
     )
     .unwrap();
     assert!(matches!(

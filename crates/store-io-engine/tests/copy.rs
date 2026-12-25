@@ -48,11 +48,7 @@ mod guide {
 const OTHER: &str = "/other";
 
 fn src_opts(format: u16) -> StoreOptions {
-    StoreOptions {
-        container_format: format,
-        keyed_fill: true,
-        ..opts()
-    }
+    opts().with_container_format(format).with_keyed_fill(true)
 }
 
 fn copy_opts() -> CopyOptions {
@@ -947,10 +943,7 @@ fn test_a_large_region_copied_through_a_full_queue() {
         p
     };
     let wide = || CopyOptions {
-        store: StoreOptions {
-            max_io: 4 << 20,
-            ..opts()
-        },
+        store: opts().with_max_io(4 << 20),
         ..CopyOptions::default()
     };
     let p = setup();

@@ -20,12 +20,10 @@ const WRITERS: u32 = 8;
 const EACH: u32 = 40;
 
 fn opts(slots: u8) -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 16,
-        flushes_in_flight: slots,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(16)
+        .with_flushes_in_flight(slots)
 }
 
 fn record(w: u32, i: u32) -> Vec<u8> {

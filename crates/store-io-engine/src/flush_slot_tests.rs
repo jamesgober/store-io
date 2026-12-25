@@ -21,10 +21,7 @@ const LONG: Duration = Duration::from_secs(10);
 
 fn store(seed: u64) -> (SimPlatform, Store<SimPlatform>) {
     let p = SimPlatform::new(SimConfig::volatile(seed));
-    let o = StoreOptions {
-        flushes_in_flight: 2,
-        ..StoreOptions::default()
-    };
+    let o = StoreOptions::default().with_flushes_in_flight(2);
     let s = Store::create(p.clone(), Path::new("/db"), o).unwrap();
     assert_eq!(s.report().flushes_in_flight, 2);
     (p, s)
@@ -57,10 +54,7 @@ fn test_a_lane_without_a_handle_is_closed() {
     let mut cfg = SimConfig::volatile(502);
     cfg.faults.fail_reopen = Some(2);
     let p = SimPlatform::new(cfg);
-    let o = StoreOptions {
-        flushes_in_flight: 4,
-        ..StoreOptions::default()
-    };
+    let o = StoreOptions::default().with_flushes_in_flight(4);
     let s = Store::create(p.clone(), Path::new("/db"), o).unwrap();
     assert_eq!(p.with_world(|w| w.reopens()), 2);
     assert_eq!(s.report().flushes_in_flight, 2);
@@ -93,10 +87,7 @@ fn test_a_store_found_read_only_closes_its_flush_lanes() {
     slot[20] = 0x80;
     rehash(&mut slot);
     put(&p, page_at(&p, 0, 1), &slot);
-    let o = StoreOptions {
-        flushes_in_flight: 4,
-        ..opts()
-    };
+    let o = opts().with_flushes_in_flight(4);
     let s = Store::open(p.clone(), Path::new(DIR), o).unwrap();
     assert!(s.report().read_only);
     assert_eq!(s.inner.queues.flush_lanes(), 1);

@@ -23,13 +23,11 @@ const DIR: &str = "/db";
 const CHUNK: usize = 1 << 17;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        append_window: 256 << 12,
-        max_io: CHUNK,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_append_window(256 << 12)
+        .with_max_io(CHUNK)
 }
 
 fn create_with(p: &SimPlatform, o: StoreOptions) -> Store<SimPlatform> {
@@ -82,13 +80,7 @@ fn test_padding_and_lent_bytes_are_zero_even_in_reused_buffers() {
     // first; then short writes must not carry earlier bytes into their
     // padding, and lent slices must arrive zeroed.
     let p = SimPlatform::new(SimConfig::volatile(23));
-    let s = create_with(
-        &p,
-        StoreOptions {
-            buffers_per_class: 4,
-            ..opts()
-        },
-    );
+    let s = create_with(&p, opts().with_buffers_per_class(4));
     let wal = s.provision_append_region("wal", 8 << 20).unwrap();
     let bs = wal.block_size() as usize;
     let mut len = bs;
@@ -127,13 +119,7 @@ fn test_appends_wait_rather_than_fail_when_the_ring_is_full() {
     // A window of 4 blocks with appends of up to 40 blocks from 4 threads:
     // reservations routinely run past the ring, and must wait, not fail.
     let p = SimPlatform::new(SimConfig::volatile(12));
-    let s = create_with(
-        &p,
-        StoreOptions {
-            append_window: 4 << 12,
-            ..opts()
-        },
-    );
+    let s = create_with(&p, opts().with_append_window(4 << 12));
     let wal = s.provision_append_region("wal", 16 << 20).unwrap();
     let handles: Vec<_> = (0..4u32)
         .map(|t| {
@@ -235,13 +221,7 @@ fn test_batch_staging_matches_a_byte_model_across_buffers() {
 #[test]
 fn test_batch_pool_exhaustion_leaves_the_batch_unchanged() {
     let p = SimPlatform::new(SimConfig::volatile(15));
-    let s = create_with(
-        &p,
-        StoreOptions {
-            buffers_per_class: 4,
-            ..opts()
-        },
-    );
+    let s = create_with(&p, opts().with_buffers_per_class(4));
     let wal = s.provision_append_region("wal", 4 << 20).unwrap();
     let mut batch = wal.batch();
     let mut model = Vec::new();
@@ -548,13 +528,7 @@ fn test_many_writers_on_one_queue_share_flushes_and_never_stall() {
     // 32 writers, one queue: followers of a flush hold no queue while they
     // wait, and a writer needing a queue takes whichever is returned first.
     let p = SimPlatform::new(SimConfig::volatile(25));
-    let s = create_with(
-        &p,
-        StoreOptions {
-            queues: 1,
-            ..opts()
-        },
-    );
+    let s = create_with(&p, opts().with_queues(1));
     let wal = s.provision_append_region("wal", 8 << 20).unwrap();
     let before = s.domain_stats();
     let handles: Vec<_> = (0..32u32)

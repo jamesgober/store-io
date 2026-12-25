@@ -78,6 +78,15 @@ The advice was wrong, not the code: no copy or import changes its source.
   nothing. On `World`, not `FaultPlan`, whose fields callers may set in a
   struct literal.
 
+### Changed
+
+- Engine and facade: **`StoreOptions` is `#[non_exhaustive]`**, so a
+  later release can add an option without breaking callers, and gains a
+  `with_*` method for each field. Migration: `StoreOptions { queues: 4,
+  ..StoreOptions::default() }` becomes
+  `StoreOptions::default().with_queues(4)`; assigning a field of a `mut`
+  value and reading any field still work.
+
 ### Removed
 
 - Core: **`Error::Fenced`**, which nothing ever returned: ownership is

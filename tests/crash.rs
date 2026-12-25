@@ -165,14 +165,12 @@ fn env_path(var: &str) -> PathBuf {
 /// The CI device is a loop device on a virtual machine: refused, so the
 /// labelled override is used (the test is about crash states, not class).
 fn opts() -> StoreOptions {
-    StoreOptions {
-        trust: Trust {
+    StoreOptions::default()
+        .with_trust(Trust {
             override_refusal: true,
             ..Trust::default()
-        },
-        queues: 2,
-        ..StoreOptions::default()
-    }
+        })
+        .with_queues(2)
 }
 
 /// Logs acknowledgements, each followed by a mark naming it.

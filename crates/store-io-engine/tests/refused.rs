@@ -24,10 +24,7 @@ const EIO: i32 = 5;
 
 fn store(seed: u64) -> (SimPlatform, Store<SimPlatform>) {
     let p = SimPlatform::new(SimConfig::volatile(seed));
-    let opts = StoreOptions {
-        queues: 1,
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default().with_queues(1);
     let s = Store::create(p.clone(), Path::new("/db"), opts).unwrap();
     (p, s)
 }
@@ -158,11 +155,7 @@ fn test_a_page_batch_refused_at_its_first_write_touches_nothing() {
 #[test]
 fn test_a_refused_lane_submission_frees_its_row() {
     let p = SimPlatform::new(SimConfig::volatile(704));
-    let opts = StoreOptions {
-        queues: 1,
-        queue_depth: 1,
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default().with_queues(1).with_queue_depth(1);
     let s = Store::create(p.clone(), Path::new("/db"), opts).unwrap();
     let pages = s.provision_page_region("pages", MIB).unwrap();
     let bs = pages.block_size() as usize;

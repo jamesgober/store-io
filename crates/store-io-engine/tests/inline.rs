@@ -31,11 +31,9 @@ const CHUNK: usize = 1 << 17;
 const B: usize = 4096;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        buffers_per_class: 8,
-        max_io: CHUNK,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_buffers_per_class(8)
+        .with_max_io(CHUNK)
 }
 
 /// `inline` set as asked (whatever `STORE_IO_SIM_INLINE` says).

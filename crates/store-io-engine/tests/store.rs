@@ -20,12 +20,10 @@ use store_io_sim::{CrashMode, FaultPlan, FlushFailure, SimConfig, SimPlatform};
 const DIR: &str = "/db";
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        append_window: 256 << 12,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_append_window(256 << 12)
 }
 
 fn create(p: &SimPlatform) -> Store<SimPlatform> {
@@ -301,15 +299,7 @@ fn test_power_safe_device_needs_no_flush() {
 #[test]
 fn test_concurrent_appenders_share_flushes() {
     let p = SimPlatform::new(SimConfig::volatile(11));
-    let s = Store::create(
-        p.clone(),
-        Path::new(DIR),
-        StoreOptions {
-            queues: 8,
-            ..opts()
-        },
-    )
-    .unwrap();
+    let s = Store::create(p.clone(), Path::new(DIR), opts().with_queues(8)).unwrap();
     let wal = s.provision_append_region("wal", 8 << 20).unwrap();
     let flushes_before = s.domain_stats().flushes;
     let threads: Vec<_> = (0..8)

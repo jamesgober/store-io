@@ -33,10 +33,7 @@ const LEN: usize = 4 << 20;
 /// unpaced bound below counts the reader's 7 and the fill's one; the
 /// default is 16, D-194).
 fn opts() -> StoreOptions {
-    StoreOptions {
-        background_unpaced: 8,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default().with_background_unpaced(8)
 }
 
 /// The copy's reader thread.

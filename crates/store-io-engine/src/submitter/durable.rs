@@ -212,10 +212,7 @@ mod tests {
     use crate::{Store, StoreOptions, SubmitterConfig, WriteMode};
 
     fn store(seed: u64) -> Store<SimPlatform> {
-        let opts = StoreOptions {
-            queues: 1,
-            ..StoreOptions::default()
-        };
+        let opts = StoreOptions::default().with_queues(1);
         Store::create(
             SimPlatform::new(SimConfig::volatile(seed)),
             Path::new("/db"),

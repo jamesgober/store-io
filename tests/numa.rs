@@ -100,16 +100,10 @@ fn host_nodes() -> Option<usize> {
 fn test_a_placed_store_opens_and_reports_as_the_probe_reads_its_device() {
     let t = TempDir::new("placed");
     let probe = store_io::probe(&t.0).unwrap();
-    let opts = StoreOptions {
-        trust: Trust {
-            override_refusal: !matches!(
-                probe.decision.durable_open,
-                store_io::DurableOpen::Allowed
-            ),
-            ..Trust::default()
-        },
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default().with_trust(Trust {
+        override_refusal: !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed),
+        ..Trust::default()
+    });
     let live = Arc::new(Live::default());
     let host = HostOptions::default()
         .numa(NumaPolicy::DeviceNode)

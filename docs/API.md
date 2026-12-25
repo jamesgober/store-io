@@ -74,6 +74,8 @@ Names are 1 to 24 bytes with no NUL. `Store` derefs to `engine::Store<NativePlat
 
 ### `StoreOptions`
 
+`#[non_exhaustive]`: start from `StoreOptions::default()` and set what differs, with `with_<field>(value)` (one for each field; an `Option` field takes the value itself) or by assigning a field.
+
 | Field | Default | Meaning |
 |---|---|---|
 | `trust: Trust` | none | Certificate, attestation and override inputs to the class decision. |

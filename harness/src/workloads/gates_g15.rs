@@ -16,8 +16,6 @@
 //! the same writers flushing after every write show what eight writers get
 //! without sharing.
 
-use store_io_engine::StoreOptions;
-
 use super::gates::{Row, Verdict, f, med};
 use super::{Ctx, concurrent};
 use crate::fio;
@@ -116,10 +114,7 @@ pub fn measure(
     // The sweep, alternated round by round like the points above.
     for _ in 0..ROUNDS {
         for (f, ran, into) in &mut g.sweep {
-            let opts = StoreOptions {
-                flushes_in_flight: *f,
-                ..ctx.opts.clone()
-            };
+            let opts = ctx.opts.clone().with_flushes_in_flight(*f);
             let p = concurrent::store_point_with(ctx, 8, &opts);
             into.extend(val(&p, "ops_per_s"));
             if let Some(r) = val(&p, "flushes_run") {
@@ -129,10 +124,7 @@ pub fn measure(
         }
         let own = concurrent::store_point_in(ctx, 8, &ctx.opts, 8);
         g.own_regions.extend(val(&own, "ops_per_s"));
-        let queues = StoreOptions {
-            queues: diag_queues(),
-            ..ctx.opts.clone()
-        };
+        let queues = ctx.opts.clone().with_queues(diag_queues());
         let many = concurrent::store_point_with(ctx, 8, &queues);
         g.many_queues.extend(val(&many, "ops_per_s"));
         g.points.extend([own, many]);

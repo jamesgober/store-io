@@ -48,14 +48,12 @@ const B: usize = 4096;
 const PAGES: u32 = 8;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        append_window: 256 << 12,
-        region_capacity: 400,
-        container_format: FORMAT_2,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_append_window(256 << 12)
+        .with_region_capacity(400)
+        .with_container_format(FORMAT_2)
 }
 
 /// The page `x` as the commit of version `v` writes it.

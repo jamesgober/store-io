@@ -40,7 +40,18 @@ pub const CONTAINER: &str = "store.sio";
 
 /// Explicit, reported choices for a store. Every durability-affecting field
 /// appears in [`Store::report`].
+///
+/// `#[non_exhaustive]` since 0.7: start from [`StoreOptions::default`] and
+/// set what differs, with the `with_*` methods or by assigning a field.
+///
+/// ```
+/// use store_io_engine::StoreOptions;
+///
+/// let opts = StoreOptions::default().with_max_io(4 << 20).with_queues(4);
+/// assert_eq!((opts.max_io, opts.queues), (4 << 20, 4));
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct StoreOptions {
     /// Certificate, attestation and override inputs to the class decision.
     pub trust: Trust,
@@ -230,6 +241,178 @@ impl Default for StoreOptions {
             background_pacing: true,
             commit_quiet: std::time::Duration::from_secs(5),
         }
+    }
+}
+
+impl StoreOptions {
+    /// Sets [`Self::trust`].
+    #[must_use]
+    pub fn with_trust(mut self, trust: Trust) -> Self {
+        self.trust = trust;
+        self
+    }
+
+    /// Sets [`Self::block_size`].
+    #[must_use]
+    pub fn with_block_size(mut self, block_size: u32) -> Self {
+        self.block_size = Some(block_size);
+        self
+    }
+
+    /// Sets [`Self::log2_table_slot`].
+    #[must_use]
+    pub fn with_log2_table_slot(mut self, log2_table_slot: u8) -> Self {
+        self.log2_table_slot = log2_table_slot;
+        self
+    }
+
+    /// Sets [`Self::max_io`].
+    #[must_use]
+    pub fn with_max_io(mut self, max_io: usize) -> Self {
+        self.max_io = max_io;
+        self
+    }
+
+    /// Sets [`Self::buffers_per_class`].
+    #[must_use]
+    pub fn with_buffers_per_class(mut self, buffers_per_class: u32) -> Self {
+        self.buffers_per_class = buffers_per_class;
+        self
+    }
+
+    /// Sets [`Self::max_write`].
+    #[must_use]
+    pub fn with_max_write(mut self, max_write: usize) -> Self {
+        self.max_write = max_write;
+        self
+    }
+
+    /// Sets [`Self::large_buffers`].
+    #[must_use]
+    pub fn with_large_buffers(mut self, large_buffers: u32) -> Self {
+        self.large_buffers = large_buffers;
+        self
+    }
+
+    /// Sets [`Self::queues`].
+    #[must_use]
+    pub fn with_queues(mut self, queues: usize) -> Self {
+        self.queues = queues;
+        self
+    }
+
+    /// Sets [`Self::queue_depth`].
+    #[must_use]
+    pub fn with_queue_depth(mut self, queue_depth: u32) -> Self {
+        self.queue_depth = queue_depth;
+        self
+    }
+
+    /// Sets [`Self::t3_pool_threads`].
+    #[must_use]
+    pub fn with_t3_pool_threads(mut self, t3_pool_threads: u32) -> Self {
+        self.t3_pool_threads = t3_pool_threads;
+        self
+    }
+
+    /// Sets [`Self::append_window`].
+    #[must_use]
+    pub fn with_append_window(mut self, append_window: u64) -> Self {
+        self.append_window = append_window;
+        self
+    }
+
+    /// Sets [`Self::keyed_fill`].
+    #[must_use]
+    pub fn with_keyed_fill(mut self, keyed_fill: bool) -> Self {
+        self.keyed_fill = keyed_fill;
+        self
+    }
+
+    /// Sets [`Self::linux_tier`].
+    #[must_use]
+    pub fn with_linux_tier(mut self, linux_tier: LinuxTier) -> Self {
+        self.linux_tier = linux_tier;
+        self
+    }
+
+    /// Sets [`Self::register_file`].
+    #[must_use]
+    pub fn with_register_file(mut self, register_file: bool) -> Self {
+        self.register_file = register_file;
+        self
+    }
+
+    /// Sets [`Self::flushes_in_flight`].
+    #[must_use]
+    pub fn with_flushes_in_flight(mut self, flushes_in_flight: u8) -> Self {
+        self.flushes_in_flight = flushes_in_flight;
+        self
+    }
+
+    /// Sets [`Self::region_capacity`].
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_region_capacity(mut self, region_capacity: u32) -> Self {
+        self.region_capacity = region_capacity;
+        self
+    }
+
+    /// Sets [`Self::container_format`].
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_container_format(mut self, container_format: u16) -> Self {
+        self.container_format = container_format;
+        self
+    }
+
+    /// Sets [`Self::region_defaults`].
+    #[must_use]
+    pub fn with_region_defaults(mut self, region_defaults: crate::RegionOptions) -> Self {
+        self.region_defaults = Some(region_defaults);
+        self
+    }
+
+    /// Sets [`Self::background_io`].
+    #[must_use]
+    pub fn with_background_io(mut self, background_io: u32) -> Self {
+        self.background_io = background_io;
+        self
+    }
+
+    /// Sets [`Self::background_unpaced`].
+    #[must_use]
+    pub fn with_background_unpaced(mut self, background_unpaced: u32) -> Self {
+        self.background_unpaced = background_unpaced;
+        self
+    }
+
+    /// Sets [`Self::background_pacing`].
+    #[must_use]
+    pub fn with_background_pacing(mut self, background_pacing: bool) -> Self {
+        self.background_pacing = background_pacing;
+        self
+    }
+
+    /// Sets [`Self::commit_quiet`].
+    #[must_use]
+    pub fn with_commit_quiet(mut self, commit_quiet: std::time::Duration) -> Self {
+        self.commit_quiet = commit_quiet;
+        self
+    }
+
+    /// Sets [`Self::background_autotune`].
+    #[must_use]
+    pub fn with_background_autotune(mut self, background_autotune: bool) -> Self {
+        self.background_autotune = background_autotune;
+        self
+    }
+
+    /// Sets [`Self::background_depth_max`].
+    #[must_use]
+    pub fn with_background_depth_max(mut self, background_depth_max: u32) -> Self {
+        self.background_depth_max = background_depth_max;
+        self
     }
 }
 

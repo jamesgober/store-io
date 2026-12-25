@@ -226,42 +226,15 @@ fn test_stores_with_unknown_identities_are_paced_by_their_world() {
 fn test_pacing_options_out_of_range_are_refused() {
     let p = SimPlatform::new(SimConfig::volatile(8));
     let bad = [
-        StoreOptions {
-            background_io: 4095,
-            ..StoreOptions::default()
-        },
-        StoreOptions {
-            background_io: 6000,
-            ..StoreOptions::default()
-        },
-        StoreOptions {
-            background_io: 512 << 10,
-            ..StoreOptions::default()
-        },
-        StoreOptions {
-            background_io: 0,
-            ..StoreOptions::default()
-        },
-        StoreOptions {
-            background_unpaced: 0,
-            ..StoreOptions::default()
-        },
-        StoreOptions {
-            background_unpaced: 65,
-            ..StoreOptions::default()
-        },
-        StoreOptions {
-            commit_quiet: Duration::from_micros(999),
-            ..StoreOptions::default()
-        },
-        StoreOptions {
-            background_depth_max: 0,
-            ..StoreOptions::default()
-        },
-        StoreOptions {
-            background_depth_max: 9,
-            ..StoreOptions::default()
-        },
+        StoreOptions::default().with_background_io(4095),
+        StoreOptions::default().with_background_io(6000),
+        StoreOptions::default().with_background_io(512 << 10),
+        StoreOptions::default().with_background_io(0),
+        StoreOptions::default().with_background_unpaced(0),
+        StoreOptions::default().with_background_unpaced(65),
+        StoreOptions::default().with_commit_quiet(Duration::from_micros(999)),
+        StoreOptions::default().with_background_depth_max(0),
+        StoreOptions::default().with_background_depth_max(9),
     ];
     for opts in bad {
         let e = Store::create(p.clone(), Path::new("/x"), opts.clone()).map(|_| ());
@@ -276,24 +249,20 @@ fn test_pacing_options_out_of_range_are_refused() {
             "{opts:?}: {e:?}"
         );
     }
-    let ok = StoreOptions {
-        background_io: 64 << 10,
-        background_unpaced: 64,
-        commit_quiet: Duration::from_millis(1),
-        background_pacing: false,
-        background_depth_max: 1,
-        ..StoreOptions::default()
-    };
+    let ok = StoreOptions::default()
+        .with_background_io(64 << 10)
+        .with_background_unpaced(64)
+        .with_commit_quiet(Duration::from_millis(1))
+        .with_background_pacing(false)
+        .with_background_depth_max(1);
     let s = Store::create(p.clone(), Path::new("/y"), ok.clone()).unwrap();
     assert!(!s.qos().paced);
     assert_eq!(s.qos().depth_max, 1);
     // Auto-tuning asked for reaches the store's group (its own device).
     let q = SimPlatform::new(SimConfig::volatile(8));
-    let tuned = StoreOptions {
-        background_autotune: true,
-        background_depth_max: 3,
-        ..StoreOptions::default()
-    };
+    let tuned = StoreOptions::default()
+        .with_background_autotune(true)
+        .with_background_depth_max(3);
     let t = Store::create(q.clone(), Path::new("/t"), tuned).unwrap();
     assert!(t.qos().autotune && t.qos().depth_max == 3, "{:?}", t.qos());
     let d = Store::create(q, Path::new("/d"), StoreOptions::default()).unwrap();
@@ -303,19 +272,14 @@ fn test_pacing_options_out_of_range_are_refused() {
     assert!(!t.qos().autotune && t.qos().depth_max == 3, "{:?}", t.qos());
     // A store whose largest I/O is under the default piece is not refused:
     // it splits at its largest I/O.
-    let small = StoreOptions {
-        max_io: 128 << 10,
-        ..StoreOptions::default()
-    };
+    let small = StoreOptions::default().with_max_io(128 << 10);
     let z = Store::create(p.clone(), Path::new("/z"), small).unwrap();
     assert_eq!(z.qos().background_io, 128 << 10, "split at its largest I/O");
     // A piece is whole blocks, at least one: 4 KiB on 16 KiB blocks is one
     // block, never a partial-block I/O.
-    let big_blocks = StoreOptions {
-        block_size: Some(16384),
-        background_io: 4096,
-        ..StoreOptions::default()
-    };
+    let big_blocks = StoreOptions::default()
+        .with_block_size(16384)
+        .with_background_io(4096);
     let b = Store::create(p.clone(), Path::new("/bb"), big_blocks).unwrap();
     assert_eq!(b.report().block_size, 16384);
     assert_eq!(b.qos().background_io, 16384);
@@ -323,10 +287,7 @@ fn test_pacing_options_out_of_range_are_refused() {
     assert_eq!(d.qos().background_io, 256 << 10);
     drop(s);
     assert!(Store::open(p.clone(), Path::new("/y"), ok).is_ok());
-    let bad_open = StoreOptions {
-        background_unpaced: 0,
-        ..StoreOptions::default()
-    };
+    let bad_open = StoreOptions::default().with_background_unpaced(0);
     assert!(Store::open(p.clone(), Path::new("/y"), bad_open.clone()).is_err());
     assert!(Store::open_readonly(p, Path::new("/y"), bad_open).is_err());
 }
@@ -613,10 +574,7 @@ fn test_a_poison_stops_a_background_write_s_pieces() {
 #[test]
 fn test_a_background_submitter_holds_at_most_half_a_buffer_class() {
     let p = two_devices(26, DeviceKind::VolatileCache);
-    let opts = StoreOptions {
-        buffers_per_class: 8,
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default().with_buffers_per_class(8);
     let a = Store::create(p.clone(), Path::new("/a"), opts).unwrap();
     let sub = background(&a);
     // Background takes move up the classes as each class's half is held,
@@ -1099,10 +1057,7 @@ fn test_a_quiet_copy_writes_larger_pieces_one_at_a_time() {
         // has passed.
         advance(&p, 6 * SECOND);
         assert!(!w.qos().active, "commits still active");
-        let store = StoreOptions {
-            background_unpaced: unpaced,
-            ..StoreOptions::default()
-        };
+        let store = StoreOptions::default().with_background_unpaced(unpaced);
         let opts = CopyOptions {
             store,
             ..CopyOptions::default()
@@ -1249,10 +1204,7 @@ fn scan_sampled(
 #[test]
 fn test_a_scan_with_a_piece_of_no_class_s_size_still_reads() {
     let p = two_devices(80, DeviceKind::VolatileCache);
-    let opts = StoreOptions {
-        background_io: 12 << 10,
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default().with_background_io(12 << 10);
     let a = Store::create(p.clone(), Path::new("/a"), opts).unwrap();
     let log = a.provision_append_region("log", 4 << 20).unwrap();
     let mut data = vec![0u8; 1 << 20];
@@ -1280,10 +1232,7 @@ fn test_a_copy_with_a_piece_of_no_class_s_size_still_copies() {
     let p = two_devices(81, DeviceKind::VolatileCache);
     copy_source(&p);
     let opts = CopyOptions {
-        store: StoreOptions {
-            background_io: 12 << 10,
-            ..StoreOptions::default()
-        },
+        store: StoreOptions::default().with_background_io(12 << 10),
         ..CopyOptions::default()
     };
     copy_store(p.clone(), Path::new("/a"), Path::new("/c"), opts).unwrap();
@@ -1690,10 +1639,7 @@ fn within(name: &str, f: impl FnOnce() + Send + 'static) {
 }
 
 fn tuned() -> StoreOptions {
-    StoreOptions {
-        background_autotune: true,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default().with_background_autotune(true)
 }
 
 /// `rounds` rounds on `s`: a background append (its admission closes a
@@ -1815,10 +1761,7 @@ fn test_auto_tuning_samples_a_power_safe_store_s_large_commits() {
         let p = two_devices(64, DeviceKind::PowerSafe);
         // Commits of two 128 KiB pieces: past the store's largest I/O, so
         // each goes out through the pump, not as one buffer.
-        let opts = StoreOptions {
-            max_io: 128 << 10,
-            ..tuned()
-        };
+        let opts = tuned().with_max_io(128 << 10);
         let a = Store::create(p.clone(), Path::new("/a"), opts).unwrap();
         advance(&p, SECOND);
         let log = a.provision_append_region("tune-log", 8 << 20).unwrap();
@@ -2213,10 +2156,7 @@ fn test_auto_tuning_times_a_dsync_store_s_forced_flush_from_its_write() {
 fn test_auto_tuning_times_a_dsync_store_s_forced_large_commit_once() {
     within("dsync, forced, large", || {
         // Two 128 KiB pieces, past the store's largest I/O: the pump.
-        let opts = StoreOptions {
-            max_io: 128 << 10,
-            ..tuned()
-        };
+        let opts = tuned().with_max_io(128 << 10);
         forced_commits(71, opts, 256 << 10, 2);
     });
 }

@@ -1215,13 +1215,11 @@ fn probe_is_honest<P: Platform>(c: &Ctx<'_, P>) -> Check {
 // ---------------------------------------------------------------------------
 
 fn opts(trust: Trust) -> StoreOptions {
-    StoreOptions {
-        trust,
-        queues: 2,
-        buffers_per_class: 16,
-        max_io: 1 << 17,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_trust(trust)
+        .with_queues(2)
+        .with_buffers_per_class(16)
+        .with_max_io(1 << 17)
 }
 
 fn store_round_trip<P: Platform + Clone>(c: &Ctx<'_, P>) -> Check

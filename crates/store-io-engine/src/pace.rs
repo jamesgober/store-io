@@ -360,10 +360,7 @@ mod tests {
     /// The options these tests use: a cap of 8 pieces unpaced (their
     /// counts are of it; the default is 16, D-194).
     fn opts8() -> StoreOptions {
-        StoreOptions {
-            background_unpaced: 8,
-            ..StoreOptions::default()
-        }
+        StoreOptions::default().with_background_unpaced(8)
     }
 
     /// Runs `f` with `sample` taken at every submission; returns the
@@ -392,10 +389,7 @@ mod tests {
         Store::create_named(
             p.clone(),
             Path::new(dir),
-            StoreOptions {
-                container_format: format,
-                ..opts8()
-            },
+            opts8().with_container_format(format),
             &container_name().unwrap(),
             IoClass::Background,
         )

@@ -32,12 +32,10 @@ const CHUNK: usize = 1 << 17;
 const B: u64 = 4096;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 64,
-        max_io: CHUNK,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(64)
+        .with_max_io(CHUNK)
 }
 
 fn store(seed: u64, o: StoreOptions) -> (SimPlatform, Store<SimPlatform>) {
@@ -189,13 +187,7 @@ fn region_named<'a>(sink: &'a VecSink, name: &str) -> &'a (RegionInfo, Vec<u8>) 
 /// writable flag; the report complete.
 #[test]
 fn test_every_kind_exports_its_info_and_bytes_in_order() {
-    let (_p, s) = store(
-        2000,
-        StoreOptions {
-            keyed_fill: true,
-            ..opts()
-        },
-    );
+    let (_p, s) = store(2000, opts().with_keyed_fill(true));
     let pages = page(&s, "pages", 3 * CHUNK as u64, 1);
     let capped = s
         .provision_page_region_with(
@@ -459,13 +451,7 @@ fn test_a_region_retired_after_the_plan_fails_the_export() {
 /// slot's turn, before the sink hears of the slot.
 #[test]
 fn test_a_slot_object_too_large_at_its_turn_is_refused() {
-    let (_p, s) = store(
-        2008,
-        StoreOptions {
-            container_format: FORMAT_1,
-            ..opts()
-        },
-    );
+    let (_p, s) = store(2008, opts().with_container_format(FORMAT_1));
     page(&s, "a", B, 1);
     let slot = s.provision_slot("s").unwrap();
     slot.commit(b"small").unwrap();

@@ -16,8 +16,6 @@
 use std::path::PathBuf;
 use std::sync::Barrier;
 
-use store_io_engine::StoreOptions;
-
 use super::gates::{Row, Verdict, at_least, f, med, range, worse};
 use super::gates_seq::{WINDOW, write_seq_on};
 use super::{Ctx, remove};
@@ -59,10 +57,10 @@ fn not_run(why: &str) -> G17 {
 /// store-io on the first `n` of `dirs` at once: the summed MB/s, and each
 /// writer's point (its read-back).
 fn ours(ctx: &Ctx, dirs: &[PathBuf], n: usize) -> (Option<f64>, Vec<Point>) {
-    let opts = StoreOptions {
-        append_window: WINDOW.max(ctx.opts.append_window),
-        ..ctx.opts.clone()
-    };
+    let opts = ctx
+        .opts
+        .clone()
+        .with_append_window(WINDOW.max(ctx.opts.append_window));
     let start = Barrier::new(n);
     let points: Vec<Point> = std::thread::scope(|s| {
         let handles: Vec<_> = dirs[..n]

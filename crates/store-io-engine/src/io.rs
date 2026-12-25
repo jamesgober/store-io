@@ -1231,10 +1231,7 @@ mod tests {
         // must lead a flush still completes, through the flush lane. Without
         // the flush lane the leader waits for that queue forever.
         let p = SimPlatform::new(SimConfig::volatile(2));
-        let opts = StoreOptions {
-            queues: 1,
-            ..StoreOptions::default()
-        };
+        let opts = StoreOptions::default().with_queues(1);
         let s = Store::create(p, Path::new("/db"), opts).unwrap();
         let wal = s.provision_append_region("wal", 1 << 20).unwrap();
         let ticket = wal.append(b"needs a flush").unwrap();

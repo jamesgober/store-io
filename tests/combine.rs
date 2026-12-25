@@ -49,16 +49,10 @@ fn record(t: u32, i: u32) -> [u8; 64] {
 fn test_the_native_backend_combines_records_from_many_threads() {
     let t = TempDir::new("threads");
     let probe = store_io::probe(&t.0).unwrap();
-    let opts = StoreOptions {
-        trust: Trust {
-            override_refusal: !matches!(
-                probe.decision.durable_open,
-                store_io::DurableOpen::Allowed
-            ),
-            ..Trust::default()
-        },
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default().with_trust(Trust {
+        override_refusal: !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed),
+        ..Trust::default()
+    });
     let s = Store::create(&t.0, opts.clone()).unwrap();
     let wal = s.provision_append_region("wal", 8 << 20).unwrap();
     let c = wal.combining().unwrap();

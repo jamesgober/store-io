@@ -109,11 +109,9 @@ fn main() {
         "store" => {
             let p = store_io_posix::PosixPlatform::with_tier(store_io_platform::LinuxTier::Uring)
                 .unwrap();
-            let mut opts = StoreOptions {
-                linux_tier: store_io_platform::LinuxTier::Uring,
-                flushes_in_flight: fif,
-                ..StoreOptions::default()
-            };
+            let mut opts = StoreOptions::default()
+                .with_linux_tier(store_io_platform::LinuxTier::Uring)
+                .with_flushes_in_flight(fif);
             opts.trust.override_refusal = true;
             let s = Store::create(p, dir, opts).unwrap();
             let wal = s.provision_append_region("g15", SPAN).unwrap();

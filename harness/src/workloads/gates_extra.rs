@@ -527,10 +527,7 @@ pub fn registration(ctx: &Ctx) -> Vec<Point> {
     for _ in 0..3 {
         for mode in [Some(WriteMode::Plain), None] {
             for on in [false, true] {
-                let opts = StoreOptions {
-                    register_file: on,
-                    ..base.clone()
-                };
+                let opts = base.clone().with_register_file(on);
                 pts.push(submitter_loop_with(ctx, &opts, 32, mode, "g3d"));
             }
         }

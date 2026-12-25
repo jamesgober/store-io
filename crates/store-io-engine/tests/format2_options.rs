@@ -220,15 +220,7 @@ fn test_options_are_checked_before_any_write() {
     assert_eq!((tiny.len(), tiny.capacity()), (B, B));
     // Format 1.
     let p1 = SimPlatform::new(SimConfig::volatile(804));
-    let s1 = Store::create(
-        p1.clone(),
-        Path::new(DIR),
-        StoreOptions {
-            container_format: 1,
-            ..opts()
-        },
-    )
-    .unwrap();
+    let s1 = Store::create(p1.clone(), Path::new(DIR), opts().with_container_format(1)).unwrap();
     let e = s1
         .provision_page_region_with("p", capped())
         .map(|_| ())
@@ -251,11 +243,9 @@ fn test_options_are_checked_before_any_write() {
     let s1 = Store::create(
         SimPlatform::new(SimConfig::volatile(806)),
         Path::new(DIR),
-        StoreOptions {
-            container_format: 1,
-            region_defaults: Some(capped()),
-            ..opts()
-        },
+        opts()
+            .with_container_format(1)
+            .with_region_defaults(capped()),
     )
     .unwrap();
     let e = s1
@@ -462,10 +452,9 @@ fn test_macos_writes_the_slack() {
 }
 
 fn with_defaults(defaults: Option<RegionOptions>) -> StoreOptions {
-    StoreOptions {
-        region_defaults: defaults,
-        ..opts()
-    }
+    let mut o = opts();
+    o.region_defaults = defaults;
+    o
 }
 
 /// Store-wide defaults (an open-time choice, never stored): both kinds of

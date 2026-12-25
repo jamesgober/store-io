@@ -75,10 +75,7 @@ fn act(s: Step) {
 }
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        background_io: 65536,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default().with_background_io(65536)
 }
 
 /// The page region's bytes: each 4 KiB page its index.

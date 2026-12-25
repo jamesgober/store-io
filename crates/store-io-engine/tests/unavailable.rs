@@ -21,22 +21,17 @@ const DIR: &str = "/db";
 const BLOCK: u64 = 4096;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        append_window: 256 << 12,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_append_window(256 << 12)
 }
 
 /// [`opts`] creating format 1: the tests of format 1's reader (format 1
 /// opens read-only from 0.5; its own media-error and newer-record rules
 /// still hold).
 fn opts1() -> StoreOptions {
-    StoreOptions {
-        container_format: store_io_format::slot::FORMAT_1,
-        ..opts()
-    }
+    opts().with_container_format(store_io_format::slot::FORMAT_1)
 }
 
 fn media(p: &SimPlatform) -> Vec<u8> {
@@ -573,10 +568,7 @@ fn test_a_format_2_table_page_unreadable_is_lost_and_freezes() {
 #[test]
 fn test_a_media_error_inside_the_volume_slot_is_reported_as_one() {
     let p = SimPlatform::new(SimConfig::volatile(66));
-    let big = StoreOptions {
-        block_size: Some(16384),
-        ..opts1()
-    };
+    let big = opts1().with_block_size(16384);
     drop(Store::create(p.clone(), Path::new(DIR), big.clone()).unwrap());
     let file = p.with_world(|w| w.file_id(&PathBuf::from(DIR), CONTAINER).unwrap());
     p.with_world(|w| w.faults_mut().bad_ranges = vec![(file, 12288, 16384)]);

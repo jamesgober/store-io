@@ -25,8 +25,8 @@ use format2_util::*;
 use store_io_core::error::{CorruptionKind, Error, NotWrittenCause};
 use store_io_engine::test_hook::shadow_probe;
 use store_io_engine::{
-    CONTAINER, COPYING, CopyOptions, CopyReport, ShadowRegion, ShareBlocks, Store, StoreOptions,
-    copy_store, copy_store_shared, swap_into,
+    CONTAINER, COPYING, CopyOptions, CopyReport, ShadowRegion, ShareBlocks, Store, copy_store,
+    copy_store_shared, swap_into,
 };
 use store_io_format::slot::SlotIndex;
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
@@ -117,15 +117,7 @@ fn source(p: &SimPlatform) {
 
 /// As [`source`], its regions filled with the keyed pattern when `keyed`.
 fn source_filled(p: &SimPlatform, keyed: bool) {
-    let s = Store::create(
-        p.clone(),
-        Path::new(DIR),
-        StoreOptions {
-            keyed_fill: keyed,
-            ..opts()
-        },
-    )
-    .unwrap();
+    let s = Store::create(p.clone(), Path::new(DIR), opts().with_keyed_fill(keyed)).unwrap();
     let r = s.provision_shadow_region("sh", 600).unwrap();
     commit(&r, &[(0, 1), (253, 1), (254, 1), (599, 1)], b"one", 10);
     commit(&r, &[(1, 2), (300, 2)], b"two", 20);

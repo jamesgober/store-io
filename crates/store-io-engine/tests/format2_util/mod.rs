@@ -26,23 +26,18 @@ pub(crate) const TABLE: u64 = 1 << LOG2_TABLE;
 pub(crate) const PAGES: u32 = 3;
 
 pub(crate) fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        append_window: 256 << 12,
-        region_capacity: 400,
-        container_format: FORMAT_2,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_append_window(256 << 12)
+        .with_region_capacity(400)
+        .with_container_format(FORMAT_2)
 }
 
 /// A store sized for the default 65,536 regions (a 12 MiB table, past
 /// format 1's size bound).
 pub(crate) fn opts_large() -> StoreOptions {
-    StoreOptions {
-        region_capacity: 65_536,
-        ..opts()
-    }
+    opts().with_region_capacity(65_536)
 }
 
 pub(crate) fn create(p: &SimPlatform) -> Store<SimPlatform> {

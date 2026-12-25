@@ -24,12 +24,10 @@ const DIR: &str = "/db";
 const CHUNK: usize = 1 << 17;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 16,
-        max_io: CHUNK,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(16)
+        .with_max_io(CHUNK)
 }
 
 fn record(i: u32, len: usize) -> Vec<u8> {
@@ -308,11 +306,7 @@ fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
 /// visitor runs would leave the visitor's own calls nothing to wait for.
 /// (Buffers enough for two scans in flight and the visitor's calls.)
 fn one_lane() -> StoreOptions {
-    StoreOptions {
-        queues: 1,
-        buffers_per_class: 32,
-        ..opts()
-    }
+    opts().with_queues(1).with_buffers_per_class(32)
 }
 
 /// A caller's scan holds its buffers under the pool's background cap in
@@ -327,10 +321,7 @@ fn test_a_caller_s_scan_leaves_buffers_for_commits_in_either_class() {
     ] {
         within(move || {
             let p = SimPlatform::new(SimConfig::volatile(seed));
-            let few = StoreOptions {
-                buffers_per_class: 4,
-                ..opts()
-            };
+            let few = opts().with_buffers_per_class(4);
             let s = Store::create(p, Path::new(DIR), few).unwrap();
             let wal = s.provision_append_region("wal", 8 * CHUNK as u64).unwrap();
             let data = record(14, 8 * CHUNK);

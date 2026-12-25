@@ -44,10 +44,10 @@ pub fn seq_write(ctx: &Ctx, qd: usize) -> Point {
         System::StoreIo,
         format!("Submitter append(1 MiB) x QD{qd} + barrier_all"),
     );
-    let opts = StoreOptions {
-        append_window: WINDOW.max(ctx.opts.append_window),
-        ..ctx.opts.clone()
-    };
+    let opts = ctx
+        .opts
+        .clone()
+        .with_append_window(WINDOW.max(ctx.opts.append_window));
     with_store_using(ctx, "g6", &opts, p, |store, p| {
         write_seq(ctx, store, &opts, qd, REGION, &mut Start(None), p)
     })

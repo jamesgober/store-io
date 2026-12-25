@@ -15,7 +15,7 @@ use format2_util::craft::{region, tear_newer_copy_of, write_regions};
 use format2_util::*;
 use store_io_core::error::{Capability, CorruptionKind, Error, NotWrittenCause};
 use store_io_core::id::RegionId;
-use store_io_engine::{Repair, Store, StoreOptions};
+use store_io_engine::{Repair, Store};
 use store_io_format::meta::RegionKind;
 use store_io_platform::{FileMode, FileName, Platform};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
@@ -410,10 +410,7 @@ fn test_repairs_are_refused_where_they_cannot_be_trusted() {
     let s = Store::create(
         p,
         std::path::Path::new(DIR),
-        StoreOptions {
-            container_format: store_io_format::slot::FORMAT_1,
-            ..opts()
-        },
+        opts().with_container_format(store_io_format::slot::FORMAT_1),
     )
     .unwrap();
     let e = s.repair_unavailable(RegionId::from_raw(0)).unwrap_err();
@@ -1173,10 +1170,7 @@ fn test_accepts_are_refused_where_nothing_can_be_kept() {
     let s = Store::create(
         p,
         std::path::Path::new(DIR),
-        StoreOptions {
-            container_format: store_io_format::slot::FORMAT_1,
-            ..opts()
-        },
+        opts().with_container_format(store_io_format::slot::FORMAT_1),
     )
     .unwrap();
     let e = s.accept_page_rollback(&[0]).unwrap_err();

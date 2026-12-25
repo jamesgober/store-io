@@ -27,12 +27,10 @@ const DIR: &str = "/db";
 const CHUNK: usize = 1 << 17;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 64,
-        max_io: CHUNK,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(64)
+        .with_max_io(CHUNK)
 }
 
 fn store(seed: u64, o: StoreOptions) -> (SimPlatform, Store<SimPlatform>) {
@@ -312,10 +310,7 @@ fn each_lent_chunk_held(held: bool) {
 
 #[test]
 fn test_stream_options_are_validated_and_the_defaults_fit_the_pool() {
-    let small = StoreOptions {
-        buffers_per_class: 16,
-        ..opts()
-    };
+    let small = opts().with_buffers_per_class(16);
     let (p, s) = store(8, small);
     let len = 8 * CHUNK as u64;
     let r = page_region(&s, "pages", len);
@@ -382,10 +377,7 @@ fn test_a_recycle_or_release_on_the_same_thread_ends_the_stream() {
 
 #[test]
 fn test_a_chunk_dropped_on_a_worker_after_its_stream_goes_back_to_the_pool() {
-    let small = StoreOptions {
-        buffers_per_class: 16,
-        ..opts()
-    };
+    let small = opts().with_buffers_per_class(16);
     let (_p, s) = store(10, small);
     let len = 8 * CHUNK as u64;
     let r = page_region(&s, "pages", len);
@@ -412,10 +404,7 @@ fn test_a_chunk_dropped_on_a_worker_after_its_stream_goes_back_to_the_pool() {
 /// one opens at once and a full-cap stream only once the chunk drops.
 #[test]
 fn test_a_dropped_full_cap_stream_waits_and_its_kept_chunk_holds_one_buffer() {
-    let small = StoreOptions {
-        buffers_per_class: 16,
-        ..opts()
-    };
+    let small = opts().with_buffers_per_class(16);
     let (p, s) = store(17, small);
     let len = 16 * CHUNK as u64;
     let r = page_region(&s, "pages", len);
@@ -454,10 +443,7 @@ fn test_a_dropped_full_cap_stream_waits_and_its_kept_chunk_holds_one_buffer() {
 
 #[test]
 fn test_streams_leave_the_other_half_of_a_class_for_writes() {
-    let small = StoreOptions {
-        buffers_per_class: 16,
-        ..opts()
-    };
+    let small = opts().with_buffers_per_class(16);
     let (_p, s) = store(11, small);
     let len = 8 * CHUNK as u64;
     let r = page_region(&s, "pages", len);
@@ -542,11 +528,9 @@ fn test_a_submitter_and_a_stream_share_a_thread_and_the_store() {
 #[test]
 fn test_a_stream_cuts_its_reads_where_an_extent_ends() {
     const B: u64 = 4096;
-    let o = StoreOptions {
-        container_format: FORMAT_2,
-        region_capacity: 400,
-        ..opts()
-    };
+    let o = opts()
+        .with_container_format(FORMAT_2)
+        .with_region_capacity(400);
     let (_p, s) = store(14, o);
     let cap = 16 * B;
     let r = s.provision_page_region("p", cap).unwrap();

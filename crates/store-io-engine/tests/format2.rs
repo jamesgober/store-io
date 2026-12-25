@@ -14,7 +14,7 @@
 use std::path::Path;
 
 use store_io_core::error::{Capability, Error};
-use store_io_engine::{CONTAINER, Healed, Store, StoreOptions};
+use store_io_engine::{CONTAINER, Healed, Store};
 use store_io_format::crc32c::crc32c;
 use store_io_format::slot::{FORMAT_2, SlotFields, SlotIndex, encode};
 use store_io_platform::{FileMode, FileName, Platform};
@@ -552,10 +552,7 @@ fn test_a_newer_volume_copy_is_refused_even_after_a_failed_read() {
 #[test]
 fn test_a_store_of_one_table_page_round_trips() {
     let p = SimPlatform::new(SimConfig::volatile(115));
-    let o = StoreOptions {
-        region_capacity: 100,
-        ..opts()
-    };
+    let o = opts().with_region_capacity(100);
     let s = Store::create(p.clone(), Path::new(DIR), o.clone()).unwrap();
     assert_eq!(s.report().table_capacity, 169);
     drop(s);
@@ -575,10 +572,7 @@ fn test_a_store_found_read_only_runs_one_flush() {
     slot[20] = 0x80;
     rehash(&mut slot);
     put(&p, page_at(&p, 0, 1), &slot);
-    let o = StoreOptions {
-        flushes_in_flight: 4,
-        ..opts()
-    };
+    let o = opts().with_flushes_in_flight(4);
     let reopens = p.with_world(|w| w.reopens());
     let s = Store::open(p.clone(), Path::new(DIR), o).unwrap();
     assert!(s.report().read_only);

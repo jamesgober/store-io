@@ -58,7 +58,7 @@ use std::time::{Duration, Instant};
 use store_io_core::IoClass;
 use store_io_core::error::{Error, NotWrittenCause};
 use store_io_engine::completion::{Completion, Done};
-use store_io_engine::{PageRegion, StoreOptions, SubmitterConfig, WriteMode};
+use store_io_engine::{PageRegion, SubmitterConfig, WriteMode};
 
 use super::gates::{Row, Verdict, f};
 use super::gates_g1::median;
@@ -480,11 +480,11 @@ fn with_pair<T>(
     depth: u32,
     f: impl FnOnce(&mut Commits, &Bg, &SioStore) -> Result<T, String>,
 ) -> Result<(T, Verify, Seen), String> {
-    let opts = StoreOptions {
-        background_pacing: paced,
-        background_autotune: autotune,
-        ..ctx.opts.clone()
-    };
+    let opts = ctx
+        .opts
+        .clone()
+        .with_background_pacing(paced)
+        .with_background_autotune(autotune);
     std::fs::create_dir_all(base).map_err(|e| super::ioerr("creating G19's directory", &e))?;
     let commits = sio::create(&base.join("commits"), &opts)?;
     let back = sio::create(&base.join("background"), &opts)?;

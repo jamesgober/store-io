@@ -114,15 +114,13 @@ fn hotpath_window() {
     // never a silent synchronous run. Commits quiet 50 ms after the last
     // (none is made here but the store's creation and the region's
     // provisioning: the wait for quiet below covers both).
-    let opts = StoreOptions {
-        trust: Trust {
+    let opts = StoreOptions::default()
+        .with_trust(Trust {
             override_refusal: true,
             ..Trust::default()
-        },
-        linux_tier: LinuxTier::Uring,
-        commit_quiet: Duration::from_millis(50),
-        ..StoreOptions::default()
-    };
+        })
+        .with_linux_tier(LinuxTier::Uring)
+        .with_commit_quiet(Duration::from_millis(50));
     let store = Store::create(&base, opts).unwrap();
     assert_eq!(
         store.report().io.interface,

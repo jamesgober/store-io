@@ -20,12 +20,10 @@ const DIR: &str = "/db";
 const MIB: u64 = 1 << 20;
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 2,
-        buffers_per_class: 8,
-        max_io: 1 << 17,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default()
+        .with_queues(2)
+        .with_buffers_per_class(8)
+        .with_max_io(1 << 17)
 }
 
 fn create(p: &SimPlatform) -> Store<SimPlatform> {

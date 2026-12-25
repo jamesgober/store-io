@@ -256,11 +256,9 @@ struct Fixture {
 
 fn fixture(seed: u64, append_window: Option<u64>) -> Fixture {
     let p = SimPlatform::new(SimConfig::volatile(seed));
-    let mut opts = StoreOptions {
-        queues: 1,
-        max_io: 128 << 10,
-        ..StoreOptions::default()
-    };
+    let mut opts = StoreOptions::default()
+        .with_queues(1)
+        .with_max_io(128 << 10);
     if let Some(w) = append_window {
         opts.append_window = w;
     }

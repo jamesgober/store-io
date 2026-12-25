@@ -117,10 +117,7 @@ fn test_the_oldest_wins_and_a_flush_in_flight_is_reported_as_a_flush() {
     assert_eq!(s.oldest_outstanding(), None);
     drop((flush, shared));
     // With four flush slots, each slot's lane is a flush lane (D-124).
-    let o = StoreOptions {
-        flushes_in_flight: 4,
-        ..StoreOptions::default()
-    };
+    let o = StoreOptions::default().with_flushes_in_flight(4);
     let s = Store::create(p.clone(), Path::new("/db4"), o).unwrap();
     for slot in [0, 3] {
         let mut flush = s.inner.queues.flush_lane(slot).unwrap();
@@ -463,10 +460,7 @@ fn test_a_scan_of_one_buffer_stays_on_a_shared_lane() {
 fn test_a_large_read_inside_a_scan_visitor_completes() {
     for queues in [1, 2] {
         let p = SimPlatform::new(SimConfig::volatile(32));
-        let opts = StoreOptions {
-            queues,
-            ..StoreOptions::default()
-        };
+        let opts = StoreOptions::default().with_queues(queues);
         let s = Store::create(p, Path::new("/db"), opts).unwrap();
         let pages = s.provision_page_region("pages", 8 << 20).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -669,11 +663,9 @@ fn inline_store(seed: u64) -> (SimPlatform, Store<SimPlatform>) {
         inline: true,
         ..SimConfig::volatile(seed)
     });
-    let opts = StoreOptions {
-        queues: 4,
-        flushes_in_flight: 4,
-        ..StoreOptions::default()
-    };
+    let opts = StoreOptions::default()
+        .with_queues(4)
+        .with_flushes_in_flight(4);
     let s = Store::create(p.clone(), Path::new("/db"), opts).unwrap();
     (p, s)
 }
@@ -995,15 +987,8 @@ fn test_write_slots_only_where_an_inline_store_writes() {
     assert!(held.iter().all(|slot| slot.capacity() >= 16 << 10));
     drop(held);
     drop(s);
-    let ro = Store::open_readonly(
-        p,
-        Path::new("/db"),
-        StoreOptions {
-            queues: 4,
-            ..StoreOptions::default()
-        },
-    )
-    .unwrap();
+    let ro =
+        Store::open_readonly(p, Path::new("/db"), StoreOptions::default().with_queues(4)).unwrap();
     assert!(ro.inner.queues.is_direct());
     assert!(ro.inner.queues.claim_write(0).is_none());
 }

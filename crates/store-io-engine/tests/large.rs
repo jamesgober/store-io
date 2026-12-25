@@ -16,10 +16,7 @@ const MIB: usize = 1 << 20;
 const DIR: &str = "/db";
 
 fn opts() -> StoreOptions {
-    StoreOptions {
-        queues: 1,
-        ..StoreOptions::default()
-    }
+    StoreOptions::default().with_queues(1)
 }
 
 fn data(len: usize) -> Vec<u8> {
@@ -83,10 +80,7 @@ fn test_blocking_writes_keep_max_io_pieces() {
 #[test]
 fn test_no_large_buffers_means_max_io() {
     let p = SimPlatform::new(SimConfig::volatile(1302));
-    let o = StoreOptions {
-        large_buffers: 0,
-        ..opts()
-    };
+    let o = opts().with_large_buffers(0);
     let s = Store::create(p, Path::new(DIR), o).unwrap();
     let sub = s.submitter(SubmitterConfig::default()).unwrap();
     assert_eq!(sub.max_buf(), MIB);
@@ -105,11 +99,7 @@ fn test_no_large_buffers_means_max_io() {
 #[test]
 fn test_blocking_calls_leave_the_large_buffers_alone() {
     let p = SimPlatform::new(SimConfig::volatile(1303));
-    let o = StoreOptions {
-        buffers_per_class: 4,
-        large_buffers: 1,
-        ..opts()
-    };
+    let o = opts().with_buffers_per_class(4).with_large_buffers(1);
     let s = Store::create(p, Path::new(DIR), o).unwrap();
     let wal = s.provision_append_region("wal", 32 * MIB as u64).unwrap();
     let mut batch = wal.batch();
@@ -133,11 +123,7 @@ fn test_blocking_calls_leave_the_large_buffers_alone() {
 #[test]
 fn test_provisioning_never_needs_a_large_buffer() {
     let p = SimPlatform::new(SimConfig::volatile(1304));
-    let o = StoreOptions {
-        max_io: 1 << 17,
-        large_buffers: 1,
-        ..opts()
-    };
+    let o = opts().with_max_io(1 << 17).with_large_buffers(1);
     let s = Store::create(p, Path::new(DIR), o).unwrap();
     let sub = s.submitter(SubmitterConfig::default()).unwrap();
     let held = sub.take_buf(sub.max_buf()).unwrap();
@@ -151,10 +137,7 @@ fn test_provisioning_never_needs_a_large_buffer() {
 fn test_max_write_is_clamped() {
     for (max_write, want) in [(3 * MIB, 4 * MIB), (MIB / 2, MIB), (MIB, MIB)] {
         let p = SimPlatform::new(SimConfig::volatile(1305));
-        let o = StoreOptions {
-            max_write,
-            ..opts()
-        };
+        let o = opts().with_max_write(max_write);
         let s = Store::create(p, Path::new(DIR), o).unwrap();
         let sub = s.submitter(SubmitterConfig::default()).unwrap();
         assert_eq!(sub.max_buf(), want, "max_write {max_write}");
@@ -166,12 +149,10 @@ fn test_max_write_is_clamped() {
 #[test]
 fn test_extreme_options_are_clamped() {
     let p = SimPlatform::new(SimConfig::volatile(1306));
-    let o = StoreOptions {
-        max_io: 1,
-        large_buffers: 0,
-        max_write: usize::MAX,
-        ..opts()
-    };
+    let o = opts()
+        .with_max_io(1)
+        .with_large_buffers(0)
+        .with_max_write(usize::MAX);
     let s = Store::create(p, Path::new(DIR), o).unwrap();
     let sub = s.submitter(SubmitterConfig::default()).unwrap();
     assert_eq!(sub.max_buf(), 128 << 10);

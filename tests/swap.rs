@@ -41,13 +41,10 @@ impl Drop for TempDir {
 fn options_for(dir: &Path) -> StoreOptions {
     let probe = store_io::probe(dir).unwrap();
     let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
-    StoreOptions {
-        trust: Trust {
-            override_refusal: refused,
-            ..Trust::default()
-        },
-        ..StoreOptions::default()
-    }
+    StoreOptions::default().with_trust(Trust {
+        override_refusal: refused,
+        ..Trust::default()
+    })
 }
 
 /// A closed store in `dir` whose page and object are `tag`.

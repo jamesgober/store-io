@@ -18,7 +18,7 @@
 use core::fmt;
 
 use crate::class::{MissingSet, ReasonSet};
-use crate::id::{Generation, RegionId};
+use crate::id::RegionId;
 
 /// Raw operating-system error code, kept exactly as the OS reported it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,15 +440,6 @@ pub enum Error {
         /// The missing capability.
         what: Capability,
     },
-    /// The store was taken over by a newer owner. Never returned today:
-    /// ownership is the operating system's lock with the acquire barrier
-    /// (D-049), which no newer owner passes while a handle holds the store,
-    /// so no handle can be fenced; reserved until the 1.0 API freeze
-    /// decides whether it stays.
-    Fenced {
-        /// This handle's generation.
-        stale: Generation,
-    },
     /// Another holder has the lock: a store held by another handle (in
     /// this or another process; a writer and a reader exclude each other),
     /// or a directory another handle or process is replacing in.
@@ -553,10 +544,6 @@ impl fmt::Display for Error {
                  copy_store or `store-io copy`)"
             ),
             Self::Unsupported { what } => write!(f, "unsupported: {what:?}"),
-            Self::Fenced { stale } => write!(
-                f,
-                "fenced: store taken over by a newer owner (this handle is {stale})"
-            ),
             Self::Locked => {
                 f.write_str("locked by another holder (a store's owner, or a directory's writer)")
             }

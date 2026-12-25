@@ -78,6 +78,13 @@ The advice was wrong, not the code: no copy or import changes its source.
   nothing. On `World`, not `FaultPlan`, whose fields callers may set in a
   struct literal.
 
+### Removed
+
+- Core: **`Error::Fenced`**, which nothing ever returned: ownership is
+  the operating system's lock with the acquire barrier (D-049), so no
+  handle can be fenced. Migration: delete the match arm (`Error` is
+  `#[non_exhaustive]`, so a wildcard arm is already there).
+
 ### Fixed
 
 - Linux: **a btrfs file system with a member not seen whole paces as

@@ -31,13 +31,6 @@
   is lost on a process crash as well as a power loss; a tail write that
   fails at the last handle's drop poisons the store.
 
-### Changed
-
-- Build: the simulator and the format codecs are built at `opt-level = 1`
-  in this workspace's test builds (debug assertions and overflow checks
-  stay on): the crash enumerations run in about a quarter of the time.
-  Rust 1.101 had made them 1.8 times slower on CI's Linux runners.
-
 ## [0.6.3] - 2026-12-25
 
 ### Added
@@ -101,6 +94,10 @@
   removed with it, the stamp first and durably; one alone refuses a copy
   or an import into the directory (`SwapPending`). Built by
   `copy_store_shared` too.
+- Build: the simulator and the format codecs are built at `opt-level = 1`
+  in this workspace's test builds (debug assertions and overflow checks
+  stay on): the crash enumerations run in about a quarter of the time.
+  Rust 1.101 had made them 1.8 times slower on CI's Linux runners.
 
 ## [0.6.2] - 2026-12-12
 

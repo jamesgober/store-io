@@ -28,6 +28,9 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TIMEOUT = int(os.environ.get("MUTATE_TIMEOUT", "600"))
+# Output read as UTF-8 on every system, whatever its bytes (Windows would
+# otherwise decode it as cp1252 and lose the whole output at a stray byte).
+UTF8 = {"encoding": "utf-8", "errors": "replace"}
 
 ENGINE = ["-p", "store-io-engine", "-p", "store-io-sim"]
 # The Linux backend's own tests (its submit pool included); Linux only.
@@ -3351,7 +3354,7 @@ def wide_cpu():
             r = subprocess.run(["cargo", "test", "-q"] + CRC_WIDE[:3]
                                + ["crc32c::wide_tests::report_wide", "--", "--exact",
                                   "--ignored", "--nocapture"],
-                               cwd=ROOT, capture_output=True, text=True, timeout=TIMEOUT)
+                               cwd=ROOT, capture_output=True, timeout=TIMEOUT, **UTF8)
         except subprocess.TimeoutExpired:
             sys.exit("wide_cpu: the report test timed out")
         if r.returncode != 0:
@@ -3374,7 +3377,7 @@ def huge_host():
             r = subprocess.run(["cargo", "test", "-q"] + ARENA_HUGE[:3]
                                + ["arena::huge_tests::report_huge", "--", "--exact",
                                   "--ignored", "--nocapture"],
-                               cwd=ROOT, capture_output=True, text=True, timeout=TIMEOUT)
+                               cwd=ROOT, capture_output=True, timeout=TIMEOUT, **UTF8)
         except subprocess.TimeoutExpired:
             sys.exit("huge_host: the report test timed out")
         if r.returncode != 0:
@@ -3493,7 +3496,7 @@ def main():
                 # second failure means the mutation never ran: invalid.
                 for attempt in range(2):
                     built = subprocess.run(["cargo", "test", "-q", "--no-run"] + pkgs, cwd=ROOT,
-                                           env=env, capture_output=True, text=True, timeout=TIMEOUT)
+                                           env=env, capture_output=True, timeout=TIMEOUT, **UTF8)
                     if built.returncode == 0:
                         break
                     kill_stuck_tests()
@@ -3508,7 +3511,7 @@ def main():
                 else:
                     phase = "test"
                     r = subprocess.run(["cargo", "test", "-q"] + pkgs, cwd=ROOT,
-                                       env=env, capture_output=True, text=True, timeout=TIMEOUT)
+                                       env=env, capture_output=True, timeout=TIMEOUT, **UTF8)
                     killed = r.returncode != 0
                     why = "tests failed" if killed else "SURVIVED"
             except subprocess.TimeoutExpired:

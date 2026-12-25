@@ -268,7 +268,13 @@ impl ExportSink for Wrap {
 /// capped page region, a positioned append region, a slot and an empty
 /// slot.
 fn every_kind(seed: u64) -> (SimPlatform, Store<SimPlatform>) {
-    let (p, s) = store(seed);
+    every_kind_with(seed, opts())
+}
+
+/// [`every_kind`] in a store created with `o`.
+fn every_kind_with(seed: u64, o: StoreOptions) -> (SimPlatform, Store<SimPlatform>) {
+    let p = SimPlatform::new(SimConfig::volatile(seed));
+    let s = Store::create(p.clone(), Path::new(DIR), o).unwrap();
     let _p = page(&s, "pages", 2 * SPAN + 3 * B, 1);
     let capped = s
         .provision_page_region_with(
@@ -1322,6 +1328,111 @@ fn test_a_paced_export_through_the_sink_completes() {
     drop(hold);
     let raw = media(&p, REGIONS_INFO).unwrap();
     assert_eq!(exportinfo::decode(&raw).unwrap().regions().count(), 5);
+}
+
+/// The export thread and its collect-retries counted (row 39).
+static RETRIES: std::sync::Mutex<(Option<std::thread::ThreadId>, u64)> =
+    std::sync::Mutex::new((None, 0));
+
+fn count_retries(step: store_io_engine::test_hook::Step) {
+    if step == store_io_engine::test_hook::Step::CollectRetry {
+        let mut g = RETRIES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if g.0 == Some(std::thread::current().id()) {
+            g.1 += 1;
+        }
+    }
+}
+
+/// A wrapper taking a commit hold on `on` at the second region's first
+/// chunk, everything forwarded to its `FileSink`.
+struct HoldAtSecond {
+    inner: FileSink<SimPlatform>,
+    on: Store<SimPlatform>,
+    regions: usize,
+    chunks: usize,
+    hold: Option<store_io_engine::CommitHold>,
+}
+
+impl ExportSink for HoldAtSecond {
+    fn begin(&mut self, header: &ExportHeader) -> Result<(), SinkError> {
+        self.inner.begin(header)
+    }
+
+    fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {
+        self.regions += 1;
+        self.chunks = 0;
+        self.inner.region(info)
+    }
+
+    fn data(&mut self, chunk: Chunk) -> Result<(), SinkError> {
+        self.chunks += 1;
+        if self.regions == 2 && self.chunks == 1 {
+            self.hold = Some(self.on.commit_hold());
+        }
+        self.inner.data(chunk)
+    }
+
+    fn end_region(&mut self) -> Result<(), SinkError> {
+        self.inner.end_region()
+    }
+
+    fn finish(&mut self) -> Result<(), SinkError> {
+        self.inner.finish()
+    }
+}
+
+/// The sink's writes and the stream's reads held in flight (reaps held
+/// back), a commit hold taken at the second region's first chunk (row
+/// 39), the call unpaced or already paced before it: the export
+/// completes with every file exact. Unpaced, with the device's cap
+/// `background_unpaced` 4, the stream's admission is refused while the
+/// sink's writes fill it and collects them one at a time (a
+/// collect-retry, which only an unpaced refusal takes).
+#[test]
+fn test_a_hold_taken_mid_export_with_writes_in_flight_completes() {
+    for paced in [false, true] {
+        let mut o = opts();
+        o.background_unpaced = 4;
+        let (p, s) = every_kind_with(3041, o);
+        let mut keep = Keep::default();
+        let _r = export(&s, &mut keep).unwrap();
+        if !paced {
+            p.with_world(|w| w.advance_clock_ns(10_000_000_000));
+        }
+        assert_eq!(s.qos().active, paced);
+        let mut w = HoldAtSecond {
+            inner: sink(&p),
+            on: s.clone(),
+            regions: 0,
+            chunks: 0,
+            hold: None,
+        };
+        let mut eo = ExportOptions::default();
+        eo.depth = Some(8);
+        *RETRIES.lock().unwrap() = (Some(std::thread::current().id()), 0);
+        store_io_engine::test_hook::install(Some(count_retries));
+        p.with_world(|w| w.hold_reaps(1 << 40));
+        let r = s.export_with(&mut w, eo);
+        p.with_world(|w| w.hold_reaps(0));
+        store_io_engine::test_hook::install(None);
+        let retries = std::mem::take(&mut *RETRIES.lock().unwrap()).1;
+        let r = r.unwrap();
+        assert!(r.complete && r.regions == 5, "paced {paced}");
+        assert!(w.hold.is_some(), "the hold was never taken");
+        if !paced {
+            assert!(retries >= 1, "no admission was refused and collected");
+        }
+        drop(w);
+        for (i, (info, bytes)) in keep.regions.iter().enumerate() {
+            let got = media(&p, &format!("region-{i:05}.data")).unwrap();
+            assert!(got == *bytes, "paced {paced}: region {i}'s file");
+            assert_eq!(got.len() as u64, info.stream_len());
+        }
+        let raw = media(&p, REGIONS_INFO).unwrap();
+        assert_eq!(exportinfo::decode(&raw).unwrap().regions().count(), 5);
+    }
 }
 
 /// The power cut at every step of an export through the sink (each write,

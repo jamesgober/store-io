@@ -11,6 +11,82 @@
 
 ## [Unreleased]
 
+### Added
+
+- CI: **flush sharing per stack** (PLANNING R5.14, exit criterion 3),
+  in the crash-replay job on ext4 and XFS: on a `dm-log-writes` log of
+  its own, whether a barrier through one file makes another file's
+  unsynced writes durable (a file's blocks overwritten in place, a file
+  extended, a file newly created), each barrier made two ways (a store's
+  form: an overwrite and `fdatasync`; and an extending write and
+  `fdatasync`). The outcomes are printed as a table in the job's log and
+  summary and never asserted: store-io shares no flush across files. The
+  step fails only if the probe cannot run. `docs/PLATFORMS.md`, "Flush
+  sharing per stack".
+- CI: **G19n** in G19's variants leg (PLANNING R5.14's sporadic commits
+  with no hold, D-194), published and never gated: 20 commits one every
+  7 s with no `CommitHold` (the group quiet before each) beside the
+  background writer at depth `background_unpaced` (16: up to 4 MiB of
+  256 KiB pieces ahead of a commit), the commits' latencies and the
+  pieces in flight ahead of each beside idle p99. The leg fails if it is
+  not REPORTED (an integrity failure fails it).
+- Docs: `docs/API.md` lists every public item 0.6 added: background
+  I/O and pacing (section 16), read streams and prefetch (17), export and
+  import (18), copies that share blocks (19), the `StoreOptions` fields
+  of 0.6, and the platform methods of 0.6. `docs/GUIDE.md` section 19,
+  background work: pacing, read streams, export and import.
+- Core: **`NotWrittenCause::NameBusy`**: a `Directory` replace whose
+  target name another handle or process is removing (Windows keeps a
+  removed file's name until the remover's handle closes, or on a volume
+  without POSIX delete semantics until its last handle closes): the
+  rename changed nothing. A cause of its own: nothing was refused and I/O
+  was issued, so no existing cause fits. `errno::is_delete_pending` tells
+  the error (`ERROR_DELETE_PENDING`, `STATUS_DELETE_PENDING`).
+- Core: **`Error::PartlyApplied { done, cause }`**: a batch stopped
+  partway with every target's state known, its first `done` changes made
+  and durable, the next refused for `cause`; this call poisoned nothing.
+  Not `NotWritten`, which promises no target changed; today only
+  `Directory::replace_batch` at a busy name after `done` renames.
+  `NotWritten`'s contract now reads "refused before any target changed"
+  (a `Directory` change's temporary files are the library's scratch,
+  removed again), and `NotWritten(NameBusy)` displays "targets
+  untouched"; every other cause's text is unchanged.
+- Simulator: **`World::set_fail_rename`** and `World::replace_renames`:
+  the n-th rename over a name fails with a given error, renaming
+  nothing. On `World`, not `FaultPlan`, whose fields callers may set in a
+  struct literal.
+
+### Fixed
+
+- Windows: **a call that meets a file being deleted reports the name
+  gone**, not a refusal. Between a remove's POSIX delete and the close of
+  its handle (or while a legacy delete waits for the file's last handle)
+  the name is delete-pending, and `CreateFileW`, `DeleteFileW`,
+  `CreateDirectoryW` and a rename over it fail `ERROR_ACCESS_DENIED`, as
+  a real refusal does; the NTSTATUS the call left
+  (`STATUS_DELETE_PENDING`, read with `RtlGetLastNtStatus`) now tells
+  the two apart. An open of an existing file (a `Directory` read, a
+  `Store::open`, a file identity read, a remove) gives
+  `ERROR_FILE_NOT_FOUND`, so a read racing a remove of the same name
+  returns the old bytes whole or `NotFound`, never `Io(Open, 5)`; a
+  create, a new directory or a rename over the name gives
+  `ERROR_DELETE_PENDING`. A real refusal (a read-only file opened for
+  writing, a directory opened as a file) stays `ERROR_ACCESS_DENIED`.
+- Engine: **a `Directory` replace racing a remove of its name on Windows
+  is refused, not unknown**: its rename over the delete-pending name
+  changed nothing, so it fails `NotWritten(NameBusy)` with its temporary
+  file removed, where it returned `DurabilityUnknown` and poisoned the
+  handle. `replace_batch` stops at that item, unpoisoned, later items not
+  tried and their temporary files removed: `NotWritten(NameBusy)` when
+  nothing was renamed yet, else `PartlyApplied` with the renames before
+  it flushed and durable (`renamed` and `done` exact, kept through `?`).
+- Windows: **a remove whose file another handle deleted meanwhile is
+  done**. Its open landed first, then a remove or a replace over the
+  name finished, and its delete failed `STATUS_FILE_DELETED`, which
+  poisoned the handle with `DurabilityUnknown(Unlink, 5)`; the remove now
+  takes effect before the other change (`Ok`, the directory still
+  flushed).
+
 ## [0.6.7] - 2026-12-26
 
 ### Added

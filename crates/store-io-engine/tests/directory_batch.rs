@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use store_io_core::decide::Trust;
-use store_io_core::error::{Error, NotWrittenCause, Op};
+use store_io_core::error::{Error, NotWrittenCause, Op, OsError, OsErrorSource};
 use store_io_engine::{Directory, DirectoryOptions};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
@@ -824,4 +824,162 @@ fn test_a_non_ascii_change_drops_every_cached_non_ascii_name() {
         cached - 2,
         "both non-ASCII handles dropped, the ASCII one kept"
     );
+}
+
+/// Windows's `ERROR_DELETE_PENDING`: a rename over a name another handle
+/// is removing.
+const BUSY: OsError = OsError {
+    code: 303,
+    source: OsErrorSource::Win32,
+};
+
+/// A replace whose rename meets a name being removed changed nothing: it
+/// is refused (`NotWritten(NameBusy)`), its temporary file is gone, the old
+/// file stays, and the handle is not poisoned. Any other rename failure
+/// still poisons it.
+#[test]
+fn test_a_replace_meeting_a_busy_name_is_refused_and_cleaned_up() {
+    let p = SimPlatform::new(SimConfig::volatile(1771));
+    let d = open(&p);
+    d.replace("m", b"old").unwrap();
+    let fail_next = |raw| {
+        p.with_world(|w| {
+            let next = w.replace_renames() + 1;
+            w.set_fail_rename(Some((next, raw)));
+        });
+    };
+    fail_next(BUSY);
+    let e = d.replace("m", b"new").unwrap_err();
+    assert_eq!(not_written(&e), Some(NotWrittenCause::NameBusy), "{e:?}");
+    assert_eq!(visible(&p, "m").unwrap(), b"old");
+    assert_eq!(visible(&p, "m.sio-tmp"), None);
+    d.replace("m", b"new").unwrap();
+    assert_eq!(d.read("m").unwrap(), b"new");
+    fail_next(OsError {
+        code: 5,
+        source: OsErrorSource::Win32,
+    });
+    let e = d.replace("m", b"newer").unwrap_err();
+    assert!(
+        matches!(e, Error::DurabilityUnknown { op: Op::Rename, .. }),
+        "{e:?}"
+    );
+    assert!(matches!(d.remove("m"), Err(Error::Poisoned { .. })));
+}
+
+/// A batch whose second rename meets a busy name and whose flush of the
+/// first rename then fails: `DurabilityUnknown(SyncDir)`, not
+/// `PartlyApplied` (the rename made is not known durable), `renamed` 1,
+/// and the handle poisoned.
+#[test]
+fn test_a_failed_flush_after_a_busy_name_is_unknown_and_poisons() {
+    let p = SimPlatform::new(SimConfig::volatile(1773));
+    p.with_world(|w| w.set_renames_by_name(false));
+    let d = open(&p);
+    d.replace_batch(&[("a", b"old a"), ("b", b"old b")])
+        .unwrap();
+    p.with_world(|w| {
+        let second = w.replace_renames() + 2;
+        w.set_fail_rename(Some((second, BUSY)));
+        let next = w.dir_syncs() + 1;
+        w.faults_mut().fail_dir_sync = Some(next);
+    });
+    let e = d
+        .replace_batch(&[("a", b"new a"), ("b", b"new b")])
+        .unwrap_err();
+    assert!(
+        matches!(
+            e.error,
+            Error::DurabilityUnknown {
+                op: Op::SyncDir,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(e.renamed, 1, "{e:?}");
+    assert!(
+        matches!(d.replace("a", b"x"), Err(Error::Poisoned { .. })),
+        "poisoned"
+    );
+    assert_eq!(
+        visible(&p, "b.sio-tmp"),
+        None,
+        "the busy item's temp removed"
+    );
+}
+
+/// A batch whose second rename meets a busy name: the first item renamed
+/// and flushed (durable through a crash), the second and third untouched
+/// and their temporary files gone, `renamed` 1, the handle not poisoned,
+/// and the error `PartlyApplied { done: 1 }`, never `NotWritten` (a target
+/// changed), also through `?` into `Error`. Busy at the first rename:
+/// nothing renamed, nothing flushed, `NotWritten(NameBusy)`.
+#[test]
+fn test_a_batch_meeting_a_busy_name_stops_there_unpoisoned() {
+    let p = SimPlatform::new(SimConfig::volatile(1772));
+    p.with_world(|w| w.set_renames_by_name(false));
+    let d = open(&p);
+    let old = [
+        ("a", bytes(1, 100)),
+        ("b", bytes(2, 100)),
+        ("c", bytes(3, 100)),
+    ];
+    d.replace_batch(&batch(&old)).unwrap();
+    let new = [
+        ("a", bytes(4, 200)),
+        ("b", bytes(5, 200)),
+        ("c", bytes(6, 200)),
+    ];
+    let syncs = p.with_world(|w| {
+        let second = w.replace_renames() + 2;
+        w.set_fail_rename(Some((second, BUSY)));
+        w.dir_syncs()
+    });
+    let e = d.replace_batch(&batch(&new)).unwrap_err();
+    assert_eq!(e.renamed, 1, "{e:?}");
+    let partly = Error::PartlyApplied {
+        done: 1,
+        cause: NotWrittenCause::NameBusy,
+    };
+    assert_eq!(e.error, partly, "{e:?}");
+    assert_eq!(Error::from(e), partly);
+    // Exactly two renames: the third item was never tried.
+    assert_eq!(p.with_world(|w| w.replace_renames()), 3 + 2);
+    assert!(
+        p.with_world(|w| w.dir_syncs()) > syncs,
+        "the first rename flushed"
+    );
+    assert_eq!(visible(&p, "a").unwrap(), new[0].1);
+    for (i, name) in ["b", "c"].into_iter().enumerate() {
+        assert_eq!(visible(&p, name).unwrap(), old[i + 1].1, "{name}");
+    }
+    for temp in ["a.sio-tmp", "b.sio-tmp", "c.sio-tmp"] {
+        assert_eq!(visible(&p, temp), None, "{temp}");
+    }
+    let crashed = SimPlatform::new(SimConfig::volatile(1772));
+    let image = p.with_world(|w| w.clone());
+    crashed.with_world(|w| {
+        *w = image;
+        w.crash(&CrashMode::LoseAll);
+    });
+    assert_eq!(visible(&crashed, "a").unwrap(), new[0].1, "durable");
+    // Not poisoned; busy at the first rename, nothing renamed or flushed.
+    let syncs = p.with_world(|w| {
+        let first = w.replace_renames() + 1;
+        w.set_fail_rename(Some((first, BUSY)));
+        w.dir_syncs()
+    });
+    let e = d.replace_batch(&batch(&new)).unwrap_err();
+    assert_eq!(e.renamed, 0, "{e:?}");
+    assert_eq!(
+        not_written(&e.error),
+        Some(NotWrittenCause::NameBusy),
+        "{e:?}"
+    );
+    assert_eq!(p.with_world(|w| w.dir_syncs()), syncs);
+    d.replace_batch(&batch(&new)).unwrap();
+    for (name, b) in &new {
+        assert_eq!(d.read(name).unwrap(), *b, "{name}");
+    }
 }

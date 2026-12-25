@@ -411,6 +411,103 @@ fn test_a_background_submitter_runs_unpaced_while_commits_are_quiet() {
     let _done = drain(&mut sub);
 }
 
+/// Commits once in a while, no hold (row 27, D-194): while commits are
+/// quiet a background submitter issuing 16 writes of 1 MiB has one 256 KiB
+/// piece of each out, 16 pieces (4 MiB), and a 17th write is refused
+/// `Paced` (`background_unpaced`). When the first commit arrives nothing
+/// more went out; once it has, the group paces, and a 17th write is
+/// refused `Paced` again; every write lands whole.
+#[test]
+fn test_a_quiet_background_submitter_has_at_most_sixteen_pieces_out_at_a_commit() {
+    let p = two_devices(26, DeviceKind::VolatileCache);
+    let a = create(&p, "/a");
+    let log = a.provision_append_region("log", 20 << 20).unwrap();
+    let mut sub = background(&a);
+    advance(&p, 6 * SECOND);
+    assert!(!a.qos().active);
+    assert_eq!(a.qos().background_io, 256 << 10);
+    let before = p.with_world(|w| w.write_submits());
+    let mut at = Vec::new();
+    for t in 0..16u8 {
+        let mut buf = sub.take_buf(1 << 20).unwrap();
+        pattern(buf.as_mut_slice(), t);
+        at.push((
+            sub.append(&log, buf, WriteMode::Plain, u64::from(t))
+                .unwrap(),
+            t,
+        ));
+    }
+    let next = sub.append(&log, sub.take_buf(1 << 20).unwrap(), WriteMode::Plain, 16);
+    assert!(is_paced(&next), "background_unpaced bounds it: {next:?}");
+    assert_eq!(a.qos().in_flight, 16);
+    // When the first commit arrives: 16 pieces of 256 KiB submitted, 4 MiB.
+    assert_eq!(
+        p.with_world(|w| w.write_submits()) - before,
+        16,
+        "one piece of each write"
+    );
+    commit(&a);
+    assert!(a.qos().active);
+    // The commit's own writes went out; no background piece did (the
+    // submitter moves only in its own calls).
+    assert_eq!(a.qos().in_flight, 16);
+    assert_eq!(sub.in_flight(), 16);
+    let next = sub.append(&log, sub.take_buf(1 << 20).unwrap(), WriteMode::Plain, 17);
+    assert!(is_paced(&next), "paced once the commit arrived: {next:?}");
+    let done = drain(&mut sub);
+    assert_eq!(done.len(), 16);
+    assert!(done.iter().all(|c| c.outcome.is_ok()), "{done:?}");
+    assert_eq!(a.qos().in_flight, 0);
+    for (pos, fill) in at {
+        let mut back = vec![0u8; 1 << 20];
+        log.read(pos.offset(), &mut back).unwrap();
+        assert!(is_pattern(&back, fill), "write {fill} out of place");
+    }
+}
+
+/// Commits every second (row 25): ten of them, a background piece in
+/// flight throughout. Half a second before the next would be due (9.5 s
+/// after the first) the group is still active and a second piece is
+/// refused `Paced`; `commit_quiet` (5 s) past the last commit it is quiet
+/// and pieces up to `background_unpaced` (16) are admitted.
+#[test]
+fn test_commits_every_second_keep_the_background_at_one_piece() {
+    let p = two_devices(27, DeviceKind::VolatileCache);
+    let a = create(&p, "/a");
+    let log = a.provision_append_region("log", 4 << 20).unwrap();
+    let mut sub = background(&a);
+    advance(&p, 6 * SECOND);
+    commit(&a);
+    sub.append(&log, sub.take_buf(4096).unwrap(), WriteMode::Plain, 0)
+        .unwrap();
+    for i in 1..10u64 {
+        advance(&p, SECOND);
+        commit(&a);
+        assert!(a.qos().active, "commit {i}");
+        let r = sub.append(&log, sub.take_buf(4096).unwrap(), WriteMode::Plain, i);
+        assert!(is_paced(&r), "commit {i}: {r:?}");
+    }
+    // 9.5 s after the first commit, 0.5 s after the last.
+    advance(&p, SECOND / 2);
+    assert!(a.qos().active);
+    let r = sub.append(&log, sub.take_buf(4096).unwrap(), WriteMode::Plain, 10);
+    assert!(is_paced(&r), "{r:?}");
+    assert_eq!((a.qos().in_flight, sub.in_flight()), (1, 1));
+    // `commit_quiet` past the last commit.
+    advance(&p, 5 * SECOND - SECOND / 2);
+    assert!(!a.qos().active, "quiet 5 s after the last commit");
+    for t in 1..16u64 {
+        sub.append(&log, sub.take_buf(4096).unwrap(), WriteMode::Plain, 10 + t)
+            .unwrap();
+    }
+    assert_eq!(a.qos().in_flight, 16);
+    let r = sub.append(&log, sub.take_buf(4096).unwrap(), WriteMode::Plain, 26);
+    assert!(is_paced(&r), "background_unpaced bounds it: {r:?}");
+    let done = drain(&mut sub);
+    assert_eq!(done.len(), 16);
+    assert!(done.iter().all(|c| c.outcome.is_ok()), "{done:?}");
+}
+
 #[test]
 fn test_a_background_write_goes_out_in_pieces() {
     let p = two_devices(22, DeviceKind::VolatileCache);
@@ -916,6 +1013,77 @@ fn test_a_copy_writes_its_target_in_admitted_background_pieces() {
     assert!(is_pattern(&back, 0x40), "the copy is whole");
 }
 
+/// Real commits on a sibling store between a copy's pieces, no hold (row
+/// 46): at each of the copy's submissions a commit-class durable append
+/// on `/w`, same device (a hook on the submission, outside it). Commits
+/// stay active, each commit charged nothing, and the copy goes on one
+/// piece at a time: the group never holds more than the call's one piece
+/// and, at most, the other thread's tentative charge; every target write
+/// at most `background_io`; the copy whole.
+#[test]
+fn test_a_copy_between_real_commits_keeps_one_piece() {
+    let p = two_devices(45, DeviceKind::VolatileCache);
+    copy_source(&p);
+    let w = create(&p, "/w");
+    let commits = w.provision_append_region("commits", 8 << 20).unwrap();
+    advance(&p, 6 * SECOND);
+    assert!(!w.qos().active);
+    std::thread_local! {
+        static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (out, ws, log) = (Arc::clone(&seen), w.clone(), commits.clone());
+    p.with_world(|world| {
+        world.set_submit_probe(Some(Arc::new(move || {
+            if INSIDE.with(|i| i.replace(true)) {
+                return;
+            }
+            let before = ws.qos();
+            let t = log.append(&[7u8; 4096]).unwrap();
+            let _receipt = log.sync_through(&t).unwrap();
+            let after = ws.qos();
+            out.lock()
+                .unwrap()
+                .push((before.in_flight, after.in_flight, before.active));
+            INSIDE.with(|i| i.set(false));
+        })))
+    });
+    copy_to_c(&p);
+    p.with_world(|w| w.set_submit_probe(None));
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.len() >= 16, "{} submissions", seen.len());
+    // Active already when each later submission came: the commits between
+    // the pieces kept the device's commits active the whole copy.
+    assert!(
+        seen[1..].iter().all(|s| s.2),
+        "commits went quiet between pieces: {seen:?}"
+    );
+    assert!(
+        seen.iter().all(|s| s.0 <= 2 && s.1 <= 2),
+        "more than one piece: {seen:?}"
+    );
+    // Each commit charged nothing: a commit that took a background charge
+    // would raise the group's count across it in every sample. The copy's
+    // other thread may take its tentative charge between the two reads, so
+    // a rare sample rises by one (1 in about 1100 seen), never most.
+    let rose = seen.iter().filter(|s| s.1 > s.0).count();
+    assert!(
+        rose * 8 <= seen.len() && seen.iter().all(|s| s.1 <= s.0 + 1),
+        "commits left charges ({rose} of {} rose): {seen:?}",
+        seen.len()
+    );
+    let lens = write_lens(&p, "/c");
+    assert!(
+        lens.iter().all(|&n| n <= 256 << 10),
+        "a piece over background_io: {lens:?}"
+    );
+    let c = Store::open(p.clone(), Path::new("/c"), StoreOptions::default()).unwrap();
+    let log = c.append_region("log").unwrap();
+    let mut back = vec![0u8; 4 << 20];
+    log.read(0, &mut back).unwrap();
+    assert!(is_pattern(&back, 0x40), "the copy is whole");
+}
+
 /// A copy while commits are quiet writes its target's data in larger
 /// pieces, still one at a time (D-156): as many of its pieces as the call
 /// may then keep in flight (`background_unpaced`), at most 1 MiB; commits
@@ -1159,6 +1327,33 @@ fn test_a_stream_reads_one_admitted_piece_at_a_time_while_commits_are_active() {
         reads.iter().map(|r| r.1).collect::<Vec<_>>(),
         vec![256 << 10; 16]
     );
+}
+
+/// Under a hold, a background submitter keeps one piece out while a read
+/// stream on the same thread iterates (row 44): each issuer has its one
+/// piece, so the group has 2 in flight at every stream read; the stream
+/// completes with its bytes, and the submitter's second piece is refused
+/// `Paced` at once.
+#[test]
+fn test_a_submitter_s_piece_and_a_stream_s_read_on_one_thread_each_take_one() {
+    let p = two_devices(84, DeviceKind::VolatileCache);
+    let (s, log) = scan_source(&p);
+    let other = s.provision_append_region("other", 1 << 20).unwrap();
+    let _hold = s.commit_hold();
+    let mut sub = background(&s);
+    sub.append(&other, sub.take_buf(4096).unwrap(), WriteMode::Plain, 0)
+        .unwrap();
+    assert_eq!((s.qos().in_flight, sub.in_flight()), (1, 1));
+    let (seen, reads) = stream_sampled(&p, &s, &log);
+    assert_eq!(seen.len(), reads.len(), "only the stream's reads: {seen:?}");
+    assert!(seen.iter().all(|&n| n == 2), "{seen:?}");
+    assert_eq!(reads.len(), 16);
+    let r = sub.append(&other, sub.take_buf(4096).unwrap(), WriteMode::Plain, 1);
+    assert!(is_paced(&r), "{r:?}");
+    let done = drain(&mut sub);
+    assert_eq!(done.len(), 1);
+    assert!(done[0].outcome.is_ok(), "{done:?}");
+    assert_eq!(s.qos().in_flight, 0);
 }
 
 /// While commits are quiet a stream runs at its depth, still in

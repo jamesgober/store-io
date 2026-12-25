@@ -285,7 +285,7 @@ jobs:
   # write at the next flush, every flush, and the test's marks at once; the
   # store is then rebuilt as it stood after every logged entry from its
   # creation on, and every acknowledgement passed by then must hold
-  # (tests/crash.rs).
+  # (tests/crash.rs). The same job records flush sharing per stack.
   crash-replay:
     name: Crash replay (dm-log-writes, ${{ matrix.fs }})
     runs-on: ubuntu-latest
@@ -355,6 +355,56 @@ jobs:
           STORE_IO_CRASH_FS="${{ matrix.fs }}" \
           STORE_IO_CRASH_SUBSETS=64 \
             cargo test --test crash -- --ignored --exact crash_phase_subsets --nocapture
+      # Flush sharing per stack (R5.14, exit criterion 3): whether a barrier
+      # through one file makes another file's unsynced writes durable on
+      # this kernel and file system, on a log of its own. store-io shares
+      # no flush across files, so the outcomes are the stack's: printed as
+      # a table (here and in the job summary), never asserted. The step
+      # fails only if the probe cannot run (a mark missing, a state that
+      # does not mount, a write synced on its own file not found after its
+      # sync, F's barrier write not found at its mark). Runs even if a
+      # crash check above failed.
+      - name: Flush sharing per stack (recorded, not asserted)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euxo pipefail
+          W="$RUNNER_TEMP/flush"
+          mkdir -p "$W"
+          if [ "${{ matrix.fs }}" = xfs ] && ! command -v mkfs.xfs; then
+            bash dev/tools/apt-install.sh --update xfsprogs
+          fi
+          sudo modprobe dm-log-writes || {
+            bash dev/tools/apt-install.sh --update "linux-modules-extra-$(uname -r)"
+            sudo modprobe dm-log-writes
+          }
+          truncate -s 512M "$W/data.img"
+          truncate -s 1G "$W/log.img"
+          DATA=$(sudo losetup --show -f "$W/data.img")
+          LOG=$(sudo losetup --show -f "$W/log.img")
+          SECTORS=$(sudo blockdev --getsz "$DATA")
+          echo "0 $SECTORS log-writes $DATA $LOG" | sudo dmsetup create lwflush
+          if [ "${{ matrix.fs }}" = xfs ]; then
+            sudo mkfs.xfs -q -K /dev/mapper/lwflush
+          else
+            sudo mkfs.ext4 -q -b 4096 -E nodiscard /dev/mapper/lwflush
+          fi
+          sudo mkdir -p /mnt/flush
+          sudo mount /dev/mapper/lwflush /mnt/flush
+          sudo chown "$(id -u):$(id -g)" /mnt/flush
+          findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/flush
+          STORE_IO_FLUSH_DIR=/mnt/flush STORE_IO_FLUSH_DM=lwflush \
+            cargo test --test crash -- --ignored --exact flush_probe_write --nocapture
+          for _ in $(seq 1 100); do sudo umount /mnt/flush && break; sleep 0.1; done
+          sudo dmsetup remove lwflush
+          sudo losetup -d "$DATA" "$LOG"
+          STORE_IO_FLUSH_LOG="$W/log.img" \
+          STORE_IO_FLUSH_SIZE="$(stat -c %s "$W/data.img")" \
+          STORE_IO_FLUSH_MNT=/mnt/flush \
+          STORE_IO_FLUSH_WORK="$W" \
+          STORE_IO_FLUSH_FS="${{ matrix.fs }}" \
+            cargo test --test crash -- --ignored --exact flush_probe_replay --nocapture 2>&1 \
+            | tee "$W/probe.log"
+          grep -E '^(###|\|)' "$W/probe.log" >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the evidence of a failed crash check
         if: failure()
         uses: actions/upload-artifact@v4
@@ -365,6 +415,8 @@ jobs:
             ${{ runner.temp }}/acks
             ${{ runner.temp }}/state-*.img
             ${{ runner.temp }}/subset.img
+            ${{ runner.temp }}/flush/probe.log
+            ${{ runner.temp }}/flush/log.img
           if-no-files-found: ignore
 
   # The performance gates on the CI kernel (D-066: relative, under an
@@ -517,15 +569,18 @@ jobs:
   # which fails if no N separates them). Then, each leg on its own runner
   # and device: G19, paced and with pacing off (its negative control); its
   # variants G19s (sporadic commits under a CommitHold), G19b (a background
-  # barrier every 8 MiB) and G19l (a long loaded round). Fails unless each
-  # of the leg's gated rows is a PASS (and the main leg's G19t, auto-tuning
-  # published, is REPORTED); fails, never falls back, if the device cannot
-  # be made.
+  # barrier every 8 MiB), G19l (a long loaded round) and G19n (sporadic
+  # commits with no hold, published). Fails unless each of the leg's gated
+  # rows is a PASS (and the main leg's G19t, auto-tuning published, and the
+  # variants leg's G19n are REPORTED); fails, never falls back, if the
+  # device cannot be made.
   g19:
     name: G19 (calibrated device, ${{ matrix.part }})
     runs-on: ubuntu-latest
-    # The harness's watchdog stops a hung run after about 41 minutes.
-    timeout-minutes: 50
+    # The harness's watchdog stops a hung G19 run after 2780 s (46 min 20
+    # s: 50 points of 4.4 s, times 4, plus 300 s, plus 800 s doubled), and
+    # the build, tools and calibration before it take minutes more.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -572,6 +627,8 @@ jobs:
           for g in ${{ matrix.gates }}; do grep -qE "^\\| $g \\|.*\\| PASS \\|\$" "$f"; done
           # Auto-tuning's run, published: it must have run.
           if [ "${{ matrix.part }}" = main ]; then grep -qE '^\| G19t \|.*\| REPORTED \|$' "$f"; fi
+          # Sporadic commits with no hold, published: it must have run.
+          if [ "${{ matrix.part }}" = variants ]; then grep -qE '^\| G19n \|.*\| REPORTED \|$' "$f"; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

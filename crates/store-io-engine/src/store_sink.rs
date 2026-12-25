@@ -1108,6 +1108,114 @@ mod tests {
         assert_eq!(direct, 11);
     }
 
+    /// A caller's wrapper keeping one chunk back (each forwarded once the
+    /// next arrives, the last at its region's end), optionally taking a
+    /// commit hold on `hold_on` at its first chunk: the most chunks the
+    /// inner sink kept lent after any chunk forwarded.
+    struct KeepOne {
+        inner: StoreSink<SimPlatform>,
+        kept: Option<Chunk>,
+        hold_on: Option<Store<SimPlatform>>,
+        hold: Option<crate::CommitHold>,
+        lend: usize,
+        most: usize,
+        settles: usize,
+    }
+
+    impl KeepOne {
+        fn forward(&mut self, chunk: Chunk) -> Result<(), SinkError> {
+            self.inner.data(chunk)?;
+            let lent = self
+                .inner
+                .writes
+                .as_ref()
+                .map_or(0, |w| w.borrow().chunks_lent());
+            self.most = self.most.max(lent);
+            Ok(())
+        }
+    }
+
+    impl ExportSink for KeepOne {
+        fn begin(&mut self, header: &ExportHeader) -> Result<(), SinkError> {
+            self.lend = header.lend;
+            self.inner.begin(header)
+        }
+
+        fn region(&mut self, info: &crate::export::RegionInfo) -> Result<(), SinkError> {
+            self.inner.region(info)
+        }
+
+        fn data(&mut self, chunk: Chunk) -> Result<(), SinkError> {
+            if self.hold.is_none() {
+                self.hold = self.hold_on.as_ref().map(Store::commit_hold);
+            }
+            match self.kept.replace(chunk) {
+                Some(prev) => self.forward(prev),
+                None => Ok(()),
+            }
+        }
+
+        fn settle(&mut self) -> Result<(), SinkError> {
+            self.settles += 1;
+            self.inner.settle()
+        }
+
+        fn end_region(&mut self) -> Result<(), SinkError> {
+            if let Some(last) = self.kept.take() {
+                self.forward(last)?;
+            }
+            self.inner.end_region()
+        }
+
+        fn finish(&mut self) -> Result<(), SinkError> {
+            self.inner.finish()
+        }
+    }
+
+    /// A wrapper keeping one chunk back (row 40), the stream's reads and
+    /// the sink's writes never completed inline (reaps held back),
+    /// unpaced or with a commit hold taken at its first chunk: the export
+    /// completes, never asking the wrapper to settle (the stream is never
+    /// out of chunks to lend), and the inner sink keeps at most
+    /// `lend - 1` less the one kept lent to its writes in flight.
+    #[test]
+    fn test_a_wrapper_keeping_one_chunk_back_leaves_the_sink_lend_less_two() {
+        for hold in [false, true] {
+            let (p, s) = pages_store(5603, &[2 << 20, 1 << 20]);
+            p.with_world(|w| w.advance_clock_ns(10_000_000_000));
+            assert!(!s.qos().active);
+            let mut w = KeepOne {
+                inner: StoreSink::create(p.clone(), Path::new("/to"), StoreSinkOptions::default())
+                    .unwrap(),
+                kept: None,
+                hold_on: hold.then(|| s.clone()),
+                hold: None,
+                lend: 0,
+                most: 0,
+                settles: 0,
+            };
+            let o = crate::export::ExportOptions {
+                depth: Some(8),
+                ..crate::export::ExportOptions::default()
+            };
+            p.with_world(|w| w.hold_reaps(1 << 40));
+            let r = s.export_with(&mut w, o);
+            p.with_world(|w| w.hold_reaps(0));
+            assert!(r.unwrap().complete, "hold {hold}");
+            assert!(w.inner.is_complete());
+            assert_eq!(w.hold.is_some(), hold);
+            assert_eq!(w.settles, 0, "hold {hold}");
+            assert!(w.inner.direct_writes() > 0, "hold {hold}");
+            assert!(w.most >= 1, "hold {hold}: no chunk kept lent");
+            assert!(
+                w.most <= w.lend - 2,
+                "hold {hold}: {} lent, lend {}",
+                w.most,
+                w.lend
+            );
+        }
+    }
+
     /// A stream lending one chunk at a time is staged whole (the chunk it
     /// lends is the only one it has); one lending two writes every chunk
     /// from its own buffer (the one before it back by then).

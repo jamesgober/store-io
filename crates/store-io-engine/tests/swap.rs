@@ -361,6 +361,41 @@ fn test_holders_lock_the_swap_out() {
     assert_swapped(&p, st.copy_volume);
 }
 
+/// The copy's lock held by the swap (row 13): from the moment it takes
+/// it (a lock probe at the swap's next lock, the source's) neither a
+/// writable nor a read-only open of the copy gets in (`Locked`), and the
+/// swap then runs.
+#[test]
+fn test_the_swap_holds_the_copy_s_lock_against_opens() {
+    let p = SimPlatform::new(SimConfig::volatile(8222));
+    drop(source(&p));
+    copy(&p);
+    let st = stamp_in(&p);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls = Arc::new(AtomicU64::new(0));
+    let (q, out) = (p.clone(), Arc::clone(&seen));
+    p.with_world(|w| {
+        w.set_lock_probe(Some(Arc::new(move || {
+            // The swap lock, the copy lock, the copy's, then the source's:
+            // the copy's is held now.
+            if calls.fetch_add(1, Ordering::SeqCst) == 3 {
+                let rw = Store::open(q.clone(), Path::new(TO), opts()).map(drop);
+                let ro = Store::open_readonly(q.clone(), Path::new(TO), opts()).map(drop);
+                out.lock().unwrap().push((rw, ro));
+            }
+        })));
+    });
+    let r = swap(&p, None, false);
+    p.with_world(|w| w.set_lock_probe(None));
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(seen.len(), 1, "the probe never ran at the source's lock");
+    let (rw, ro) = &seen[0];
+    assert!(matches!(rw, Err(Error::Locked)), "{rw:?}");
+    assert!(matches!(ro, Err(Error::Locked)), "{ro:?}");
+    r.unwrap();
+    assert_swapped(&p, st.copy_volume);
+}
+
 /// The stamp: none (`NoStamp`), cut short or damaged (`Corruption`), with
 /// nothing moved; and the directories missing, or neither holding a store
 /// (`NotFound`).

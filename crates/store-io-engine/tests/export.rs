@@ -602,6 +602,38 @@ fn test_the_sink_s_errors_stop_the_export() {
     assert!(!e.report.complete && e.report.regions == 1 && e.report.region.is_none());
 }
 
+/// The sink failing at its second chunk with the stream's reads held in
+/// flight (row 37: reaps held back, depth 8, commits quiet so unpaced):
+/// the report names the region and the offset where the refused chunk
+/// began, and no read is outstanding once the export returns.
+#[test]
+fn test_a_sink_failing_with_reads_in_flight_leaves_none_outstanding() {
+    let (p, s) = store(2014, opts());
+    page(&s, "pages", 32 * CHUNK as u64, 1);
+    // Past `commit_quiet`: the export's background reads run unpaced.
+    p.with_world(|w| w.advance_clock_ns(6_000_000_000));
+    assert!(!s.qos().active);
+    p.with_world(|w| w.hold_reaps(1 << 40));
+    let mut o = ExportOptions::default();
+    o.depth = Some(8);
+    let mut sink = VecSink {
+        fail_data: Some((1, SinkError::Refused)),
+        ..VecSink::default()
+    };
+    let reads = p.with_world(|w| w.reads());
+    let e = export_with(&s, &mut sink, o).unwrap_err();
+    assert!(s.oldest_outstanding().is_none(), "a read outstanding");
+    // The stream kept its depth: reads ahead of the two chunks delivered
+    // were in flight when the sink failed.
+    let read = p.with_world(|w| w.reads()) - reads;
+    assert!(read >= 8, "{read} reads");
+    p.with_world(|w| w.hold_reaps(0));
+    assert_eq!(e.sink, Some(SinkError::Refused));
+    assert_eq!(e.report.region.as_deref(), Some("pages"));
+    assert_eq!(e.report.offset, CHUNK as u64);
+    assert!(!e.report.complete);
+}
+
 /// `RegionInfo::validate`: an exported info passes; each field out of
 /// bounds is refused `InvalidOptions`.
 #[test]
@@ -810,4 +842,104 @@ fn test_a_superseded_region_exports_only_read_only() {
     let (i, b) = region_named(&sink, "old");
     assert!(i.superseded && !i.full_copy);
     assert!(b[..] == odata[..old_size as usize], "old's data area");
+}
+
+/// What a wrapper on the export's thread hands its worker.
+enum Hand {
+    Begin(ExportHeader),
+    Region(RegionInfo),
+    Data(Chunk),
+    Settle,
+    End,
+    Finish,
+}
+
+/// A caller's wrapper handing every call, each chunk with it, to a worker
+/// thread that drives a sink of its own, and returning its answer.
+struct ToWorker {
+    tx: std::sync::mpsc::Sender<Hand>,
+    rx: std::sync::mpsc::Receiver<Result<(), SinkError>>,
+}
+
+impl ToWorker {
+    fn ask(&mut self, h: Hand) -> Result<(), SinkError> {
+        self.tx.send(h).map_err(|_| SinkError::Other(1))?;
+        self.rx.recv().map_err(|_| SinkError::Other(2))?
+    }
+}
+
+impl ExportSink for ToWorker {
+    fn begin(&mut self, header: &ExportHeader) -> Result<(), SinkError> {
+        self.ask(Hand::Begin(header.clone()))
+    }
+    fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {
+        self.ask(Hand::Region(info.clone()))
+    }
+    fn data(&mut self, chunk: Chunk) -> Result<(), SinkError> {
+        self.ask(Hand::Data(chunk))
+    }
+    fn settle(&mut self) -> Result<(), SinkError> {
+        self.ask(Hand::Settle)
+    }
+    fn end_region(&mut self) -> Result<(), SinkError> {
+        self.ask(Hand::End)
+    }
+    fn finish(&mut self) -> Result<(), SinkError> {
+        self.ask(Hand::Finish)
+    }
+}
+
+/// A wrapper handing each chunk to a worker that keeps its bytes in a
+/// sink of its own (row 41), under a commit hold: the export completes
+/// with every byte, and every submission while it runs is the export's
+/// own one paced read (none of the worker's work is charged to the call).
+#[test]
+fn test_a_worker_s_own_sink_under_a_hold_completes_uncharged() {
+    let (p, s) = store(2100, opts());
+    let pages = page(&s, "pages", 8 * CHUNK as u64, 1);
+    s.provision_slot("s").unwrap().commit(b"obj").unwrap();
+    let more = page(&s, "more", 5 * CHUNK as u64, 2);
+    let _hold = s.commit_hold();
+    let (tx, worker_rx) = std::sync::mpsc::channel::<Hand>();
+    let (worker_tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut sink = VecSink::default();
+        for h in worker_rx {
+            let r = match h {
+                Hand::Begin(header) => sink.begin(&header),
+                Hand::Region(info) => sink.region(&info),
+                Hand::Data(chunk) => sink.data(chunk),
+                Hand::Settle => sink.settle(),
+                Hand::End => sink.end_region(),
+                Hand::Finish => sink.finish(),
+            };
+            worker_tx.send(r).unwrap();
+        }
+        assert!(sink.finished);
+        sink.regions
+            .into_iter()
+            .map(|(i, b)| (i.name, b))
+            .collect::<Vec<_>>()
+    });
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (out, s2) = (std::sync::Arc::clone(&seen), s.clone());
+    p.with_world(|w| {
+        w.set_submit_probe(Some(std::sync::Arc::new(move || {
+            out.lock().unwrap().push(s2.qos().in_flight);
+        })))
+    });
+    let mut w = ToWorker { tx, rx };
+    let r = s.export(&mut w);
+    p.with_world(|w| w.set_submit_probe(None));
+    assert!(r.unwrap().complete);
+    drop(w);
+    let got = worker.join().unwrap();
+    let seen = seen.lock().unwrap().clone();
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|&n| n == 1), "{seen:?}");
+    assert_eq!(s.qos().in_flight, 0);
+    assert_eq!(got.len(), 3);
+    assert!(got[0].0 == "pages" && got[0].1 == pages);
+    assert!(got[1].0 == "s" && got[1].1 == b"obj");
+    assert!(got[2].0 == "more" && got[2].1 == more);
 }

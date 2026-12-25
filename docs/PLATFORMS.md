@@ -59,7 +59,7 @@ How the engine combines them: on a power-safe store every write is a durable wri
 | Pool arena on the device's node | `VirtualAllocExNuma` (the node preferred when pages are first touched); a refused node falls back to `VirtualAlloc`, reported `Failed` | `mbind(MPOL_PREFERRED)` right after `mmap`, before any page is touched (the node first, another only when it has no free page); a refused node is reported `Failed` | `Unsupported` | the host's real placement (the pool is real memory) |
 | Flush thread on the node's CPUs (`set_thread_node`) | `GetNumaNodeProcessorMaskEx`, then `SetThreadGroupAffinity`: the node's primary processor group only | `/sys/devices/system/node/nodeN/cpulist`, then `sched_setaffinity` | `Unsupported` (no thread placement) | recorded, answering as `World::set_thread_node_result` says (`Unsupported` by default) |
 
-The device's node comes from the probe (`DeviceFacts::numa_node`: Windows `StorageDeviceNumaProperty`, Linux the nearest `numa_node` up the sysfs device path); a device that reports none places nothing (`NoNode`). On one node placement is a no-op. Checking where pages actually landed (`numa_maps`, `move_pages`) on a two-node machine is not yet done (`dev/TODO.md`).
+The device's node comes from the probe (`DeviceFacts::numa_node`: Windows `StorageDeviceNumaProperty`, Linux the nearest `numa_node` up the sysfs device path); a device that reports none places nothing (`NoNode`). On a one-node machine placement binds to the only node, which changes nothing. Checking where pages actually landed (`numa_maps`, `move_pages`) on a two-node machine is not yet done (`dev/TODO.md`).
 
 Source: [`crates/store-io-win/src/queue.rs`](../crates/store-io-win/src/queue.rs), [`crates/store-io-win/src/file.rs`](../crates/store-io-win/src/file.rs), [`crates/store-io-win/src/dir.rs`](../crates/store-io-win/src/dir.rs), [`crates/store-io-win/src/lock.rs`](../crates/store-io-win/src/lock.rs), [`crates/store-io-posix/src/queue.rs`](../crates/store-io-posix/src/queue.rs), [`crates/store-io-posix/src/lock.rs`](../crates/store-io-posix/src/lock.rs), [`crates/store-io-posix/src/lib.rs`](../crates/store-io-posix/src/lib.rs), [`crates/store-io-posix/src/mac/`](../crates/store-io-posix/src/mac/)
 
@@ -179,6 +179,23 @@ A short transfer the queue hands back is never retried by the engine (it is dura
 
 A data flush is `fdatasync`; a full flush is `fsync`. A durable write on a file is `pwritev2` with `RWF_DSYNC`. On a raw block device the kernel's synchronous `RWF_DSYNC` path issues both a FUA write and a cache flush, so there the backend writes plainly and follows a complete write with one `fdatasync`.
 
+### Flush sharing per stack
+
+Whether a flush of one file also makes another file's unsynced writes durable is the file system's and the kernel's behaviour, not store-io's (MDEV-03 (b)). store-io never relies on it: a barrier flushes the store's own container, and a receipt never depends on a flush made through another file. It is measured anyway, so that a layer writing several files knows what its stack does with a file it did not sync.
+
+The crash-replay job measures it on a `dm-log-writes` log of its own (`tests/crash.rs`, `flush_probe_write` and `flush_probe_replay`). Each round first syncs G's starting data on its own. Then (1) G's blocks are overwritten in place and G is extended, with no sync, followed by a barrier through another file F; and (2) a new G is created and written, with no sync of its own or of its directory, followed by a barrier through F. The device is rebuilt at the mark logged after each barrier and mounted as after a power cut, and what G holds there is recorded: present, absent, partial, or (a new G) its name or length without its data. Two forms of barrier are tried: F's allocated blocks overwritten and then `fdatasync` (the form a store's barrier takes), and F extended and then `fdatasync` (which also commits the journal). The outcomes are printed as a table in the job's log and summary and are never asserted. The step fails only if the probe cannot run: a mark is missing, a state does not mount, or a write synced on its own file (G's starting data, F's barrier write) is not found after its sync.
+
+G's writes are ordinary buffered writes, so the probe asks whether the file system writes another file's dirty pages back as part of F's barrier. Writes already sent to the device (direct I/O, as a store's) and not yet flushed are another question: a device flush covers every write that completed on the device before it, whichever file it belongs to.
+
+| Stack | (1) G overwritten in place | (1) G extended | (2) G created |
+|---|---|---|---|
+| ext4 (default `data=ordered`), the runner's kernel | measured on CI, see "Crash replay (dm-log-writes, ext4)", step "Flush sharing per stack (recorded, not asserted)" | measured on CI, see the same job | measured on CI, see the same job |
+| XFS, the runner's kernel | measured on CI, see "Crash replay (dm-log-writes, xfs)", step "Flush sharing per stack (recorded, not asserted)" | measured on CI, see the same job | measured on CI, see the same job |
+| Other kernels (the `kernels` job) | not measured: that job has no `dm-log-writes` | not measured | not measured |
+| btrfs, F2FS, bcachefs, NTFS, ReFS, APFS | not measured | not measured | not measured |
+
+A cell is one run on one kernel, not a promise: a write the kernel happens to write back on its own before the mark counts as present. Each cell is to hold the outcome, the kernel and the run once the step has run on CI; until then the job's log is the record. Where a new G's data is absent, a layer that writes a file and relies on a flush of another needs its own sync of that file (and of its directory, for the name).
+
 ### Ownership lock
 
 The lock is `fcntl(F_OFD_SETLK)` with a write lock over the whole file, taken on a `dup` of the very descriptor used for I/O, so it belongs to that open file description. It is released only when the last reference to the description goes, including references the kernel holds for in-flight I/O. A classic POSIX `F_SETLK` is never used, because any `close()` of any descriptor for the inode would drop it. Before Linux 3.15 (no OFD locks) the backend falls back to `flock(LOCK_EX | LOCK_NB)`, which has the same ownership. A write lock needs a writable descriptor. A read-only store open therefore takes a read lock (`F_RDLCK`, or `LOCK_SH`) on its read-only descriptor instead: readers share it, and it conflicts with the owner's write lock.
@@ -230,10 +247,10 @@ Copy-on-write is known from the file system kind (btrfs, ZFS and bcachefs yes; e
 - **Device-mapper targets** are inferred from names and uuids (reading the target table needs root); an unrecognised one marks the stack uncertain. An MD parity array whose consistency policy cannot be read is treated as having a write hole.
 - **Virtual machines.** Any detected hypervisor makes the device `Unverified`, so cloud and CI virtual machines need an attestation or an override. GitHub's Ubuntu runners also mount their root file system `nobarrier`, which is `Unsafe`.
 - **Kernel features by version:** `openat2` 5.6, OFD locks 3.15, `statx` direct-I/O alignment 6.1, `cachestat` 6.5, `statx` atomic-write fields 6.11. Older kernels lose the corresponding evidence or confinement, as described above. No kernel-specific bug rules exist yet.
-- **Not yet measured** (planned, once the hardware in the [later list](../dev/TODO.md) exists): whether the lock is released only after a crashed owner's in-flight writes, across kernels; FUA writes against write plus flush; flush sharing between concurrent writers on bare metal.
+- **Not yet measured** (planned, once the hardware in the [later list](../dev/TODO.md) exists): whether the lock is released only after a crashed owner's in-flight writes, across kernels; FUA writes against write plus flush; how often concurrent writers of one store share a flush on bare metal (the flush domain, not the flush sharing across files above).
 - **Paths.** Only the container's name is confined; the store directory itself is opened by path, following symlinks.
 
-Source: [`crates/store-io-posix/src/`](../crates/store-io-posix/src/) (`lib.rs`, `file.rs`, `dir.rs`, `queue.rs`, `lock.rs`, `alloc.rs`, `sys.rs`, `probe/`), [`crates/store-io-posix/tests/linux.rs`](../crates/store-io-posix/tests/linux.rs), [`dev/ROADMAP.md`](../dev/ROADMAP.md), [`dev/TODO.md`](../dev/TODO.md)
+Source: [`crates/store-io-posix/src/`](../crates/store-io-posix/src/) (`lib.rs`, `file.rs`, `dir.rs`, `queue.rs`, `lock.rs`, `alloc.rs`, `sys.rs`, `probe/`), [`crates/store-io-posix/tests/linux.rs`](../crates/store-io-posix/tests/linux.rs), [`tests/crash.rs`](../tests/crash.rs) (flush sharing), [`dev/ROADMAP.md`](../dev/ROADMAP.md), [`dev/TODO.md`](../dev/TODO.md)
 
 ---
 

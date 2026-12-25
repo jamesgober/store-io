@@ -3,8 +3,9 @@
 //! its flush thread on the node's CPUs, reports what that came to, and
 //! never fails over it; a registrar hears of every arena the store maps,
 //! once, and again with the same range before it is unmapped, on every
-//! path. On one node placement is a no-op (E7): node 0 places or reports
-//! `Unsupported`.
+//! path. On one node placement binds to the only node, which changes
+//! nothing (E7, D-205): node 0 is placed where the platform places, else
+//! reported `Unsupported`.
 
 #![allow(clippy::unwrap_used, unused_results)]
 
@@ -168,6 +169,36 @@ fn test_a_placed_store_places_its_pool_and_its_flush_thread_before_returning() {
         NodePlacement::Placed { node: 0 }
     );
     assert_eq!(p.with_world(|w| w.thread_node_calls()).len(), 2);
+}
+
+/// A one-node host whose device reports node 0 (row 51, D-205): the
+/// store binds to the only node, as on any other (harmless: nothing else
+/// to be placed on). The pool and the flush thread are reported
+/// `Placed { node: 0 }`, the thread asked to move there once, and the
+/// store works.
+#[test]
+fn test_a_one_node_host_s_device_on_node_0_is_placed_there() {
+    let p = platform(10, true, Some(0));
+    p.with_world(|w| w.set_thread_node_result(Some(Ok(()))));
+    let s = Store::create_with_host(
+        p.clone(),
+        Path::new("/db"),
+        StoreOptions::default(),
+        placed(),
+    )
+    .unwrap();
+    let n = s.report().numa.clone();
+    assert_eq!(n.node, Some(0));
+    assert_eq!(n.arena, arena_on_zero());
+    if cfg!(any(target_os = "linux", windows)) {
+        assert_eq!(n.arena, NodePlacement::Placed { node: 0 });
+    }
+    assert_eq!(n.flush_thread(), NodePlacement::Placed { node: 0 });
+    assert_eq!(
+        p.with_world(|w| w.thread_node_calls()),
+        [("store-io-flush".to_owned(), 0)]
+    );
+    commit(&s);
 }
 
 /// A platform that cannot place threads, or refuses, is reported; the

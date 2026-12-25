@@ -292,6 +292,19 @@ fn test_a_device_lost_during_a_set_barrier() {
         assert!(each[2].as_ref().unwrap().covers(&early), "k {k}");
         lost_seen |= each[1].is_err();
         kept_seen |= each[1].is_ok();
+        // A ticket lost with its device: its store poisoned, the ticket's
+        // error the flush's or the poison's.
+        if let Err(e) = &each[1] {
+            assert!(b.poisoned().is_some(), "k {k}: b not poisoned");
+            assert!(
+                matches!(
+                    e,
+                    store_io_core::error::Error::DurabilityUnknown { .. }
+                        | store_io_core::error::Error::Poisoned { .. }
+                ),
+                "k {k}: {e:?}"
+            );
+        }
         // Each ticket, its record, and whether it is store a's.
         let held: Vec<(&WriteTicket, usize, bool)> =
             [(&ta, 1, true), (&tb, 2, false), (&early, 0, false)]

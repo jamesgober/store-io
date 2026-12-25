@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use store_io::{
-    Capability, CopyOptions, Error, RegionKind, ShareBlocks, SharedExtents, Store, StoreOptions,
-    Trust,
+    Capability, CopyOptions, DurabilityClass, Error, Reason, RegionKind, ShareBlocks,
+    SharedExtents, Store, StoreOptions, Trust,
 };
 
 /// The slot's object (written, never shared).
@@ -237,6 +237,16 @@ fn test_a_shared_copy_on_this_file_system() {
     // the source's open).
     for (who, rep) in [("copy", &report), ("source", &src_report)] {
         assert_eq!(rep.shared, SharedExtents::Yes, "{who}: {rep}");
+        // Shared blocks are an allocating layer: at most flush-required.
+        assert_ne!(
+            rep.decision.class,
+            DurabilityClass::PowerSafe,
+            "{who}: {rep}"
+        );
+        assert!(
+            rep.decision.reasons.contains(Reason::AllocatingLayer),
+            "{who}: {rep}"
+        );
         let n = rep
             .shared_bytes
             .expect("the extent map counts shared bytes");

@@ -687,7 +687,11 @@ where
         len: u64,
         c: ErrorContext,
     ) -> Result<(LaneGuard<'a, P::Queue>, Reserved<'a, P>), Error> {
-        self.lane_and_reservation_with(r, f, len, c, || Ok(()))
+        let before = || {
+            crate::test_hook::step(crate::test_hook::Step::AppendReserve);
+            Ok(())
+        };
+        self.lane_and_reservation_with(r, f, len, c, before)
             .map(|(lane, reserved, ())| (lane, reserved))
     }
 

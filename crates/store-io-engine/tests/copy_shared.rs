@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use store_io_core::class::DurabilityClass;
+use store_io_core::class::{DurabilityClass, Reason};
 use store_io_core::error::{Capability, Error, NotWrittenCause, Op, ReserveTag};
 use store_io_core::evidence::SharedExtents;
 use store_io_engine::{
@@ -227,6 +227,64 @@ fn test_a_shared_copy_shares_every_region_s_data() {
     let pages = src.page_region("pages").unwrap();
     pages.read(pages.pos(5 * B).unwrap(), &mut x).unwrap();
     assert!(x.iter().all(|&b| b == 0xAB), "the source's page kept");
+}
+
+/// A shared copy's target (row 7): its writable open finds the sharing,
+/// an allocating layer (flush-required). A write into a shared block on a
+/// full device allocates and fails (`ENOSPC`): its durability unknown,
+/// the store poisoned. Reopened with room, a durable write there survives
+/// a crash that loses every write not flushed, the source's bytes beside
+/// it kept.
+#[test]
+fn test_a_shared_copy_s_target_is_an_allocating_layer() {
+    let p = world_with(SimConfig::volatile(60));
+    let r = copy(&p, ShareBlocks::Prefer).unwrap();
+    assert_eq!(r.shared_bytes, shareable(&r));
+    let dst = Store::open(p.clone(), Path::new(TO), opts(2)).unwrap();
+    let rep = dst.report();
+    assert_eq!(rep.shared, SharedExtents::Yes);
+    assert_eq!(rep.decision.class, DurabilityClass::FlushRequired);
+    assert!(
+        rep.decision.reasons.contains(Reason::AllocatingLayer),
+        "{rep}"
+    );
+    let pages = dst.page_region("pages").unwrap();
+    let used = p.with_world(|w| w.allocated_bytes());
+    p.with_world(|w| w.faults_mut().capacity = Some(used));
+    let e = pages
+        .write_durable(pages.pos(6 * B).unwrap(), &[0xEE; B as usize])
+        .unwrap_err();
+    let enospc = |raw: Option<store_io_core::error::OsError>| raw.is_some_and(|o| o.code == 28);
+    assert!(
+        matches!(e, Error::DurabilityUnknown { op: Op::Write, raw, .. } if enospc(raw)),
+        "{e:?}"
+    );
+    let first = dst.poisoned().expect("poisoned");
+    assert!(
+        first.op == Some(Op::Write) && enospc(first.raw),
+        "{first:?}"
+    );
+    drop((pages, dst));
+    p.with_world(|w| w.faults_mut().capacity = None);
+    let dst = Store::open(p.clone(), Path::new(TO), opts(2)).unwrap();
+    let pages = dst.page_region("pages").unwrap();
+    pages
+        .write_durable(pages.pos(6 * B).unwrap(), &[0xEE; B as usize])
+        .unwrap();
+    drop((pages, dst));
+    p.with_world(|w| w.crash(&CrashMode::LoseAll));
+    let dst = Store::open_readonly(p.clone(), Path::new(TO), opts(2)).unwrap();
+    let pages = dst.page_region("pages").unwrap();
+    let mut x = vec![0u8; 2 * B as usize];
+    pages.read(pages.pos(5 * B).unwrap(), &mut x).unwrap();
+    assert!(
+        x[..B as usize].iter().all(|&b| b == 0xAB),
+        "the copied page"
+    );
+    assert!(
+        x[B as usize..].iter().all(|&b| b == 0xEE),
+        "the durable write"
+    );
 }
 
 /// The source written after its shared copy: its next writable open finds

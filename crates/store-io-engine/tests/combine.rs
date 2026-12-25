@@ -175,6 +175,41 @@ fn test_the_last_drop_writes_the_tail_and_a_crash_before_loses_it() {
     assert_ne!(read(&wal, 3 * BLOCK, 13), b"never written");
 }
 
+/// The same process crash with the device keeping everything it took
+/// (`CrashMode::KeepAll`, row 16): a record still in the tail was never
+/// written, so it is absent; every record before it, written by the drop,
+/// an ordinary append or a sync, remains.
+#[test]
+fn test_a_process_crash_keeping_every_write_still_loses_the_tail() {
+    let (p, s) = create(30);
+    let wal = s.provision_append_region("wal", 4 << 20).unwrap();
+    let c = wal.combining().unwrap();
+    c.append(b"kept by the drop").unwrap();
+    drop(c);
+    let t = wal.append(b"ordinary").unwrap();
+    let _receipt = wal.sync_through(&t).unwrap();
+    let c = wal.combining().unwrap();
+    let d = c.append(b"durable").unwrap();
+    c.sync_through(&d).unwrap();
+    let lost = c.append(b"never written").unwrap();
+    assert_eq!(lost.offset(), 3 * BLOCK);
+    let (w0, _) = counts(&p);
+    std::mem::forget((c, wal, s));
+    assert_eq!(counts(&p).0, w0, "the forgotten handle wrote");
+    p.with_world(|w| w.crash(&CrashMode::KeepAll));
+    let s = reopen(&p);
+    let wal = s.append_region("wal").unwrap();
+    assert_eq!(read(&wal, 0, 16), b"kept by the drop");
+    assert_eq!(read(&wal, BLOCK, 8), b"ordinary");
+    assert_eq!(read(&wal, 2 * BLOCK, 7), b"durable");
+    assert_ne!(read(&wal, 3 * BLOCK, 13), b"never written");
+    assert!(
+        wal.tail() <= 3 * BLOCK,
+        "the tail's record kept: {}",
+        wal.tail()
+    );
+}
+
 /// While claimed every other way to move the tail is refused, and a claim
 /// needs a positioned region with nothing in flight.
 #[test]

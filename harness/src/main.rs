@@ -130,13 +130,16 @@ const WORKLOADS: [Workload; 9] = [
         // configurations, the default, its control and auto-tuning's, of 12
         // rounds of three; the paced shape alone; the variants' idle runs
         // and G19b's rounds), counted as 50 points (4 x 50 = 200 phases'
-        // time in the limit), and about 610 s whatever `--secs` (G19s's
-        // 60 x 7 s, G19l's 180 s), doubled: a limit at least 1.3x the run
-        // at any `--secs` (the phases' share falls toward 200/150 as
-        // `--secs` grows), 41 minutes at the job's 4 s, within its 50.
+        // time in the limit), and about 750 s whatever `--secs` (G19s's
+        // 60 x 7 s, G19n's 20 x 7 s, G19l's 180 s), doubled: a limit at
+        // least 1.3x the run at any `--secs` (the phases' share falls
+        // toward 200/150 as `--secs` grows). At the job's `--secs 4` (a
+        // point 4.4 s with its warm-up): 50 x 4.4 x 4 + 300 + 800 x 2 =
+        // 2780 s, 46 min 20 s, within the job's 60 minutes with its build,
+        // tools and calibration.
         points: 50,
         settles: 0,
-        fixed_secs: 650.0,
+        fixed_secs: 800.0,
     },
 ];
 

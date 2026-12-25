@@ -1166,6 +1166,65 @@ fn ctx(t: &WriteTicket) -> ErrorContext {
     }
 }
 
+#[cfg(all(test, not(loom)))]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::path::Path;
+
+    use store_io_sim::{SimConfig, SimPlatform};
+
+    use super::*;
+    use crate::store::StoreOptions;
+
+    /// A store's flush answered below its need (R5.3 step 6, row 29): no
+    /// receipt is given under it; that store is poisoned and its tickets
+    /// fail, the other store's receipt stands.
+    #[test]
+    fn test_a_flush_answered_below_its_need_poisons_only_its_store() {
+        let p = SimPlatform::new(SimConfig::volatile(129));
+        let create = |dir: &str| Store::create(p.clone(), Path::new(dir), StoreOptions::default());
+        let (a, b) = (create("/a").unwrap(), create("/b").unwrap());
+        let set = StoreSet::new([a.clone(), b.clone()]).unwrap();
+        let (ra, rb) = (
+            a.provision_append_region("log", 1 << 20).unwrap(),
+            b.provision_append_region("log", 1 << 20).unwrap(),
+        );
+        let (ta, tb) = (
+            ra.append(&[1; 4096]).unwrap(),
+            rb.append(&[2; 4096]).unwrap(),
+        );
+        let tickets = [&ta, &tb];
+        let mut call = Call::new(&set, &tickets).unwrap();
+        // Both ready and needing a flush (`run`'s sweep): store 1 flushed
+        // to its need, store 0's flush answered one short of its own,
+        // nothing flushed for it.
+        assert!(call.is_ready(0) && call.is_ready(1));
+        assert!(call.ready(0) && call.ready(1), "both need a flush");
+        let need = call.parts[0].need;
+        assert!(need > 0);
+        call.parts[0].outcome = Some(Ok(need - 1));
+        let need_b = call.parts[1].need;
+        call.parts[1].outcome = Some(b.barrier_to(need_b).map(|()| need_b));
+        let out = call.finish();
+        assert!(
+            matches!(out[0], Err(Error::Poisoned { .. })),
+            "{:?}",
+            out[0]
+        );
+        assert!(a.poisoned().is_some(), "the short store poisoned");
+        let r = out[1].as_ref().unwrap();
+        assert!(r.covers(&tb), "{r:?}");
+        assert!(b.poisoned().is_none(), "the other store stands");
+        // Nothing more is written to it; the other store goes on.
+        let e = ra.append(&[3; 4096]).unwrap_err();
+        assert!(matches!(e, Error::Poisoned { .. }), "{e:?}");
+        let tb2 = rb.append(&[4; 4096]).unwrap();
+        let again = set.barrier_each(&[&tb2]).unwrap();
+        assert!(again[0].as_ref().is_ok_and(|r| r.covers(&tb2)));
+    }
+}
+
 #[cfg(all(test, loom))]
 mod loom_tests {
     use super::*;

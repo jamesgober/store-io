@@ -383,6 +383,7 @@ dependencies = [
  "store-io-buf",
  "store-io-core",
  "store-io-platform",
+ "windows-link",
  "windows-sys 0.61.2",
 ]
 

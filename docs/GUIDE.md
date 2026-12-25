@@ -24,6 +24,7 @@
 16. [Pointing at durable bytes: dependent writes](#16-pointing-at-durable-bytes-dependent-writes)
 17. [Durable together across devices: StoreSet](#17-durable-together-across-devices-storeset)
 18. [Shadow paging: transactions on pages](#18-shadow-paging-transactions-on-pages)
+19. [Background work: pacing, read streams, export and import](#19-background-work-pacing-read-streams-export-and-import)
 
 ---
 
@@ -168,7 +169,7 @@ meta.replace("CURRENT", b"MANIFEST-000042")?;
 let current = meta.read("CURRENT")?;
 ```
 
-`replace` writes a temporary file in the same directory, sets its exact length, flushes it, renames it over the target and flushes the directory. It reports success only after all of that. If anything fails from the rename on, the directory may name either version, so the call returns `DurabilityUnknown` and the handle refuses further changes. `open` tries a directory flush first: if the directory cannot be flushed, every `replace` and `remove` is refused (`Unsupported(DirectoryFlush)`, or `Io` for another failure) before anything is written, since the change could never be made durable. A failed length update after the writes poisons the handle, as a failed write does. Objects are small: a handle writes and reads at most `max_object()` bytes, 16 MiB by default (`Directory::with_max_object` changes it), and refuses a larger `replace` before writing and a longer file in `read` before allocating, since a damaged or sparse file's length is no reason to ask for memory. One replace runs at a time in a directory, across handles and processes (it locks the directory's `.sio-lock` file): another fails `Locked` with nothing written, and the caller retries. Object names that could resolve to another file on some platform are refused, in `replace`, `read` and `remove` alike: longer than 247 bytes, ending in `.` or a space, shaped like a Windows short name (`NAME~1`), a Windows device name (`NUL`, `COM1`), or the directory's own `.sio-lock` and `*.sio-tmp` (compared as a case-insensitive file system compares names: case folded, characters a file system may take for ASCII folded to it, such as `ı`, `ſ`, fullwidth `．` (U+FF01 to U+FF5E), the one dot leader U+2024, the small full stop U+FE52 and the small hyphen-minus U+FE63, ignorable code points dropped; other compatibility forms that only NFKC maps to ASCII are not caught).
+`replace` writes a temporary file in the same directory, sets its exact length, flushes it, renames it over the target and flushes the directory. It reports success only after all of that. If anything fails from the rename on, the directory may name either version, so the call returns `DurabilityUnknown` and the handle refuses further changes. One rename failure is known to change nothing: on Windows a removed file's name stays until the remover's handle closes (on a volume without POSIX delete semantics, until the file's last handle closes, which may be another handle's cached reader: its `forget(name)` releases it), and a rename over it then fails `NotWritten(NameBusy)`, the temporary file removed and the handle still usable (replace again); on Linux and macOS a rename over a name just removed makes it again. `open` tries a directory flush first: if the directory cannot be flushed, every `replace` and `remove` is refused (`Unsupported(DirectoryFlush)`, or `Io` for another failure) before anything is written, since the change could never be made durable. A failed length update after the writes poisons the handle, as a failed write does. Objects are small: a handle writes and reads at most `max_object()` bytes, 16 MiB by default (`Directory::with_max_object` changes it), and refuses a larger `replace` before writing and a longer file in `read` before allocating, since a damaged or sparse file's length is no reason to ask for memory. One replace runs at a time in a directory, across handles and processes (it locks the directory's `.sio-lock` file): another fails `Locked` with nothing written, and the caller retries. Object names that could resolve to another file on some platform are refused, in `replace`, `read` and `remove` alike: longer than 247 bytes, ending in `.` or a space, shaped like a Windows short name (`NAME~1`), a Windows device name (`NUL`, `COM1`), or the directory's own `.sio-lock` and `*.sio-tmp` (compared as a case-insensitive file system compares names: case folded, characters a file system may take for ASCII folded to it, such as `ı`, `ſ`, fullwidth `．` (U+FF01 to U+FF5E), the one dot leader U+2024, the small full stop U+FE52 and the small hyphen-minus U+FE63, ignorable code points dropped; other compatibility forms that only NFKC maps to ASCII are not caught).
 
 **Many files at once.** A change that touches several files (a new table file and the manifest naming it, a set of configuration files) can use `replace_batch`, which pays one directory flush for the whole batch instead of one per file:
 
@@ -179,7 +180,7 @@ meta.replace_batch(&[("MANIFEST-000043", &manifest), ("OPTIONS-000043", &options
 meta.replace("CURRENT", b"MANIFEST-000043")?;
 ```
 
-Every new file is written and flushed first, then every rename runs in the batch's order, then the directory is flushed once. The batch is **not atomic across files**: each file ends whole, old or new, but after a crash any subset of the renames may be there. The renames become durable only with that one flush at the end, so their order does not survive a crash: putting the pointer last in the batch does not make it a commit point. When files must change together, batch the files the pointer names, and replace the pointer (`CURRENT`) with its own `replace` after the batch returns `Ok`; have your recovery trust only what the pointer names. A failure reports a `BatchError` whose `renamed` counts the files already renamed, in batch order. A failed write, length update or flush of a new file, and any failure from the first rename on, poison the handle, as with `replace`. A name given twice is refused before anything is written, compared with case folded, non-ASCII case included (`Ä` and `ä`, `ς` and `σ`; `ß` and `ss` too, even on a case-sensitive file system); two spellings of one name under Unicode normalization (`é` as one code point or two) are not detected. Batch when the files belong to one logical change; a batch holds the directory's lock until it ends, and on Windows one open file per item (Linux and macOS close each new file once it is flushed).
+Every new file is written and flushed first, then every rename runs in the batch's order, then the directory is flushed once. The batch is **not atomic across files**: each file ends whole, old or new, but after a crash any subset of the renames may be there. The renames become durable only with that one flush at the end, so their order does not survive a crash: putting the pointer last in the batch does not make it a commit point. When files must change together, batch the files the pointer names, and replace the pointer (`CURRENT`) with its own `replace` after the batch returns `Ok`; have your recovery trust only what the pointer names. A failure reports a `BatchError` whose `renamed` counts the files already renamed, in batch order. A failed write, length update or flush of a new file, and any failure from the first rename on, poison the handle, as with `replace`, except a rename over a name another handle is removing (Windows), which changed nothing: `NotWritten(NameBusy)` if no file was renamed yet, else `PartlyApplied { done, .. }`, the first `done` files new and durable, the rest old, every temporary file removed, the handle usable. A name given twice is refused before anything is written, compared with case folded, non-ASCII case included (`Ä` and `ä`, `ς` and `σ`; `ß` and `ss` too, even on a case-sensitive file system); two spellings of one name under Unicode normalization (`é` as one code point or two) are not detected. Batch when the files belong to one logical change; a batch holds the directory's lock until it ends, and on Windows one open file per item (Linux and macOS close each new file once it is flushed).
 
 **Reads keep files open.** `read` keeps up to `open_budget` files open (64 by default, `DirectoryOptions::with_open_budget` and `Directory::open_with_options` change it), closing the least recently used, so reading the same files again costs no open. The cache sees only changes made through the same handle: a `replace`, `replace_batch` or `remove` there drops the handle of every name that may be the same file (equal with case folded, every non-ASCII name, and, for a non-ASCII name, every name, since file systems fold non-ASCII case, normalization and compatibility forms such as fullwidth `ａ` differently), and a read racing the change never keeps the old file's handle. A cached read makes no lookup by name, so a file replaced by another handle or process keeps reading as the version this handle opened until you call `forget(name)`. A read in flight always finishes on the file it opened, whole, even if the cache lets its handle go meanwhile. On Windows file systems without POSIX rename semantics (FAT, some network shares), a rename over a file still open fails, so a replace made while the file is open elsewhere (a read of the same name in flight on another thread, or another handle's cache) can fail there and poison the handle (this handle closes its own cached file before renaming); NTFS and ReFS are not affected.
 
@@ -289,7 +290,8 @@ Every error carries the operation, the region and byte range where known, and th
 
 | Error | What happened | What to do |
 |---|---|---|
-| `NotWritten { cause }` | Refused before reaching the device; the media is untouched. | Fix the cause (alignment, bounds, size, name, read-only, `NotPositioned`) and retry. |
+| `NotWritten { cause }` | Refused before any target changed: before reaching the device, or after writing only the library's own scratch files (a `Directory` change's temporary files), removed again. | Fix the cause (alignment, bounds, size, name, read-only, `NotPositioned`, a busy name) and retry: the retry is safe. |
+| `PartlyApplied { done, cause }` | A batch stopped partway: the first `done` changes made and durable, the next refused for `cause` before it changed anything, no later one tried; this call poisoned nothing. Today only `Directory::replace_batch` at a name another handle is removing (Windows). | Retry the items from `done` on. |
 | `DurabilityUnknown` | A write or flush failed after submission; the bytes may or may not be durable. The device's barrier domain is now poisoned. From `Store::open` (`op` `FlushAll`, `Probe` or `SyncDir`): a dead owner's writes, or the container's name, could not be made durable, and no store was opened. | Stop writing. Drop the store, reopen, and recover with a scan. After a failed open: fix the device and open again; the store's own state is checked at the next open. |
 | `Poisoned` | An earlier failure poisoned the domain; nothing will be written. Reads still work. | Same as above. |
 | `NoSpace { tag }` | A reservation or provisioning ran out of space or quota. Nothing was written or poisoned. | Free space, raise the cap, or release regions. |
@@ -306,14 +308,14 @@ A failed flush is never retried, and success is never reported after one. This i
 
 ## 10. Space: reservations and caps
 
-Provisioning writes every block of a region up front, so writes into a ready region never allocate and never fail for lack of space. To make provisioning itself safe from a filling disk, reserve first:
+Provisioning writes every block of a region up front, so writes into a ready region never allocate and never fail for lack of space. The one exception is a block shared with another file (a copy made by `copy_store_shared`, or a container cloned by another tool; the report shows `shared blocks Yes`, section 8): a write there allocates a block of its own, so on a full device it fails with `DurabilityUnknown` (`ENOSPC`) and poisons the store. `store.unshare()` gives every shared block its own while there is room. To make provisioning itself safe from a filling disk, reserve first:
 
 ```rust
 let mut r = store.reserve(1 << 30, TENANT_42)?;    // checks the tag's cap; grows the container now
 let wal = r.provision_append_region("t42-wal", 256 << 20)?;  // cannot run out of space
 ```
 
-- `reserve` is the only place a full file system or quota surfaces, as `NoSpace { tag }`; nothing is ever poisoned by it.
+- Outside shared blocks, `reserve` is the only place a full file system or quota surfaces, as `NoSpace { tag }`; nothing is ever poisoned by it.
 - Whatever is left of a reservation returns when it is dropped.
 - `store.set_cap(tag, Some(bytes))` limits a tag's regions and reservations together; tags are opaque numbers you choose (a tenant, a class).
 - `store.space()` reports the container, ready and released regions, outstanding reservations, and usage per tag. Tags are recorded with each region, so usage is right after a reopen.
@@ -353,6 +355,7 @@ These run only when you call them; store-io never reclaims space on its own.
 | `log2_table_slot` | 14 | Region-table page size: 16 KiB holds 169 regions (the table holds 65,536 by default). |
 | `register_file` | on | Linux io_uring: register a read-only twin of the container with each submitter's ring as a direct descriptor, so its reads skip the kernel's per-operation file lookup (writes stay on the store's own descriptor, D-107). |
 | `linux_tier` | `Auto` | Linux only: `Auto` uses io_uring where the kernel accepts store-io's rings, else the synchronous tier; `Uring` requires io_uring; `Sync` never uses it. `store.report().io` names the interface chosen and why ([PLATFORMS](PLATFORMS.md#the-io-queue)). |
+| `background_io`, `background_unpaced`, `background_pacing`, `commit_quiet`, `background_autotune`, `background_depth_max` | 256 KiB, 16, on, 5 s, off, 8 | How background work (scans, read streams, export, import, copies) is split and paced against commits on the same device ([section 19](#19-background-work-pacing-read-streams-export-and-import)). |
 
 The engine layer, a per-thread submitter with owned buffers and completion tags for full asynchronous control, is `Store::submitter` ([section 13](#13-many-operations-from-one-thread-the-submitter)).
 
@@ -366,7 +369,7 @@ let store = Store::open_with_host("data/orders", StoreOptions::default(), host)?
 println!("{}", store.report()); // "numa  pool node 1, flush thread node 1"
 ```
 
-Buffer placement is the part that matters: barriers are led by your own threads, not the store's, so pin the threads that write to the same node yourself (`taskset`, `numactl --cpunodebind`, or your runtime's affinity setting). Placement never changes bytes or durability, and never fails the open: a device that reports no node (one-node machines and most virtual disks), a node the system refuses, or a platform that cannot place (macOS) is reported in `report().numa`, and the store runs as without. On one node it does nothing. On Linux the pool prefers the node and takes pages from another only when it has none free (never the OOM killer for want of one node's memory).
+Buffer placement is the part that matters: barriers are led by your own threads, not the store's, so pin the threads that write to the same node yourself (`taskset`, `numactl --cpunodebind`, or your runtime's affinity setting). Placement never changes bytes or durability, and never fails the open: a device that reports no node (one-node machines and most virtual disks), a node the system refuses, or a platform that cannot place (macOS) is reported in `report().numa`, and the store runs as without. On a one-node machine it binds to the only node, which changes nothing (a device there that reports node 0 is reported `Placed { node: 0 }`). On Linux the pool prefers the node and takes pages from another only when it has none free (never the OOM killer for want of one node's memory).
 
 **Memory registration.** A layer that registers memory with a device (an RDMA adapter, a GPU) can give the store a `Registrar` through `HostOptions::registrar`: it hears every range the store's buffers can come from, once, before any buffer is used, and the same range again before it is unmapped, which happens when the last buffer taken from it drops, so possibly on your own thread after the store has closed. Neither call can fail, panic or call back into the store; keep a failed registration's fallback in the registrar.
 
@@ -631,6 +634,57 @@ snap.read(7, &mut buf)?;              // a page never written reads as zeros
 **Damage.** A shadow region whose header slots cannot be judged (both unreadable, a fork, a header that belongs elsewhere) is listed by `store.unavailable_shadow_regions()` with its reason; its name stays reserved, a lookup returns `Corruption` naming it, and `repair_unavailable(id)` releases its entry. A region either of whose header slots shows a `ro_compat_flags` bit this version does not know is read-only: open it with the release that wrote it.
 
 **Copies and the limits of 0.6.** `copy_store` copies shadow regions from their version in use, checking the copied tree before the target region exists; the copy reports no rollback, and its header slots are fresh: what this release reads is carried, a header feature it does not know is not, and the copy is writable. A region with a rollback reported is refused, with or without `accept_stale_pages`: accept it first, then copy. `copy_store_shared` never shares a shadow region's blocks (refused before anything is created with `ShareBlocks::Require`, written by bytes otherwise). Export never carries a shadow region: `export` refuses a store holding one, and `export_with` a selection naming one; a selection without one exports as usual. `RegionKind` has no shadow variant in 0.6: use `shadow_region`, `shadow_regions` and `unavailable_shadow_regions`.
+
+---
+
+## 19. Background work: pacing, read streams, export and import
+
+**Pacing.** Scans, read streams, exports, imports, copies, unshares and `Submitter`s configured as background (`SubmitterConfig::class`) are background work (I/O class `Background`). It goes out in pieces of `background_io` (256 KiB by default; a copy's fill and an unshare take up to 1 MiB while nothing commits), and while any store on the same device has committed within `commit_quiet` (5 s by default) each background call keeps one piece in flight; otherwise up to `background_unpaced` (16). So commits meet little background I/O at the device, and background work runs at full depth when nothing commits. CI gates a commit's p99 with one background writer at no more than 2x idle (G19). Pacing never changes what is written or when it is durable.
+
+A layer that commits rarely but needs each commit fast can keep the device paced while its transactions are open:
+
+```rust
+let hold = store.commit_hold(); // background work on this device stays paced
+// ... transactions ...
+drop(hold);                     // idle: background work may run at full depth
+println!("{:?}", store.qos());  // pacing now: active, budget, pieces in flight
+```
+
+`background_pacing: false` turns pacing off (for measurements); `background_autotune` lets the budget rise while commits stay within 1.25x of the paced latency (opt in: commits may then run at up to 1.4x it). A read its caller waits on can opt out of pacing with the `Read` class (`ScanOptions::class`, `StreamOptions::class`); it then competes with commits unpaced.
+
+**Read streams.** `read_stream` returns a region's bytes in order as owned chunks, with several reads in flight, for a shipment or a checksum that processes bytes as they arrive:
+
+```rust
+let pages = store.page_region("pages")?;
+for chunk in pages.read_stream(0..pages.len())? {
+    let chunk = chunk?;                 // a range the device cannot read is one error item
+    ship(chunk.offset(), chunk.bytes()); // the chunk owns its buffer; drop it when done
+}
+```
+
+An append region streams its durable prefix, and only once positioned (on the writer's handle, or after `resume_at`): to replay a log after a reopen, `scan` it ([section 7](#7-recovery-read-only-open-scan-resume)).
+
+A chunk may be held while the next one is read, up to the stream's `lend` (`StreamOptions::lend`); asking for one more while all are held returns `NotWritten(TooManyInFlight)` and the stream goes on once one is dropped. `store.prefetch(&ranges, opts)` reads several regions' ranges (each made by `stream_range`) as one stream. A page region's stream is no snapshot: a write made meanwhile may show in it.
+
+**Export and import.** `Store::export` pushes a store, region by region with its attributes, to a sink, for backup, restore or shipping a replica. Two sinks come with store-io: `file_sink` writes a directory (one file per region and a `regions.info` record with a CRC-32C of every 1 MiB span), and `store_sink` builds a new store directly. `import` reads an export back (from a `file_source`, or your own `ImportSource`) into a new store:
+
+```rust
+let store = store_io::Store::open("data/orders")?;
+let mut sink = store_io::file_sink("backup/orders", store_io::FileSinkOptions::default())?;
+let report = store.export(&mut sink).map_err(|e| e.error)?;
+assert!(report.complete); // the directory is a backup only once this is true
+
+let mut source = store_io::file_source("backup/orders", Default::default())?;
+store_io::import(&mut source, "restored/orders", store_io::ImportOptions::default())
+    .map_err(|e| e.error)?; // renamed into place only when whole and durable
+```
+
+- **A backup is all or nothing.** A `file_sink` directory without a whole `regions.info` is never taken for an export, and an import or a `store_sink` renames its store into place only when it is whole and durable: after a crash the target holds nothing or the whole store.
+- **Nothing is hidden.** A media error fails the export at once. A damaged table can be exported as far as it can be (`ExportOptions::accept_stale_pages`, from a read-only open); what was left out travels in the header's `VolumeFacts`.
+- **What a reopened store exports.** A positioned append region exports its durable prefix; after a reopen (before `resume_at`) its whole data area. A page region exports its pages as read, so on a writable store bytes not yet durable, or written while the export runs, can be in it: export from a read-only open for a copy of durable bytes only. The imported append region's `durable_len` is where to `resume_at`.
+- **Your own framing.** An `ExportSink` of your own sees the header, each region's info and its chunks in order; `ExportHeader::to_bytes` and `RegionInfo::to_bytes` give the records to frame them with, and an `ImportSource` of your own feeds them back. Everything an import is given is checked as untrusted.
+
+Shadow regions are not exported in 0.6: `export` refuses a store holding one, and `export_with` exports a selection without them; `copy_store` copies them.
 
 ---
 

@@ -878,3 +878,189 @@ fn test_a_directory_batch_and_cached_reads_on_the_real_file_system() {
         assert!(!t.path().join(leftover).exists(), "{leftover}");
     }
 }
+
+/// A large cached read racing another thread's change of its name
+/// (R5.10, row 43): the read returns one file whole (the old bytes, or
+/// the new when the replace landed first, or `NotFound` when the remove
+/// did), never a mix of two files and never another error; the next read
+/// sees the change.
+fn cached_read_racing(tag: &str, remove: bool) {
+    let t = TempDir::new(tag);
+    let (opts, _) = options_for(t.path());
+    let d = std::sync::Arc::new(Directory::open_with(t.path(), true, opts.trust).unwrap());
+    let len = 12 << 20;
+    for round in 0..8u8 {
+        let (old, new) = (vec![2 * round + 1; len], vec![2 * round + 2; len]);
+        d.replace("m", &old).unwrap();
+        // Cached: the racing read starts from the cache's handle.
+        assert!(d.read("m").unwrap() == old);
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let changer = {
+            let (d, start, new) = (d.clone(), start.clone(), new.clone());
+            std::thread::spawn(move || {
+                start.wait();
+                if remove {
+                    d.remove("m")
+                } else {
+                    d.replace("m", &new)
+                }
+            })
+        };
+        start.wait();
+        let got = d.read("m");
+        changer.join().unwrap().unwrap();
+        match got {
+            Ok(b) => assert!(
+                b == old || (!remove && b == new),
+                "round {round}: {} bytes of no one file",
+                b.len()
+            ),
+            Err(Error::NotFound { .. }) => assert!(remove, "round {round}"),
+            Err(e) => panic!("round {round}: {e:?}"),
+        }
+        match d.read("m") {
+            Ok(b) => assert!(!remove && b == new, "round {round}: the old file again"),
+            Err(Error::NotFound { .. }) => assert!(remove, "round {round}"),
+            Err(e) => panic!("round {round}, the read after: {e:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_a_cached_read_racing_a_replace_returns_one_file_whole() {
+    cached_read_racing("dirrace-replace", false);
+}
+
+/// The same racing a remove: on Windows the read's open may meet the
+/// name delete-pending (the remove's handle not yet closed), which the
+/// backend reports as gone, never as a refusal.
+#[test]
+fn test_a_cached_read_racing_a_remove_returns_the_file_whole_or_not_found() {
+    cached_read_racing("dirrace-remove", true);
+}
+
+/// Two removes of one name racing, through two handles of one directory (a
+/// handle runs its own changes one at a time; a remove takes no lock): the
+/// name goes, each remove returns `Ok` or `NotFound`, and neither handle is
+/// poisoned, as a refusal there would leave it. On Windows a remove can
+/// meet the name delete-pending or its file deleted by the other, both
+/// gone; and two whose opens both land before either deletes both succeed.
+#[test]
+fn test_two_removes_racing_remove_once_and_find_the_name_gone() {
+    let t = TempDir::new("dirrace-remove2");
+    let (opts, _) = options_for(t.path());
+    let d = Directory::open_with(t.path(), true, opts.trust).unwrap();
+    let e = std::sync::Arc::new(Directory::open_with(t.path(), false, opts.trust).unwrap());
+    for round in 0..64u32 {
+        d.replace("m", &round.to_le_bytes()).unwrap();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let other = {
+            let (e, start) = (e.clone(), start.clone());
+            std::thread::spawn(move || {
+                start.wait();
+                e.remove("m")
+            })
+        };
+        start.wait();
+        let mine = d.remove("m");
+        let theirs = other.join().unwrap();
+        let removed = [&mine, &theirs].iter().filter(|r| r.is_ok()).count();
+        for r in [&mine, &theirs] {
+            assert!(
+                matches!(r, Ok(()) | Err(Error::NotFound { .. })),
+                "round {round}: {r:?}"
+            );
+        }
+        assert!(
+            removed == 1 || (cfg!(windows) && removed == 2),
+            "round {round}: {mine:?} {theirs:?}"
+        );
+        assert!(matches!(d.read("m"), Err(Error::NotFound { .. })));
+        assert!(matches!(e.read("m"), Err(Error::NotFound { .. })));
+    }
+}
+
+/// A replace and a remove of one name racing, through two handles (a
+/// handle runs its own changes one at a time). Linux and macOS: either
+/// order, the replace always `Ok` (a rename over a name just removed makes
+/// it again). Windows: the replace may meet the name delete-pending and
+/// fail `NotWritten(NameBusy)`, changing nothing (the remove won, the name
+/// gone); a remove whose file the replace renamed over is `Ok`, the remove
+/// first. Either way neither handle is poisoned and no temporary file is
+/// left. The remove starts at a point swept across one replace's time, so
+/// some rounds land it on the replace's rename (no step probe reaches a
+/// native replace); the outcomes checked hold at any timing. The outcomes
+/// are counted and printed: busy names (Windows), replaces that went first
+/// (the remove then took the new file), and replaces that went after.
+#[test]
+#[allow(clippy::print_stderr)]
+fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
+    use store_io_core::error::NotWrittenCause;
+    let t = TempDir::new("dirrace-replace-remove");
+    let (opts, _) = options_for(t.path());
+    let d = std::sync::Arc::new(Directory::open_with(t.path(), true, opts.trust).unwrap());
+    let e = std::sync::Arc::new(Directory::open_with(t.path(), false, opts.trust).unwrap());
+    let old = vec![1u8; 4096];
+    let timed = std::time::Instant::now();
+    d.replace("m", &old).unwrap();
+    let span = timed.elapsed() * 3 / 2;
+    let rounds = 256u32;
+    let (mut busy, mut first, mut after_remove) = (0u32, 0u32, 0u32);
+    for round in 0..rounds {
+        let new = round.to_le_bytes().repeat(1024);
+        d.replace("m", &old).unwrap();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let remover = {
+            let (e, start) = (e.clone(), start.clone());
+            let delay = span * round / rounds;
+            std::thread::spawn(move || {
+                start.wait();
+                let at = std::time::Instant::now();
+                while at.elapsed() < delay {
+                    std::hint::spin_loop();
+                }
+                e.remove("m")
+            })
+        };
+        start.wait();
+        let replaced = d.replace("m", &new);
+        let removed = remover.join().unwrap();
+        assert!(
+            matches!(removed, Ok(()) | Err(Error::NotFound { .. })),
+            "round {round}: the remove {removed:?}"
+        );
+        let after = d.read("m");
+        match (&replaced, &after) {
+            (Ok(()), Ok(b)) if *b == new => after_remove += 1,
+            (Ok(()), Err(Error::NotFound { .. })) => first += 1,
+            (Ok(()), _) => panic!("round {round}: after a replace, {after:?}"),
+            (
+                Err(Error::NotWritten {
+                    cause: NotWrittenCause::NameBusy,
+                    ..
+                }),
+                _,
+            ) if cfg!(windows) => {
+                assert!(
+                    matches!(after, Err(Error::NotFound { .. })),
+                    "round {round}: after a busy name, {after:?}"
+                );
+                busy += 1;
+            }
+            (Err(other), _) => panic!("round {round}: the replace {other:?}"),
+        }
+        let left: Vec<_> = std::fs::read_dir(t.path())
+            .unwrap()
+            .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|f| f.ends_with(".sio-tmp"))
+            .collect();
+        assert!(left.is_empty(), "round {round}: {left:?}");
+    }
+    eprintln!(
+        "replace racing a remove, {rounds} rounds: {busy} busy names, {first} replaces first, {after_remove} after the remove"
+    );
+    // Neither handle poisoned.
+    d.replace("m", b"d").unwrap();
+    e.replace("m", b"e").unwrap();
+    e.remove("m").unwrap();
+}

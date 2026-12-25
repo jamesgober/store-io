@@ -597,6 +597,92 @@ mod tests {
         wal.state().frontier.as_ref().unwrap()
     }
 
+    /// A plain append racing the claim (row 19): parked holding its lane,
+    /// before its reservation, while another thread claims the region, it
+    /// is refused `InvalidOptions` with nothing reserved or poisoned; the
+    /// combining tail starts where the frontier was. A batch's write the
+    /// same.
+    #[test]
+    fn test_an_append_parked_before_its_reservation_yields_to_a_claim() {
+        use crate::test_hook::{Step, lib_tests};
+        use std::sync::atomic::{AtomicBool, Ordering as O};
+        let (s, wal) = region();
+        let t = wal.append(b"before the race").unwrap();
+        let _receipt = wal.sync_through(&t).unwrap();
+        for batch in [false, true] {
+            let tail = wal.tail();
+            let (ready, go) = (
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let got = std::thread::scope(|scope| {
+                let appender = {
+                    let (ready, go) = (ready.clone(), go.clone());
+                    let wal = &wal;
+                    scope.spawn(move || {
+                        lib_tests::at(
+                            Step::AppendReserve,
+                            Box::new(move || {
+                                ready.store(true, O::SeqCst);
+                                // A test that never releases it fails here
+                                // rather than hanging its scope.
+                                let deadline =
+                                    std::time::Instant::now() + std::time::Duration::from_secs(30);
+                                while !go.load(O::SeqCst) {
+                                    assert!(
+                                        std::time::Instant::now() < deadline,
+                                        "never released from the reservation"
+                                    );
+                                    std::thread::yield_now();
+                                }
+                            }),
+                        );
+                        let got = if batch {
+                            let mut b = wal.batch();
+                            let _len = b.append(b"raced").unwrap();
+                            b.write().map(drop)
+                        } else {
+                            wal.append(b"raced").map(drop)
+                        };
+                        lib_tests::clear();
+                        got
+                    })
+                };
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !ready.load(O::SeqCst) && std::time::Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                let parked = ready.load(O::SeqCst);
+                let c = parked.then(|| wal.combining());
+                go.store(true, O::SeqCst);
+                let got = appender.join().unwrap();
+                assert!(parked, "the append never reached its reservation");
+                (got, c)
+            });
+            let (got, c) = got;
+            assert!(
+                matches!(
+                    got,
+                    Err(Error::NotWritten {
+                        cause: NotWrittenCause::InvalidOptions,
+                        ..
+                    })
+                ),
+                "batch {batch}: {got:?}"
+            );
+            assert!(s.poisoned().is_none());
+            assert_eq!(wal.tail(), tail, "batch {batch}: nothing reserved");
+            let c = c.unwrap().unwrap();
+            let pk = c.append(b"combined").unwrap();
+            assert_eq!(pk.offset(), tail, "batch {batch}");
+            let _receipt = c.sync_through(&pk).unwrap();
+            drop(c);
+            let mut block = vec![0u8; 4096];
+            assert_eq!(wal.read(pk.offset(), &mut block).unwrap(), 4096);
+            assert_eq!(&block[..8], b"combined");
+        }
+    }
+
     /// The tail written where it announced, or nowhere: a frontier moved
     /// under the claim poisons the store at the tail's reservation, and
     /// nothing is written there.

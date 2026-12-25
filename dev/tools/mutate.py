@@ -78,6 +78,8 @@ META2 = "crates/store-io-format/src/meta2.rs"
 JUDGE = "crates/store-io-format/src/judge.rs"
 # Format 2 in the engine: its own tests (the format-1 suites never reach it).
 F2 = ["-p", "store-io-engine", "--test", "format2", "--test", "format2_create"]
+# The harness's G19 unit tests (a standalone workspace: its own manifest).
+HARNESS_G19 = ["--manifest-path", "harness/Cargo.toml", "--bin", "store-io-harness", "gates_g19::"]
 # The format-2 open's region checks, on crafted media.
 F2R = ["-p", "store-io-engine", "--test", "format2_regions", "--test", "format2"]
 # Format-2 provisioning, audited on the raw media.
@@ -1370,7 +1372,7 @@ M = [
  (SIMW, '        unmark(&mut f.holes, s, e.min(f.durable_len));', '        let _ = (s, e);', MODEL),
  (SIMP, '            } else if w.powered_off() || w.handle_lost(file, opened) {\n                Err(EIO)\n            } else if !aligned(w, offset, buf.as_slice()) {\n                Err(EINVAL)', '            } else if w.handle_lost(file, opened) {\n                Err(EIO)\n            } else if !aligned(w, offset, buf.as_slice()) {\n                Err(EINVAL)', MODEL),
  (SIMW, '        self.powered_off = false;\n        self.epoch += 1;', '        self.epoch += 1;', MODEL),
- (SIMP, '        step(&self.world)?;\n        let mut w = lock(&self.world);\n        dir.check(&w)?;\n        w.rename(&dir.path', '        let mut w = lock(&self.world);\n        dir.check(&w)?;\n        w.rename(&dir.path', MODEL),
+ (SIMP, '        step(&self.world)?;\n        let mut w = lock(&self.world);\n        dir.check(&w)?;\n        w.replace_rename(&dir.path', '        let mut w = lock(&self.world);\n        dir.check(&w)?;\n        w.replace_rename(&dir.path', MODEL),
  (SIMP, '        step(&self.world)?;\n        let mut w = lock(&self.world);\n        dir.check(&w)?;\n        w.rename_noreplace(', '        let mut w = lock(&self.world);\n        dir.check(&w)?;\n        w.rename_noreplace(', MODEL),
  (SIMP, '        step(&self.world)?;\n        let mut w = lock(&self.world);\n        dir.check(&w)?;\n        w.unlink(', '        let mut w = lock(&self.world);\n        dir.check(&w)?;\n        w.unlink(', MODEL),
  (SIMP, '        step(&self.world)?;\n        let mut w = lock(&self.world);\n        dir.check(&w)?;\n        w.sync_dir(', '        let mut w = lock(&self.world);\n        dir.check(&w)?;\n        w.sync_dir(', MODEL),
@@ -3101,8 +3103,8 @@ M = [
  # Renaming by name: each new file closed once flushed (here kept open)
  (DIR_SRC, "            files.push(if by_name { None } else { Some(file) });", "            files.push(if by_name && false { None } else { Some(file) });", DIRB),
  Joint([(DIR_SRC, "                Ok(()) => renamed += 1,", "                Ok(()) => {\n                    renamed += 1;\n                    if renamed + 1 == items.len() {\n                        let _ = self.platform.sync_dir(&self.dir);\n                    }\n                }"),
-        (DIR_SRC, "        let flushed = result.and_then(|()| {\n            self.platform\n                .sync_dir(&self.dir)\n                .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))\n        });", "        let flushed = result;")], DIRB),
- (DIR_SRC, "        let flushed = result.and_then(|()| {\n            self.platform\n                .sync_dir(&self.dir)\n                .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))\n        });", "        let flushed = result.and_then(|()| {\n            let _ = self.platform.sync_dir(&self.dir);\n            Ok(())\n        });", DIRB),
+        (DIR_SRC, "            Ok(()) => sync(),", "            Ok(()) => Ok(()),")], DIRB),
+ (DIR_SRC, "            Ok(()) => sync(),", "            Ok(()) => {\n                let _ = self.platform.sync_dir(&self.dir);\n                Ok(())\n            }", DIRB),
  (DIR_SRC, "        let _owner = self.change_lock().map_err(BatchError::before)?;", "        drop(self.change_lock().map_err(BatchError::before)?);", DIRB),
  (DIR_SRC, "        let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);\n        self.writable().map_err(BatchError::before)?;", "        drop(self.change.lock().unwrap_or_else(PoisonError::into_inner));\n        self.writable().map_err(BatchError::before)?;", DIRB),
  (DIR_SRC, "            if !seen.insert(lower) {", "            if !seen.insert(name.to_owned()) && !lower.is_empty() {", DIRB),
@@ -3117,7 +3119,7 @@ M = [
  # name through this handle; a reader's handle kept only if its name's
  # epoch is unchanged since before its open, and offered only after its
  # read; at most the budget kept; invalidation by the folded name
- (DIR_SRC, "        drop(file);\n        self.forget(name);\n        renamed.map_err", "        drop(file);\n        renamed.map_err", DIRB),
+ (DIR_SRC, "        drop(file);\n        self.forget(name);\n        match renamed {", "        drop(file);\n        match renamed {", DIRB),
  (DIR_SRC, "        let unlinked = self.platform.unlink(&self.dir, &target);\n        self.forget(name);\n", "        let unlinked = self.platform.unlink(&self.dir, &target);\n", DIRB),
  (DIR_SRC, "        self.cache.invalidate(&keys, fold);\n", "", DIRB),
  (DIRMODE, "                Some(e) if e.epoch != self.epoch || e.handle.is_some() => false,", "                Some(e) if (e.epoch != self.epoch && false) || e.handle.is_some() => false,", DIRB),
@@ -3198,6 +3200,68 @@ M = [
  # timing. None for the arena's once-only `register` guard: every caller
  # registers once. None for the reclaim path's boot pool placement: the
  # same `make_pool` call as the open's, which has its entry.)
+ # R5.15 audit: G19n, sporadic commits with no hold, published (the
+ # harness, a workspace of its own): a published row fails only on
+ # integrity. (No entry for the writer's depth or its count in flight:
+ # they are measured only on G19's device, by CI's job.)
+ ("harness/src/workloads/gates_g19.rs", "    if integrity {\n        Verdict::Reported", "    if !integrity {\n        Verdict::Reported", HARNESS_G19),
+ # R5.15 audit row 19: a plain append's step before its reservation (a
+ # test hook: without it the race test never parks the append) and the
+ # frontier's refusal under a claim (row 19's own test).
+ ("crates/store-io-engine/src/region.rs", "                crate::test_hook::step(crate::test_hook::Step::AppendReserve);\n", "", ['-p', 'store-io-engine', '--lib', 'combine::tests::test_an_append_parked']),
+ (IO_SRC, "            crate::test_hook::step(crate::test_hook::Step::AppendReserve);\n", "", ['-p', 'store-io-engine', '--lib', 'combine::tests::test_an_append_parked']),
+ ('crates/store-io-engine/src/frontier.rs', '            if start & CLAIM != 0 {', '            if start & CLAIM != 0 && false {', ['-p', 'store-io-engine', '--lib', 'combine::tests::test_an_append_parked']),
+ # R5.15 audit row 29: a set barrier's store answered below its need gets
+ # no receipt (that store poisoned, the others' receipts kept).
+ (MULTI_SRC, '                if n < part.need {', '                if n < part.need && false {', ['-p', 'store-io-engine', '--lib', 'multi::tests::']),
+ # R5.15 audit row 40: a StoreSink writes from a chunk only while the
+ # stream has one more to lend (a wrapper keeping one back leaves it
+ # lend - 2).
+ ('crates/store-io-engine/src/store_sink.rs', '        if chunk.stream_lent() >= self.lend {', '        if chunk.stream_lent() > self.lend {', ['-p', 'store-io-engine', '--lib', 'store_sink::tests::test_a_wrapper_keeping']),
+ # R5.15 audit row 43: a Windows call that fails on a delete-pending
+ # file reports the name gone (an open of an existing file, DeleteFileW)
+ # or ERROR_DELETE_PENDING (a create, a call on a handle such as a rename
+ # over the name), told apart from a real refusal by the NTSTATUS the
+ # call left; the test, the mapping and its use by each call.
+ ('crates/store-io-win/src/sys.rs', '    code == ERROR_ACCESS_DENIED && status == STATUS_DELETE_PENDING', '    code == ERROR_ACCESS_DENIED || status == STATUS_DELETE_PENDING', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    code == ERROR_ACCESS_DENIED && status == STATUS_DELETE_PENDING', '    code == ERROR_ACCESS_DENIED && status != 0', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    } else if disposition == OPEN_EXISTING {', '    } else if disposition != OPEN_EXISTING {', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    unsafe { (GetLastError(), RtlGetLastNtStatus()) }', '    unsafe { (GetLastError(), RtlGetLastNtStatus() & 0) }', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '        Err(win32(open_error(code, status, disposition)))', '        Err(win32(open_error(code, status, disposition + 1)))', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    } else {\n        let (code, status) = last_failure();\n        Err(win32(open_error(code, status, OPEN_EXISTING)))', '    } else {\n        let (code, status) = last_failure();\n        Err(win32(open_error(code, status, OPEN_EXISTING + 1)))', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    if delete_pending(code, status) {\n        ERROR_DELETE_PENDING', '    if delete_pending(code, status) && false {\n        ERROR_DELETE_PENDING', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    } else if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED {', '    } else if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED && false {', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    } else if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED {', '    } else if status == STATUS_FILE_DELETED {', WIN_LIB),
+ # The cold review of row 43 (M1, M3, L-b, L-c): every set_file_info
+ # failure takes the handle mapping; a directory made at a name being
+ # deleted is ERROR_DELETE_PENDING; a remove whose file another handle
+ # deleted meanwhile is done; a replace (or a batch's rename) meeting a
+ # busy name is NotWritten(NameBusy), cleaned up, unpoisoned, the batch
+ # flushing the renames before it; and the simulator's rename fault.
+ ('crates/store-io-win/src/sys.rs', '        Err(handle_failure())\n    }\n}', '        Err(last_error())\n    }\n}', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    win32(handle_error(code, status))', '    win32(handle_error(code, status & 0))', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '        Err(win32(open_error(code, status, CREATE_NEW)))', '        Err(win32(open_error(code, status & 0, CREATE_NEW)))', WIN_LIB),
+ ('crates/store-io-win/src/dir.rs', '            Err(e) if deleted_meanwhile(e) => Ok(()),', '            Err(e) if deleted_meanwhile(e) && false => Ok(()),', WIN_LIB),
+ ('crates/store-io-core/src/errno.rs', '        OsErrorSource::Win32 => raw.code == 303,', '        OsErrorSource::Win32 => raw.code == 5,', ERRNO_T),
+ ('crates/store-io-core/src/errno.rs', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0056,', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0022,', ERRNO_T),
+ ('crates/store-io-engine/src/directory.rs', '            Err(raw) if store_io_core::errno::is_delete_pending(raw) => {\n                let _cleanup', '            Err(raw) if store_io_core::errno::is_delete_pending(raw) && false => {\n                let _cleanup', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '                let _cleanup = self.platform.unlink(&self.dir, &temp);\n                return Err(not_written(\n                    NotWrittenCause::NameBusy,', '                return Err(not_written(\n                    NotWrittenCause::NameBusy,', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '                Err(raw) if store_io_core::errno::is_delete_pending(raw) => {\n                    let _absent_or_removed', '                Err(raw) if store_io_core::errno::is_delete_pending(raw) && false => {\n                    let _absent_or_removed', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '                    let _absent_or_removed = self.platform.unlink(&self.dir, temp);\n                    busy = true;', '                    busy = true;', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::PartlyApplied {', '            Err(_) if busy && renamed > 0 && false => sync().and(Err(Error::PartlyApplied {', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '                done: renamed,\n                cause: NotWrittenCause::NameBusy,', '                done: renamed + 1,\n                cause: NotWrittenCause::NameBusy,', DIRB),
+ # The second review (M2, L4): a reopen of a deleted file is gone (the
+ # mapping; NTFS never fails ReOpenFile, so its call site has no entry),
+ # and NotWritten(NameBusy) says targets, not media, untouched.
+ # WinDir::unlink's early return when attribute_tag finds the file deleted
+ # has no entry either: NTFS answers attribute_tag for a deleted file, so
+ # no test reaches it (the mapping it reads is entry 2255's).
+ ('crates/store-io-win/src/sys.rs', '    if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED {\n        ERROR_FILE_NOT_FOUND\n    } else {\n        open_error', '    if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED && false {\n        ERROR_FILE_NOT_FOUND\n    } else {\n        open_error', WIN_LIB),
+ ('crates/store-io-core/src/error.rs', '                "not written ({}){ctx}; targets untouched",', '                "not written ({}){ctx}; media untouched",', ['-p', 'store-io-core', '--lib', 'error::']),
+ # The third review (L3): a failed flush after a busy name is the flush's
+ # error, not PartlyApplied.
+ ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::PartlyApplied {', '            Err(_) if busy && renamed > 0 => sync().or(Ok(())).and(Err(Error::PartlyApplied {', DIRB),
+ ('crates/store-io-sim/src/world.rs', '            Some((at, raw)) if at == self.replace_renames => Err(raw),', '            Some((at, raw)) if at == self.replace_renames + 1 => Err(raw),', DIRB),
 ]
 
 def kill_stuck_tests():

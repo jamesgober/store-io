@@ -2543,6 +2543,35 @@ mod loom_tests {
         });
     }
 
+    /// Two calls in one paced group, one idle (row 45: a background
+    /// submitter that submits nothing, only asking whether it would be
+    /// admitted): the active call is admitted once and refused a second
+    /// piece whatever the idle one's look interleaves with, and the idle
+    /// one is charged nothing.
+    #[test]
+    fn loom_an_idle_issuer_takes_nothing_from_an_active_one() {
+        loom::model(|| {
+            let q = fixture();
+            let active = Issuer::new(&q);
+            let idle = Issuer::new(&q);
+            let t = {
+                let idle = Arc::clone(&idle);
+                loom::thread::spawn(move || idle.would_admit(c(), 0))
+            };
+            let first = active.admit(c());
+            let second = active.admit(c());
+            let looked = t.join().unwrap();
+            assert!(first.is_some(), "the active call's first piece");
+            assert!(second.is_none(), "a second piece while paced");
+            assert!(looked, "a call with nothing in flight would be admitted");
+            assert_eq!(idle.in_flight(), 0);
+            assert_eq!(active.in_flight(), 1);
+            assert_eq!(q.report(c()).in_flight, 1);
+            drop(first);
+            assert_eq!(q.report(c()).in_flight, 0);
+        });
+    }
+
     /// The waiter protocol: a release racing a waiter's last check never
     /// leaves it asleep (it is admitted).
     #[test]

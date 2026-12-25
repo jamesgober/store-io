@@ -533,6 +533,8 @@ pub struct World {
     flushes_completed: u64,
     dir_syncs: u64,
     reopens: u64,
+    replace_renames: u64,
+    fail_rename: Option<(u64, OsError)>,
     releases: u64,
     range_allocations: u64,
     gap_fill_bytes: u64,
@@ -618,6 +620,8 @@ impl World {
             flushes_completed: 0,
             dir_syncs: 0,
             reopens: 0,
+            replace_renames: 0,
+            fail_rename: None,
             releases: 0,
             range_allocations: 0,
             gap_fill_bytes: 0,
@@ -1022,6 +1026,23 @@ impl World {
         self.reopens
     }
 
+    /// Renames over a name so far (`rename_replace`,
+    /// `rename_replace_closed`), made or failed. Arm
+    /// `set_fail_rename(Some((replace_renames() + 1, raw)))` to fail the
+    /// next.
+    #[must_use]
+    pub fn replace_renames(&self) -> u64 {
+        self.replace_renames
+    }
+
+    /// The n-th rename over a name (`Platform::rename_replace` or
+    /// `rename_replace_closed`, 1-based) fails with this error and renames
+    /// nothing: for example Windows's `ERROR_DELETE_PENDING` (a `Win32`
+    /// 303), a name being removed by another handle. `None` clears it.
+    pub fn set_fail_rename(&mut self, plan: Option<(u64, OsError)>) {
+        self.fail_rename = plan;
+    }
+
     /// `Platform::release_range` calls so far, failed or not. Arm
     /// `fail_release = Some((releases() + 1, code))` to fail the next one.
     #[must_use]
@@ -1262,6 +1283,21 @@ impl World {
         let id = d.entries.remove(from).ok_or(ENOENT)?;
         let _replaced = d.entries.insert(to.to_owned(), id);
         Ok(())
+    }
+
+    /// [`Self::rename`] for a rename over a name, counted, failing as the
+    /// plan says (`fail_rename`) with nothing renamed.
+    pub(crate) fn replace_rename(
+        &mut self,
+        dir: &PathBuf,
+        from: &str,
+        to: &str,
+    ) -> Result<(), OsError> {
+        self.replace_renames += 1;
+        match self.fail_rename {
+            Some((at, raw)) if at == self.replace_renames => Err(raw),
+            _ => self.rename(dir, from, to),
+        }
     }
 
     /// [`Self::rename`], refusing an existing `to` (`EEXIST`).

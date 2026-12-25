@@ -1094,6 +1094,65 @@ fn test_a_hold_taken_while_a_chunk_is_held_completes() {
     restored_matches(&p, &want);
 }
 
+/// The export thread and its collect-retries counted (row 38).
+static RETRIES: Mutex<(Option<std::thread::ThreadId>, u64)> = Mutex::new((None, 0));
+
+fn count_retries(step: store_io_engine::test_hook::Step) {
+    if step == store_io_engine::test_hook::Step::CollectRetry {
+        let mut g = RETRIES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if g.0 == Some(std::thread::current().id()) {
+            g.1 += 1;
+        }
+    }
+}
+
+/// The stream's reads never completed inline (reaps held back from the
+/// start, as a real device's), so they fill the call's cap (row 38).
+/// Unpaced, the cap `background_unpaced` (8, the new store's, which its
+/// device's group takes) and the stream's depth 8: the sink's admission
+/// is refused, collects the stream's reads one at a time and is admitted
+/// (a collect-retry, which only an unpaced refusal takes). With a hold
+/// taken at the first chunk instead (paced, the refusal collects every
+/// piece), the same completes. Every byte restored either way.
+#[test]
+fn test_a_cap_full_of_reads_collects_for_the_sink_and_completes() {
+    for hold in [false, true] {
+        let p = SimPlatform::new(SimConfig::volatile(5304));
+        let s = every_kind(&p);
+        let want = kept(&s);
+        p.with_world(|w| w.advance_clock_ns(10 * SECOND));
+        assert!(!s.qos().active);
+        let mut o = ExportOptions::default();
+        o.depth = Some(8);
+        *RETRIES.lock().unwrap() = (Some(std::thread::current().id()), 0);
+        store_io_engine::test_hook::install(Some(count_retries));
+        p.with_world(|w| w.hold_reaps(1 << 40));
+        let r = if hold {
+            let mut w = Wrap::new(&p, Misuse::HoldAtFirstChunk);
+            w.hold_on = Some(s.clone());
+            let r = s.export_with(&mut w, o);
+            assert!(w.errors.is_empty(), "{:?}", w.errors);
+            assert!(w.hold.is_some(), "the hold was never taken");
+            r
+        } else {
+            let mut so = sink_opts();
+            so.store.background_unpaced = 8;
+            let mut ss = StoreSink::create(p.clone(), Path::new(TO), so).unwrap();
+            s.export_with(&mut ss, o)
+        };
+        p.with_world(|w| w.hold_reaps(0));
+        store_io_engine::test_hook::install(None);
+        let retries = std::mem::take(&mut *RETRIES.lock().unwrap()).1;
+        assert!(r.unwrap().complete, "{hold}");
+        if !hold {
+            assert!(retries >= 1, "no admission was refused and collected");
+        }
+        restored_matches(&p, &want);
+    }
+}
+
 /// The new store on another device, the source's commits held: each
 /// part charged to its own device's record, and the call completes.
 #[test]
@@ -1643,4 +1702,52 @@ fn test_a_restored_capped_region_keeps_its_slack_written_on_windows() {
     let (want, got) = (slack(DIR), slack(TO));
     assert!(want.iter().any(|&b| b != 0), "the source's slack is keyed");
     assert!(got == want, "the restored slack is the pattern, written");
+}
+
+/// An idle background `Submitter` on the source store (row 45: it
+/// submits nothing) beside an export into a `StoreSink` under a commit
+/// hold: its record holds no piece, so it takes nothing from the export's
+/// call, which keeps exactly one piece in flight at every submission that
+/// moves data (a flush is no piece) and completes.
+#[test]
+fn test_an_idle_background_submitter_beside_a_held_export_takes_nothing() {
+    let p = SimPlatform::new(SimConfig::volatile(5653));
+    let s = every_kind(&p);
+    let want = kept(&s);
+    let sub = s
+        .submitter(
+            store_io_engine::SubmitterConfig::default()
+                .with_class(store_io_core::IoClass::Background),
+        )
+        .unwrap();
+    let hold = s.commit_hold();
+    // At every submission: the group's pieces in flight, and the world's
+    // writes, reads and flushes so far (the next sample's counts tell what
+    // the submission was).
+    let counts = |w: &mut store_io_sim::world::World| (w.writes(), w.reads(), w.flushes());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (out, s2, q) = (Arc::clone(&seen), s.clone(), p.clone());
+    p.with_world(|w| {
+        w.set_submit_probe(Some(Arc::new(move || {
+            let n = q.with_world(counts);
+            out.lock().unwrap().push((s2.qos().in_flight, n));
+        })))
+    });
+    let mut ss = sink(&p);
+    let r = export_into(&s, &mut ss);
+    p.with_world(|w| w.set_submit_probe(None));
+    assert!(r.unwrap().complete);
+    let mut seen = seen.lock().unwrap().clone();
+    seen.push((0, p.with_world(counts)));
+    let data: Vec<u64> = seen
+        .windows(2)
+        .filter(|w| w[1].1.0 > w[0].1.0 || w[1].1.1 > w[0].1.1)
+        .map(|w| w[0].0)
+        .collect();
+    assert!(data.len() > 16, "{seen:?}");
+    assert!(data.iter().all(|&n| n == 1), "{data:?}");
+    assert_eq!(sub.in_flight(), 0);
+    assert_eq!(s.qos().in_flight, 0);
+    drop((hold, sub, ss));
+    restored_matches(&p, &want);
 }

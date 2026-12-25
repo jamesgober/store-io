@@ -16,11 +16,12 @@ use store_io_platform::RawResult;
 use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, FALSE, GetLastError, HANDLE,
-    INVALID_HANDLE_VALUE, TRUE,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING, ERROR_FILE_NOT_FOUND,
+    ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, FALSE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    NTSTATUS, STATUS_DELETE_PENDING, STATUS_FILE_DELETED, TRUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, DeleteFileW,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DeleteFileW,
     FILE_ATTRIBUTE_TAG_INFO, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, FileIdInfo, FlushFileBuffers,
     GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileSizeEx,
@@ -114,11 +115,90 @@ pub fn wide_str(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
 }
 
+// The NTSTATUS a failed call left in the thread's environment block, set
+// with its Win32 error (`CreateFileW`, `DeleteFileW` and
+// `SetFileInformationByHandle` set both). Exported by ntdll since Windows
+// XP; windows-sys does not bind it.
+mod ntdll {
+    use windows_sys::Win32::Foundation::NTSTATUS;
+    windows_link::link!("ntdll.dll" "system" fn RtlGetLastNtStatus() -> NTSTATUS);
+}
+use ntdll::RtlGetLastNtStatus;
+
+/// The calling thread's last Win32 error and the NTSTATUS behind it, read
+/// together at once after a failed call: the next call may replace both.
+fn last_failure() -> (u32, NTSTATUS) {
+    // SAFETY: GetLastError and RtlGetLastNtStatus have no preconditions;
+    // each reads a field of the calling thread's environment block.
+    unsafe { (GetLastError(), RtlGetLastNtStatus()) }
+}
+
+/// Whether a failure met a file being deleted (delete-pending: a remove's
+/// handle not yet closed, or a legacy delete whose file is still open). The
+/// call fails `ERROR_ACCESS_DENIED` as a refusal does; the NTSTATUS it
+/// left, `STATUS_DELETE_PENDING`, tells the two apart.
+fn delete_pending(code: u32, status: NTSTATUS) -> bool {
+    code == ERROR_ACCESS_DENIED && status == STATUS_DELETE_PENDING
+}
+
+/// The Win32 error a failed `CreateFileW` of `disposition` (or a
+/// `DeleteFileW`, as `OPEN_EXISTING`) reports. A delete-pending name
+/// ([`delete_pending`]) is gone to an open of an existing file
+/// (`ERROR_FILE_NOT_FOUND`: a read racing a remove takes effect after it)
+/// and `ERROR_DELETE_PENDING` to any other disposition. Every other
+/// failure is kept as it is.
+fn open_error(code: u32, status: NTSTATUS, disposition: u32) -> u32 {
+    if !delete_pending(code, status) {
+        code
+    } else if disposition == OPEN_EXISTING {
+        ERROR_FILE_NOT_FOUND
+    } else {
+        ERROR_DELETE_PENDING
+    }
+}
+
+/// The Win32 error a failed call on an open handle reports: a
+/// delete-pending file or rename target ([`delete_pending`]) as
+/// `ERROR_DELETE_PENDING`; a file already deleted through another handle
+/// (`ERROR_ACCESS_DENIED` with `STATUS_FILE_DELETED`: a remove whose open
+/// raced another remove, which closed first) as gone,
+/// `ERROR_FILE_NOT_FOUND`; every other failure as it is.
+fn handle_error(code: u32, status: NTSTATUS) -> u32 {
+    if delete_pending(code, status) {
+        ERROR_DELETE_PENDING
+    } else if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED {
+        ERROR_FILE_NOT_FOUND
+    } else {
+        code
+    }
+}
+
+/// The Win32 error a failed `ReOpenFile` reports: a file deleted through
+/// another handle (`STATUS_FILE_DELETED`) or delete-pending is gone
+/// (`ERROR_FILE_NOT_FOUND`), as for an open of an existing file; every
+/// other failure as it is. (NTFS reopens such files without failing; the
+/// mapping holds for a file system that refuses.)
+fn reopen_error(code: u32, status: NTSTATUS) -> u32 {
+    if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED {
+        ERROR_FILE_NOT_FOUND
+    } else {
+        open_error(code, status, OPEN_EXISTING)
+    }
+}
+
+/// The calling thread's last error after a failed call on an open handle,
+/// through [`handle_error`].
+fn handle_failure() -> OsError {
+    let (code, status) = last_failure();
+    win32(handle_error(code, status))
+}
+
 /// `CreateFileW` with no security attributes and no template.
 ///
 /// # Errors
 ///
-/// The Win32 error.
+/// The Win32 error; a delete-pending name as gone when opening an existing
+/// file, else `ERROR_DELETE_PENDING` ([`open_error`]).
 pub fn create_file(
     path: &Path,
     access: u32,
@@ -141,7 +221,8 @@ pub fn create_file(
         )
     };
     if h == INVALID_HANDLE_VALUE {
-        Err(last_error())
+        let (code, status) = last_failure();
+        Err(win32(open_error(code, status, disposition)))
     } else {
         Ok(Handle(h))
     }
@@ -158,7 +239,9 @@ pub fn reopen(h: &Handle, access: u32, share: u32, flags: u32) -> RawResult<Hand
     // ReOpenFile contract requires (callers pass FILE_FLAG_* only).
     let n = unsafe { ReOpenFile(h.raw(), access, share, flags) };
     if n == INVALID_HANDLE_VALUE {
-        Err(last_error())
+        // An open of the existing file: a deleted one is gone.
+        let (code, status) = last_failure();
+        Err(win32(reopen_error(code, status)))
     } else {
         Ok(Handle(n))
     }
@@ -168,7 +251,8 @@ pub fn reopen(h: &Handle, access: u32, share: u32, flags: u32) -> RawResult<Hand
 ///
 /// # Errors
 ///
-/// The Win32 error other than "already exists".
+/// The Win32 error other than "already exists"; a name being deleted as
+/// `ERROR_DELETE_PENDING` ([`open_error`], a create).
 pub fn create_directory(path: &Path) -> RawResult<bool> {
     let w = wide(path);
     // SAFETY: `w` is NUL-terminated and outlives the call; null security
@@ -176,11 +260,11 @@ pub fn create_directory(path: &Path) -> RawResult<bool> {
     if unsafe { CreateDirectoryW(w.as_ptr(), ptr::null()) } != FALSE {
         return Ok(true);
     }
-    let e = last_error();
-    if e.code == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS as i32 {
+    let (code, status) = last_failure();
+    if code == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
         Ok(false)
     } else {
-        Err(e)
+        Err(win32(open_error(code, status, CREATE_NEW)))
     }
 }
 
@@ -188,18 +272,21 @@ pub fn create_directory(path: &Path) -> RawResult<bool> {
 ///
 /// # Errors
 ///
-/// The Win32 error.
+/// The Win32 error; a delete-pending name as gone ([`open_error`]).
 pub fn delete_file(path: &Path) -> RawResult<()> {
     let w = wide(path);
     // SAFETY: `w` is NUL-terminated and outlives the call.
     if unsafe { DeleteFileW(w.as_ptr()) } != FALSE {
         Ok(())
     } else {
-        Err(last_error())
+        let (code, status) = last_failure();
+        Err(win32(open_error(code, status, OPEN_EXISTING)))
     }
 }
 
-/// File attributes and reparse tag of an open handle.
+/// File attributes and reparse tag of an open handle. A failure takes the
+/// handle mapping ([`handle_error`]): a file deleted through another handle
+/// is `ERROR_FILE_NOT_FOUND`.
 ///
 /// # Errors
 ///
@@ -222,14 +309,14 @@ pub fn attribute_tag(h: &Handle) -> RawResult<(u32, u32)> {
     let tagged = if ok != FALSE {
         Ok((info.FileAttributes, info.ReparseTag))
     } else {
-        Err(last_error())
+        Err(handle_failure())
     };
     with_basic_fallback(tagged, || {
         let mut b = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: `b` is a correctly sized, writable
         // BY_HANDLE_FILE_INFORMATION; it holds only integers.
         if unsafe { GetFileInformationByHandle(h.raw(), &mut b) } == FALSE {
-            Err(last_error())
+            Err(handle_failure())
         } else {
             Ok(b.dwFileAttributes)
         }
@@ -431,7 +518,7 @@ pub fn set_file_info(h: &Handle, class: FILE_INFO_BY_HANDLE_CLASS, record: &[u8]
     if ok != FALSE {
         Ok(())
     } else {
-        Err(last_error())
+        Err(handle_failure())
     }
 }
 
@@ -1187,6 +1274,88 @@ mod tests {
         assert_eq!(with_basic_fallback(Err(nt(87)), never), Err(nt(87)));
         // An answer is kept, tag and all.
         assert_eq!(with_basic_fallback(Ok((0x400, 7)), never), Ok((0x400, 7)));
+    }
+
+    /// Only `ERROR_ACCESS_DENIED` left with `STATUS_DELETE_PENDING` is a
+    /// delete-pending name: gone for an open of an existing file,
+    /// `ERROR_DELETE_PENDING` for a create; every other failure is kept.
+    #[test]
+    fn test_only_a_delete_pending_refusal_is_told_apart() {
+        use windows_sys::Win32::Foundation::{
+            ERROR_SHARING_VIOLATION, STATUS_ACCESS_DENIED, STATUS_OBJECT_NAME_NOT_FOUND,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, OPEN_ALWAYS};
+        let pending = STATUS_DELETE_PENDING;
+        assert_eq!(
+            open_error(ERROR_ACCESS_DENIED, pending, OPEN_EXISTING),
+            ERROR_FILE_NOT_FOUND
+        );
+        for create in [CREATE_NEW, OPEN_ALWAYS] {
+            assert_eq!(
+                open_error(ERROR_ACCESS_DENIED, pending, create),
+                ERROR_DELETE_PENDING
+            );
+        }
+        // A real refusal, and anything else, as it came.
+        assert_eq!(
+            open_error(ERROR_ACCESS_DENIED, STATUS_ACCESS_DENIED, OPEN_EXISTING),
+            ERROR_ACCESS_DENIED
+        );
+        assert_eq!(
+            open_error(ERROR_SHARING_VIOLATION, pending, OPEN_EXISTING),
+            ERROR_SHARING_VIOLATION
+        );
+        assert_eq!(
+            open_error(
+                ERROR_FILE_NOT_FOUND,
+                STATUS_OBJECT_NAME_NOT_FOUND,
+                OPEN_EXISTING
+            ),
+            ERROR_FILE_NOT_FOUND
+        );
+        // On a handle: delete-pending as such, a refusal as it came.
+        assert_eq!(
+            handle_error(ERROR_ACCESS_DENIED, pending),
+            ERROR_DELETE_PENDING
+        );
+        assert_eq!(
+            handle_error(ERROR_ACCESS_DENIED, STATUS_ACCESS_DENIED),
+            ERROR_ACCESS_DENIED
+        );
+        assert_eq!(
+            handle_error(ERROR_SHARING_VIOLATION, pending),
+            ERROR_SHARING_VIOLATION
+        );
+        // A reopen: deleted or delete-pending, gone; a refusal as it came.
+        assert_eq!(
+            reopen_error(ERROR_ACCESS_DENIED, STATUS_FILE_DELETED),
+            ERROR_FILE_NOT_FOUND
+        );
+        assert_eq!(
+            reopen_error(ERROR_ACCESS_DENIED, pending),
+            ERROR_FILE_NOT_FOUND
+        );
+        assert_eq!(
+            reopen_error(ERROR_ACCESS_DENIED, STATUS_ACCESS_DENIED),
+            ERROR_ACCESS_DENIED
+        );
+        assert_eq!(
+            reopen_error(ERROR_SHARING_VIOLATION, STATUS_FILE_DELETED),
+            ERROR_SHARING_VIOLATION
+        );
+        // A file deleted through another handle: gone, on a handle only.
+        assert_eq!(
+            handle_error(ERROR_ACCESS_DENIED, STATUS_FILE_DELETED),
+            ERROR_FILE_NOT_FOUND
+        );
+        assert_eq!(
+            handle_error(ERROR_SHARING_VIOLATION, STATUS_FILE_DELETED),
+            ERROR_SHARING_VIOLATION
+        );
+        assert_eq!(
+            open_error(ERROR_ACCESS_DENIED, STATUS_FILE_DELETED, OPEN_EXISTING),
+            ERROR_ACCESS_DENIED
+        );
     }
 
     #[test]

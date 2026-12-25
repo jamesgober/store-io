@@ -293,6 +293,22 @@ pub fn is_end_of_file(raw: OsError) -> bool {
     }
 }
 
+/// Whether a change failed because its target name is being deleted: on
+/// Windows a removed file's name stays until the remover's handle closes
+/// (delete-pending), and a rename over it fails `ERROR_DELETE_PENDING` /
+/// `STATUS_DELETE_PENDING` and changes nothing. POSIX names go at once, so
+/// never there.
+#[must_use]
+pub fn is_delete_pending(raw: OsError) -> bool {
+    match raw.source {
+        // ERROR_DELETE_PENDING = 303.
+        OsErrorSource::Win32 => raw.code == 303,
+        // STATUS_DELETE_PENDING.
+        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0056,
+        OsErrorSource::Errno | OsErrorSource::Sim => false,
+    }
+}
+
 /// Whether a non-blocking lock attempt failed because another holder has
 /// the lock (as opposed to the file system being unable to lock at all,
 /// say `ENOLCK` or `EOPNOTSUPP`, which is a plain failure).
@@ -545,6 +561,29 @@ mod tests {
         };
         assert!(is_unsupported(win(1)) && is_unsupported(win(50)));
         assert!(!is_unsupported(win(5)));
+    }
+
+    #[test]
+    fn test_delete_pending_is_only_the_windows_delete_pending_codes() {
+        let win = |code| OsError {
+            code,
+            source: OsErrorSource::Win32,
+        };
+        let nt = |code: u32| OsError {
+            code: code as i32,
+            source: OsErrorSource::NtStatus,
+        };
+        assert!(is_delete_pending(win(303)));
+        assert!(is_delete_pending(nt(0xC000_0056)));
+        // A refusal, a missing name, and the same numbers elsewhere.
+        assert!(!is_delete_pending(win(5)));
+        assert!(!is_delete_pending(win(2)));
+        assert!(!is_delete_pending(nt(0xC000_0022)));
+        assert!(!is_delete_pending(errno(303)));
+        assert!(!is_delete_pending(OsError {
+            code: 303,
+            source: OsErrorSource::Sim,
+        }));
     }
 
     #[test]

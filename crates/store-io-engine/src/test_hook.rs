@@ -70,6 +70,9 @@ pub enum Step {
     /// `AppendRegion::combining`, its pass held and no handle alive, about
     /// to take the claim (R5.8).
     BeforeClaim,
+    /// A plain append (`AppendRegion::append`, a batch's write), its lane
+    /// held, before its reservation (again on each retry for room).
+    AppendReserve,
     /// A recycle or release has found its region unclaimed (R5.8) and is
     /// about to close its gate.
     RetireClosing,

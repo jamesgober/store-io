@@ -364,7 +364,14 @@ where
     /// was reserved or written), `Poisoned`, or `DurabilityUnknown` (the
     /// domain is now poisoned).
     pub fn append(&self, data: &[u8]) -> Result<WriteTicket, Error> {
-        self.append_with(data, || Ok(()), |()| {})
+        self.append_with(
+            data,
+            || {
+                crate::test_hook::step(crate::test_hook::Step::AppendReserve);
+                Ok(())
+            },
+            |()| {},
+        )
     }
 
     /// [`Self::append`], running `before_reserve` once its lane is held and

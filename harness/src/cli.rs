@@ -43,7 +43,7 @@ OPTIONS:
                      the dev box's drive); `gates` runs G19 there too
     --g19-part <P>   what `g19` runs: main (G19, its negative control and
                      G19t, auto-tuning's run, published),
-                     variants (G19s, G19b, G19l: about 13 minutes) or all
+                     variants (G19s, G19b, G19l, G19n: about 16 minutes) or all
                      (default)
     --g19-ref-mbps <X>
                      fio's MB/s at the paced shape alone on that device (256
@@ -129,7 +129,7 @@ impl Command {
 pub enum G19Part {
     /// G19 and its negative control.
     Main,
-    /// G19s, G19b and G19l.
+    /// G19s, G19b, G19l and G19n.
     Variants,
     /// Both.
     All,

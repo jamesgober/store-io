@@ -406,6 +406,52 @@ fn test_a_chunk_dropped_on_a_worker_after_its_stream_goes_back_to_the_pool() {
     drop(again);
 }
 
+/// A full-cap stream dropped (not cancelled) with reads in flight and one
+/// chunk kept (row 35): the drop waits for its reads, none outstanding
+/// after it; the kept chunk holds one buffer, so a stream of the cap less
+/// one opens at once and a full-cap stream only once the chunk drops.
+#[test]
+fn test_a_dropped_full_cap_stream_waits_and_its_kept_chunk_holds_one_buffer() {
+    let small = StoreOptions {
+        buffers_per_class: 16,
+        ..opts()
+    };
+    let (p, s) = store(17, small);
+    let len = 16 * CHUNK as u64;
+    let r = page_region(&s, "pages", len);
+    // The cap (half of 16): depth 3 + lend 4 + the scratch; unpaced.
+    let full = StreamOptions::default()
+        .depth(3)
+        .lend(4)
+        .class(IoClass::Read);
+    let mut stream = r.read_stream_with(0..len, full).unwrap();
+    // Its reads not completed inline (as a real device's, D-177).
+    p.with_world(|w| w.hold_reaps(1 << 40));
+    let kept = stream.next().unwrap().unwrap();
+    drop(stream.next().unwrap().unwrap());
+    assert!(s.oldest_outstanding().is_some(), "reads in flight");
+    let waits = p.with_world(|w| w.waits());
+    drop(stream);
+    assert!(p.with_world(|w| w.waits()) > waits, "the drop waited");
+    assert!(s.oldest_outstanding().is_none(), "no read outstanding");
+    p.with_world(|w| w.hold_reaps(0));
+    let e = r.read_stream_with(0..len, full).unwrap_err();
+    assert_eq!(cause(&e), Some(NotWrittenCause::PoolExhausted), "{e:?}");
+    let all_but_one = StreamOptions::default()
+        .depth(3)
+        .lend(3)
+        .class(IoClass::Read);
+    let (got, bad) = drain(r.read_stream_with(0..len, all_but_one).unwrap(), 0);
+    assert!(bad.is_empty() && got == stamped(0, len as usize));
+    assert!(
+        kept.bytes() == &stamped(0, CHUNK)[..],
+        "the kept chunk's bytes"
+    );
+    drop(kept);
+    let (got, _) = drain(r.read_stream_with(0..len, full).unwrap(), 0);
+    assert!(got == stamped(0, len as usize));
+}
+
 #[test]
 fn test_streams_leave_the_other_half_of_a_class_for_writes() {
     let small = StoreOptions {

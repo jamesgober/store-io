@@ -328,6 +328,13 @@ impl<Q: Queue> Writes<Q> {
         }
     }
 
+    /// Its writes in flight from a chunk's own buffer (the chunks it keeps
+    /// lent), for the engine's own tests.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn chunks_lent(&self) -> usize {
+        self.pending.iter().filter(|w| w.chunk.is_some()).count()
+    }
+
     /// Submits `buf` at `offset` of `file`, its admission `charge` held
     /// until it completes; `chunk`: the chunk `buf` is from (a write with
     /// no copy), else `buf` is a staging buffer; `sum`: what it adds to
@@ -615,6 +622,15 @@ fn shown(e: &Error) -> SinkError {
 
 /// An export written to a directory: see the module docs. Not `Send`: it is
 /// bound to the export's call on the thread that made it.
+///
+/// ```compile_fail
+/// fn assert_send<T: Send>() {}
+/// assert_send::<store_io_engine::FileSink<store_io_sim::SimPlatform>>();
+/// ```
+///
+/// A caller's wrapper that hands chunks to a worker thread has the worker
+/// build its own sink there: bound to no export call, it is paced as a
+/// call of its own on its device group.
 pub struct FileSink<P: Platform> {
     platform: P,
     dir: P::Dir,
@@ -2403,5 +2419,125 @@ mod tests {
         sink.admit_failed = false;
         let _shown = sink.fail(refusal(), 0);
         assert!(call.failure().is_some());
+    }
+
+    /// What a wrapper on the export's thread hands its worker.
+    enum Hand {
+        Begin(ExportHeader),
+        Region(RegionInfo),
+        Data(crate::stream::Chunk),
+        Settle,
+        End,
+        Finish,
+    }
+
+    /// A caller's wrapper that hands every call, each chunk with it, to a
+    /// worker thread and returns the worker's answer: a `FileSink` is not
+    /// `Send`, so the worker builds its own.
+    struct ToWorker {
+        tx: std::sync::mpsc::Sender<Hand>,
+        rx: std::sync::mpsc::Receiver<Result<(), SinkError>>,
+    }
+
+    impl ToWorker {
+        fn ask(&mut self, h: Hand) -> Result<(), SinkError> {
+            self.tx.send(h).map_err(|_| SinkError::Other(1))?;
+            self.rx.recv().map_err(|_| SinkError::Other(2))?
+        }
+    }
+
+    impl ExportSink for ToWorker {
+        fn begin(&mut self, header: &ExportHeader) -> Result<(), SinkError> {
+            self.ask(Hand::Begin(header.clone()))
+        }
+        fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {
+            self.ask(Hand::Region(info.clone()))
+        }
+        fn data(&mut self, chunk: crate::stream::Chunk) -> Result<(), SinkError> {
+            self.ask(Hand::Data(chunk))
+        }
+        fn settle(&mut self) -> Result<(), SinkError> {
+            self.ask(Hand::Settle)
+        }
+        fn end_region(&mut self) -> Result<(), SinkError> {
+            self.ask(Hand::End)
+        }
+        fn finish(&mut self) -> Result<(), SinkError> {
+            self.ask(Hand::Finish)
+        }
+    }
+
+    /// The worker's own `FileSink` beside an export under a commit hold
+    /// (row 41): no export call is bound on the worker's thread, so the
+    /// sink is paced as a call of its own (its record admits one piece
+    /// and refuses a second while the hold keeps the group's commits
+    /// active); the export completes and every data file is exact.
+    #[test]
+    fn test_a_worker_s_own_file_sink_is_paced_as_its_own_call() {
+        let (p, s, datas) = zero_copy_store(
+            3101,
+            &[
+                (1 << 20, Kind::Page),
+                (3 << 17, Kind::Append),
+                (1000, Kind::Slot),
+            ],
+        );
+        let hold = s.commit_hold();
+        assert!(s.qos().active);
+        let (tx, worker_rx) = std::sync::mpsc::channel::<Hand>();
+        let (worker_tx, rx) = std::sync::mpsc::channel();
+        let q = p.clone();
+        let worker = std::thread::spawn(move || {
+            let mut sink =
+                FileSink::create(q, Path::new("/out"), FileSinkOptions::default()).unwrap();
+            let mut paced = None;
+            for h in worker_rx {
+                let r = match h {
+                    Hand::Begin(header) => {
+                        let r = sink.begin(&header);
+                        assert!(call::current().is_none(), "a call bound on the worker");
+                        assert!(sink.call.is_none(), "the sink found a call");
+                        let pace = sink.pace.clone().unwrap();
+                        let first = pace.try_charge();
+                        let second = pace.try_charge();
+                        paced = Some((first.is_some(), second.is_none()));
+                        drop((first, second));
+                        r
+                    }
+                    Hand::Region(info) => sink.region(&info),
+                    Hand::Data(chunk) => sink.data(chunk),
+                    Hand::Settle => sink.settle(),
+                    Hand::End => sink.end_region(),
+                    Hand::Finish => sink.finish(),
+                };
+                worker_tx.send(r).unwrap();
+            }
+            (paced, sink.direct_writes())
+        });
+        let mut w = ToWorker { tx, rx };
+        let report = s.export(&mut w).unwrap();
+        assert!(report.complete);
+        drop(w);
+        let (paced, direct) = worker.join().unwrap();
+        assert_eq!(paced, Some((true, true)), "admitted once, then refused");
+        assert!(direct > 0, "no write from a chunk's own buffer");
+        assert!(s.qos().active);
+        drop(hold);
+        for (i, data) in datas.iter().enumerate() {
+            let got = p
+                .with_world(|w| {
+                    w.media_of(&std::path::PathBuf::from("/out"), &data_name(i as u32))
+                        .map(<[u8]>::to_vec)
+                })
+                .unwrap();
+            assert!(
+                got.len() >= data.len()
+                    && got[..data.len()] == data[..]
+                    && got[data.len()..].iter().all(|&b| b == 0),
+                "region {i}'s file ({} of {} bytes)",
+                got.len(),
+                data.len()
+            );
+        }
     }
 }

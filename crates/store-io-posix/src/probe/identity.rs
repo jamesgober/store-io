@@ -143,6 +143,12 @@ fn add(id: &mut DeviceIdentity, dev: (u32, u32), hosted: bool, depth: usize) {
         id.complete = false;
         return;
     };
+    add_walk(id, &walk, hosted, depth);
+}
+
+/// The leaves `walk` reached, added to `id` (a loop device's backing
+/// device followed, `depth` loops deep so far).
+fn add_walk(id: &mut DeviceIdentity, walk: &block::StackWalk, hosted: bool, depth: usize) {
     if walk.uncertain || walk.unseen || walk.hidden_members || walk.leaves.is_empty() {
         id.complete = false;
     }
@@ -398,6 +404,90 @@ mod tests {
         assert_eq!(parse_dev("8:16"), Some((8, 16)));
         assert_eq!(parse_dev("8"), None);
         assert_eq!(parse_dev("a:1"), None);
+    }
+
+    /// A fixture sysfs `block` directory: a loop device whose backing
+    /// file names nothing (`loop0`), two paths to one LUN (`sda`, `sdb`:
+    /// different nodes, one WWID) under a dm-multipath device (`dm-0`),
+    /// and a disk of another LUN (`sdc`).
+    fn sysfs_fixture(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("sio-sysfs-{tag}-{}", std::process::id()));
+        let _gone = std::fs::remove_dir_all(&root);
+        let block = root.join("block");
+        let file = |rel: &str, body: &str| {
+            let p = block.join(rel);
+            assert!(std::fs::create_dir_all(p.parent().unwrap_or(&block)).is_ok());
+            assert!(std::fs::write(&p, body).is_ok());
+        };
+        file("loop0/dev", "7:0\n");
+        file("loop0/loop/backing_file", "/nonexistent/sio-backing-file\n");
+        file("sda/dev", "8:0\n");
+        file("sda/device/wwid", "naa.6001405123456789\n");
+        file("sdb/dev", "8:16\n");
+        file("sdb/device/wwid", "naa.6001405123456789\n");
+        file("sdc/dev", "8:32\n");
+        file("sdc/device/wwid", "naa.600140598765432a\n");
+        file("dm-0/dev", "253:0\n");
+        file("dm-0/dm/uuid", "mpath-36001405123456789\n");
+        file("dm-0/dm/name", "mpatha\n");
+        assert!(std::fs::create_dir_all(block.join("dm-0/slaves")).is_ok());
+        for s in ["sda", "sdb"] {
+            assert!(
+                std::os::unix::fs::symlink(format!("../../{s}"), block.join("dm-0/slaves").join(s))
+                    .is_ok()
+            );
+        }
+        root
+    }
+
+    /// The identity of the fixture node `name`, its walk started complete.
+    fn fixture_identity(root: &Path, name: &str) -> DeviceIdentity {
+        let node = std::fs::canonicalize(root.join("block").join(name));
+        assert!(node.is_ok(), "{name}");
+        let walk = block::walk_at(node.unwrap_or_default());
+        let mut id = DeviceIdentity {
+            devices: Vec::new(),
+            complete: true,
+        };
+        add_walk(&mut id, &walk, false, 0);
+        id
+    }
+
+    /// A loop device leaf (its backing file naming nothing) leaves the
+    /// identity incomplete, naming no device.
+    #[test]
+    fn test_a_loop_leaf_gives_an_incomplete_identity() {
+        let root = sysfs_fixture("loop");
+        let id = fixture_identity(&root, "loop0");
+        assert!(!id.complete);
+        assert!(id.devices.is_empty(), "{id:?}");
+        let _gone = std::fs::remove_dir_all(&root);
+    }
+
+    /// Two dm-multipath paths to one LUN: the multipath device's walk
+    /// reaches both, different nodes sharing one WWID, so even complete
+    /// identities of one path each are never distinct; a disk of another
+    /// LUN is.
+    #[test]
+    fn test_two_multipath_paths_to_one_lun_are_never_distinct() {
+        let root = sysfs_fixture("mpath");
+        let all = fixture_identity(&root, "dm-0");
+        assert_eq!(all.devices.len(), 2, "{all:?}");
+        let (a, b) = (&all.devices[0], &all.devices[1]);
+        assert_ne!(a.node, b.node);
+        assert!(
+            a.names.contains(&"naa.6001405123456789".to_owned()),
+            "{a:?}"
+        );
+        assert_eq!(a.names, b.names);
+        let one = |d: &DeviceId| DeviceIdentity {
+            devices: vec![d.clone()],
+            complete: true,
+        };
+        assert!(!one(a).distinct(&one(b)), "two paths to one LUN");
+        let other = fixture_identity(&root, "sdc");
+        assert!(one(a).distinct(&one(&other.devices[0])), "another LUN");
+        let _gone = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -674,7 +674,7 @@ impl Platform for SimPlatform {
         step(&self.world)?;
         let mut w = lock(&self.world);
         dir.check(&w)?;
-        w.rename(&dir.path, from.as_str(), to.as_str())
+        w.replace_rename(&dir.path, from.as_str(), to.as_str())
     }
 
     fn renames_by_name(&self) -> bool {
@@ -693,7 +693,7 @@ impl Platform for SimPlatform {
         Some(step(&self.world).and_then(|()| {
             let mut w = lock(&self.world);
             dir.check(&w)?;
-            w.rename(&dir.path, from.as_str(), to.as_str())
+            w.replace_rename(&dir.path, from.as_str(), to.as_str())
         }))
     }
 

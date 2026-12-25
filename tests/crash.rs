@@ -40,8 +40,14 @@
 //!    some of them: exhaustively for runs of up to six, else each alone,
 //!    all but each one, and seeded random subsets, capped per run.
 //!
+//! 4. `flush_probe_write` and `flush_probe_replay` (R5.14, exit criterion
+//!    3), on a log of their own: whether a barrier through one file makes
+//!    another file's unsynced writes durable on this kernel and file
+//!    system. The outcomes are printed as a table, never asserted.
+//!
 //! The phases are `#[ignore]`d: they make sense only inside that job. The
-//! log reader and the subset generator are unit-tested here.
+//! log reader, the subset generator and the probe's outcomes are
+//! unit-tested here.
 
 #![cfg(target_os = "linux")]
 #![allow(
@@ -869,6 +875,457 @@ fn test_the_workload_passes_its_own_checks_without_a_crash() {
     let checked = check_state(&base, &passed);
     let _cleanup = std::fs::remove_dir_all(&base);
     checked.unwrap();
+}
+
+// ----- flush sharing per stack (R5.14, exit criterion 3) -------------------------
+
+// Whether a barrier through one file F also makes another file G's unsynced
+// writes durable, on this kernel and file system. store-io never relies on
+// it (it shares no flush across files); the outcomes are the stack's, so they
+// are recorded, never asserted. `flush_probe_write` runs the probe on the
+// job's log-writes device, marking the log after each barrier;
+// `flush_probe_replay` rebuilds the device at each mark and prints what G
+// held there. Both fail only when the probe cannot run: a mark missing, a
+// state that does not mount, or a write synced on its own file (G's
+// starting data, F's barrier write, every file at the end) not found at the
+// mark after its sync (the controls). G's writes are buffered: the probe
+// asks whether the file system writes another file's dirty pages back with
+// F's barrier.
+
+/// Each probe file's data: sixteen 4 KiB blocks.
+const PROBE_LEN: usize = 64 * 1024;
+const PROBE_BLOCK: usize = 4096;
+/// What a probe file held before the probe, synced; what the probe writes.
+const OLD: u8 = 0xA1;
+const NEW: u8 = 0xB2;
+
+/// The barriers made through F, one round each: the form a store's own
+/// barrier takes (F's allocated blocks overwritten, then `fdatasync`), and
+/// one that extends F (its size changes, so the file system also commits
+/// its journal).
+const ROUNDS: [(&str, &str, bool); 2] = [
+    ("overwrite", "F overwritten in place, `fdatasync`", false),
+    ("extend", "F extended, `fdatasync`", true),
+];
+
+/// A probe file, by what the probe does to it without a sync of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    /// (1) G's synced blocks overwritten in place.
+    InPlace,
+    /// (1) G extended past its synced length.
+    Extended,
+    /// (2) G newly created, with its data.
+    Created,
+}
+
+impl Probe {
+    const ALL: [Probe; 3] = [Probe::InPlace, Probe::Extended, Probe::Created];
+
+    fn file(self, round: &str) -> String {
+        let what = match self {
+            Probe::InPlace => "g-in-place",
+            Probe::Extended => "g-extended",
+            Probe::Created => "g-created",
+        };
+        format!("{round}-{what}")
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Probe::InPlace => "(1) G overwritten in place",
+            Probe::Extended => "(1) G extended",
+            Probe::Created => "(2) G created",
+        }
+    }
+
+    /// The mark after whose barrier this probe file is read.
+    fn stage(self) -> &'static str {
+        match self {
+            Probe::InPlace | Probe::Extended => "1",
+            Probe::Created => "2",
+        }
+    }
+}
+
+fn mark_log(dm: Option<&str>, mark: &str) {
+    if let Some(dm) = dm {
+        let ok = Command::new("sudo")
+            .args(["dmsetup", "message", dm, "0", "mark", mark])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "could not mark the log");
+    }
+}
+
+fn sync_dir(dir: &Path) {
+    std::fs::File::open(dir).unwrap().sync_all().unwrap();
+}
+
+/// Writes `len` bytes of `byte` at `at`, with no sync.
+fn write_unsynced(path: &Path, byte: u8, at: u64, len: usize, create: bool) {
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(create)
+        .open(path)
+        .unwrap();
+    f.write_all_at(&vec![byte; len], at).unwrap();
+}
+
+/// A barrier through F, as one of [`ROUNDS`] makes it.
+fn barrier(f: &std::fs::File, extend: bool, end: &mut u64, n: u8) {
+    if extend {
+        f.write_all_at(&[n; PROBE_BLOCK], *end).unwrap();
+        *end += PROBE_BLOCK as u64;
+    } else {
+        f.write_all_at(&[n; PROBE_BLOCK], 0).unwrap();
+    }
+    f.sync_data().unwrap();
+}
+
+/// The probe, in `dir`, marking the log `dm` (if any). Per round: G's
+/// starting data synced (mark `pf-<round>-setup`); probe (1)'s writes, a
+/// barrier through F (mark `pf-<round>-1`); probe (2)'s file created and
+/// written, a barrier through F (mark `pf-<round>-2`). Last, every file
+/// synced on its own (mark `pf-end`).
+fn probe_write(dir: &Path, dm: Option<&str>) {
+    let f_path = dir.join("f");
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&f_path)
+        .unwrap();
+    f.write_all_at(&vec![OLD; PROBE_LEN], 0).unwrap();
+    f.sync_all().unwrap();
+    let mut end = PROBE_LEN as u64;
+    let mut n = 0u8;
+    for (round, _, extend) in ROUNDS {
+        for p in [Probe::InPlace, Probe::Extended] {
+            let path = dir.join(p.file(round));
+            write_unsynced(&path, OLD, 0, PROBE_LEN, true);
+            std::fs::File::open(&path).unwrap().sync_all().unwrap();
+        }
+        sync_dir(dir);
+        mark_log(dm, &format!("pf-{round}-setup"));
+        write_unsynced(
+            &dir.join(Probe::InPlace.file(round)),
+            NEW,
+            0,
+            PROBE_LEN,
+            false,
+        );
+        write_unsynced(
+            &dir.join(Probe::Extended.file(round)),
+            NEW,
+            PROBE_LEN as u64,
+            PROBE_LEN,
+            false,
+        );
+        n += 1;
+        barrier(&f, extend, &mut end, n);
+        mark_log(dm, &format!("pf-{round}-1"));
+        write_unsynced(
+            &dir.join(Probe::Created.file(round)),
+            NEW,
+            0,
+            PROBE_LEN,
+            true,
+        );
+        n += 1;
+        barrier(&f, extend, &mut end, n);
+        mark_log(dm, &format!("pf-{round}-2"));
+    }
+    for (round, _, _) in ROUNDS {
+        for p in Probe::ALL {
+            std::fs::File::open(dir.join(p.file(round)))
+                .unwrap()
+                .sync_all()
+                .unwrap();
+        }
+    }
+    sync_dir(dir);
+    mark_log(dm, "pf-end");
+}
+
+/// What `data` (the new part of a probe file) holds, against the probe's
+/// `PROBE_LEN` bytes of [`NEW`]: all of it, zeroes (`zero` names that), or
+/// some of its blocks.
+fn new_part(data: &[u8], zero: &str) -> String {
+    if data.len() == PROBE_LEN && data.iter().all(|&b| b == NEW) {
+        return "present".to_owned();
+    }
+    if data.len() == PROBE_LEN && data.iter().all(|&b| b == 0) {
+        return zero.to_owned();
+    }
+    let new = data
+        .chunks(PROBE_BLOCK)
+        .filter(|c| c.len() == PROBE_BLOCK && c.iter().all(|&b| b == NEW))
+        .count();
+    format!(
+        "partial: {} bytes, {new} of {} blocks",
+        data.len(),
+        PROBE_LEN / PROBE_BLOCK
+    )
+}
+
+/// What probe file `p` held at a crash state (`None`: no such name), in
+/// the words of the published table.
+fn probe_outcome(p: Probe, data: Option<&[u8]>) -> String {
+    let Some(d) = data else {
+        return match p {
+            Probe::Created => "absent: no name".to_owned(),
+            Probe::InPlace | Probe::Extended => "unexpected: no file".to_owned(),
+        };
+    };
+    match p {
+        Probe::InPlace => {
+            if d.len() != PROBE_LEN {
+                return format!("unexpected: {} bytes", d.len());
+            }
+            if d.iter().all(|&b| b == OLD) {
+                return "absent".to_owned();
+            }
+            new_part(d, "unexpected: zeroes")
+        }
+        Probe::Extended => {
+            if d.len() < PROBE_LEN || d[..PROBE_LEN].iter().any(|&b| b != OLD) {
+                return format!("unexpected: {} bytes, synced part changed", d.len());
+            }
+            if d.len() == PROBE_LEN {
+                return "absent".to_owned();
+            }
+            new_part(&d[PROBE_LEN..], "length only, data zero")
+        }
+        Probe::Created => {
+            if d.is_empty() {
+                return "name only, empty".to_owned();
+            }
+            new_part(d, "name and length, data zero")
+        }
+    }
+}
+
+/// The barrier made before mark `pf-<round>-<stage>` (round `r` of
+/// [`ROUNDS`], stage 1 or 2): the byte it wrote into F and where, as
+/// [`probe_write`] makes it.
+fn barrier_made(r: usize, stage: u8) -> (u8, u64) {
+    let n = (r as u8) * 2 + stage;
+    let mut at = PROBE_LEN as u64;
+    for (k, (_, _, extend)) in ROUNDS.iter().enumerate() {
+        for s in 1..=2u8 {
+            if (k, s) == (r, stage) {
+                return (n, if *extend { at } else { 0 });
+            }
+            if *extend {
+                at += PROBE_BLOCK as u64;
+            }
+        }
+    }
+    panic!("no barrier {stage} in round {r}")
+}
+
+/// Reads a probe file at a mounted state: `None` if the name is absent.
+fn read_probe(path: &Path) -> Option<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(d) => Some(d),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => panic!("{}: {e}", path.display()),
+    }
+}
+
+#[test]
+#[ignore = "run by the crash-replay CI job"]
+fn flush_probe_write() {
+    let dir = env_path("STORE_IO_FLUSH_DIR");
+    let dm = std::env::var("STORE_IO_FLUSH_DM").ok();
+    probe_write(&dir, dm.as_deref());
+}
+
+#[test]
+#[ignore = "run by the crash-replay CI job"]
+fn flush_probe_replay() {
+    let log = std::fs::File::open(env_path("STORE_IO_FLUSH_LOG")).unwrap();
+    let size: u64 = std::env::var("STORE_IO_FLUSH_SIZE")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mnt = env_path("STORE_IO_FLUSH_MNT");
+    let work = env_path("STORE_IO_FLUSH_WORK");
+    let fs = std::env::var("STORE_IO_FLUSH_FS").unwrap_or_default();
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map_or_else(|_| "unknown".to_owned(), |k| k.trim().to_owned());
+    let entries = read_log(&log);
+    let base_path = work.join("probe-base.img");
+    let base = std::fs::File::create(&base_path).unwrap();
+    base.set_len(size).unwrap();
+    let mut seen: Vec<String> = Vec::new();
+    let mut rows: BTreeMap<(usize, usize), String> = BTreeMap::new();
+    for e in &entries {
+        apply(&log, &base, e);
+        let Some(mark) = e.mark.as_deref().filter(|m| m.starts_with("pf-")) else {
+            continue;
+        };
+        // The device as it stood at the mark, mounted as after a crash.
+        base.sync_data().unwrap();
+        let state_path = work.join("probe-state.img");
+        sh(Command::new("cp")
+            .args(["--sparse=always"])
+            .arg(&base_path)
+            .arg(&state_path));
+        let mut mount = Command::new("sudo");
+        mount.args(["mount", "-o"]);
+        mount.arg(if fs == "xfs" { "loop,nouuid" } else { "loop" });
+        mount.arg(&state_path).arg(&mnt);
+        sh(&mut mount);
+        let mut held: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
+        held.insert("f".to_owned(), read_probe(&mnt.join("f")));
+        for (round, _, _) in ROUNDS {
+            for p in Probe::ALL {
+                let name = p.file(round);
+                let data = read_probe(&mnt.join(&name));
+                held.insert(name, data);
+            }
+        }
+        umount(&mnt);
+        std::fs::remove_file(&state_path).unwrap();
+        for (r, (round, _, _)) in ROUNDS.iter().enumerate() {
+            for stage in [1u8, 2] {
+                if mark == format!("pf-{round}-{stage}") {
+                    // Control: the barrier through F itself is durable at
+                    // its mark, so an absent G is the stack's answer, not
+                    // a barrier the log never saw.
+                    let (n, at) = barrier_made(r, stage);
+                    let f = held["f"].as_deref().unwrap_or_default();
+                    let at = at as usize;
+                    assert!(
+                        f.get(at..at + PROBE_BLOCK)
+                            .is_some_and(|b| b.iter().all(|&x| x == n)),
+                        "F's barrier write {n} at {at} not found at {mark}"
+                    );
+                }
+            }
+            for (k, p) in Probe::ALL.iter().enumerate() {
+                let data = held[&p.file(round)].as_deref();
+                let outcome = probe_outcome(*p, data);
+                if mark == format!("pf-{round}-setup") && *p != Probe::Created {
+                    // Control: G's starting data was synced on its own.
+                    assert_eq!(
+                        outcome, "absent",
+                        "{round} {p:?}: synced starting data not found at {mark}"
+                    );
+                }
+                if mark == format!("pf-{round}-{}", p.stage()) {
+                    rows.insert((r, k), outcome.clone());
+                }
+                if mark == "pf-end" {
+                    // Control: every probe write, synced on its own file, is
+                    // found once its sync returned.
+                    assert_eq!(
+                        outcome, "present",
+                        "{round} {p:?}: a write synced on its own file not found at {mark}"
+                    );
+                }
+            }
+        }
+        seen.push(mark.to_owned());
+    }
+    std::fs::remove_file(&base_path).unwrap();
+    let mut expected: Vec<String> = Vec::new();
+    for (round, _, _) in ROUNDS {
+        for stage in ["setup", "1", "2"] {
+            expected.push(format!("pf-{round}-{stage}"));
+        }
+    }
+    expected.push("pf-end".to_owned());
+    assert_eq!(seen, expected, "the probe's marks, in order");
+    // The table (stable: one row per barrier and probe, in this order).
+    eprintln!("### Flush sharing on {fs}, Linux {kernel}");
+    eprintln!("| F's barrier | Probe (G without a sync of its own) | G at the barrier's mark |");
+    eprintln!("|---|---|---|");
+    for (r, (_, barrier, _)) in ROUNDS.iter().enumerate() {
+        for (k, p) in Probe::ALL.iter().enumerate() {
+            eprintln!("| {barrier} | {} | {} |", p.label(), rows[&(r, k)]);
+        }
+    }
+    eprintln!("(recorded, not asserted: the outcomes are this stack's)");
+}
+
+/// Without a crash, the probe's own final state passes its controls (F
+/// holds the last barrier's write where [`barrier_made`] says), and every
+/// outcome the table can print reads as intended.
+#[test]
+fn test_the_flush_probe_passes_its_controls_without_a_crash() {
+    let dir = std::env::var_os("HOME")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join(format!(".store-io-flush-dry-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    probe_write(&dir, None);
+    let mut outcomes = Vec::new();
+    for (round, _, _) in ROUNDS {
+        for p in Probe::ALL {
+            let data = read_probe(&dir.join(p.file(round)));
+            outcomes.push(probe_outcome(p, data.as_deref()));
+        }
+    }
+    let f = std::fs::read(dir.join("f")).unwrap();
+    let _cleanup = std::fs::remove_dir_all(&dir);
+    assert!(outcomes.iter().all(|o| o == "present"), "{outcomes:?}");
+    let (n, at) = barrier_made(ROUNDS.len() - 1, 2);
+    let at = at as usize;
+    assert_eq!(
+        f.len(),
+        at + PROBE_BLOCK,
+        "F extended by each extending barrier"
+    );
+    assert!(f[at..].iter().all(|&b| b == n));
+    // The in-place round's barriers wrote block 0: its last one, 2.
+    assert_eq!(barrier_made(0, 2), (2, 0));
+    assert!(f[..PROBE_BLOCK].iter().all(|&b| b == 2));
+}
+
+#[test]
+fn test_the_flush_probe_names_each_outcome() {
+    let old = vec![OLD; PROBE_LEN];
+    let new = vec![NEW; PROBE_LEN];
+    let zero = vec![0u8; PROBE_LEN];
+    let cat = |a: &[u8], b: &[u8]| [a, b].concat();
+    let mut half = old.clone();
+    half[..PROBE_LEN / 2].fill(NEW);
+    let cases: [(Probe, Option<Vec<u8>>, &str); 13] = [
+        (Probe::InPlace, Some(new.clone()), "present"),
+        (Probe::InPlace, Some(old.clone()), "absent"),
+        (
+            Probe::InPlace,
+            Some(half),
+            "partial: 65536 bytes, 8 of 16 blocks",
+        ),
+        (Probe::InPlace, None, "unexpected: no file"),
+        (Probe::Extended, Some(cat(&old, &new)), "present"),
+        (Probe::Extended, Some(old.clone()), "absent"),
+        (
+            Probe::Extended,
+            Some(cat(&old, &zero)),
+            "length only, data zero",
+        ),
+        (
+            Probe::Extended,
+            Some(cat(&old, &new[..PROBE_BLOCK])),
+            "partial: 4096 bytes, 1 of 16 blocks",
+        ),
+        (Probe::Created, Some(new.clone()), "present"),
+        (Probe::Created, None, "absent: no name"),
+        (Probe::Created, Some(Vec::new()), "name only, empty"),
+        (Probe::Created, Some(zero), "name and length, data zero"),
+        (
+            Probe::Extended,
+            Some(cat(&new, &new)),
+            "unexpected: 131072 bytes, synced part changed",
+        ),
+    ];
+    for (p, data, want) in cases {
+        assert_eq!(probe_outcome(p, data.as_deref()), want, "{p:?}");
+    }
 }
 
 // ----- the reader, on a log built in memory ---------------------------------------

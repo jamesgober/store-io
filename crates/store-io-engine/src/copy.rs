@@ -1680,6 +1680,76 @@ mod tests {
         }
     }
 
+    /// A background call's store's fill parked at a piece (row 48): a
+    /// commit-class durable append on the same store completes meanwhile
+    /// (the fill holds nothing a commit waits on), and the fill then
+    /// finishes.
+    #[test]
+    fn test_a_commit_completes_while_a_background_fill_is_parked() {
+        use crate::test_hook::{Step, lib_tests};
+        use std::sync::atomic::{AtomicBool, Ordering as O};
+        use std::time::{Duration, Instant};
+        let p = SimPlatform::new(SimConfig::volatile(1790));
+        let dst = background(&p, "/c");
+        let log = dst.provision_append_region("log", 1 << 20).unwrap();
+        let (parked, release, left) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let filler = {
+            let (dst, parked, release, left) =
+                (dst.clone(), parked.clone(), release.clone(), left.clone());
+            std::thread::spawn(move || {
+                lib_tests::at(
+                    Step::FillPiece,
+                    Box::new(move || {
+                        parked.store(true, O::SeqCst);
+                        let until = Instant::now() + Duration::from_secs(30);
+                        while !release.load(O::SeqCst) && Instant::now() < until {
+                            std::thread::yield_now();
+                        }
+                        left.store(true, O::SeqCst);
+                    }),
+                );
+                let got = dst.provision_page_region("big", 8 << 20).map(drop);
+                lib_tests::clear();
+                got
+            })
+        };
+        let until = Instant::now() + Duration::from_secs(10);
+        while !parked.load(O::SeqCst) && Instant::now() < until {
+            std::thread::yield_now();
+        }
+        let was_parked = parked.load(O::SeqCst);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let committer = {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let _sent = tx.send(log.append_durable(b"a commit").map(|(pos, _)| pos.offset()));
+            })
+        };
+        let got = rx.recv_timeout(Duration::from_secs(10));
+        // The fill still parked in its piece when the commit returned (its
+        // wait gives up only after 30 s).
+        let still_parked = !left.load(O::SeqCst);
+        release.store(true, O::SeqCst);
+        committer.join().unwrap();
+        assert!(was_parked, "the fill never reached a piece");
+        assert!(
+            still_parked,
+            "the fill left its piece before the commit returned"
+        );
+        assert!(
+            matches!(got, Ok(Ok(0))),
+            "the commit waited on the fill: {got:?}"
+        );
+        filler.join().unwrap().unwrap();
+        let mut back = vec![0u8; 4096];
+        assert_eq!(log.read(0, &mut back).unwrap(), 4096);
+        assert_eq!(&back[..8], b"a commit");
+    }
+
     /// A copy's reader is a piece of its call: on the target's device group
     /// it shares the target's record (the call's), so reader and fill hold
     /// one piece between them while commits are active. A store that is no

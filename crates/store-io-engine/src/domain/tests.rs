@@ -936,3 +936,46 @@ fn test_a_commit_joining_an_issued_flush_times_no_later_one() {
         qos.samples_written()
     );
 }
+
+/// A commit-led flush held in flight; a background barrier with the same
+/// need joins it (row 48): it waits for that flush, never leads a second
+/// one, and counts as joined.
+#[test]
+fn test_a_background_barrier_joins_a_commit_led_flush() {
+    let d = Arc::new(Domain::with_slots(2));
+    let (go, wait_go) = mpsc::channel::<()>();
+    let (started, on_start) = mpsc::channel::<()>();
+    let flushes = Arc::new(AtomicUsize::new(0));
+    let need = d.ticket();
+    let leader = {
+        let (d, flushes) = (Arc::clone(&d), Arc::clone(&flushes));
+        std::thread::spawn(move || {
+            d.barrier_classed(need, IoClass::Commit, |_, _| {
+                let _n = flushes.fetch_add(1, Ordering::SeqCst);
+                let _sent = started.send(());
+                let _released = wait_go.recv_timeout(3 * LONG);
+                Ok(())
+            })
+        })
+    };
+    assert_eq!(on_start.recv_timeout(LONG), Ok(()));
+    let joined = d.stats().joined;
+    let background = {
+        let (d, flushes) = (Arc::clone(&d), Arc::clone(&flushes));
+        std::thread::spawn(move || {
+            d.barrier_classed(need, IoClass::Background, |_, _| {
+                let _n = flushes.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        })
+    };
+    until_waiting(&d, 1);
+    let _sent = go.send(());
+    for h in [leader, background] {
+        assert!(matches!(h.join(), Ok(Ok(()))));
+    }
+    assert_eq!(flushes.load(Ordering::SeqCst), 1, "a second flush");
+    let s = d.stats();
+    assert_eq!((s.flushes, s.led), (1, 1));
+    assert_eq!(s.joined, joined + 1, "the background barrier joined");
+}

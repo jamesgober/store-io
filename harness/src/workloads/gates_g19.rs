@@ -35,6 +35,12 @@
 //!   with commits, the round's p99 and every 15-second window's within 2x
 //!   idle (nothing drifts), the writer at least half the paced shape's
 //!   rate alone, as G19's.
+//! - **G19n**, sporadic commits with no hold (published, not gated): 20
+//!   commits one every 7 s, beyond `commit_quiet`, so the group is quiet
+//!   before each and the writer, at depth `background_unpaced` (16 by
+//!   default, D-194), has up to 16 pieces of 256 KiB (4 MiB) ahead of
+//!   each commit; the commits' latencies and the pieces in flight at each
+//!   beside idle p99. An integrity failure fails it.
 //!
 //! Besides, failing any of them whatever the latencies: both stores in one
 //! device group of two members, named (not the process-wide fallback),
@@ -92,6 +98,8 @@ const DRAIN: Duration = Duration::from_secs(30);
 const SPORADIC: usize = 60;
 const SPACING: Duration = Duration::from_secs(7);
 const SPORADIC_WITHIN: usize = 57;
+/// G19n: commits with no hold, at the same spacing.
+const QUIET_COMMITS: usize = 20;
 /// G19b: bytes the writer writes between its barriers.
 const CHECKPOINT: u64 = 8 << 20;
 /// G19l: the loaded round, and its windows.
@@ -105,6 +113,7 @@ const GATE: &str = "Commit-class 4 KiB durable p99 beside one paced background S
 const GATE_T: &str = "G19 with auto-tuning on (published, not gated): the same rounds, both stores asking for background_autotune; its tuned budget per round and commit p99 beside the default's";
 const GATE_S: &str = "G19 sporadic: 60 commits one every 7 s (beyond commit_quiet) under a CommitHold beside the paced background writer, the hold keeping commits active before each; at least 57 within 2x idle p99";
 const GATE_B: &str = "G19 background barrier: the background writer's writes made durable by a barrier_all after every 8 MiB; commit p99 at most 2x idle (median of the counted rounds of 12, at least 6 counted)";
+const GATE_N: &str = "G19 sporadic with no hold (published, not gated): 20 commits one every 7 s (beyond commit_quiet, the group quiet before each) beside the background writer at depth background_unpaced (16 by default: up to 4 MiB of 256 KiB pieces ahead of a commit); the commits' latencies and the writer's pieces in flight at each beside idle p99";
 const GATE_L: &str = "G19 long round: 3 minutes of continuous paced background with commits; the round's commit p99 and every 15 s window's at most 2x idle; background rate at least half the paced shape's alone";
 
 /// What the background writer is asked to do: `IDLE`, `STOP`, or write
@@ -121,6 +130,11 @@ struct Bg {
     drained: AtomicBool,
     /// Bytes between the writer's barriers (0: none, plain writes).
     checkpoint: u64,
+    /// The writer's depth when running: its submitter's, and the most it
+    /// keeps in flight.
+    depth: u32,
+    /// Writes in flight now (stored by the writer after each step).
+    in_flight: AtomicU64,
     /// Bytes completed, and nanoseconds spent from a start to the drain
     /// after it.
     bytes: AtomicU64,
@@ -159,9 +173,9 @@ impl Bg {
         Ok(())
     }
 
-    /// Starts the writer at the depth G19 asks of it.
+    /// Starts the writer at its depth.
     fn run(&self) {
-        self.want.store(DEPTH, Ordering::SeqCst);
+        self.want.store(self.depth, Ordering::SeqCst);
     }
 
     /// Sleeps `d`, ending early with the writer's error.
@@ -224,7 +238,7 @@ fn take(bg: &Bg, c: Completion) -> Result<bool, String> {
 /// `BG_SPAN` (with a `barrier_all` after every `bg.checkpoint` bytes when
 /// that is set), each stamped at its blocks'
 /// ends with its write number, as many in flight as asked (at most
-/// `DEPTH`); a `Paced` refusal waits for a completion (or, with none in
+/// `bg.depth`); a `Paced` refusal waits for a completion (or, with none in
 /// flight, briefly) and retries. At `STOP`: drains, makes everything
 /// durable, and reads a sample back.
 fn background(store: &SioStore, bg: &Bg) -> Result<Verify, String> {
@@ -234,7 +248,7 @@ fn background(store: &SioStore, bg: &Bg) -> Result<Verify, String> {
     let mut sub = store
         .submitter(
             SubmitterConfig::default()
-                .with_depth(DEPTH)
+                .with_depth(bg.depth)
                 .with_class(IoClass::Background),
         )
         .map_err(|e| sioerr("submitter", &e))?;
@@ -274,7 +288,7 @@ fn background(store: &SioStore, bg: &Bg) -> Result<Verify, String> {
             live += 1;
             since = 0;
         }
-        let cap = want.min(DEPTH) as usize;
+        let cap = want.min(bg.depth) as usize;
         let mut refused = false;
         while live < cap && !(bg.checkpoint > 0 && since >= bg.checkpoint) {
             let slot = k % slots;
@@ -307,11 +321,13 @@ fn background(store: &SioStore, bg: &Bg) -> Result<Verify, String> {
             }
         }
         let _d = bg.deepest.fetch_max(live as u64, Ordering::SeqCst);
+        bg.in_flight.store(live as u64, Ordering::SeqCst);
         if live > 0 {
             for c in sub.wait(1).map_err(|e| sioerr("wait", &e))? {
                 live -= 1;
                 let _last = take(bg, c)?;
             }
+            bg.in_flight.store(live as u64, Ordering::SeqCst);
         } else if refused {
             std::thread::sleep(Duration::from_micros(50));
         }
@@ -452,7 +468,7 @@ struct Seen {
 /// Runs `f` on two fresh stores under `base` (the commit side, the
 /// background writer's controls and the commit store), pacing on or off,
 /// auto-tuning on or off, the writer's barriers every `checkpoint` bytes
-/// (0: none). The writer
+/// (0: none), the writer's depth `depth`. The writer
 /// starts idle and is stopped, drained and read back after `f`; with the
 /// commit side's read-back, the outcome's `Verify`.
 fn with_pair<T>(
@@ -461,6 +477,7 @@ fn with_pair<T>(
     paced: bool,
     autotune: bool,
     checkpoint: u64,
+    depth: u32,
     f: impl FnOnce(&mut Commits, &Bg, &SioStore) -> Result<T, String>,
 ) -> Result<(T, Verify, Seen), String> {
     let opts = StoreOptions {
@@ -500,6 +517,7 @@ fn with_pair<T>(
     }
     let bg = Bg {
         checkpoint,
+        depth,
         ..Bg::default()
     };
     let outcome = std::thread::scope(|s| {
@@ -672,7 +690,7 @@ struct Config {
 fn configuration(ctx: &Ctx, base: &Path, paced: bool, autotune: bool) -> Result<Config, String> {
     let ph = phase(ctx);
     let ((rounds, mbps, alone_mbps), verify, seen) =
-        with_pair(ctx, base, paced, autotune, 0, |c, bg, store| {
+        with_pair(ctx, base, paced, autotune, 0, DEPTH, |c, bg, store| {
             // The paced shape alone (one in flight, no commits): the
             // throughput criterion's reference when fio's is not given.
             let alone_mbps = if paced { Some(alone(bg, ph)?) } else { None };
@@ -724,6 +742,16 @@ pub struct G19 {
     pub(super) points: Vec<Point>,
 }
 
+/// A published row's verdict (G19t's, G19n's): never gated, REPORTED
+/// whatever its measurements; an integrity failure fails it.
+fn published(integrity: bool) -> Verdict {
+    if integrity {
+        Verdict::Reported
+    } else {
+        Verdict::Fail
+    }
+}
+
 /// The point's name for each gate (the same whatever the outcome).
 fn point_name(id: &str) -> &'static str {
     match id {
@@ -731,6 +759,7 @@ fn point_name(id: &str) -> &'static str {
         "G19t" => "G19t commits beside an auto-tuned background Submitter",
         "G19s" => "G19s sporadic commits under a CommitHold",
         "G19b" => "G19b commits beside a background writer with barriers",
+        "G19n" => "G19n sporadic commits with no hold",
         _ => "G19l a long loaded round",
     }
 }
@@ -840,12 +869,7 @@ fn measure_main(ctx: &Ctx) -> (Vec<Row>, Vec<Point>) {
                     f(Some(paced.mbps), 1),
                     if t.integrity { "ok" } else { "FAILED" },
                 ),
-                // Published, never gated; an integrity failure fails it.
-                verdict: if t.integrity {
-                    Verdict::Reported
-                } else {
-                    Verdict::Fail
-                },
+                verdict: published(t.integrity),
             });
             points.push(t.point);
         }
@@ -868,7 +892,7 @@ fn sporadic(ctx: &Ctx, base: &Path) -> Result<(Row, Point), String> {
     }
     let ph = phase(ctx);
     let ((i0, i1, lat, held, mbps), verify, seen) =
-        with_pair(ctx, base, true, false, 0, |c, bg, store| {
+        with_pair(ctx, base, true, false, 0, DEPTH, |c, bg, store| {
             warm(ctx, c, bg)?;
             let i0 = p99_us(&mut c.burst(ctx, bg, ph)?);
             let hold = store.commit_hold();
@@ -944,17 +968,110 @@ fn sporadic(ctx: &Ctx, base: &Path) -> Result<(Row, Point), String> {
     ))
 }
 
+/// G19n: sporadic commits with no hold, the writer at depth
+/// `background_unpaced` (published, not gated).
+fn quiet(ctx: &Ctx, base: &Path) -> Result<(Row, Point), String> {
+    if ctx.opts.commit_quiet >= SPACING {
+        return Err(format!(
+            "commit_quiet ({:?}) is not under the commits' spacing ({SPACING:?})",
+            ctx.opts.commit_quiet
+        ));
+    }
+    let depth = ctx.opts.background_unpaced.max(1);
+    let ph = phase(ctx);
+    let ((i0, i1, lat, ahead, quiet), verify, seen) =
+        with_pair(ctx, base, true, false, 0, depth, |c, bg, store| {
+            warm(ctx, c, bg)?;
+            let i0 = p99_us(&mut c.burst(ctx, bg, ph)?);
+            bg.run();
+            let mut lat = Vec::with_capacity(QUIET_COMMITS);
+            let (mut ahead, mut quiet) = (Vec::with_capacity(QUIET_COMMITS), 0usize);
+            for _ in 0..QUIET_COMMITS {
+                bg.sleep(SPACING)?;
+                // Past `commit_quiet` since the last commit, no hold: the
+                // group is quiet, and the writer unpaced.
+                if !store.qos().active {
+                    quiet += 1;
+                }
+                ahead.push(bg.in_flight.load(Ordering::SeqCst));
+                lat.push(c.one(ctx)?);
+            }
+            bg.idle()?;
+            let i1 = p99_us(&mut c.burst(ctx, bg, ph)?);
+            Ok((i0, i1, lat, ahead, quiet))
+        })?;
+    let anchor = (i0 + i1) / 2.0;
+    let us: Vec<f64> = lat.iter().map(|d| d.as_secs_f64() * 1e6).collect();
+    let within = us.iter().filter(|&&u| u <= LIMIT * anchor).count();
+    let full = ahead.iter().filter(|&&n| n >= u64::from(depth)).count();
+    let most = ahead.iter().copied().max().unwrap_or(0);
+    let integrity = matches!(verify, Verify::Passed(_));
+    let mut sorted = us.clone();
+    let worst = sorted.iter().copied().fold(f64::NAN, f64::max);
+    let mid = median(&mut sorted);
+    let mut p =
+        Point::new(System::StoreIo, point_name("G19n")).param("depth", Json::Num(f64::from(depth)));
+    p.notes.push(format!(
+        "commit latencies (us), one every {} s with no hold: {}",
+        SPACING.as_secs(),
+        us.iter()
+            .map(|u| format!("{u:.0}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    p.notes.push(format!(
+        "background pieces in flight before each commit: {ahead:?}"
+    ));
+    p.metric("idle_p99_us", Some(anchor));
+    p.metric("within", Some(within as f64));
+    p.metric("median_us", Some(mid));
+    p.metric("worst_us", Some(worst));
+    p.metric("most_ahead", Some(most as f64));
+    p.metric("full_ahead", Some(full as f64));
+    p.metric("quiet", Some(quiet as f64));
+    p.metric("deepest", Some(seen.deepest as f64));
+    p.verify = verify;
+    let measured = format!(
+        "{within} of {QUIET_COMMITS} within {LIMIT}x idle p99 {} us; median {} us, worst {} us; idle runs {} / {} us (agree: {}); group quiet before {quiet} of {QUIET_COMMITS}; background pieces in flight at a commit at most {most} of {depth} ({} KiB ahead), {depth} before {full}; writer at most {} in flight; integrity {}",
+        f(Some(anchor), 0),
+        f(Some(mid), 0),
+        f(Some(worst), 0),
+        f(Some(i0), 0),
+        f(Some(i1), 0),
+        if agree(i0, i1) { "yes" } else { "NO" },
+        most * (PIECE as u64 >> 10),
+        seen.deepest,
+        if integrity { "ok" } else { "FAILED" },
+    );
+    Ok((
+        Row {
+            id: "G19n",
+            gate: GATE_N,
+            measured,
+            verdict: published(integrity),
+        },
+        p,
+    ))
+}
+
 /// G19b: the background writer durable, barriers every [`CHECKPOINT`].
 fn barrier(ctx: &Ctx, base: &Path) -> Result<(Row, Point), String> {
     let ph = phase(ctx);
-    let ((r, mbps), verify, seen) =
-        with_pair(ctx, base, true, false, CHECKPOINT, |c, bg, _store| {
+    let ((r, mbps), verify, seen) = with_pair(
+        ctx,
+        base,
+        true,
+        false,
+        CHECKPOINT,
+        DEPTH,
+        |c, bg, _store| {
             warm(ctx, c, bg)?;
             let (b0, t0) = bg.totals();
             let r = rounds(ctx, c, bg, ph, None)?;
             let (b1, t1) = bg.totals();
             Ok((r, (b1 - b0) as f64 / (t1 - t0) / 1e6))
-        })?;
+        },
+    )?;
     let integrity = matches!(verify, Verify::Passed(_));
     // A checkpoint after every 8 MiB but the last (the final barrier
     // covers the tail).
@@ -995,7 +1112,7 @@ fn barrier(ctx: &Ctx, base: &Path) -> Result<(Row, Point), String> {
 fn long(ctx: &Ctx, base: &Path) -> Result<(Row, Point), String> {
     let ph = phase(ctx);
     let ((i0, i1, all, windows, mbps, own), verify, seen) =
-        with_pair(ctx, base, true, false, 0, |c, bg, _store| {
+        with_pair(ctx, base, true, false, 0, DEPTH, |c, bg, _store| {
             let own = alone(bg, ph)?;
             warm(ctx, c, bg)?;
             let i0 = p99_us(&mut c.burst(ctx, bg, ph)?);
@@ -1088,10 +1205,11 @@ fn long(ctx: &Ctx, base: &Path) -> Result<(Row, Point), String> {
 /// one.
 pub fn measure_variants(ctx: &Ctx) -> G19 {
     type Variant = fn(&Ctx, &Path) -> Result<(Row, Point), String>;
-    let all: [(&'static str, &'static str, &str, Variant); 3] = [
+    let all: [(&'static str, &'static str, &str, Variant); 4] = [
         ("G19s", GATE_S, "sporadic", sporadic),
         ("G19b", GATE_B, "barrier", barrier),
         ("G19l", GATE_L, "long", long),
+        ("G19n", GATE_N, "quiet", quiet),
     ];
     let mut g = G19 {
         rows: Vec::new(),
@@ -1128,13 +1246,14 @@ pub fn run(ctx: &Ctx) -> Section {
             RATE * 100.0,
         ),
         format!(
-            "Variants, paced, each against its own bracketing idle runs (within {AGREE}x): G19s, {SPORADIC} commits one every {} s beside the writer under the commit store's CommitHold, at least {SPORADIC_WITHIN} within {LIMIT}x idle p99, the group's commits active (by the hold alone) before every one; G19b, the writer's writes made durable by a barrier_all after every {} MiB, G19's rounds, median ratio at most {LIMIT}x, a barrier after every {} MiB but the last; G19l, {} s of continuous background with commits, the round's p99 and every {} s window's at most {LIMIT}x idle, the writer at least {:.0}% of the paced shape's rate alone.",
+            "Variants, paced, each against its own bracketing idle runs (within {AGREE}x): G19s, {SPORADIC} commits one every {} s beside the writer under the commit store's CommitHold, at least {SPORADIC_WITHIN} within {LIMIT}x idle p99, the group's commits active (by the hold alone) before every one; G19b, the writer's writes made durable by a barrier_all after every {} MiB, G19's rounds, median ratio at most {LIMIT}x, a barrier after every {} MiB but the last; G19l, {} s of continuous background with commits, the round's p99 and every {} s window's at most {LIMIT}x idle, the writer at least {:.0}% of the paced shape's rate alone; G19n, published and never gated, {QUIET_COMMITS} commits one every {} s with no hold (the group quiet before each) beside the writer at depth background_unpaced, the commits' latencies and the pieces in flight ahead of each beside idle p99.",
             SPACING.as_secs(),
             CHECKPOINT >> 20,
             CHECKPOINT >> 20,
             LONG.as_secs(),
             WINDOW.as_secs(),
             RATE * 100.0,
+            SPACING.as_secs(),
         ),
         "All: both stores one named device group of two, paced as asked, splitting background I/O at 256 KiB; a sample of each side's writes reads back.".to_owned(),
     ];
@@ -1169,4 +1288,16 @@ pub fn run(ctx: &Ctx) -> Section {
     sec.points = g.points;
     sec.collect_point_anomalies();
     sec
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A published row passes as REPORTED and fails only on integrity.
+    #[test]
+    fn test_a_published_row_fails_only_on_integrity() {
+        assert_eq!(published(true), Verdict::Reported);
+        assert_eq!(published(false), Verdict::Fail);
+    }
 }

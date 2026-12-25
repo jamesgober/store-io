@@ -143,7 +143,9 @@ impl fmt::Display for ErrorContext {
     }
 }
 
-/// Why an operation was rejected before reaching the device.
+/// Why an operation was refused before any target changed: before reaching
+/// the device, or after writing only the library's own scratch files (a
+/// `Directory` change's temporary files), removed again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NotWrittenCause {
@@ -231,6 +233,18 @@ pub enum NotWrittenCause {
     /// lost): it refuses transactions until the rollback is accepted
     /// (`docs/FORMAT.md` section 22). Nothing was written.
     RollbackPending,
+    /// A replace's target name is being deleted by another handle or
+    /// process, so the rename over it failed and changed nothing: the
+    /// target is untouched (the replace's temporary file, its own scratch,
+    /// was written and is removed again), and the handle is not poisoned.
+    /// Windows keeps a removed file's name until the remover's handle
+    /// closes; on a volume without POSIX delete semantics (FAT, some
+    /// network shares) until the file's last handle closes, which may be
+    /// another `Directory` handle's cached reader of the name (its
+    /// `forget(name)` releases it). Replace again once the name is free. A
+    /// variant of its own: nothing was refused (`InvalidName`, `NotReady`)
+    /// and I/O was issued (not `Interrupted`); the name was busy.
+    NameBusy,
 }
 
 impl fmt::Display for NotWrittenCause {
@@ -268,6 +282,9 @@ impl fmt::Display for NotWrittenCause {
             Self::LossyCopy => "the copy could not carry everything across: accept its losses to swap it in",
             Self::RollbackPending => {
                 "the shadow region reports a rollback: accept it before committing"
+            }
+            Self::NameBusy => {
+                "the target name is being deleted by another handle: the target was not replaced"
             }
             Self::SwapPending => {
                 "the directory holds a copy's source stamp and no store: finish the swap out of it, or remove store.sio.source"
@@ -360,8 +377,13 @@ pub enum ReserveTag {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// Rejected before reaching the device; the media is untouched. Fix the
-    /// cause and retry.
+    /// Refused before any target changed: rejected before reaching the
+    /// device, or after writing only the library's own scratch files (a
+    /// `Directory` change's temporary files: a replace refused at its busy
+    /// name, or a fill out of buffers or queue room after earlier chunks),
+    /// removed again. Nothing the caller named changed, so a retry once the
+    /// cause is fixed is safe. From a `Directory` change, the display's
+    /// "media untouched" means its targets.
     NotWritten {
         /// Why.
         cause: NotWrittenCause,
@@ -450,14 +472,45 @@ pub enum Error {
         /// Where.
         ctx: ErrorContext,
     },
+    /// A batch of changes stopped partway, every change it made complete
+    /// and durable and none of the rest made: the first `done` were made
+    /// and are durable, then the next was refused for `cause` before it
+    /// changed anything, and no later one was tried. This call poisoned
+    /// nothing. Today only `Directory::replace_batch` returns it, when a
+    /// rename meets a name another handle is removing (`NameBusy`, Windows)
+    /// after `done` renames, which it flushes first.
+    ///
+    /// Not `NotWritten`: `done` targets changed, so the batch is not
+    /// untouched and a retry of all of it is not the same request (retry
+    /// the items from `done` on). Not `DurabilityUnknown`: the state of
+    /// every target is known, and the handle stays usable.
+    PartlyApplied {
+        /// How many of the batch's first changes were made, durably.
+        done: usize,
+        /// Why the next change was refused (it and every later one not
+        /// made).
+        cause: NotWrittenCause,
+    },
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotWritten {
+                cause: NotWrittenCause::NameBusy,
+                ctx,
+            } => write!(
+                f,
+                "not written ({}){ctx}; targets untouched",
+                NotWrittenCause::NameBusy
+            ),
             Self::NotWritten { cause, ctx } => {
                 write!(f, "not written ({cause}){ctx}; media untouched")
             }
+            Self::PartlyApplied { done, cause } => write!(
+                f,
+                "partly applied: the first {done} changes made and durable, then not written ({cause}); the rest untouched, this call poisoned nothing"
+            ),
             Self::DurabilityUnknown { op, raw, ctx } => {
                 write!(f, "{op} failed after submission{ctx}")?;
                 if let Some(r) = raw {
@@ -565,6 +618,30 @@ mod tests {
         assert_eq!(
             e.to_string(),
             "device is unsafe for durable writes: mounted without write barriers"
+        );
+        let busy = NotWrittenCause::NameBusy;
+        let e = Error::NotWritten {
+            cause: busy,
+            ctx: ErrorContext::default(),
+        };
+        assert_eq!(
+            e.to_string(),
+            format!("not written ({busy}); targets untouched")
+        );
+        let e = Error::NotWritten {
+            cause: NotWrittenCause::QueueFull,
+            ctx: ErrorContext::default(),
+        };
+        assert!(e.to_string().ends_with("; media untouched"), "{e}");
+        let e = Error::PartlyApplied {
+            done: 2,
+            cause: busy,
+        };
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "partly applied: the first 2 changes made and durable, then not written ({busy}); the rest untouched, this call poisoned nothing"
+            )
         );
     }
 }

@@ -701,6 +701,115 @@ fn test_a_ticket_from_before_a_reopen_is_foreign_to_the_set() {
     assert_eq!(cause(set.barrier(&[&t])), NotWrittenCause::ForeignPosition);
 }
 
+/// A set barrier waits for a hole before its ticket (row 5): a
+/// submitter's append reserved first and parked in its submission (a
+/// step probe on its thread), a plain append past it; the barrier of the
+/// later ticket has not returned 200 ms on, and returns once the hole is
+/// written and reaped, its receipt a prefix through the ticket's end. A
+/// dependent append on that receipt, synced, then a crash of everything:
+/// every record is there.
+#[test]
+fn test_a_set_barrier_waits_for_a_hole_before_its_ticket() {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    let (p, s) = create(126);
+    let log = s.provision_append_region("log", MIB).unwrap();
+    let set = StoreSet::new([s.clone()]).unwrap();
+    // The submitter's thread, whether its step is parked, and the release.
+    type Gate = (Mutex<(Option<std::thread::ThreadId>, bool, bool)>, Condvar);
+    let gate: Arc<Gate> = Arc::new((Mutex::new((None, false, false)), Condvar::new()));
+    let g = Arc::clone(&gate);
+    p.with_world(|w| {
+        w.set_step_probe(Some(Arc::new(move || {
+            let (m, cv) = &*g;
+            let mut st = m.lock().unwrap();
+            if st.0 == Some(std::thread::current().id()) && !st.2 {
+                st.1 = true;
+                cv.notify_all();
+                while !st.2 {
+                    st = cv.wait(st).unwrap();
+                }
+            }
+            false
+        })));
+    });
+    let hole = {
+        let (store, log, gate) = (s.clone(), log.clone(), Arc::clone(&gate));
+        std::thread::spawn(move || {
+            let mut sub = store.submitter(SubmitterConfig::default()).unwrap();
+            let mut buf = sub.take_buf(B).unwrap();
+            buf.as_mut_slice().fill(1);
+            gate.0.lock().unwrap().0 = Some(std::thread::current().id());
+            let pos = sub.append(&log, buf, WriteMode::Plain, 1).unwrap();
+            let mut done = Vec::new();
+            while sub.in_flight() > 0 {
+                done.extend(sub.wait(1).unwrap());
+            }
+            assert!(done.iter().all(|c| c.outcome.is_ok()));
+            pos
+        })
+    };
+    let release = || {
+        let (m, cv) = &*gate;
+        m.lock().unwrap().2 = true;
+        cv.notify_all();
+    };
+    {
+        let (m, cv) = &*gate;
+        let st = m.lock().unwrap();
+        let (st, _timeout) = cv
+            .wait_timeout_while(st, Duration::from_secs(10), |st| !st.1)
+            .unwrap();
+        let parked = st.1;
+        drop(st);
+        if !parked {
+            release();
+            panic!("the submitter's write never reached its submission");
+        }
+    }
+    let after = log.append(&[2u8; B]).unwrap();
+    assert_eq!(after.pos().offset(), B as u64, "past the reserved hole");
+    std::thread::scope(|scope| {
+        let (tx, rx) = channel();
+        let (set, t) = (&set, &after);
+        scope.spawn(move || tx.send(set.barrier(&[t])).unwrap());
+        let early = rx.recv_timeout(Duration::from_millis(200)).err();
+        // Released before judging, so a failure never leaves the barrier's
+        // thread waiting.
+        release();
+        assert_eq!(
+            early,
+            Some(RecvTimeoutError::Timeout),
+            "the barrier returned with a hole before its ticket"
+        );
+        let r = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the barrier never returned")
+            .unwrap();
+        assert!(r[0].is_prefix());
+        assert!(r[0].durable_through() >= after.end());
+        assert!(r[0].covers(&after));
+        let dep = log.append_after(&[r[0]], &[3u8; B]).unwrap();
+        let _receipt = log.sync_through(&dep).unwrap();
+    });
+    assert_eq!(hole.join().unwrap().offset(), 0);
+    p.with_world(|w| w.set_step_probe(None));
+    drop((set, log, s));
+    p.with_world(|w| w.crash(&CrashMode::LoseAll));
+    let s = reopen(&p);
+    let log = s.append_region("log").unwrap();
+    let mut out = vec![0u8; 3 * B];
+    log.read(0, &mut out).unwrap();
+    for (i, want) in [1u8, 2, 3].into_iter().enumerate() {
+        assert!(
+            out[i * B..(i + 1) * B].iter().all(|&b| b == want),
+            "record {i} lost"
+        );
+    }
+}
+
 /// A set takes each open store once, never two stores with one volume id
 /// (a container copied by another tool), and no read-only store.
 #[test]
@@ -1304,7 +1413,14 @@ fn test_a_failed_store_fails_only_its_own_tickets() {
     let ta = wa.append(&[1u8; B]).unwrap();
     let tb = wb.append(&[2u8; B]).unwrap();
     pb.with_world(|w| w.faults_mut().fail_flush = Some(w.flushes() + 1));
+    let device = || pb.with_world(|w| w.flushes());
+    let before = device();
     let each = set.barrier_each(&[&ta, &tb, &early, &covered]).unwrap();
+    assert_eq!(
+        device(),
+        before + 1,
+        "b flushed once, and that flush failed"
+    );
     assert!(
         each[3].as_ref().unwrap().covers(&covered),
         "a finished flush covered it"
@@ -1317,6 +1433,11 @@ fn test_a_failed_store_fails_only_its_own_tickets() {
     );
     assert!(each[2].as_ref().unwrap().covers(&early));
     assert!(a.poisoned().is_none() && b.poisoned().is_some());
+    // The failed ticket again: its store is poisoned, so it fails with no
+    // second flush.
+    let again = set.barrier_each(&[&tb]).unwrap();
+    assert!(again[0].is_err(), "{:?}", again[0]);
+    assert_eq!(device(), before + 1, "a second flush for a failed ticket");
     let ta = wa.append(&[4u8; B]).unwrap();
     let tb = wb.append(&[5u8; B]);
     assert!(tb.is_err(), "a poisoned store takes no write");
@@ -1618,6 +1739,109 @@ fn test_ditto_refusals_come_before_any_write() {
     assert_eq!(writes(), before + 2);
 }
 
+/// A copy whose write failed after submission: `DurabilityUnknown` on its
+/// write, with the device's error.
+fn failed_write(r: &Result<WriteTicket, Error>) -> bool {
+    matches!(
+        r,
+        Err(Error::DurabilityUnknown {
+            op: store_io_core::error::Op::Write,
+            raw: Some(_),
+            ..
+        })
+    )
+}
+
+/// Three stores on three distinct devices (`/a`, `/b`, `/c`, in that set
+/// order), a ditto whose middle copy fails: only that store is poisoned,
+/// its copy's result the write's error, and `barrier_each` on the first
+/// and last copies gives two receipts covering them.
+#[test]
+fn test_a_middle_ditto_copy_failing_leaves_the_first_and_last() {
+    let p = SimPlatform::new(
+        SimConfig::volatile(125)
+            .with_device(DeviceKind::VolatileCache)
+            .with_device(DeviceKind::VolatileCache),
+    );
+    p.with_world(|w| {
+        w.place("/b", 1);
+        w.place("/c", 2);
+    });
+    let (a, b, c) = (
+        create_in(&p, "/a"),
+        create_in(&p, "/b"),
+        create_in(&p, "/c"),
+    );
+    for d in 0..3 {
+        identify(&p, &a, d, d as u32);
+    }
+    let set = StoreSet::new([a.clone(), b.clone(), c.clone()]).unwrap();
+    let (ra, rb, rc) = (
+        a.provision_append_region("log", MIB).unwrap(),
+        b.provision_append_region("log", MIB).unwrap(),
+        c.provision_append_region("log", MIB).unwrap(),
+    );
+    // Set order: a's copy, then b's (failing), then c's.
+    p.with_world(|w| w.faults_mut().fail_write = Some(w.writes() + 2));
+    let t = set.ditto(&[&ra, &rb, &rc], &[5u8; B]).unwrap();
+    assert!(failed_write(&t[1]), "{:?}", t[1]);
+    let (ta, tc) = (t[0].as_ref().unwrap(), t[2].as_ref().unwrap());
+    assert!(b.poisoned().is_some());
+    assert!(a.poisoned().is_none() && c.poisoned().is_none());
+    let each = set.barrier_each(&[ta, tc]).unwrap();
+    assert_eq!(each.len(), 2);
+    assert!(each[0].as_ref().unwrap().covers(ta));
+    assert!(each[1].as_ref().unwrap().covers(tc));
+    let mut out = vec![0u8; B];
+    rc.read(tc.pos().offset(), &mut out).unwrap();
+    assert_eq!(out, vec![5u8; B]);
+}
+
+/// Two paths to one LUN (row 6): each store's device a complete identity
+/// of its own node, both naming one WWID (dm-multipath's two paths): not
+/// distinct, so a ditto across them is refused `SameDevice` before any
+/// write.
+#[test]
+fn test_a_ditto_across_two_paths_to_one_lun_is_refused() {
+    use store_io_core::identity::{DeviceId, DeviceIdentity, DeviceNode};
+
+    let p = two_devices(127, DeviceKind::VolatileCache);
+    let (a, b) = (create_in(&p, "/a"), create_in(&p, "/b"));
+    let name = |wwid: [&'static str; 2]| {
+        for (d, minor) in [(0usize, 0u32), (1, 16)] {
+            let mut id = DeviceId::node(DeviceNode::Linux { major: 8, minor });
+            id.add_name(wwid[d]);
+            let mut ev = a.report().evidence.clone();
+            ev.device.identity = DeviceIdentity {
+                devices: vec![id],
+                complete: true,
+            };
+            p.with_world(|w| w.set_device_evidence(d, Some(ev)));
+        }
+    };
+    let set = StoreSet::new([a.clone(), b.clone()]).unwrap();
+    // Two LUNs: distinct.
+    name(["naa.6001405123456789", "naa.600140598765432a"]);
+    assert!(set.distinct(0, 1));
+    // Two paths to one LUN.
+    name(["naa.6001405123456789"; 2]);
+    assert!(!set.distinct(0, 1));
+    let (ra, rb) = (
+        a.provision_append_region("log", MIB).unwrap(),
+        b.provision_append_region("log", MIB).unwrap(),
+    );
+    let before = p.with_world(|w| w.writes());
+    assert_eq!(
+        cause(set.ditto(&[&ra, &rb], &[1u8; B])),
+        NotWrittenCause::SameDevice
+    );
+    assert_eq!(
+        p.with_world(|w| w.writes()),
+        before,
+        "a refused ditto wrote"
+    );
+}
+
 /// A copy failing after submission is its store's: that store is poisoned
 /// and its copy's result is the error; the other copy is written and made
 /// durable.
@@ -1636,7 +1860,7 @@ fn test_a_failing_ditto_copy_is_its_stores_failure() {
     p.with_world(|w| w.faults_mut().fail_write = Some(w.writes() + 2));
     let t = set.ditto(&[&ra, &rb], &[3u8; B]).unwrap();
     let ta = t[0].as_ref().unwrap();
-    assert!(t[1].is_err(), "{:?}", t[1]);
+    assert!(failed_write(&t[1]), "{:?}", t[1]);
     assert!(b.poisoned().is_some() && a.poisoned().is_none());
     assert!(set.barrier(&[ta]).unwrap()[0].covers(ta));
 }
@@ -1657,7 +1881,7 @@ fn test_a_first_ditto_copy_failing_leaves_the_later_ones() {
     // a's copy is written first (set order), and fails.
     p.with_world(|w| w.faults_mut().fail_write = Some(w.writes() + 1));
     let t = set.ditto(&[&rb, &ra], &[4u8; B]).unwrap();
-    assert!(t[1].is_err(), "{:?}", t[1]);
+    assert!(failed_write(&t[1]), "{:?}", t[1]);
     let tb = t[0].as_ref().unwrap();
     assert!(a.poisoned().is_some() && b.poisoned().is_none());
     assert!(set.barrier(&[tb]).unwrap()[0].covers(tb));

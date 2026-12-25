@@ -3,7 +3,10 @@
 //! asked to place itself on its device's node opens whatever the machine
 //! is (one node, a device that reports none, a platform that cannot
 //! place), reports what placement came to consistently with the probe,
-//! and its registrar hears every arena once with matching ranges.
+//! and its registrar hears every arena once with matching ranges. On a
+//! machine of one node (detected: Linux's sysfs, Windows'
+//! `GetNumaHighestNodeNumber`) whose device reports node 0, the store
+//! binds to that node, which changes nothing (D-205).
 
 #![allow(clippy::unwrap_used, unused_results)]
 
@@ -58,6 +61,41 @@ impl Registrar for Live {
     }
 }
 
+/// The machine's NUMA nodes, where they can be counted: Linux's
+/// `/sys/devices/system/node/node<N>` directories, Windows' highest node
+/// number plus one; `None` elsewhere or when they cannot be read.
+fn host_nodes() -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        let n = std::fs::read_dir("/sys/devices/system/node")
+            .ok()?
+            .filter_map(Result::ok)
+            .filter(|e| {
+                e.file_name().to_str().is_some_and(|n| {
+                    n.strip_prefix("node")
+                        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+                })
+            })
+            .count();
+        (n > 0).then_some(n)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::GetNumaHighestNodeNumber;
+        let mut highest = 0u32;
+        // SAFETY: writes one u32 through the pointer, valid and exclusively
+        // borrowed for the call.
+        if unsafe { GetNumaHighestNodeNumber(&mut highest) } == 0 {
+            return None;
+        }
+        usize::try_from(highest).ok().map(|h| h + 1)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        None
+    }
+}
+
 #[test]
 fn test_a_placed_store_opens_and_reports_as_the_probe_reads_its_device() {
     let t = TempDir::new("placed");
@@ -84,6 +122,19 @@ fn test_a_placed_store_opens_and_reports_as_the_probe_reads_its_device() {
         None => {
             assert_eq!(n.arena, NodePlacement::NoNode);
             assert_eq!(n.flush_thread(), NodePlacement::NoNode);
+        }
+        // One node, the device on it: bound to it (harmless), the pool
+        // placed and the flush thread too when the store runs one.
+        Some(node) if host_nodes() == Some(1) && cfg!(any(target_os = "linux", windows)) => {
+            assert_eq!(node, 0, "a one-node machine's device on another node");
+            assert_eq!(n.arena, NodePlacement::Placed { node: 0 }, "{n:?}");
+            assert!(
+                matches!(
+                    n.flush_thread(),
+                    NodePlacement::Placed { node: 0 } | NodePlacement::NoThread
+                ),
+                "{n:?}"
+            );
         }
         Some(node) => {
             assert!(

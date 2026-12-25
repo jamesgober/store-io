@@ -11,10 +11,14 @@
 //! 3. flush the directory, so the rename itself is durable.
 //!
 //! Success is reported only after all three. A failure before the rename
-//! leaves the target untouched. Any failure from the rename on is
-//! "durability unknown": the handle is poisoned and refuses every later
-//! change, because the directory may now name either version. A directory
-//! flush the platform cannot do is an error, never a success.
+//! leaves the target untouched. A failure from the rename on is "durability
+//! unknown": the handle is poisoned and refuses every later change, because
+//! the directory may now name either version. The one exception is a rename
+//! known to have changed nothing: on Windows, over a name another handle is
+//! removing, which is `NotWritten(NameBusy)` (the temporary file removed,
+//! the handle usable) for a replace, and for a batch that already renamed
+//! some, `PartlyApplied` (those flushed and durable). A directory flush the
+//! platform cannot do is an error, never a success.
 //!
 //! The device is probed once, with the first file the handle opens, and the
 //! durability class decides as it does for a store: unsafe or unverified
@@ -242,7 +246,13 @@ impl DirectoryOptions {
 /// directory flush's, the rest were not renamed, except that the item at
 /// index `renamed` may or may not have been when the error is its own
 /// rename's (`DurabilityUnknown`). None of them is known durable when the
-/// error is `DurabilityUnknown`.
+/// error is `DurabilityUnknown`, which poisons the handle. A rename meeting
+/// a name another handle is removing (Windows) changed nothing: with
+/// `renamed` 0 the error is `NotWritten(NameBusy)` (no target changed); with
+/// `renamed` n > 0 it is `PartlyApplied { done: n, cause: NameBusy }`, the
+/// first n new and durable, the rest old, every temporary file removed, the
+/// handle usable. Converted into [`Error`] (`?`), the error keeps that
+/// count.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct BatchError {
@@ -487,10 +497,17 @@ impl<P: Platform> Directory<P> {
     /// `NotWritten(TooLarge)` for `data` longer than [`Self::max_object`].
     /// `NotWritten`, `UnsafeDevice`, `Unverified`, `NoSpace` or `Io` before
     /// anything reached the device (the target is untouched).
+    /// `NotWritten(NameBusy)` (Windows) when the name is being removed by
+    /// another handle or process: the rename over it failed and changed
+    /// nothing, the new file is cleaned up, and the handle is not poisoned;
+    /// replace again. The name stays until the remover's handle closes, or
+    /// on a volume without POSIX delete semantics until the file's last
+    /// handle closes, which may be another handle's cached reader of it
+    /// (its [`Self::forget`] releases it).
     /// `DurabilityUnknown` if a write, the length update or the flush of the
-    /// new bytes failed (the target is untouched) or anything from the rename
-    /// on failed (the directory may name either version); the handle is then
-    /// poisoned and later changes fail with `Poisoned`.
+    /// new bytes failed (the target is untouched) or anything else from the
+    /// rename on failed (the directory may name either version); the handle
+    /// is then poisoned and later changes fail with `Poisoned`.
     pub fn replace(&self, name: &str, data: &[u8]) -> Result<(), Error> {
         self.writable()?;
         if data.len() as u64 > self.max_object {
@@ -536,7 +553,19 @@ impl<P: Platform> Directory<P> {
             .rename_replace(&self.dir, &temp, &target, &file);
         drop(file);
         self.forget(name);
-        renamed.map_err(|raw| self.poison(Op::Rename, Some(raw)))?;
+        match renamed {
+            Ok(()) => {}
+            // The name is being removed (Windows): the rename changed
+            // nothing, so the replace is refused, not unknown.
+            Err(raw) if store_io_core::errno::is_delete_pending(raw) => {
+                let _cleanup = self.platform.unlink(&self.dir, &temp);
+                return Err(not_written(
+                    NotWrittenCause::NameBusy,
+                    ErrorContext::default(),
+                ));
+            }
+            Err(raw) => return Err(self.poison(Op::Rename, Some(raw))),
+        }
         self.platform
             .sync_dir(&self.dir)
             .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))
@@ -583,10 +612,18 @@ impl<P: Platform> Directory<P> {
     /// allocating; `NotWritten(PoolExhausted)` or `NotWritten(QueueFull)`;
     /// `Io(Write)` when a write's submission is refused (nothing was
     /// written; the handle is not poisoned); `Poisoned` if the handle was
-    /// poisoned meanwhile. `DurabilityUnknown`, poisoning the handle: a
-    /// failed or short write completion, a failed length update or flush
-    /// of a new file (`renamed` 0), or any failure from the first rename on
-    /// (`renamed` saying how far the renames got).
+    /// poisoned meanwhile. A rename meeting a name being removed by another
+    /// handle or process (Windows, as for [`Self::replace`]) changed
+    /// nothing; no later item is renamed, their new files are cleaned up,
+    /// and the handle is not poisoned: `NotWritten(NameBusy)` with
+    /// `renamed` 0 (no target changed), else `PartlyApplied { done:
+    /// renamed, cause: NameBusy }`, the `renamed` items before it flushed
+    /// first, so new and durable (a failed flush of those is
+    /// `DurabilityUnknown`). `DurabilityUnknown`,
+    /// poisoning the handle: a failed or short write completion, a failed
+    /// length update or flush of a new file (`renamed` 0), or any other
+    /// failure from the first rename on (`renamed` saying how far the
+    /// renames got).
     pub fn replace_batch(&self, items: &[(&str, &[u8])]) -> Result<(), BatchError> {
         self.writable().map_err(BatchError::before)?;
         let mut names = Vec::with_capacity(items.len());
@@ -660,6 +697,7 @@ impl<P: Platform> Directory<P> {
         }
         // From here on the directory may name either version of each file.
         let mut renamed = 0;
+        let mut busy = false;
         let mut result = Ok(());
         for ((file, (target, temp)), key) in files.into_iter().zip(&names).zip(&keys) {
             if result.is_err() {
@@ -686,16 +724,37 @@ impl<P: Platform> Directory<P> {
             drop(file);
             match r {
                 Ok(()) => renamed += 1,
+                // A name being removed (Windows): this rename changed
+                // nothing, and no later one is tried.
+                Err(raw) if store_io_core::errno::is_delete_pending(raw) => {
+                    let _absent_or_removed = self.platform.unlink(&self.dir, temp);
+                    busy = true;
+                    result = Err(not_written(
+                        NotWrittenCause::NameBusy,
+                        ErrorContext::default(),
+                    ));
+                }
                 Err(raw) => result = Err(self.poison(Op::Rename, Some(raw))),
             }
         }
         // None kept after, whatever a read did meanwhile.
         self.cache.invalidate(&keys, fold);
-        let flushed = result.and_then(|()| {
+        let sync = || {
             self.platform
                 .sync_dir(&self.dir)
                 .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))
-        });
+        };
+        let flushed = match result {
+            Ok(()) => sync(),
+            // Targets changed before the busy name: flushed, so durable,
+            // and reported as partly applied, never as `NotWritten` (which
+            // promises no target changed).
+            Err(_) if busy && renamed > 0 => sync().and(Err(Error::PartlyApplied {
+                done: renamed,
+                cause: NotWrittenCause::NameBusy,
+            })),
+            Err(e) => Err(e),
+        };
         flushed.map_err(|error| BatchError { error, renamed })
     }
 
@@ -927,8 +986,16 @@ impl<P: Platform> Directory<P> {
     /// `DurabilityUnknown` if the unlink or the directory flush failed (the
     /// handle is poisoned); `Poisoned`; `NotWritten(InvalidName)` as for
     /// [`Self::replace`]. A remove takes no lock: it touches no temporary
-    /// file, and a replace and a remove of one name racing each other end
-    /// in either order.
+    /// file. A replace and a remove of one name racing each other end in
+    /// either order on Linux and macOS (a rename over a name just removed
+    /// makes it again). On Windows the name of a removed file stays until
+    /// the remover's handle closes, so the replace may instead fail
+    /// `NotWritten(NameBusy)`, changing nothing (the remove won); and a
+    /// remove whose file a replace renamed over meanwhile is `Ok`, the
+    /// remove first, the name holding the new file. Two removes of one name
+    /// racing through two handles end with the name gone, each `Ok` or
+    /// `NotFound`; on Windows both can be `Ok` (each opened the file before
+    /// the other deleted it).
     pub fn remove(&self, name: &str) -> Result<(), Error> {
         self.writable()?;
         let target = object_name(name)?;

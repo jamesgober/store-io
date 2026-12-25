@@ -2925,7 +2925,7 @@ M = [
  (SHADOW_REGION, "        Error::Corruption { kind, .. } => Error::Corruption { kind, ctx: span },", "        Error::Corruption { kind, ctx } => Error::Corruption { kind, ctx },", F2SR),
  (SHADOW_REGION, "        Error::Io { op, raw, .. } => Error::Io { op, raw, ctx: span },", "        Error::Io { op, raw, ctx } => Error::Io { op, raw, ctx },", F2SR),
  (SHADOW_REGION, "        inner.hold(root.version());", "        inner.hold(0);", F2SR),
- (SHADOW_REGION, "            inner.unhold(self.version);", "            let _ = self.version;", F2SR),
+ (SHADOW_REGION, "            inner.unhold(self.version);", "            if false {\n                inner.unhold(self.version);\n            }", F2SR),
  (SHADOW_REGION, "            let r = i.rollback?;", "            let r = i.rollback.filter(|_| false)?;", F2SR),
  (SHADOW_REGION, "        if out.len() != ps {", "        if out.len() > ps {", F2SR),
  (PROV2, "        let (root_a, payload_a) = encoded(true)?;", "        let (root_a, payload_a) = encoded(false)?;", F2SP),

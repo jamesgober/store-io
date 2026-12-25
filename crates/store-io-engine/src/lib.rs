@@ -23,6 +23,7 @@
 mod after;
 mod batch;
 mod call;
+mod combine;
 pub mod completion;
 mod copy;
 mod create;
@@ -96,6 +97,7 @@ mod unshare;
 mod v2;
 
 pub use batch::{AppendBatch, PageBatch};
+pub use combine::{CombiningRegion, Packed};
 pub use completion::{SubmitterConfig, WriteMode};
 pub use copy::{
     COPY_LOCK, COPYING, CopyOptions, CopyReport, ShareBlocks, SharedCopy, copy_store,

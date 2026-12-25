@@ -67,6 +67,15 @@ pub enum Step {
     /// one completion at a time until a piece would be admitted, about to
     /// try it again.
     CollectRetry,
+    /// `AppendRegion::combining`, its pass held and no handle alive, about
+    /// to take the claim (R5.8).
+    BeforeClaim,
+    /// A recycle or release has found its region unclaimed (R5.8) and is
+    /// about to close its gate.
+    RetireClosing,
+    /// A recycle or release has closed its region's gate and is about to
+    /// check the claim again, before any wait.
+    RetireClosed,
     /// A recycle has rewritten its region's header (the gate retired) and
     /// is about to swap the region list's entry for the new generation (it
     /// holds no lock).

@@ -40,6 +40,9 @@ pub type PageRegion = store_io_engine::PageRegion<NativePlatform>;
 pub type Slot = store_io_engine::Slot<NativePlatform>;
 /// Many appends, one barrier (see [`store_io_engine::AppendBatch`]).
 pub type AppendBatch = store_io_engine::AppendBatch<NativePlatform>;
+/// An append region claimed for write combining (see
+/// [`store_io_engine::CombiningRegion`]).
+pub type CombiningRegion = store_io_engine::CombiningRegion<NativePlatform>;
 /// Many page writes, one barrier (see [`store_io_engine::PageBatch`]).
 pub type PageBatch = store_io_engine::PageBatch<NativePlatform>;
 /// Space set aside for provisioning (see [`store_io_engine::Reservation`]).

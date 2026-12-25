@@ -244,9 +244,10 @@ where
     /// # Errors
     ///
     /// Before any I/O, the batch kept: `NotWritten(Empty | RegionFull |
-    /// ReadOnly | NotPositioned)`, `Io` if the store's queue could not be
-    /// prepared, or `Poisoned`. After: `DurabilityUnknown` (the domain is now
-    /// poisoned).
+    /// ReadOnly | NotPositioned)`, `NotWritten(InvalidOptions)` while the
+    /// region is claimed for write combining, `Io` if the store's queue
+    /// could not be prepared, or `Poisoned`. After: `DurabilityUnknown` (the
+    /// domain is now poisoned).
     pub fn write(&mut self) -> Result<(RegionPos, WriteTicket), Error> {
         let c = ctx(self.region.state());
         if self.records == 0 {

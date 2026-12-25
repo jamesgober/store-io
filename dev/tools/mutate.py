@@ -118,6 +118,9 @@ COPY_SRC = "crates/store-io-engine/src/copy.rs"
 # The target directory of a copy or an import (factored out of copy.rs, V6c2b).
 TARGET_SRC = "crates/store-io-engine/src/target.rs"
 SWAP_SRC = "crates/store-io-engine/src/swap.rs"
+COMBINE_SRC = "crates/store-io-engine/src/combine.rs"
+COMBINET = ["-p", "store-io-engine", "--test", "combine"]
+COMBINE_LIB = ["-p", "store-io-engine", "--lib", "combine::"]
 SWAPT = ["-p", "store-io-engine", "--test", "swap"]
 COPYT = ["-p", "store-io-engine", "--test", "copy"]
 STAMPT = ["-p", "store-io-engine", "--test", "copy_stamp"]
@@ -2758,6 +2761,63 @@ M = [
  (COPY_SRC, '            self.stale_pages.len(),\n            self.verified_up_to.len(),', '            self.verified_up_to.len(),\n            self.stale_pages.len(),', ["-p", "store-io-engine", "--test", "copy_stale"]),
  (COPY_SRC, '            self.omitted.len(),\n            self.lost_pages.len(),', '            self.lost_pages.len(),\n            self.omitted.len(),', ["-p", "store-io-engine", "--test", "copy_stale"]),
  (COPY_SRC, '            self.superseded.len(),', '            0,', ["-p", "store-io-engine", "--test", "copy_stale"]),
+ ('crates/store-io-engine/src/frontier.rs', '            if start & CLAIM != 0 {', '            if start & CLAIM != 0 && false {', FRONTIER),
+ ('crates/store-io-engine/src/frontier.rs', '        if tail & CLAIM != 0 {\n            return Err(NotWrittenCause::InvalidOptions);\n        }\n        if self.prefix.load(Ordering::SeqCst) != tail {\n            return Err(NotWrittenCause::TooManyInFlight);\n        }\n        self.tail', '        if tail & CLAIM != 0 && false {\n            return Err(NotWrittenCause::InvalidOptions);\n        }\n        if self.prefix.load(Ordering::SeqCst) != tail {\n            return Err(NotWrittenCause::TooManyInFlight);\n        }\n        self.tail', FRONTIER),
+ ('crates/store-io-engine/src/frontier.rs', '        if self.prefix.load(Ordering::SeqCst) != tail {\n            return Err(NotWrittenCause::TooManyInFlight);\n        }\n        self.tail', '        if self.prefix.load(Ordering::SeqCst) != tail && false {\n            return Err(NotWrittenCause::TooManyInFlight);\n        }\n        self.tail', FRONTIER),
+ ('crates/store-io-engine/src/frontier.rs', '            .compare_exchange(tail, tail | CLAIM, Ordering::SeqCst, Ordering::SeqCst)', '            .compare_exchange(tail, tail, Ordering::SeqCst, Ordering::SeqCst)', FRONTIER),
+ ('crates/store-io-engine/src/frontier.rs', '        self.tail\n            .compare_exchange(tail, tail | CLAIM, Ordering::SeqCst, Ordering::SeqCst)\n            .map(|_| ())', '        Ok::<u64, u64>({\n            self.tail.store(tail | CLAIM, Ordering::SeqCst);\n            tail\n        })\n        .map(|_| ())', LOOM_ENGINE, LOOM),
+ ('crates/store-io-engine/src/frontier.rs', '        let _released = self.tail.fetch_and(!CLAIM, Ordering::SeqCst);', '        let _released = self.tail.fetch_and(u64::MAX, Ordering::SeqCst);', COMBINET),
+ ('crates/store-io-engine/src/frontier.rs', '        self.tail.load(Ordering::SeqCst) & CLAIM != 0\n', '        self.tail.load(Ordering::SeqCst) & CLAIM != 0 && false\n', COMBINET),
+ ('crates/store-io-engine/src/frontier.rs', '        if word & CLAIM == 0 {', '        if word & CLAIM == 0 && false {', FRONTIER),
+ ('crates/store-io-engine/src/frontier.rs', '            .compare_exchange(word, end | CLAIM, Ordering::SeqCst, Ordering::SeqCst)', '            .compare_exchange(word, end, Ordering::SeqCst, Ordering::SeqCst)', FRONTIER),
+ ('crates/store-io-engine/src/frontier.rs', '        let start = word & !CLAIM;', '        let start = word;', FRONTIER),
+ ('crates/store-io-engine/src/frontier.rs', '        self.tail.load(Ordering::SeqCst) & !CLAIM\n', '        self.tail.load(Ordering::SeqCst)\n', FRONTIER),
+ ('crates/store-io-engine/src/frontier.rs', '        if tail & CLAIM != 0 {\n            return Err(NotWrittenCause::InvalidOptions);\n        }\n        if self.prefix.load(Ordering::SeqCst) != tail {\n            return Err(NotWrittenCause::TooManyInFlight);\n        }\n        let new', '        if tail & CLAIM != 0 && false {\n            return Err(NotWrittenCause::InvalidOptions);\n        }\n        if self.prefix.load(Ordering::SeqCst) != tail {\n            return Err(NotWrittenCause::TooManyInFlight);\n        }\n        let new', FRONTIER),
+ ('crates/store-io-engine/src/frontier.rs', '        self.limit.load(Ordering::Acquire)\n    }\n\n    /// Raises', '        self.limit.load(Ordering::Acquire).max(u64::MAX)\n    }\n\n    /// Raises', COMBINET),
+ ('crates/store-io-engine/src/lifecycle.rs', '        if claimed() {\n            return Err(', '        if claimed() && false {\n            return Err(', COMBINET),
+ ('crates/store-io-engine/src/lifecycle.rs', '        if claimed() {\n            r.gate.restore();', '        if claimed() && false {\n            r.gate.restore();', COMBINE_LIB),
+ ('crates/store-io-engine/src/lifecycle.rs', '        if claimed() {\n            r.gate.restore();\n            return Err(', '        if claimed() {\n            return Err(', COMBINE_LIB),
+ (COMBINE_SRC, '        if t.handles == 0 {', '        if t.handles == 0 && false {', COMBINET),
+ (COMBINE_SRC, '            t.start = f.tail();', '            t.start = 0;', COMBINET),
+ (COMBINE_SRC, '            if state.gate.live().is_err() {', '            if state.gate.live().is_err() && false {', COMBINE_LIB),
+ (COMBINE_SRC, '                f.release_claim();\n                return Err(not_written(NotWrittenCause::TooManyInFlight', '                return Err(not_written(NotWrittenCause::TooManyInFlight', COMBINE_LIB),
+ (COMBINE_SRC, '                return Err(not_written(NotWrittenCause::TooManyInFlight, ctx(state)));', '                return Err(not_written(NotWrittenCause::StaleGeneration, ctx(state)));', COMBINE_LIB),
+ (COMBINE_SRC, '                Err(_) if self.frontier().is_ok_and(AppendFrontier::claimed) => {', '                Err(_) if self.frontier().is_ok_and(AppendFrontier::claimed) && false => {', COMBINE_LIB),
+ (COMBINE_SRC, '            Err(_) if t.staged() == 0 => Ok(()),', '            Err(_) if t.staged() == 0 && false => Ok(()),', COMBINE_LIB),
+ (COMBINE_SRC, '        t.buf = None;\n        if let Ok(f) = self.frontier() {', '        if let Ok(f) = self.frontier() {', COMBINE_LIB),
+ (COMBINE_SRC, '        t.handles += 1;\n        drop(t);', '        t.handles += 0;\n        drop(t);', COMBINET),
+ (COMBINE_SRC, '        self.tail().lock().handles += 1;', '        self.tail().lock().handles += 0;', COMBINET),
+ (COMBINE_SRC, '        if t.handles > 0 {', '        if t.handles > 0 && false {', COMBINET),
+ (COMBINE_SRC, '            s.inner.domain.poison(FirstCause {\n                op: Some(Op::Write),\n                raw: None,\n            });\n            s.wake_frontiers();', '            s.wake_frontiers();', COMBINE_LIB),
+ (COMBINE_SRC, '            s.wake_frontiers();\n            return;\n        }', '            s.wake_frontiers();\n        }', COMBINE_LIB),
+ (COMBINE_SRC, '        if let Ok(f) = self.frontier() {\n            f.release_claim();', '        if let Ok(f) = self.frontier() {\n            if f.claimed() && false {\n                f.release_claim();\n            }', COMBINET),
+ (COMBINE_SRC, '        self.region.store().ready_for(self.state())?;', '        let _ = self.region.store().ready_for(self.state());', COMBINE_LIB),
+ (COMBINE_SRC, '        if data.len() > chunk {', '        if data.len() > chunk * 2 {', COMBINET),
+ (COMBINE_SRC, '        let fits = staged + data.len() <= chunk;', '        let fits = staged + data.len() < chunk;', COMBINET),
+ (COMBINE_SRC, '            t.start + (staged as u64).div_ceil(block) * block', '            t.start + (staged as u64).max(block & 0)', COMBINET),
+ (COMBINE_SRC, '        if end > self.frontier()?.limit() {', '        if end >= self.frontier()?.limit() {', COMBINET),
+ (COMBINE_SRC, '        if !fits {', '        if false {', COMBINET),
+ (COMBINE_SRC, '            seq: t.seq,', '            seq: t.seq + 1,', COMBINET),
+ (COMBINE_SRC, '        if r.start != t.start {', '        if false && r.start != t.start {', COMBINE_LIB),
+ (COMBINE_SRC, '        buf.as_mut_capacity()[staged..padded].fill(0);', '        let _ = padded;', COMBINET),
+ (COMBINE_SRC, '            let _empty = b.set_len(0);\n            b', '            let _empty = b.set_len(b.len());\n            b', COMBINET),
+ (COMBINE_SRC, '        t.start = r.end;', '        t.start = r.start;', COMBINET),
+ (COMBINE_SRC, '        t.seq += 1;', '        t.seq += 0;', COMBINET),
+ (COMBINE_SRC, '            if p.seq == t.seq {', '            if p.seq == t.seq && false {', COMBINET),
+ (COMBINE_SRC, '            .wait_completed(p.end, || domain.poisoned().is_some())', '            .wait_completed(0, || domain.poisoned().is_some())', COMBINE_LIB),
+ (COMBINE_SRC, '        Ok(s.ticket(state, p.offset / block * block, p.end))', '        Ok(s.ticket(state, p.offset + (block & 0), p.end))', COMBINET),
+ (COMBINE_SRC, '            t.buf.as_ref().filter(|b| !b.is_empty()).and_then(|buf| {', '            t.buf.as_ref().filter(|_| false).and_then(|buf| {', COMBINET),
+ (COMBINE_SRC, '            dst[bytes.len()..].fill(0);', '            let _ = &dst;', COMBINET),
+ (COMBINE_SRC, '            dst[..bytes.len()].copy_from_slice(&bytes);', '            let _ = &bytes;', COMBINET),
+ (COMBINE_SRC, '                let from = offset.max(t.start);', '                let from = t.start;', COMBINET),
+ (COMBINE_SRC, '                    let (a, b) = ((from - t.start) as usize, (to - t.start) as usize);', '                    let (a, b) = ((from - t.start) as usize & 0, (to - t.start) as usize);', COMBINET),
+ (COMBINE_SRC, '                    let (a, b) = (a.min(staged.len()), b.min(staged.len()));', '                    let (a, b) = (a, b.min(staged.len()).max(a));', COMBINET),
+ ('crates/store-io-engine/src/io.rs', '        if let Some(first) = self.inner.domain.poisoned() {\n            return Err(Error::Poisoned { first });\n        }\n        let res = f', '        let res = f', COMBINE_LIB),
+ (COMBINE_SRC, '        if p.generation != state.generation {', '        if p.generation != state.generation && false {', COMBINET),
+ (COMBINE_SRC, '        if p.epoch != s.inner.epoch || p.region != state.id {', '        if (p.epoch != s.inner.epoch && false) || p.region != state.id {', COMBINET),
+ (COMBINE_SRC, '        if p.epoch != s.inner.epoch || p.region != state.id {', '        if p.epoch != s.inner.epoch {', COMBINET),
+ (COMBINE_SRC, '        if staged == 0 {\n            return Ok(());', '        if staged == 0 && false {\n            return Ok(());', COMBINE_LIB),
+ (COMBINE_SRC, '            f.claim().map_err(|cause| not_written(cause, ctx(state)))?;', '            let _ = f.claim();', COMBINET),
 ]
 
 def kill_stuck_tests():

@@ -749,6 +749,41 @@ where
         }
     }
 
+    /// A lane for the combining tail's write on `r` and its reservation of
+    /// `len` bytes ([`AppendFrontier::reserve_claimed`], R5.8). Nothing
+    /// else reserves while the frontier is claimed and the tail is written
+    /// whole before the next is reserved, so there is never a wait for
+    /// room.
+    ///
+    /// # Errors
+    ///
+    /// `Io` if a lane could not be cleared (nothing reserved), `Poisoned`, or
+    /// `NotWritten` as [`AppendFrontier::reserve_claimed`].
+    pub(crate) fn lane_and_claimed_reservation<'a>(
+        &'a self,
+        r: &LiveRegion,
+        f: &'a AppendFrontier,
+        len: u64,
+        c: ErrorContext,
+    ) -> Result<(LaneGuard<'a, P::Queue>, Reserved<'a, P>), Error> {
+        let lane = self.lane(r, Op::Write)?;
+        // Never reserve on a poisoned store (`reserve_wait`'s rule): it may
+        // have been poisoned while the caller waited for the tail's lock.
+        if let Some(first) = self.inner.domain.poisoned() {
+            return Err(Error::Poisoned { first });
+        }
+        let res = f
+            .reserve_claimed(len)
+            .map_err(|cause| not_written(cause, c))?;
+        Ok((
+            lane,
+            Reserved {
+                store: self,
+                r: Some(res),
+            },
+        ))
+    }
+
     /// The domain barrier. Returns the flush it waited for: on a
     /// flush-required device every write completed before the call is durable
     /// once it returns; on a power-safe device writes were durable at

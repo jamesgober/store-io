@@ -299,9 +299,10 @@ where
     ///
     /// `NotWritten(StaleGeneration | NotReady)` if the region was already
     /// recycled or released; `NotWritten(ReadOnly)` if the store or the
-    /// region is read-only; `Io` if the store's queue could not be prepared
-    /// (nothing was written; the region stays usable); `Poisoned`;
-    /// `DurabilityUnknown`.
+    /// region is read-only; `NotWritten(InvalidOptions)` while the region is claimed for write
+    /// combining ([`Self::combining`]);
+    /// `Io` if the store's queue could not be prepared (nothing was written;
+    /// the region stays usable); `Poisoned`; `DurabilityUnknown`.
     pub fn recycle(&self) -> Result<Self, Error> {
         let state = self.store.recycle_region(&self.state)?;
         Ok(Self {
@@ -329,6 +330,8 @@ where
     /// region is read-only; on format 2, `NotWritten(Frozen)` while a table
     /// page is stale or lost, and `NotWritten(Overlap)` when removing the
     /// entry would change another region's verdict at the next open;
+    /// `NotWritten(InvalidOptions)` while the region is claimed for write
+    /// combining ([`Self::combining`]);
     /// `Poisoned`; `DurabilityUnknown`; or `Io` if the space could not be
     /// deallocated (the region is released either way). Once the table
     /// records the release, a release fails only on a poisoned store or
@@ -356,7 +359,8 @@ where
     /// # Errors
     ///
     /// `NotWritten` (empty data, region full, pool exhausted, read-only, not
-    /// positioned), `Io` if the store's queue could not be prepared (nothing
+    /// positioned; `InvalidOptions` while the region is claimed for write
+    /// combining), `Io` if the store's queue could not be prepared (nothing
     /// was reserved or written), `Poisoned`, or `DurabilityUnknown` (the
     /// domain is now poisoned).
     pub fn append(&self, data: &[u8]) -> Result<WriteTicket, Error> {
@@ -417,13 +421,25 @@ where
         ticket: &WriteTicket,
         entry: Option<u64>,
     ) -> Result<DurableReceipt, Error> {
-        let s = &self.store;
-        let f = self.frontier()?;
-        let c = ctx(&self.state);
         self.state
             .gate
             .check()
             .map_err(|why| retired_error(why, &self.state))?;
+        self.barrier(ticket, entry)
+    }
+
+    /// [`Self::sync_through_from`] past its gate check, for a combining
+    /// handle: its claim keeps the region from being recycled or released
+    /// (R5.8), though a recycle that lost the race to the claim may close
+    /// the gate for a moment.
+    pub(crate) fn barrier(
+        &self,
+        ticket: &WriteTicket,
+        entry: Option<u64>,
+    ) -> Result<DurableReceipt, Error> {
+        let s = &self.store;
+        let f = self.frontier()?;
+        let c = ctx(&self.state);
         if ticket.epoch != s.inner.epoch
             || ticket.volume != s.inner.volume
             || ticket.region != self.state.id
@@ -570,7 +586,9 @@ where
     ///
     /// # Errors
     ///
-    /// `NotWritten(ReadOnly | TooManyInFlight | OutOfBounds)`, `Poisoned`.
+    /// `NotWritten(ReadOnly | TooManyInFlight | OutOfBounds)`,
+    /// `NotWritten(InvalidOptions)` while the region is claimed for write
+    /// combining ([`Self::combining`]), `Poisoned`.
     pub fn resume_at(&self, offset: u64) -> Result<u64, Error> {
         if self.store.inner.read_only || self.state.is_read_only() {
             return Err(Error::NotWritten {

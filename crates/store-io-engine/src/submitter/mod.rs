@@ -340,7 +340,8 @@ where
     /// [`Rejected`], with the buffer: `NotWritten` (`QueueFull`: the
     /// submitter is full; `TooManyInFlight`: the region's append ring is
     /// full, see [`Submitter`]; empty, region full, read-only, not
-    /// positioned, another store's region or buffer), `Poisoned`, or
+    /// positioned, another store's region or buffer; `InvalidOptions` while
+    /// the region is claimed for write combining), `Poisoned`, or
     /// `DurabilityUnknown` if the OS refused the write after its position
     /// was reserved (the store is then poisoned, as for a blocking append).
     pub fn append(

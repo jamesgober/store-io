@@ -11,6 +11,26 @@
 
 ## [Unreleased]
 
+### Added
+
+- Engine and facade: **`AppendRegion::combining()`** and
+  **`CombiningRegion`** (write combining, V9): small records from any
+  number of callers copied back to back into one tail in memory (one
+  pooled buffer of `max_io` bytes) and written together as one append of
+  whole blocks, when the next record does not fit, at `flush_through` or
+  `sync_through`, and when the last handle drops. A thousand 64-byte
+  records and one `sync_through` are one 64 KiB write and one flush.
+  `append` returns a **`Packed`** (the record's offsets, checked like a
+  ticket); `flush_through` returns its own `WriteTicket` only once the
+  record's write completed; reads of bytes still in the tail are served
+  from it. The claim lives in the frontier's tail word, taken with
+  nothing in flight: while any handle lives every other append to the
+  region (`append`, `append_after`, batches, `Submitter` appends),
+  `resume_at`, `recycle` and `release` are `NotWritten(InvalidOptions)`,
+  each refused before the region's gate closes. A record not yet written
+  is lost on a process crash as well as a power loss; a tail write that
+  fails at the last handle's drop poisons the store.
+
 ## [0.6.3] - 2026-12-25
 
 ### Added

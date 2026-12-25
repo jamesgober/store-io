@@ -185,7 +185,23 @@ impl Gate {
     /// # Errors
     ///
     /// The region was already retired (by another recycle or release).
+    #[cfg(test)]
     pub(crate) fn retire(&self, how: Retire) -> Result<(), Retired> {
+        self.close(how)?;
+        self.drain();
+        Ok(())
+    }
+
+    /// The first half of [`Self::retire`]: refuses new operations, waiting
+    /// for none. A read-modify-write of the state word, so a caller that
+    /// then reads something an admitted operation set (the combining claim,
+    /// R5.8) sees it, or that operation's own check of the state with
+    /// [`Self::live`] sees this.
+    ///
+    /// # Errors
+    ///
+    /// The region was already retired.
+    pub(crate) fn close(&self, how: Retire) -> Result<(), Retired> {
         let to = match how {
             Retire::Recycle => RECYCLED,
             Retire::Release => RELEASED,
@@ -194,6 +210,13 @@ impl Gate {
             .state
             .compare_exchange(LIVE, to, Ordering::AcqRel, Ordering::Acquire)
             .map_err(retired)?;
+        Ok(())
+    }
+
+    /// The second half of [`Self::retire`]: waits for every operation in
+    /// flight to finish. Must not be called while the caller holds a
+    /// [`Pass`] of this gate.
+    pub(crate) fn drain(&self) {
         // Before the lock: a test parked here holds nothing a pass's drop
         // needs.
         test_hook::step(Step::RecycleDraining);
@@ -206,7 +229,6 @@ impl Gate {
         }
         drop(guard);
         test_hook::step(Step::RecycleDrained);
-        Ok(())
     }
 
     /// Takes back a retirement that failed before anything changed on disk.

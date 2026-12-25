@@ -72,6 +72,14 @@ fn slots(n: usize) -> Box<[AtomicU64]> {
     (0..n).map(|_| AtomicU64::new(0)).collect()
 }
 
+/// The combining claim (R5.8): the tail word's lowest bit. The tail itself
+/// is always block aligned, so the bit is free; every reader of the tail
+/// masks it, and while it is set only [`AppendFrontier::reserve_claimed`]
+/// moves the tail. Kept in the tail word, so a reservation that read the
+/// tail before the claim fails its compare-and-swap instead of moving the
+/// tail under it.
+const CLAIM: u64 = 1;
+
 fn pack(start_block: u64, end_block: u64) -> u64 {
     (start_block << 32) | (end_block & 0xFFFF_FFFF)
 }
@@ -326,21 +334,13 @@ impl AppendFrontier {
         if len == 0 {
             return Err(NotWrittenCause::Empty);
         }
-        let block = 1u64 << self.shift;
         let mut start = self.tail.load(Ordering::SeqCst);
         loop {
-            let data_end = start.checked_add(len).ok_or(NotWrittenCause::RegionFull)?;
-            let end = data_end
-                .checked_add(block - 1)
-                .ok_or(NotWrittenCause::RegionFull)?
-                & !(block - 1);
-            if end > self.limit.load(Ordering::Acquire) {
-                return Err(NotWrittenCause::RegionFull);
+            // Claimed for combining: only the combining tail reserves.
+            if start & CLAIM != 0 {
+                return Err(NotWrittenCause::InvalidOptions);
             }
-            let prefix = self.prefix.load(Ordering::SeqCst);
-            if (start >> self.shift).saturating_sub(prefix >> self.shift) > self.mask {
-                return Err(NotWrittenCause::TooManyInFlight);
-            }
+            let (data_end, end) = self.span(start, len)?;
             match self
                 .tail
                 .compare_exchange_weak(start, end, Ordering::SeqCst, Ordering::SeqCst)
@@ -355,6 +355,91 @@ impl AppendFrontier {
                 Err(current) => start = current,
             }
         }
+    }
+
+    /// Where `len` bytes reserved at `start` end: their own end and the
+    /// next block boundary, checked against the limit and the ring.
+    fn span(&self, start: u64, len: u64) -> Result<(u64, u64), NotWrittenCause> {
+        let block = 1u64 << self.shift;
+        let data_end = start.checked_add(len).ok_or(NotWrittenCause::RegionFull)?;
+        let end = data_end
+            .checked_add(block - 1)
+            .ok_or(NotWrittenCause::RegionFull)?
+            & !(block - 1);
+        if end > self.limit.load(Ordering::Acquire) {
+            return Err(NotWrittenCause::RegionFull);
+        }
+        let prefix = self.prefix.load(Ordering::SeqCst);
+        if (start >> self.shift).saturating_sub(prefix >> self.shift) > self.mask {
+            return Err(NotWrittenCause::TooManyInFlight);
+        }
+        Ok((data_end, end))
+    }
+
+    /// Claims the frontier for combining (R5.8): from now on only
+    /// [`Self::reserve_claimed`] reserves, and [`Self::reserve`] and
+    /// [`Self::resume_at`] refuse. Taken only with nothing in flight (the
+    /// completed prefix at the tail), by a compare-and-swap on the tail
+    /// word, so a reservation racing it either lands first (the swap fails
+    /// and the claim is refused) or fails its own swap.
+    ///
+    /// # Errors
+    ///
+    /// [`NotWrittenCause::TooManyInFlight`] while appends are in flight
+    /// (retry once they drain), [`NotWrittenCause::InvalidOptions`] if
+    /// already claimed.
+    pub(crate) fn claim(&self) -> Result<(), NotWrittenCause> {
+        let tail = self.tail.load(Ordering::SeqCst);
+        if tail & CLAIM != 0 {
+            return Err(NotWrittenCause::InvalidOptions);
+        }
+        if self.prefix.load(Ordering::SeqCst) != tail {
+            return Err(NotWrittenCause::TooManyInFlight);
+        }
+        self.tail
+            .compare_exchange(tail, tail | CLAIM, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| ())
+            .map_err(|_| NotWrittenCause::TooManyInFlight)
+    }
+
+    /// Gives the claim back (its last holder, nothing in flight).
+    pub(crate) fn release_claim(&self) {
+        let _released = self.tail.fetch_and(!CLAIM, Ordering::SeqCst);
+    }
+
+    /// Whether the frontier is claimed for combining.
+    pub(crate) fn claimed(&self) -> bool {
+        self.tail.load(Ordering::SeqCst) & CLAIM != 0
+    }
+
+    /// The combining tail's reservation of `len` bytes: valid only while
+    /// claimed, made by the claim's holder under its lock (so tails are
+    /// reserved in order, one at a time).
+    ///
+    /// # Errors
+    ///
+    /// [`NotWrittenCause::InvalidOptions`] if not claimed (or the tail moved
+    /// under the holder, which the claim rules out); otherwise as
+    /// [`Self::reserve`].
+    pub(crate) fn reserve_claimed(&self, len: u64) -> Result<Reservation, NotWrittenCause> {
+        if len == 0 {
+            return Err(NotWrittenCause::Empty);
+        }
+        let word = self.tail.load(Ordering::SeqCst);
+        if word & CLAIM == 0 {
+            return Err(NotWrittenCause::InvalidOptions);
+        }
+        let start = word & !CLAIM;
+        let (data_end, end) = self.span(start, len)?;
+        let _was = self
+            .tail
+            .compare_exchange(word, end | CLAIM, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| NotWrittenCause::InvalidOptions)?;
+        Ok(Reservation {
+            start,
+            data_end,
+            end,
+        })
     }
 
     /// Reserves like [`Self::reserve`], but while too many appends are in
@@ -415,6 +500,11 @@ impl AppendFrontier {
         if self.advance(ring) {
             self.wake_if_waiting();
         }
+    }
+
+    /// The region's data size: no reservation ends past it.
+    pub(crate) fn limit(&self) -> u64 {
+        self.limit.load(Ordering::Acquire)
     }
 
     /// Raises the limit to `limit` (a growth's new data size, after its
@@ -560,7 +650,7 @@ impl AppendFrontier {
     /// The next reservation's start.
     #[must_use]
     pub fn tail(&self) -> u64 {
-        self.tail.load(Ordering::SeqCst)
+        self.tail.load(Ordering::SeqCst) & !CLAIM
     }
 
     /// Moves the tail forward to `offset` rounded up to a block, when nothing
@@ -573,7 +663,8 @@ impl AppendFrontier {
     /// # Errors
     ///
     /// [`NotWrittenCause::TooManyInFlight`] if appends are in flight,
-    /// [`NotWrittenCause::OutOfBounds`] past the region end.
+    /// [`NotWrittenCause::OutOfBounds`] past the region end,
+    /// [`NotWrittenCause::InvalidOptions`] while claimed for combining.
     pub fn resume_at(&self, offset: u64) -> Result<u64, NotWrittenCause> {
         let block = 1u64 << self.shift;
         let target = offset
@@ -584,6 +675,11 @@ impl AppendFrontier {
             return Err(NotWrittenCause::OutOfBounds);
         }
         let tail = self.tail.load(Ordering::SeqCst);
+        // Claimed: the combining tail announced positions from here. (A
+        // claim taken after this read fails the swap below.)
+        if tail & CLAIM != 0 {
+            return Err(NotWrittenCause::InvalidOptions);
+        }
         if self.prefix.load(Ordering::SeqCst) != tail {
             return Err(NotWrittenCause::TooManyInFlight);
         }
@@ -1116,12 +1212,150 @@ mod tests {
             Some(Err(NotWrittenCause::TooManyInFlight))
         );
     }
+
+    /// The claim (R5.8): taken only with nothing in flight; while held,
+    /// `reserve` and `resume_at` refuse, the tail reads without its bit,
+    /// and only `reserve_claimed` moves it; released, all is as before.
+    #[test]
+    fn test_the_claim_refuses_every_other_tail_move() {
+        let fr = AppendFrontier::new(0, 1 << 20, 12, 64);
+        let r = fr.reserve(100).unwrap();
+        assert_eq!(fr.claim(), Err(NotWrittenCause::TooManyInFlight));
+        assert_eq!(
+            fr.reserve_claimed(4096),
+            Err(NotWrittenCause::InvalidOptions),
+            "not claimed"
+        );
+        fr.complete(r);
+        fr.claim().unwrap();
+        assert!(fr.claimed());
+        assert_eq!(fr.claim(), Err(NotWrittenCause::InvalidOptions));
+        assert_eq!(fr.tail(), 4096, "the bit masked");
+        assert_eq!(fr.reserve(1), Err(NotWrittenCause::InvalidOptions));
+        assert_eq!(fr.resume_at(8192), Err(NotWrittenCause::InvalidOptions));
+        assert_eq!(fr.resume_at(0), Err(NotWrittenCause::InvalidOptions));
+        assert_eq!(fr.reserve_claimed(0), Err(NotWrittenCause::Empty));
+        let c = fr.reserve_claimed(5000).unwrap();
+        assert_eq!((c.start, c.data_end, c.end), (4096, 9096, 12288));
+        assert!(fr.claimed(), "the claim moves with the tail");
+        assert_eq!(fr.tail(), 12288);
+        assert_eq!(
+            fr.reserve_claimed(1 << 20),
+            Err(NotWrittenCause::RegionFull)
+        );
+        fr.complete(c);
+        assert_eq!(fr.completed(), 12288);
+        fr.release_claim();
+        assert!(!fr.claimed());
+        assert_eq!(fr.tail(), 12288);
+        let r = fr.reserve(1).unwrap();
+        assert_eq!(r.start, 12288);
+        fr.complete(r);
+        assert_eq!(fr.resume_at(32768), Ok(32768));
+    }
 }
 
 #[cfg(all(test, loom))]
 mod loom_tests {
     use super::*;
     use loom::sync::Arc;
+
+    /// A claim racing a reservation (R5.8): either the reservation lands
+    /// first and the claim waits for nothing it missed (refused while it is
+    /// in flight), or the reservation is refused; nothing moves the tail
+    /// once the claim holds.
+    #[test]
+    fn loom_a_claim_racing_a_reservation() {
+        loom::model(|| {
+            let fr = Arc::new(AppendFrontier::new(0, 1 << 20, 12, 4));
+            let append = {
+                let fr = fr.clone();
+                loom::thread::spawn(move || {
+                    let r = fr.reserve(4096);
+                    if let Ok(r) = r {
+                        fr.complete(r);
+                    }
+                    r
+                })
+            };
+            let claimed = fr.claim();
+            let at = fr.tail();
+            let r = append.join().unwrap();
+            match claimed {
+                Ok(()) => {
+                    assert_eq!(fr.tail(), at, "the tail moved under the claim");
+                    assert_eq!(fr.completed(), at, "claimed over an append in flight");
+                    if let Ok(r) = r {
+                        assert!(r.end <= at);
+                    } else {
+                        assert_eq!(r, Err(NotWrittenCause::InvalidOptions));
+                    }
+                }
+                Err(cause) => {
+                    assert_eq!(cause, NotWrittenCause::TooManyInFlight);
+                    assert!(r.is_ok(), "refused with nothing in flight");
+                }
+            }
+        });
+    }
+
+    /// A claim racing `resume_at`: once the claim holds, the tail is where
+    /// it was claimed and the completed prefix with it.
+    #[test]
+    fn loom_a_claim_racing_resume() {
+        loom::model(|| {
+            let fr = Arc::new(AppendFrontier::new(0, 1 << 20, 12, 4));
+            let resume = {
+                let fr = fr.clone();
+                loom::thread::spawn(move || fr.resume_at(8192))
+            };
+            let claimed = fr.claim();
+            let at = fr.tail();
+            let moved = resume.join().unwrap();
+            if claimed.is_ok() {
+                assert_eq!(fr.tail(), at, "the tail moved under the claim");
+                assert_eq!(fr.completed(), at);
+                if let Ok(v) = moved {
+                    assert_eq!(v, at, "resumed after the claim");
+                }
+            }
+        });
+    }
+
+    /// A claim taken under a gate pass, then checking the gate
+    /// (`AppendRegion::combining`), racing a retirement that closes the
+    /// gate, then checks the claim before draining (`Store::retire`):
+    /// never a retired gate over a claim, and the model ends (no wait on a
+    /// pass while a claim stands).
+    #[test]
+    fn loom_a_claim_racing_a_retirement() {
+        use crate::gate::{Gate, Retire};
+        loom::model(|| {
+            let fr = Arc::new(AppendFrontier::new(0, 1 << 20, 12, 4));
+            let gate = Arc::new(Gate::new());
+            let claimer = {
+                let (fr, gate) = (fr.clone(), gate.clone());
+                loom::thread::spawn(move || {
+                    if let Ok(_pass) = gate.enter() {
+                        if fr.claim().is_ok() && gate.live().is_err() {
+                            fr.release_claim();
+                        }
+                    }
+                })
+            };
+            let retired = gate.close(Retire::Recycle).is_ok() && {
+                if fr.claimed() {
+                    gate.restore();
+                    false
+                } else {
+                    gate.drain();
+                    true
+                }
+            };
+            claimer.join().unwrap();
+            assert!(!(retired && fr.claimed()), "retired over a claim");
+        });
+    }
 
     /// A reservation racing a growth's raised limit ends at or before the
     /// limit it read: past the old one only once the new one is seen, and

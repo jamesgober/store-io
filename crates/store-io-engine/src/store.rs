@@ -419,6 +419,10 @@ pub(crate) struct LiveRegion {
     /// Its header's winner carries a read-only-compatible feature this
     /// version does not know (spec §14): read-only for good too.
     pub(crate) foreign: bool,
+    /// The per-region state a higher layer keeps for this generation,
+    /// filled once and shared by every handle (`combine.rs`'s tail, R5.8).
+    /// A leaf type, so this module depends on no layer above it.
+    pub(crate) ext: std::sync::OnceLock<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl LiveRegion {

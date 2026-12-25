@@ -609,6 +609,7 @@ pub(crate) fn check_regions<Q: Queue>(
             ),
             superseded: s.superseded,
             foreign: !writable,
+            ext: std::sync::OnceLock::new(),
             gate: Gate::new(),
         }));
     }

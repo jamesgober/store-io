@@ -92,10 +92,11 @@ Names are 1 to 24 bytes with no NUL. `Store` derefs to `engine::Store<NativePlat
 | `append_durable(&[u8]) -> Result<(RegionPos, DurableReceipt)>` | `append` then `sync_through`. |
 | `append_after(&[DurableReceipt], &[u8]) -> Result<WriteTicket>` | `append` for a record that points at durable bytes, given their receipts; see [GUIDE section 16](GUIDE.md#16-pointing-at-durable-bytes-dependent-writes). Refused before anything is reserved: `NotPrefix` (a receipt of an append region that is not a prefix receipt), `StaleGeneration` (its region recycled since, or an earlier open's receipt once an open since resumed its region below the receipt's end), `NotReady` (released), `NotPositioned` (an earlier open's receipt, its region not yet resumed). |
 | `batch() -> AppendBatch` | A batch of appends; see [Batches](#4-batches). |
+| `combining() -> Result<CombiningRegion>` | Claims the region for write combining; see [`CombiningRegion`](#combiningregion). On a region already claimed, another handle to the same tail. Refused `TooManyInFlight` while appends are in flight, or while a `recycle` or `release` it raced is under way (retry once they drain or it ends), `NotPositioned` before `resume_at` after a reopen. |
 | `read(offset, &mut [u8]) -> Result<usize>` | Reads raw bytes at a block-aligned offset (any length). Copies from store-io's own aligned buffers (direct I/O needs aligned memory, and a read whose wait fails stays in flight, so it never targets your memory); `scan` lends those buffers, and a `Submitter`'s `read_append` reads into one you take with `take_buf`: no copy. |
 | `scan(from, visit) -> Result<ScanSummary>` | Reads the region in order; see [Scans](#8-scans). |
 | `scan_with(from, ScanOptions, visit) -> Result<ScanSummary>` | As `scan`, of the options' class: `Background` (the default) or `Read`; see [Scans](#8-scans). |
-| `resume_at(offset) -> Result<u64>` | After a reopen, positions the next append at `offset` rounded up to a block. Appends are refused (`NotPositioned`) until called. Never moves backwards. Refused on a read-only store (`NotWritten(ReadOnly)`), which flushes nothing at open. |
+| `resume_at(offset) -> Result<u64>` | After a reopen, positions the next append at `offset` rounded up to a block. Appends are refused (`NotPositioned`) until called. Never moves backwards. Refused on a read-only store (`NotWritten(ReadOnly)`), which flushes nothing at open, and while the region is claimed for combining (`InvalidOptions`). |
 | `recycle() -> Result<AppendRegion>` | Starts the next generation with its append position at 0; returns its handle. |
 | `release(self) -> Result<()>` | Gives the region's space back. |
 | `generation() -> Generation` | The generation this handle writes. |
@@ -136,6 +137,22 @@ Records packed back to back in the device's own buffers; one reservation, the fe
 | `len()`, `is_empty()`, `bytes()`, `clear()`, `max_in_place()` | Records and bytes staged; drop them; the in-place limit. |
 
 A batch holds at most what the buffer pool can lend (`buffers_per_class × max_io`); an append beyond that fails with `PoolExhausted` and leaves the batch unchanged.
+
+### `CombiningRegion`
+
+An append region claimed by `AppendRegion::combining()`: small records from any number of callers copied back to back into one tail in memory (one pooled buffer of `max_io` bytes) and written together, as one append of whole blocks, when the next record does not fit, at `flush_through` or `sync_through`, and when the last handle drops. After each tail write the next record starts at the next block boundary, the last block zero-padded. A thousand 64-byte records and one `sync_through` are one 64 KiB write and one flush.
+
+| Item | Description |
+|---|---|
+| `append(&[u8]) -> Result<Packed>` | Copies a record of 1 to `max_record()` bytes into the tail; returns where it lies. Refused before anything changes: `Empty`, `TooLarge`, `RegionFull` (the record would end past the region's data size). `PoolExhausted` if the tail needs a buffer and none is free. |
+| `flush_through(&Packed) -> Result<WriteTicket>` | Writes the record's tail if it is not written yet, checks that every append up to it has completed (`Poisoned` if a tail before it failed to write), and returns a ticket for the blocks holding it (every caller gets its own, whoever wrote the tail): usable with `AppendRegion::sync_through` and any barrier that takes tickets. |
+| `sync_through(&Packed) -> Result<DurableReceipt>` | `flush_through`, then the region's barrier. |
+| `read(offset, &mut [u8]) -> Result<usize>` | As `AppendRegion::read`; bytes still in the tail are served from it (`AppendRegion::read` and `scan` read the device only, so they do not see them). |
+| `max_record()`, `region()`, `clone()` | The largest record; the region; another handle to the same tail. |
+
+`Packed`: `offset()`, `end()` (region offsets of the record, not block aligned) and `generation()`; checked like a ticket (`ForeignPosition`, `StaleGeneration`).
+
+While any handle lives, the region refuses every other way to move its tail: `append`, `append_after`, batches, `Submitter` appends, `resume_at`, `recycle` and `release` are `NotWritten(InvalidOptions)`, refused before the region's gate closes, so nothing else on the region sees them. (A `recycle` or `release` racing the first `combining()` call may close the gate for a moment before it sees the claim and reopens it: other calls on the region in that moment are refused `StaleGeneration` or `NotReady` as if it were gone, except the combining handle's own, which wait it out.) A handle holds no gate pass between calls; the last one gives the tail's buffer back to the pool. The last drop writes the tail and may block; if that write fails the store is poisoned (the announced records must not be overwritten), so call `flush_through` or `sync_through` on the last record first to see the error. A record not yet written is lost on a process crash as well as a power loss. A record format read back with `scan` must tolerate zeros at the end of a group (see [GUIDE section 4](GUIDE.md#4-durable-now-or-batched)).
 
 ### `PageBatch`
 

@@ -316,6 +316,7 @@ where
                 read_only: std::sync::atomic::AtomicBool::new(false),
                 superseded: false,
                 foreign: false,
+                ext: std::sync::OnceLock::new(),
                 gate: Gate::new(),
             }));
         }

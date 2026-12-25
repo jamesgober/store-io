@@ -109,7 +109,30 @@ where
                 what: store_io_core::error::Capability::Platform,
             });
         }
-        r.gate.retire(how).map_err(|why| retired_error(why, r))
+        // Claimed for combining (R5.8): a new generation's frontier, or a
+        // release, would land under the combining tail's announced
+        // positions. Checked before the gate closes, so a claim that stands
+        // is refused with its gate never closed (no other call on the
+        // region sees a closing), and again once it is closed and before
+        // any wait: a claim checks the gate after taking itself
+        // (`AppendRegion::combining`), so of a claim and a closing that
+        // race, at least one sees the other and backs off. A closing over a
+        // claim is undone here at once, never after waiting for a pass, so
+        // a combining call that meets it waits for nothing that waits on
+        // it.
+        let claimed = || r.frontier.as_ref().is_some_and(AppendFrontier::claimed);
+        if claimed() {
+            return Err(not_written(NotWrittenCause::InvalidOptions, ctx(r)));
+        }
+        crate::test_hook::step(crate::test_hook::Step::RetireClosing);
+        r.gate.close(how).map_err(|why| retired_error(why, r))?;
+        crate::test_hook::step(crate::test_hook::Step::RetireClosed);
+        if claimed() {
+            r.gate.restore();
+            return Err(not_written(NotWrittenCause::InvalidOptions, ctx(r)));
+        }
+        r.gate.drain();
+        Ok(())
     }
 
     /// Starts a new generation of `r` and returns its state.
@@ -185,6 +208,7 @@ where
             read_only: std::sync::atomic::AtomicBool::new(r.is_read_only()),
             superseded: r.superseded,
             foreign: r.foreign,
+            ext: std::sync::OnceLock::new(),
         });
         let mut regions = self
             .inner

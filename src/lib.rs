@@ -77,7 +77,8 @@
 //!   [`Directory`]; every call blocks until its I/O is done and copies the
 //!   caller's bytes once into aligned buffers.
 //! - **Batch:** [`AppendBatch`] and [`PageBatch`]: many writes, one barrier,
-//!   with in-place encoding and no copy.
+//!   with in-place encoding and no copy; [`CombiningRegion`]: small appends
+//!   from many callers copied into one tail and written together.
 //! - **Submitter:** [`Submitter`] ([`submit`]): many reads and writes in
 //!   flight from one thread without blocking, from pooled buffers with no
 //!   copy; tickets come with the completions.
@@ -119,10 +120,10 @@ pub use store_io_core::id::{Generation, RegionId, VolumeId};
 pub use store_io_core::observe;
 pub use store_io_engine::{
     CONTAINER, COPY_LOCK, COPYING, CommitHold, CopyLosses, CopyOptions, CopyReport, DomainStats,
-    DurableReceipt, MAX_SET_STORES, Outstanding, QosReport, RegionKind, RegionOptions, RegionPos,
-    Repair, SWAP_LOCK, ScanItem, ScanOptions, ScanSummary, SetStats, ShareBlocks, SharedCopy,
-    SpaceReport, StoreOptions, StoreReport, SwapReport, TagSpace, Unavailable, UnavailableRegion,
-    UnshareReport, WriteTicket,
+    DurableReceipt, MAX_SET_STORES, Outstanding, Packed, QosReport, RegionKind, RegionOptions,
+    RegionPos, Repair, SWAP_LOCK, ScanItem, ScanOptions, ScanSummary, SetStats, ShareBlocks,
+    SharedCopy, SpaceReport, StoreOptions, StoreReport, SwapReport, TagSpace, Unavailable,
+    UnavailableRegion, UnshareReport, WriteTicket,
 };
 /// A read stream's items and options ([`ReadStream`]).
 pub use store_io_engine::{Chunk, StreamOptions};
@@ -170,9 +171,9 @@ mod native;
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use native::{
-    AppendBatch, AppendRegion, Directory, FileSink, FileSource, PageBatch, PageRegion, ReadStream,
-    Reservation, Slot, Store, StoreSet, StoreSink, StreamRange, Submitter, copy_store,
-    copy_store_shared, file_sink, file_source, import, probe, store_sink, swap_into,
+    AppendBatch, AppendRegion, CombiningRegion, Directory, FileSink, FileSource, PageBatch,
+    PageRegion, ReadStream, Reservation, Slot, Store, StoreSet, StoreSink, StreamRange, Submitter,
+    copy_store, copy_store_shared, file_sink, file_source, import, probe, store_sink, swap_into,
 };
 
 /// What [`probe`] found out about a directory's device.

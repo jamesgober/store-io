@@ -119,6 +119,18 @@ A batch is the cheapest way to write many small records: 100 records of 64 bytes
 
 Page batches work the same way for page regions: `pages.batch()`, then `write` or `write_with` per page, then one `commit`. Writes in one batch must not overlap; the batch checks this before any I/O.
 
+When the small records come from many callers rather than one, a **combining region** packs them for you:
+
+```rust
+let log = wal.combining()?;              // claims the region; clone the handle freely
+let p = log.append(&record)?;            // copied into the shared tail: no I/O yet
+let receipt = log.sync_through(&p)?;     // writes the tail if needed, then one barrier
+```
+
+Every caller's records go back to back into one tail in memory, written as one append when the next record does not fit, at `flush_through` or `sync_through`, and when the last handle drops: a thousand 64-byte records and one `sync_through` are one 64 KiB write and one flush. Each caller gets its own ticket or receipt, whoever wrote the tail. While the region is claimed, every other append to it (and `resume_at`, `recycle`, `release`) is refused `InvalidOptions`.
+
+Two things to plan for. A record not yet written is lost on a process crash, not only on a power loss (a completed ordinary append survives a process crash). And after each tail write the next record starts at the next block boundary, the rest of the last block zeros, so a scan over the region must treat zeros as "skip to the next block": give records a non-zero length prefix or marker.
+
 Neither layer has a timer or a "group-commit window": nothing waits for company. A lone durable write never pays for a batch it is not in.
 
 ---

@@ -704,6 +704,29 @@ pub trait Platform: Send + Sync + 'static {
         file: &Self::File,
     ) -> RawResult<()>;
 
+    /// Whether [`Self::rename_replace_closed`] works: a rename by name,
+    /// with no handle open on `from` (POSIX `renameat`), so a caller may
+    /// close a file before renaming it. False by default (Windows renames
+    /// by handle). Override both or neither: a platform answering true
+    /// whose [`Self::rename_replace_closed`] returns `None` poisons a
+    /// directory batch at its first rename (and fails a debug assertion).
+    fn renames_by_name(&self) -> bool {
+        false
+    }
+
+    /// [`Self::rename_replace`] with no handle open on `from`, where
+    /// [`Self::renames_by_name`] holds; `None` elsewhere (the default).
+    /// After a failure the rename may or may not have happened, as for
+    /// [`Self::rename_replace`].
+    fn rename_replace_closed(
+        &self,
+        _dir: &Self::Dir,
+        _from: &FileName,
+        _to: &FileName,
+    ) -> Option<RawResult<()>> {
+        None
+    }
+
     /// Renames `from` to `to` in the same directory, refusing if `to`
     /// exists (the platform's "already exists" error, nothing renamed): a
     /// rename that can never replace a file another process created after

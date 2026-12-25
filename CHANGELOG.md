@@ -11,6 +11,48 @@
 
 ## [Unreleased]
 
+### Added
+
+- Engine and facade: **many-file directory mode** (V11).
+  **`Directory::replace_batch`** replaces many files with one directory
+  flush (every new file written and flushed, then every rename in batch
+  order, then one flush); not atomic across files, each file old or new
+  whole after a crash; a name twice refused `NotWritten(InvalidOptions)`
+  before anything is written; a failure reports **`BatchError`**
+  (`error`, `renamed`: the renames done); a failed write, length update
+  or flush of a new file, and any failure from the first rename on,
+  poison the handle. `read` keeps up to
+  **`DirectoryOptions::open_budget`** files open (default 64; 0 refused
+  `NotWritten(InvalidOptions)`), least recently used closed first,
+  dropped by every `replace`, `replace_batch` and `remove` through the
+  handle of a name that may be the same file, with no lookup by name
+  per cached read; **`Directory::forget`** drops one after a change made
+  elsewhere. **`Directory::open_with_options`** (engine and facade).
+  Crash enumeration of a batch on the simulator (also at 512-byte
+  sectors, and renaming by name).
+- Platform: **`Platform::renames_by_name`** and
+  **`Platform::rename_replace_closed`** (default methods: false and
+  `None`; Linux and macOS rename by name), so a batch closes each new
+  file once flushed there. Simulator: `World::set_renames_by_name`.
+
+### Changed
+
+- Engine: directory names are compared as a file system may compare
+  them when checking for the directory's own files: characters it may
+  take for ASCII are folded to it (`ſ` for `s`, `ı` for `i`, Kelvin `K`
+  for `k`, and the fullwidth forms U+FF01 to U+FF5E, the one dot leader
+  U+2024, the small full stop U+FE52 and the small hyphen-minus U+FE63
+  that ZFS with `normalization=formKC` takes for their ASCII), so `x.sıo-tmp` and
+  `x．sio-tmp` are refused (`NotWritten(InvalidName)`) as `x.sio-tmp`
+  is. Migration: an existing file with such a name can no longer be
+  read, replaced or removed through `Directory`; rename it by other
+  means (on NTFS it already named the temporary file of `x`). A
+  directory handle's read cache now also drops non-ASCII names on a
+  change of an ASCII name, and every name on a change of a non-ASCII
+  one. `replace_batch` compares names for duplicates with each
+  character's uppercase lowercased, so `ς` and `σ`, or `ß` and `ss`,
+  are one name, even on a case-sensitive file system.
+
 ## [0.6.5] - 2026-12-25
 
 ### Added

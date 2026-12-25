@@ -282,6 +282,19 @@ Unlike a page region, a shadow region checks its own pages: a read returns bytes
 
 Source: [`crates/store-io-format/src/shadow.rs`](../crates/store-io-format/src/shadow.rs) (the judge), [`crates/store-io-engine/src/shadow_txn.rs`](../crates/store-io-engine/src/shadow_txn.rs) (commit), [`shadow_open.rs`](../crates/store-io-engine/src/shadow_open.rs), [`shadow_accept.rs`](../crates/store-io-engine/src/shadow_accept.rs), [`shadow_state.rs`](../crates/store-io-engine/src/shadow_state.rs), [`shadow_map.rs`](../crates/store-io-engine/src/shadow_map.rs), [`shadow_region.rs`](../crates/store-io-engine/src/shadow_region.rs)
 
+
+### Directory batches
+
+`Directory::replace_batch` writes and flushes every new file (a full flush each), then renames each over its target in the batch's order, then flushes the directory once:
+
+| Event | What the directory holds after a crash |
+|---|---|
+| `Ok` returned | Every file's new bytes, durably. |
+| A crash, or an error, before the first rename (`BatchError::renamed` 0) | Every file's old bytes; a new file may be left under its temporary name (`<name>.sio-tmp`), never under its own, and the next change of that name removes it. |
+| A crash, or an error, from the first rename on | Each file whole, old or new, never a mix of two versions, a short file, or a temporary file's bytes under the final name. Which files are new is not known: renames are durable only once the directory flush returns, so a file renamed before the crash may be old again after it. Before the crash, the first `renamed` files of the batch named their new bytes. |
+
+The batch is not atomic across files, and the order of its renames does not survive a crash: they become durable together, with the one directory flush. A failed write, length update or flush of a new file, and any failure from the first rename on, return `DurabilityUnknown` and poison the handle, as `replace` does.
+
 ---
 
 ## 12. Untorn writes

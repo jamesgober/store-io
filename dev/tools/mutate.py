@@ -171,6 +171,11 @@ COPYS = ["-p", "store-io-engine", "--test", "copy_stale"]
 EXEC_SRC = "crates/store-io-engine/src/exec.rs"
 F2REP = ["-p", "store-io-engine", "--test", "format2_repair"]
 CREATE = "crates/store-io-engine/src/create.rs"
+# Many-file directory mode (V11): batches and the read cache.
+DIR_SRC = "crates/store-io-engine/src/directory.rs"
+DIRMODE = "crates/store-io-engine/src/dirmode.rs"
+DIRB = ["-p", "store-io-engine", "--test", "directory_batch"]
+DIRMODE_T = ["-p", "store-io-engine", "--lib", "dirmode::"]
 # Crash enumeration (v0.5 E7).
 SIMW = "crates/store-io-sim/src/world.rs"
 SIMP = "crates/store-io-sim/src/platform.rs"
@@ -354,7 +359,7 @@ M = [
  ("crates/store-io-engine/src/space.rs", "            a.add(e, block);", "            let _ = (e, block, &mut a);"),
  ("crates/store-io-engine/src/space.rs", "        lock_acct(&self.store.inner.acct).unreserve(self.tag, self.bytes);", ""),
  ("crates/store-io-engine/src/space.rs", "        let mut meta = lock_meta(&inner.meta);\n        let mut acct = lock_acct(&inner.acct);\n        if !acct.fits(tag, bytes) {", "        let mut acct = lock_acct(&inner.acct);\n        let mut meta = lock_meta(&inner.meta);\n        if !acct.fits(tag, bytes) {"),
- ("crates/store-io-engine/src/directory.rs", "        self.platform\n            .sync_dir(&self.dir)\n            .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))\n    }\n\n    /// Takes the directory", "        let _ = self.platform.sync_dir(&self.dir);\n        Ok(())\n    }\n\n    /// Takes the directory"),
+ ("crates/store-io-engine/src/directory.rs", "        self.platform\n            .sync_dir(&self.dir)\n            .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))\n    }\n\n    /// Replaces many files", "        let _ = self.platform.sync_dir(&self.dir);\n        Ok(())\n    }\n\n    /// Replaces many files"),
  ("crates/store-io-engine/src/directory.rs", "            .set_len(file, len)", "            .set_len(file, len.div_ceil(4096) * 4096)"),
  ("crates/store-io-engine/src/directory.rs", "            .map_err(|raw| self.poison(Op::FlushAll, Some(raw)))", "            .or(Ok(()))"),
  ("crates/store-io-engine/src/directory.rs", "        let _absent_or_removed = self.platform.unlink(&self.dir, &temp);", ""),
@@ -1036,7 +1041,7 @@ M = [
  ('crates/store-io-engine/src/directory.rs', 'let too_long = name.len() > NAME_MAX;', 'let too_long = name.len() > NAME_MAX.max(255);'),
  ('crates/store-io-engine/src/directory.rs', 'let alias = short_name_shaped(name) || device_name(name);', 'let alias = (short_name_shaped(name) && false) || device_name(name);'),
  ('crates/store-io-engine/src/directory.rs', 'let alias = short_name_shaped(name) || device_name(name);', 'let alias = short_name_shaped(name) || (device_name(name) && false);'),
- ('crates/store-io-engine/src/directory.rs', "            '\\u{17F}' => 's',", "            '\\u{17F}' => '\\u{17F}',"),
+ ('crates/store-io-engine/src/dirmode.rs', "    let round: String = c.to_lowercase().flat_map(char::to_uppercase).collect();", "    let round: String = c.to_lowercase().collect();"),
  ('crates/store-io-engine/src/directory.rs', 'let own = folded.ends_with(TEMP_SUFFIX) || folded == LOCK_NAME;', 'let own = folded == LOCK_NAME;'),
  ('crates/store-io-engine/src/directory.rs', 'let own = folded.ends_with(TEMP_SUFFIX) || folded == LOCK_NAME;', 'let own = folded.ends_with(TEMP_SUFFIX);'),
  ('crates/store-io-buf/src/pool.rs', '        if cfg.classes.len() > usize::from(u16::MAX) + 1 {', '        if cfg.classes.len() > usize::from(u16::MAX) + 2 {', ['-p', 'store-io-buf']),
@@ -1044,7 +1049,7 @@ M = [
  # short names split at the last `~`, each limit of the shape held;
  # ignorable code points dropped before the comparison; device stems
  # trimmed
- ('crates/store-io-engine/src/directory.rs', '.filter(|&c| !ignorable(c))', '.filter(|&c| !ignorable(c) || true)'),
+ ('crates/store-io-engine/src/dirmode.rs', '.filter(|&c| !ignorable(c))', '.filter(|&c| !ignorable(c) || true)'),
  ('crates/store-io-engine/src/directory.rs', "    let Some((_, digits)) = base.rsplit_once('~') else {", "    let Some((_, digits)) = base.split_once('~') else {"),
  ('crates/store-io-engine/src/directory.rs', '        && base.chars().count() <= 8\n', '        && base.chars().count() <= 9\n'),
  ('crates/store-io-engine/src/directory.rs', '        && ext.chars().count() <= 3\n', '        && ext.chars().count() <= 4\n'),
@@ -1057,7 +1062,7 @@ M = [
  ('crates/store-io-engine/src/directory.rs', "let trimmed = folded.is_empty() || folded.ends_with(['.', ' ']);", "let trimmed = folded.ends_with(['.', ' ']);"),
  ('crates/store-io-engine/src/directory.rs', "            | '\\u{180B}'..='\\u{180F}'", "            | '\\u{180B}'..='\\u{180E}'"),
  ('crates/store-io-engine/src/directory.rs', "            | '\\u{E0000}'..='\\u{E0FFF}'", "            | '\\u{E0001}'..='\\u{E0FFF}'"),
- ('crates/store-io-engine/src/directory.rs', "            '\\u{212A}' => 'k',", "            '\\u{212A}' => '\\u{212A}',"),
+ ('crates/store-io-engine/src/dirmode.rs', "    round.is_ascii().then(|| round.to_ascii_lowercase())", "    (round.is_ascii() && false).then(|| round.to_ascii_lowercase())"),
  (COPY_SRC, "        } else {\n            r.generation.get()\n        };", "        } else {\n            r.generation.get() & 1\n        };", COPYT),
  (COPY_SRC, "let generation = if !format_2 && r.kind == crate::store::Kind::Slot {", "let generation = if !format_2 && r.kind == crate::store::Kind::Slot && false {", COPYT),
  (COPY_SRC, '                fill_key: h.fill_key,\n                tag,', '                fill_key: [h.fill_key[0] ^ 1; 16],\n                tag,', COPYT),
@@ -3079,6 +3084,74 @@ M = [
  (BLOCK, "        Some(StackLayer::Thin) => u.ends_with(\"-tpool\") || n.ends_with(\"-tpool\"),", "        Some(StackLayer::Thin) => false,", LINUX_PROBE),
  ("crates/store-io-posix/src/probe/members.rs", "if !leaf.cache_mode_read || above == OsCacheMode::Unknown {", "if !leaf.cache_mode_read {", LINUX_PROBE),
  ("crates/store-io-core/src/decide.rs", "        && d.cache_present == Tri::No\n        && d.backup_failed == Tri::Yes\n    {\n        r.insert(Reason::BackupFailed);", "        && d.cache_present == Tri::No\n        && d.backup_failed == Tri::Yes\n        && false\n    {\n        r.insert(Reason::BackupFailed);", DECIDE),
+ # V11 (R5.10): a batch writes and flushes every new file before any
+ # rename (here each renamed after its own flush, before the next is
+ # written), flushes the directory once after the last rename, holds the
+ # handle's change mutex and the directory's lock throughout, refuses a
+ # name twice (compared folded), and reports the renames done
+ Joint([(DIR_SRC, "        for (&(_, data), (_, temp)) in items.iter().zip(&names) {", "        for (&(_, data), (target, temp)) in items.iter().zip(&names) {"),
+        (DIR_SRC, "            files.push(if by_name { None } else { Some(file) });\n        }\n        // The commit point", "            let _early = self.platform.rename_replace(&self.dir, temp, target, &file);\n            files.push(if by_name { None } else { Some(file) });\n        }\n        // The commit point"),
+        (DIR_SRC, "                Some(f) => self.platform.rename_replace(&self.dir, temp, target, f),\n                None => match self.platform.rename_replace_closed(&self.dir, temp, target) {", "                Some(_f) => {\n                    let _ = target;\n                    Ok(())\n                }\n                None => match Some(Ok(())) {")], DIRB),
+ # Renaming by name: each new file closed once flushed (here kept open)
+ (DIR_SRC, "            files.push(if by_name { None } else { Some(file) });", "            files.push(if by_name && false { None } else { Some(file) });", DIRB),
+ Joint([(DIR_SRC, "                Ok(()) => renamed += 1,", "                Ok(()) => {\n                    renamed += 1;\n                    if renamed + 1 == items.len() {\n                        let _ = self.platform.sync_dir(&self.dir);\n                    }\n                }"),
+        (DIR_SRC, "        let flushed = result.and_then(|()| {\n            self.platform\n                .sync_dir(&self.dir)\n                .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))\n        });", "        let flushed = result;")], DIRB),
+ (DIR_SRC, "        let flushed = result.and_then(|()| {\n            self.platform\n                .sync_dir(&self.dir)\n                .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))\n        });", "        let flushed = result.and_then(|()| {\n            let _ = self.platform.sync_dir(&self.dir);\n            Ok(())\n        });", DIRB),
+ (DIR_SRC, "        let _owner = self.change_lock().map_err(BatchError::before)?;", "        drop(self.change_lock().map_err(BatchError::before)?);", DIRB),
+ (DIR_SRC, "        let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);\n        self.writable().map_err(BatchError::before)?;", "        drop(self.change.lock().unwrap_or_else(PoisonError::into_inner));\n        self.writable().map_err(BatchError::before)?;", DIRB),
+ (DIR_SRC, "            if !seen.insert(lower) {", "            if !seen.insert(name.to_owned()) && !lower.is_empty() {", DIRB),
+ (DIR_SRC, "            if !seen.insert(lower) {", "            if false && !seen.insert(lower) {", DIRB),
+ (DIR_SRC, "                .flat_map(|c| c.to_uppercase().flat_map(char::to_lowercase))", "                .flat_map(char::to_lowercase)", DIRB),
+ (DIR_SRC, "        if let Some(first) = self.poisoned.get() {\n            cleanup(files);", "        if let Some(first) = self.poisoned.get().filter(|_| false) {\n            cleanup(files);", DIRB),
+ (DIR_SRC, "                Ok(()) => renamed += 1,", "                Ok(()) => renamed += 2,", DIRB),
+ (DIR_SRC, "            for (_, temp) in names.iter().take(made) {", "            for (_, temp) in names.iter().take(made.saturating_sub(1)) {", DIRB),
+ (DIR_SRC, "            let too_large = data.len() as u64 > self.max_object;", "            let too_large = data.len() as u64 > self.max_object && false;", DIRB),
+ (DIR_SRC, "        if opts.open_budget == 0 {", "        if opts.open_budget == usize::MAX {", DIRB),
+ # The read cache: the handle dropped after each rename or unlink of its
+ # name through this handle; a reader's handle kept only if its name's
+ # epoch is unchanged since before its open, and offered only after its
+ # read; at most the budget kept; invalidation by the folded name
+ (DIR_SRC, "        drop(file);\n        self.forget(name);\n        renamed.map_err", "        drop(file);\n        renamed.map_err", DIRB),
+ (DIR_SRC, "        let unlinked = self.platform.unlink(&self.dir, &target);\n        self.forget(name);\n", "        let unlinked = self.platform.unlink(&self.dir, &target);\n", DIRB),
+ (DIR_SRC, "        self.cache.invalidate(&keys, fold);\n", "", DIRB),
+ (DIRMODE, "                Some(e) if e.epoch != self.epoch || e.handle.is_some() => false,", "                Some(e) if (e.epoch != self.epoch && false) || e.handle.is_some() => false,", DIRB),
+ (DIRMODE, "                Some(e) if e.epoch != self.epoch || e.handle.is_some() => false,", "                Some(e) if (e.epoch != self.epoch && false) || e.handle.is_some() => false,", DIRMODE_T),
+ (DIRMODE, "                g.epochs += 1;\n                e.epoch = g.epochs;\n", "", DIRMODE_T),
+ (DIRMODE, "        while g.open > self.cache.budget {", "        while g.open > self.cache.budget + 1 {", DIRB),
+ (DIRMODE, "        while g.open > self.cache.budget {", "        while g.open > self.cache.budget + 1 {", DIRMODE_T),
+ (DIRMODE, "                .min_by_key(|(_, e)| e.used)", "                .max_by_key(|(_, e)| e.used)", DIRMODE_T),
+ (DIRMODE, "                e.used = tick;\n                return Lookup::Hit(Arc::clone(h));", "                return Lookup::Hit(Arc::clone(h));", DIRMODE_T),
+ (DIRMODE, "                if !keys.iter().any(|k| may_alias(k, &f)) {", "                if !keys.iter().any(|k| may_alias(k, k) && k.0 == *n && !f.0.is_empty()) {", DIRMODE_T),
+ (DIRMODE, "                if !keys.iter().any(|k| may_alias(k, &f)) {", "                if !keys.iter().take(1).any(|k| may_alias(k, &f)) {", DIRMODE_T),
+ # Non-ASCII case, normalization and compatibility forms: a pair of
+ # which either name, as given, is non-ASCII may alias
+ (DIRMODE, "    key.0 == other.0 || key.1 || other.1", "    key.0 == other.0", DIRMODE_T),
+ (DIRMODE, "    key.0 == other.0 || key.1 || other.1", "    key.0 == other.0 || (key.1 && other.1)", DIRB),
+ (DIRMODE, "    (fold(name), !name.is_ascii())", "    (fold(name), !fold(name).is_ascii())", DIRMODE_T),
+ (DIRMODE, "        '\\u{37E}' => return Some(\";\".to_owned()),", "        '\\u{37E}' => return None,", DIRMODE_T),
+ (DIRMODE, "        '\\u{1FEF}' => return Some(\"`\".to_owned()),", "        '\\u{1FEF}' => return None,", DIRMODE_T),
+ (DIRMODE, "                e.readers == 0 && e.handle.is_none()", "                e.handle.is_none() && false", DIRMODE_T),
+ # (No entry for offering the reader's handle before its read rather than
+ # after: equivalent, since an invalidation after the insert drops the
+ # cached handle itself; the epoch covers only the open-to-insert window.
+ # None for the Arc hold of a read in flight: dropping the reader's clone
+ # does not compile (the read borrows it), so a unit test checks the held
+ # handle outlives eviction and invalidation instead. None for the
+ # invalidation just before each rename: it keeps this handle's own file
+ # off the target for the legacy Windows rename only, which the simulator
+ # does not model; the pass after the renames is what correctness needs,
+ # and has its entry.)
+ # V11c: either side of a pair non-ASCII aliases; fullwidth forms and the
+ # dot leaders fold to ASCII (the reserved-name guard and duplicates)
+ (DIRMODE, "    key.0 == other.0 || key.1 || other.1", "    key.0 == other.0 || key.1", DIRMODE_T),
+ (DIRMODE, "    key.0 == other.0 || key.1 || other.1", "    key.0 == other.0 || other.1", DIRMODE_T),
+ (DIRMODE, "        '\\u{FF01}'..='\\u{FF5E}' => {", "        '\\u{FF01}'..='\\u{FF5D}' => {", DIRMODE_T),
+ (DIRMODE, "            let ascii = char::from_u32(c as u32 - 0xFF01 + 0x21)?;", "            let ascii = char::from_u32(c as u32 - 0xFF01 + 0x20)?;", DIRMODE_T),
+ (DIRMODE, "        '\\u{2024}' | '\\u{FE52}' => return Some(\".\".to_owned()),", "        '\\u{2024}' => return Some(\".\".to_owned()),", DIRMODE_T),
+ (DIRMODE, "        '\\u{2024}' | '\\u{FE52}' => return Some(\".\".to_owned()),", "        '\\u{FE52}' => return Some(\".\".to_owned()),", DIRB),
+ (DIRMODE, "        '\\u{FE63}' => return Some(\"-\".to_owned()),", "        '\\u{FE62}' => return Some(\"-\".to_owned()),", DIRMODE_T),
+ (DIRMODE, "        '\\u{FE63}' => return Some(\"-\".to_owned()),", "        '\\u{FE63}' => return Some(\"_\".to_owned()),", DIRB),
+ (DIRMODE, "        '\\u{FF01}'..='\\u{FF5E}' => {", "        '\\u{FF02}'..='\\u{FF5E}' => {", DIRMODE_T),
 ]
 
 def kill_stuck_tests():

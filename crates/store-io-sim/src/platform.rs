@@ -677,6 +677,26 @@ impl Platform for SimPlatform {
         w.rename(&dir.path, from.as_str(), to.as_str())
     }
 
+    fn renames_by_name(&self) -> bool {
+        lock(&self.world).renames_by_name
+    }
+
+    fn rename_replace_closed(
+        &self,
+        dir: &SimDir,
+        from: &FileName,
+        to: &FileName,
+    ) -> Option<RawResult<()>> {
+        if !lock(&self.world).renames_by_name {
+            return None;
+        }
+        Some(step(&self.world).and_then(|()| {
+            let mut w = lock(&self.world);
+            dir.check(&w)?;
+            w.rename(&dir.path, from.as_str(), to.as_str())
+        }))
+    }
+
     fn rename_noreplace(
         &self,
         dir: &SimDir,

@@ -832,3 +832,49 @@ fn test_a_directory_s_largest_object_is_set_through_the_facade() {
     );
     assert_eq!(d.read("m").unwrap(), vec![1u8; 4096]);
 }
+
+/// A directory batch and the read cache on the real file system (R5.10):
+/// every file replaced, reads after a replace, batch and remove never the
+/// old bytes, a budget of one, and a duplicate refused before any write.
+#[test]
+fn test_a_directory_batch_and_cached_reads_on_the_real_file_system() {
+    let t = TempDir::new("dirbatch");
+    let (opts, _) = options_for(t.path());
+    let dopts = store_io::DirectoryOptions::new().with_open_budget(1);
+    let d = Directory::open_with_options(t.path(), true, opts.trust, &dopts).unwrap();
+    d.replace("a", b"old a").unwrap();
+    assert_eq!(d.read("a").unwrap(), b"old a");
+    let big = vec![7u8; (1 << 20) + 3];
+    d.replace_batch(&[("a", b"new a"), ("b", &big), ("c", b"")])
+        .unwrap();
+    assert_eq!(d.read("a").unwrap(), b"new a");
+    assert_eq!(d.read("b").unwrap(), big);
+    assert_eq!(d.read("c").unwrap(), b"");
+    // Read again across names with one handle kept, then changed.
+    assert_eq!(d.read("a").unwrap(), b"new a");
+    d.replace("a", b"third").unwrap();
+    assert_eq!(d.read("a").unwrap(), b"third");
+    d.remove("b").unwrap();
+    assert!(matches!(d.read("b"), Err(Error::NotFound { .. })));
+    let e = d.replace_batch(&[("x", b"1"), ("x", b"2")]).unwrap_err();
+    assert!(
+        matches!(
+            e.error,
+            Error::NotWritten {
+                cause: store_io_core::error::NotWrittenCause::InvalidOptions,
+                ..
+            }
+        ),
+        "{e}"
+    );
+    assert!(matches!(d.read("x"), Err(Error::NotFound { .. })));
+    // A handle of another reopen: the file changed under it is seen after
+    // `forget`.
+    let other = Directory::open_with(t.path(), false, opts.trust).unwrap();
+    other.replace("c", b"from another handle").unwrap();
+    d.forget("c");
+    assert_eq!(d.read("c").unwrap(), b"from another handle");
+    for leftover in ["a.sio-tmp", "b.sio-tmp", "c.sio-tmp"] {
+        assert!(!t.path().join(leftover).exists(), "{leftover}");
+    }
+}

@@ -217,6 +217,29 @@ impl Directory {
             .map(Self)
     }
 
+    /// Opens `path` with explicit trust inputs and options (see
+    /// [`store_io_engine::Directory::open_with_options`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`]; `NotWritten(InvalidOptions)` for an open budget
+    /// of 0.
+    pub fn open_with_options(
+        path: impl AsRef<Path>,
+        create: bool,
+        trust: Trust,
+        opts: &crate::DirectoryOptions,
+    ) -> Result<Self, Error> {
+        store_io_engine::Directory::open_with_options(
+            platform(LinuxTier::Auto)?,
+            path_of(&path),
+            create,
+            trust,
+            opts,
+        )
+        .map(Self)
+    }
+
     /// The largest object a handle writes or reads by default (see
     /// [`Self::with_max_object`]): 16 MiB.
     pub const DEFAULT_MAX_OBJECT: u64 =

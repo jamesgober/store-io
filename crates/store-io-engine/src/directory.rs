@@ -19,9 +19,22 @@
 //! The device is probed once, with the first file the handle opens, and the
 //! durability class decides as it does for a store: unsafe or unverified
 //! devices are refused unless the caller's [`Trust`] says otherwise.
+//!
+//! [`Directory::replace_batch`] replaces many files with one directory
+//! flush: every new file written and flushed, then every rename, then the
+//! flush. It is **not atomic across files**: a crash may leave some renamed
+//! and some not, each file whole, old or new.
+//!
+//! Reads keep open handles, at most [`DirectoryOptions::open_budget`], the
+//! least recently used closed first. A handle is dropped by every
+//! `replace`, `replace_batch` and `remove` through this handle of a name
+//! that may be the same file (equal folded, or either name non-ASCII: see
+//! `dirmode`); a file changed any other way (another handle, another
+//! process) is not seen until [`Directory::forget`] drops it. A cached read
+//! makes no lookup by name.
 
 use std::path::Path;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use store_io_buf::{BufPool, PoolConfig};
 use store_io_core::align::align_up;
@@ -32,6 +45,7 @@ use store_io_core::error::{
 };
 use store_io_platform::{FileMode, FileName, IoOp, Platform, QueueConfig};
 
+use crate::dirmode::{HandleCache, Lookup, folded, key_of};
 use crate::exec::{QueueSet, Ran, run};
 use crate::io::{not_written, zero_tail};
 
@@ -79,24 +93,21 @@ fn name_of(name: &str) -> Result<FileName, Error> {
 ///   alias any long name;
 /// - a Windows device name (`NUL`, `COM1`, `CON.txt`, ...);
 /// - the lock file or a temporary file's name, compared as a
-///   case-insensitive file system compares names: case folded (Unicode
-///   included: `ſ` is `s` and `K` (Kelvin) is `k` there) and ignorable code
-///   points dropped (HFS+, and Linux case-folding directories, skip them:
+///   case-insensitive file system compares names: case folded (every
+///   character a file system may take for ASCII included: `ſ` is `s`, `K`
+///   (Kelvin) is `k` and `ı` is `i` there, and fullwidth forms, the one
+///   dot leader, the small full stop and the small hyphen-minus are their
+///   ASCII to ZFS with `normalization=formKC`,
+///   so `x.sıo-tmp` and `x．sio-tmp` are refused as `x.sio-tmp` is; other
+///   compatibility forms that only NFKC maps to ASCII are not) and
+///   ignorable code points dropped (HFS+, and Linux case-folding directories, skip them:
 ///   `.sio\u{200C}-lock` is `.sio-lock` there). Elsewhere in a name they
 ///   are kept: a word with a zero-width non-joiner is a name like any
 ///   other.
 fn object_name(name: &str) -> Result<FileName, Error> {
     // Ignorable code points dropped, as case-insensitive file systems drop
     // them when comparing names.
-    let folded: String = name
-        .chars()
-        .filter(|&c| !ignorable(c))
-        .map(|c| match c {
-            '\u{17F}' => 's',
-            '\u{212A}' => 'k',
-            c => c.to_ascii_lowercase(),
-        })
-        .collect();
+    let folded = fold(name);
     // Empty or ending in `.` or a space once folded (`x.`, `...`,
     // `.\u{200C}`): the directory itself, its parent, or a name Windows
     // trims.
@@ -111,6 +122,12 @@ fn object_name(name: &str) -> Result<FileName, Error> {
         ));
     }
     name_of(name)
+}
+
+/// `name` as a case-insensitive file system compares it (case folded,
+/// ignorable code points dropped).
+fn fold(name: &str) -> String {
+    folded(name, ignorable)
 }
 
 /// Whether `name` has the shape of a Windows 8.3 short name: a base of at
@@ -186,6 +203,79 @@ fn device_name(name: &str) -> bool {
         || numbered("LPT")
 }
 
+/// How a [`Directory`] is opened ([`Directory::open_with_options`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DirectoryOptions {
+    /// Files `read` keeps open, at most (default 64, at least 1): the least
+    /// recently used is closed first.
+    pub open_budget: usize,
+}
+
+impl Default for DirectoryOptions {
+    fn default() -> Self {
+        Self { open_budget: 64 }
+    }
+}
+
+impl DirectoryOptions {
+    /// The defaults.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The options with `n` as the open budget (at least 1, else the open
+    /// fails `NotWritten(InvalidOptions)`).
+    #[must_use]
+    pub fn with_open_budget(mut self, n: usize) -> Self {
+        self.open_budget = n;
+        self
+    }
+}
+
+/// A [`Directory::replace_batch`] that failed: the error, and how many of
+/// the batch's renames were done.
+///
+/// Renames run in batch order, so the files renamed are the first
+/// [`renamed`](Self::renamed) of the batch. Unless the error is the final
+/// directory flush's, the rest were not renamed, except that the item at
+/// index `renamed` may or may not have been when the error is its own
+/// rename's (`DurabilityUnknown`). None of them is known durable when the
+/// error is `DurabilityUnknown`.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct BatchError {
+    /// What failed.
+    pub error: Error,
+    /// The batch's renames done before it failed.
+    pub renamed: usize,
+}
+
+impl BatchError {
+    fn before(error: Error) -> Self {
+        Self { error, renamed: 0 }
+    }
+}
+
+impl core::fmt::Display for BatchError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{} ({} renamed)", self.error, self.renamed)
+    }
+}
+
+impl std::error::Error for BatchError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+impl From<BatchError> for Error {
+    fn from(e: BatchError) -> Self {
+        e.error
+    }
+}
+
 /// A directory of small objects, each replaced atomically.
 pub struct Directory<P: Platform> {
     platform: P,
@@ -209,6 +299,8 @@ pub struct Directory<P: Platform> {
     dir_flush: Option<OsError>,
     /// The largest object written or read ([`Self::with_max_object`]).
     max_object: u64,
+    /// Files `read` keeps open, by name.
+    cache: HandleCache<P::File>,
 }
 
 impl<P: Platform> core::fmt::Debug for Directory<P> {
@@ -235,6 +327,28 @@ impl<P: Platform> Directory<P> {
     ///
     /// `NotFound` if it does not exist and `create` is false; `Io`.
     pub fn open(platform: P, path: &Path, create: bool, trust: Trust) -> Result<Self, Error> {
+        Self::open_with_options(platform, path, create, trust, &DirectoryOptions::default())
+    }
+
+    /// [`Self::open`] with `opts`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`]; `NotWritten(InvalidOptions)` for an open budget
+    /// of 0 (before anything is opened).
+    pub fn open_with_options(
+        platform: P,
+        path: &Path,
+        create: bool,
+        trust: Trust,
+        opts: &DirectoryOptions,
+    ) -> Result<Self, Error> {
+        if opts.open_budget == 0 {
+            return Err(not_written(
+                NotWrittenCause::InvalidOptions,
+                ErrorContext::default(),
+            ));
+        }
         let dir = platform.open_dir(path, create).map_err(|raw| {
             if store_io_core::errno::is_not_found(raw) {
                 Error::NotFound { what: Named::Store }
@@ -265,6 +379,7 @@ impl<P: Platform> Directory<P> {
             lock_file: OnceLock::new(),
             dir_flush,
             max_object: Self::DEFAULT_MAX_OBJECT,
+            cache: HandleCache::new(opts.open_budget),
         })
     }
 
@@ -350,6 +465,13 @@ impl<P: Platform> Directory<P> {
     /// `Directory` is open on the directory (an open handle keeps locking
     /// the file it opened, so a new one beside it splits the writers).
     ///
+    /// On Windows file systems without POSIX rename semantics (FAT, some
+    /// network shares), a rename over a file still open fails: this handle
+    /// closes its own cached handle on the name first, but a read of the
+    /// name in flight on another thread, or another handle's cache, makes
+    /// the rename fail and poisons the handle. NTFS and ReFS are not
+    /// affected.
+    ///
     /// # Errors
     ///
     /// `Locked` while another handle or process replaces in the directory;
@@ -405,15 +527,188 @@ impl<P: Platform> Directory<P> {
             let _cleanup = self.platform.unlink(&self.dir, &temp);
             return Err(Error::Poisoned { first: *first });
         }
+        // No handle of ours on the target while it is renamed over (a
+        // legacy rename fails on an open target), and none kept after.
+        self.forget(name);
         // From here on the directory may name either version.
         let renamed = self
             .platform
             .rename_replace(&self.dir, &temp, &target, &file);
         drop(file);
+        self.forget(name);
         renamed.map_err(|raw| self.poison(Op::Rename, Some(raw)))?;
         self.platform
             .sync_dir(&self.dir)
             .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))
+    }
+
+    /// Replaces many files with one directory flush: every new file written
+    /// and flushed, then every rename in the batch's order, then one flush
+    /// of the directory. Each file ends whole, old or new, as with
+    /// [`Self::replace`], but the batch is **not atomic across files**: a
+    /// crash may leave some renamed and some not. Once this returns `Ok`,
+    /// every file holds its new bytes durably. An empty batch writes
+    /// nothing (on a poisoned handle it returns `Poisoned`).
+    ///
+    /// The batch holds the directory's change lock throughout, as
+    /// [`Self::replace`] does. Where the platform renames by name (Linux,
+    /// macOS) each new file is closed once flushed; where it renames by
+    /// handle (Windows) each stays open until its rename, so a batch holds
+    /// one open file per item there. The legacy-rename limit of
+    /// [`Self::replace`] applies to each rename.
+    ///
+    /// A name given twice is refused, compared folded and then with each
+    /// character's Unicode uppercase lowercased (`Ä` and `ä`, `ς` and `σ`,
+    /// `µ` and `μ` are one name; `ß` and `ss` are too, even on a
+    /// case-sensitive file system). Two spellings of one
+    /// name under Unicode normalization (`é` as one code point and as `e`
+    /// and a combining accent) are not detected: on a file system that
+    /// treats them as one file, the batch leaves that file whole, holding
+    /// one of the two items' bytes, and may fail its later rename and
+    /// poison the handle.
+    ///
+    /// # Errors
+    ///
+    /// A [`BatchError`]: the error and the renames done. Every error before
+    /// the first rename has `renamed` 0 and leaves every target untouched.
+    /// Refused before anything is written: a name refused as
+    /// [`Self::replace`] refuses it (`NotWritten(InvalidName)`); a name
+    /// given twice (`NotWritten(InvalidOptions)`); an item longer than
+    /// [`Self::max_object`] (`NotWritten(TooLarge)`); `Poisoned`,
+    /// `Unsupported(DirectoryFlush)` and `Io(SyncDir)` as for
+    /// [`Self::replace`] (an empty batch too). Then, with nothing renamed:
+    /// `Locked` or `Io(Lock)`; `Io(Open)` opening an existing `.sio-lock`;
+    /// `Io(Create)` creating a new file; `UnsafeDevice`, `Unverified` or
+    /// `Io(Probe)` from the device check; `NoSpace` or `Io(Allocate)`
+    /// allocating; `NotWritten(PoolExhausted)` or `NotWritten(QueueFull)`;
+    /// `Io(Write)` when a write's submission is refused (nothing was
+    /// written; the handle is not poisoned); `Poisoned` if the handle was
+    /// poisoned meanwhile. `DurabilityUnknown`, poisoning the handle: a
+    /// failed or short write completion, a failed length update or flush
+    /// of a new file (`renamed` 0), or any failure from the first rename on
+    /// (`renamed` saying how far the renames got).
+    pub fn replace_batch(&self, items: &[(&str, &[u8])]) -> Result<(), BatchError> {
+        self.writable().map_err(BatchError::before)?;
+        let mut names = Vec::with_capacity(items.len());
+        let mut keys = Vec::with_capacity(items.len());
+        let mut seen = std::collections::HashSet::with_capacity(items.len());
+        for &(name, data) in items {
+            let too_large = data.len() as u64 > self.max_object;
+            if too_large {
+                return Err(BatchError::before(not_written(
+                    NotWrittenCause::TooLarge,
+                    ErrorContext::default(),
+                )));
+            }
+            let target = object_name(name).map_err(BatchError::before)?;
+            let temp = name_of(&format!("{name}{TEMP_SUFFIX}")).map_err(BatchError::before)?;
+            let key = key_of(name, fold);
+            // Non-ASCII case too (`Ä` and `ä`, `ς` and `σ`: each
+            // character's uppercase lowercased); normalization is not.
+            let lower: String = key
+                .0
+                .chars()
+                .flat_map(|c| c.to_uppercase().flat_map(char::to_lowercase))
+                .collect();
+            if !seen.insert(lower) {
+                return Err(BatchError::before(not_written(
+                    NotWrittenCause::InvalidOptions,
+                    ErrorContext::default(),
+                )));
+            }
+            names.push((target, temp));
+            keys.push(key);
+        }
+        if items.is_empty() {
+            return Ok(());
+        }
+        let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);
+        self.writable().map_err(BatchError::before)?;
+        let _owner = self.change_lock().map_err(BatchError::before)?;
+        // Every new file written and flushed before any rename. Closed once
+        // flushed where renames go by name (`None`), else kept to rename by.
+        let by_name = self.platform.renames_by_name();
+        let mut files: Vec<Option<P::File>> = Vec::with_capacity(items.len());
+        let cleanup = |files: Vec<Option<P::File>>| {
+            let made = files.len();
+            drop(files);
+            for (_, temp) in names.iter().take(made) {
+                let _absent_or_removed = self.platform.unlink(&self.dir, temp);
+            }
+        };
+        for (&(_, data), (_, temp)) in items.iter().zip(&names) {
+            // A leftover from an interrupted change is never live.
+            let _absent_or_removed = self.platform.unlink(&self.dir, temp);
+            let file = match self.platform.create_file(&self.dir, temp) {
+                Ok(f) => f,
+                Err(raw) => {
+                    cleanup(files);
+                    return Err(BatchError::before(io(Op::Create, raw)));
+                }
+            };
+            if let Err(e) = self.admit(&file).and_then(|()| self.fill(&file, data)) {
+                files.push(Some(file));
+                cleanup(files);
+                return Err(BatchError::before(e));
+            }
+            files.push(if by_name { None } else { Some(file) });
+        }
+        // The commit point, as for `replace`.
+        if let Some(first) = self.poisoned.get() {
+            cleanup(files);
+            return Err(BatchError::before(Error::Poisoned { first: *first }));
+        }
+        // From here on the directory may name either version of each file.
+        let mut renamed = 0;
+        let mut result = Ok(());
+        for ((file, (target, temp)), key) in files.into_iter().zip(&names).zip(&keys) {
+            if result.is_err() {
+                // Never renamed: a leftover the next change removes anyway.
+                drop(file);
+                let _absent_or_removed = self.platform.unlink(&self.dir, temp);
+                continue;
+            }
+            // No handle of ours on the target while it is renamed over.
+            self.cache.invalidate(std::slice::from_ref(key), fold);
+            let r = match &file {
+                Some(f) => self.platform.rename_replace(&self.dir, temp, target, f),
+                None => match self.platform.rename_replace_closed(&self.dir, temp, target) {
+                    Some(r) => r,
+                    // A platform that said it renames by name and then
+                    // cannot: nothing was renamed, but treat it as unknown.
+                    None => {
+                        debug_assert!(!by_name, "renames_by_name() without rename_replace_closed");
+                        result = Err(self.poison(Op::Rename, None));
+                        continue;
+                    }
+                },
+            };
+            drop(file);
+            match r {
+                Ok(()) => renamed += 1,
+                Err(raw) => result = Err(self.poison(Op::Rename, Some(raw))),
+            }
+        }
+        // None kept after, whatever a read did meanwhile.
+        self.cache.invalidate(&keys, fold);
+        let flushed = result.and_then(|()| {
+            self.platform
+                .sync_dir(&self.dir)
+                .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))
+        });
+        flushed.map_err(|error| BatchError { error, renamed })
+    }
+
+    /// Drops the handle `read` keeps for `name`, if any, and for every name
+    /// that may be the same file: equal with case folded and ignorable code
+    /// points dropped; every non-ASCII name; and, when `name` has a
+    /// non-ASCII character, every name (non-ASCII case, normalization and
+    /// compatibility forms differ by file system, so this drops more than it
+    /// must). Use it after `name` was changed other
+    /// than through this handle (another handle, another process), which
+    /// the cache cannot see. A read in flight keeps its own handle.
+    pub fn forget(&self, name: &str) {
+        self.cache.invalidate(&[key_of(name, fold)], fold);
     }
 
     /// Takes the directory's change lock: an exclusive lock, through this
@@ -518,6 +813,13 @@ impl<P: Platform> Directory<P> {
 
     /// Reads the whole file `name` (direct I/O: never the OS page cache).
     ///
+    /// The file is kept open for the next read, at most
+    /// [`DirectoryOptions::open_budget`] files, the least recently used
+    /// closed first, until a `replace`, `replace_batch` or `remove` of the
+    /// name through this handle, or [`Self::forget`]. A change made any
+    /// other way is not seen until then: a cached read makes no lookup by
+    /// name.
+    ///
     /// # Errors
     ///
     /// `NotFound`; `Corruption(MediaError)` for an unreadable range;
@@ -525,18 +827,38 @@ impl<P: Platform> Directory<P> {
     /// `NotWritten(TooLarge)` for a file longer than [`Self::max_object`]
     /// (nothing allocated); `Io`.
     pub fn read(&self, name: &str) -> Result<Vec<u8>, Error> {
+        let target = object_name(name)?;
+        // The ticket is taken before the open: a replace or remove of the
+        // name meanwhile keeps this reader's handle out of the cache.
+        let (file, ticket) = match self.cache.lookup(name) {
+            Lookup::Hit(f) => (f, None),
+            Lookup::Miss(t) => {
+                let f = self
+                    .platform
+                    .open_file(&self.dir, &target, FileMode::ReadOnly)
+                    .map_err(|raw| {
+                        if store_io_core::errno::is_not_found(raw) {
+                            Error::NotFound { what: Named::Slot }
+                        } else {
+                            io(Op::Open, raw)
+                        }
+                    })?;
+                (Arc::new(f), Some(t))
+            }
+        };
+        let out = self.read_file(&file)?;
+        // Kept only if no replace or remove of the name came since the
+        // ticket; one after the insert drops the kept handle itself.
+        if let Some(t) = ticket {
+            t.insert(file);
+        }
+        Ok(out)
+    }
+
+    /// The whole of `file`.
+    fn read_file(&self, file: &P::File) -> Result<Vec<u8>, Error> {
         let c = ErrorContext::default();
-        let file = self
-            .platform
-            .open_file(&self.dir, &object_name(name)?, FileMode::ReadOnly)
-            .map_err(|raw| {
-                if store_io_core::errno::is_not_found(raw) {
-                    Error::NotFound { what: Named::Slot }
-                } else {
-                    io(Op::Open, raw)
-                }
-            })?;
-        let len = self.platform.size(&file).map_err(|raw| io(Op::Open, raw))?;
+        let len = self.platform.size(file).map_err(|raw| io(Op::Open, raw))?;
         // Before anything is allocated: the file's length is untrusted.
         if len > self.max_object {
             return Err(not_written(NotWrittenCause::TooLarge, c));
@@ -555,7 +877,7 @@ impl<P: Platform> Directory<P> {
             let ran = run(
                 &mut lane,
                 IoOp::Read {
-                    file: &file,
+                    file,
                     offset: at as u64,
                     buf,
                 },
@@ -612,7 +934,10 @@ impl<P: Platform> Directory<P> {
         let target = object_name(name)?;
         let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);
         self.writable()?;
-        match self.platform.unlink(&self.dir, &target) {
+        self.forget(name);
+        let unlinked = self.platform.unlink(&self.dir, &target);
+        self.forget(name);
+        match unlinked {
             Ok(()) => {}
             Err(raw) if store_io_core::errno::is_not_found(raw) => {
                 return Err(Error::NotFound { what: Named::Slot });

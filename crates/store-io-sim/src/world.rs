@@ -519,6 +519,8 @@ pub struct World {
     /// outside the world lock.
     pub(crate) lock_probe: SubmitProbe,
     pub(crate) step_probe: StepProbe,
+    /// `Platform::renames_by_name` ([`World::set_renames_by_name`]).
+    pub(crate) renames_by_name: bool,
     /// The power is off ([`World::set_step_probe`]): every step and every
     /// completion fails with EIO, changing nothing, until the next crash.
     pub(crate) powered_off: bool,
@@ -603,6 +605,7 @@ impl World {
             release_probe: SubmitProbe::default(),
             lock_probe: SubmitProbe::default(),
             step_probe: StepProbe::default(),
+            renames_by_name: false,
             powered_off: false,
             flushes_completed: 0,
             dir_syncs: 0,
@@ -841,6 +844,13 @@ impl World {
         probe: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     ) {
         self.step_probe = StepProbe(probe);
+    }
+
+    /// Sets whether the platform renames by name with no handle open
+    /// (`Platform::renames_by_name`, as POSIX systems do); false by
+    /// default (by handle, as Windows does).
+    pub fn set_renames_by_name(&mut self, on: bool) {
+        self.renames_by_name = on;
     }
 
     /// The power is off ([`World::set_step_probe`]).

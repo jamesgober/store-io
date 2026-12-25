@@ -486,6 +486,19 @@ mod platform {
             dir.rename(from, to)
         }
 
+        fn renames_by_name(&self) -> bool {
+            true
+        }
+
+        fn rename_replace_closed(
+            &self,
+            dir: &PosixDir,
+            from: &FileName,
+            to: &FileName,
+        ) -> Option<RawResult<()>> {
+            Some(dir.rename(from, to))
+        }
+
         fn rename_noreplace(
             &self,
             dir: &PosixDir,

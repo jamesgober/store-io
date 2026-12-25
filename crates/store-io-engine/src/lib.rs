@@ -28,6 +28,7 @@ pub mod completion;
 mod copy;
 mod create;
 mod directory;
+mod dirmode;
 pub mod domain;
 mod exec;
 mod export;
@@ -109,7 +110,7 @@ pub use copy::{
     COPY_LOCK, COPYING, CopyOptions, CopyReport, ShareBlocks, SharedCopy, copy_store,
     copy_store_shared,
 };
-pub use directory::Directory;
+pub use directory::{BatchError, Directory, DirectoryOptions};
 pub use domain::DomainStats;
 pub use export::{
     ExportError, ExportHeader, ExportOptions, ExportReport, ExportSink, ImportSource, RegionInfo,

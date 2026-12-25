@@ -118,6 +118,8 @@ pub use store_io_core::evidence::{Evidence, SharedExtents};
 pub use store_io_core::id::{Generation, RegionId, VolumeId};
 /// The observer's types: `Store::observe()` returns an [`observe::Snapshot`].
 pub use store_io_core::observe;
+/// Directory mode's options and a failed batch's report ([`Directory`]).
+pub use store_io_engine::{BatchError, DirectoryOptions};
 pub use store_io_engine::{
     CONTAINER, COPY_LOCK, COPYING, CommitHold, CopyLosses, CopyOptions, CopyReport, DomainStats,
     DurableReceipt, MAX_SET_STORES, Outstanding, Packed, QosReport, RegionKind, RegionOptions,

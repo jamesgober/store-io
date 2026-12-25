@@ -52,6 +52,52 @@
   one. `replace_batch` compares names for duplicates with each
   character's uppercase lowercased, so `ς` and `σ`, or `ß` and `ss`,
   are one name, even on a case-sensitive file system.
+- Linux: evidence that could not be read never raises the class, and
+  every disk under a store counts. **A store that opened before may now
+  be refused as `Unverified`** (or `Unsafe`, the failed-backup case);
+  an attestation (`Trust::attestation`) lifts `Unverified`:
+  - Mount options or file flags that cannot be read (`/proc` hidden or
+    cut down, as by systemd's `ProcSubset=pid`, or a chroot):
+    `Unverified`, reason `FsUnqualified`, the missing item listed. They
+    were taken as harmless, so `nobarrier` could go unseen.
+  - Any disk of an array that cannot be reached, or an ext4 journal, XFS
+    log or realtime device on another disk that cannot be found:
+    `Unverified`.
+  - An ext4 without a journal: `Unverified`, reason `WeakErrorMode`, as
+    documented; nothing set it.
+  - A disk whose backup has failed and that gets no flush: `Unsafe`,
+    reason `BackupFailed` (`FlushRequired` before).
+  - A layer of unknown kind, LVM RAID, DRBD or bcache in the stack:
+    never `PowerSafe`; DRBD is refused as remote.
+- `DeviceFacts` of a store over several disks are those of all of them:
+  the weakest cache facts, the largest block sizes, no atomic unit, a
+  model and firmware only where they agree. They were the first disk's.
+
+### Fixed
+
+- **Linux: the class of a store on an array came from its first disk
+  alone** (MD, or a logical volume across disks): with a first disk that
+  has no volatile cache, the store could be `PowerSafe` while other
+  disks held acknowledged writes in theirs. The weakest member decides
+  now, an XFS log or realtime device included.
+- **Linux: a flush dropped above the disk was counted as delivered.** A
+  volume (LVM, dm-crypt) set up while its disk's cache was off keeps
+  dropping flushes after the cache is turned on; the probe read the
+  disk's own mode only. The modes of all devices above a disk count now.
+- Linux: dm-integrity (its journal is in memory until a flush), LVM's
+  VDO pools and LVM RAID members were taken for plain mappings.
+- `Trust::attestation` lifts an `Unverified` whose only reason is
+  `CacheStateUnknown`, as documented; it did not.
+- A device without a volatile cache under a volume that takes flushes
+  (LVM thin on an enterprise drive) is `FlushRequired`; it was refused.
+
+### Performance
+
+- A write whose data fills its blocks no longer calls the C library to
+  zero an empty tail, which on CPUs with AVX-512 could cost about as
+  much as the rest of the write path: `PageRegion::write_durable` of
+  4 KiB, its system calls made free, took 222 ns of CPU before and
+  103 ns after (Ryzen 9 9950X3D, Linux in WSL2, glibc 2.39).
 
 ## [0.6.5] - 2026-12-25
 

@@ -60,6 +60,7 @@ jobs:
     timeout-minutes: 240
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         total: [8]
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
@@ -83,6 +84,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         os: [macos-latest, windows-latest]
     steps:

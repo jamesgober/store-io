@@ -459,7 +459,7 @@ fn test_lookups_that_find_no_shadow_region() {
     tear(&p, s.entry.header_a);
     tear(&p, s.entry.header_b);
     let st = open(&p);
-    assert_eq!(st.unavailable_shadow_regions().len(), 1);
+    assert_eq!(shadows_gone(&st).len(), 1);
     match st.shadow_region("sh") {
         Err(Error::Corruption { ctx, .. }) => assert_eq!(ctx.region.unwrap().get(), s.id(0)),
         other => panic!("{other:?}"),

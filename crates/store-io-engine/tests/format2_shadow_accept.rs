@@ -499,7 +499,7 @@ fn every_crash_of_an_accept(device: Device) {
         },
         |p, case| {
             let s = open(p);
-            assert!(s.unavailable_shadow_regions().is_empty(), "{case:?}");
+            assert!(shadows_gone(&s).is_empty(), "{case:?}");
             let r = s.shadow_region("sh").unwrap();
             assert_eq!(read(&r, 0), page(2, 0), "{case:?}");
             assert_eq!(read(&r, 1), vec![0; PS], "{case:?}: never the lost root");
@@ -626,7 +626,7 @@ fn test_release() {
             cause(&other.begin().unwrap_err()),
             Some(NotWrittenCause::NotReady)
         );
-        assert!(s.shadow_regions().is_empty());
+        assert!(shadows(&s).is_empty());
         audit_space(&p, &s);
         drop(other);
         // The name is free again.
@@ -635,8 +635,8 @@ fn test_release() {
         again.release().unwrap();
         drop(s);
         let s = open(&p);
-        assert!(s.shadow_regions().is_empty(), "pending={pending}");
-        assert!(s.unavailable_shadow_regions().is_empty());
+        assert!(shadows(&s).is_empty(), "pending={pending}");
+        assert!(shadows_gone(&s).is_empty());
         assert!(s.report().metadata.shadow_rollbacks.is_empty());
         audit_space(&p, &s);
         drop(s);
@@ -664,7 +664,7 @@ fn test_a_released_header_decides() {
     put(&p, b as u64, &page.1);
     let s = open(&p);
     assert!(s.shadow_region("sh").is_err());
-    let gone = s.unavailable_shadow_regions();
+    let gone = shadows_gone(&s);
     assert_eq!(gone.len(), 1, "{gone:?}");
     assert_eq!(
         (gone[0].name.as_str(), gone[0].reason),
@@ -691,7 +691,7 @@ fn test_release_refused_while_in_use() {
     drop(t);
     assert_eq!(commit(&r, &[(1, 2)], b"two"), 3, "it commits on");
     r.release().unwrap();
-    assert!(s.shadow_regions().is_empty());
+    assert!(shadows(&s).is_empty());
     audit_space(&p, &s);
 }
 
@@ -748,8 +748,8 @@ fn test_a_release_whose_header_write_is_refused() {
     );
     drop(s);
     let s = open(&p);
-    assert!(s.shadow_regions().is_empty());
-    assert!(s.unavailable_shadow_regions().is_empty());
+    assert!(shadows(&s).is_empty());
+    assert!(shadows_gone(&s).is_empty());
     audit_space(&p, &s);
 }
 
@@ -778,7 +778,7 @@ fn every_crash_of_a_release(device: Device, pending: bool) {
         },
         |p, case| {
             let s = open(p);
-            assert!(s.unavailable_shadow_regions().is_empty(), "{case:?}");
+            assert!(shadows_gone(&s).is_empty(), "{case:?}");
             match s.shadow_region("sh") {
                 Ok(r) if pending => {
                     let rb = r.rollback().unwrap_or_else(|| panic!("{case:?}"));

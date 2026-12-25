@@ -649,7 +649,6 @@ pub(crate) fn create_metadata<P: Platform>(
             stale_extra: Vec::new(),
         })),
         unavailable: Vec::new(),
-        unavailable_shadow: Vec::new(),
         repairs: Vec::new(),
     })
 }
@@ -672,7 +671,6 @@ pub(crate) struct Opened {
     pub(crate) report: MetadataReport,
     pub(crate) regions: Vec<std::sync::Arc<LiveRegion>>,
     pub(crate) unavailable: Vec<UnavailableRegion>,
-    pub(crate) unavailable_shadow: Vec<crate::report::UnavailableShadow>,
     /// A writable open: the next `meta_seq` it found, before it wrote.
     pub(crate) found_seq: Option<u64>,
 }
@@ -959,7 +957,6 @@ pub(crate) fn open_metadata<P: Platform>(
             stale_extra: Vec::new(),
         })),
         unavailable: Vec::new(),
-        unavailable_shadow: Vec::new(),
         repairs: Vec::new(),
     };
     // Steps 3-6, before anything is written. A shadow rollback's cause
@@ -1012,7 +1009,6 @@ pub(crate) fn open_metadata<P: Platform>(
             report,
             regions: regions.live,
             unavailable: regions.unavailable,
-            unavailable_shadow: regions.unavailable_shadow,
             found_seq: None,
         });
     }
@@ -1043,7 +1039,6 @@ pub(crate) fn open_metadata<P: Platform>(
         report,
         regions: regions.live,
         unavailable: regions.unavailable,
-        unavailable_shadow: regions.unavailable_shadow,
         found_seq,
     })
 }

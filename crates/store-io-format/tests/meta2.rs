@@ -692,6 +692,15 @@ fn test_more_region_header_rules() {
         encode_region_header(&mut out, &obj, &[(1 << 30, 4096)], b"x"),
         Err(MetaError::Field("object_len"))
     );
+    // Nor a shadow region's header, which has a layout of its own.
+    let shadow = RegionHeader2 {
+        kind: RegionKind::Shadow,
+        ..page
+    };
+    assert_eq!(
+        encode_region_header(&mut out, &shadow, &[(1 << 30, 4096)], &[]),
+        Err(MetaError::Field("kind"))
+    );
 }
 
 /// The last rules a deletion would not show.

@@ -121,8 +121,7 @@ where
     P::Queue: Send,
 {
     /// Releases the table entry of an unavailable region, one that
-    /// [`Self::unavailable_regions`] or [`Self::unavailable_shadow_regions`]
-    /// lists (or, named by its id
+    /// [`Self::unavailable_regions`] lists (or, named by its id
     /// `page << 32 | seq`, an entry of a kind this version does not know,
     /// `report().metadata.invalid_entries`: given up deliberately). The
     /// entry's page is written without it (durable on return); the region's
@@ -248,15 +247,11 @@ where
         // Growth was refused while an entry named space past the end.
         v2.cut_short = v2.holds.iter().any(|h| h.short);
         v2.rebuild_free(len);
-        let shadow = meta.unavailable_shadow.iter().position(|u| u.id == id);
-        let record = match (meta.unavailable.iter().position(|u| u.id == id), shadow) {
-            (Some(i), _) => Repair::EntryReleased {
+        let record = match meta.unavailable.iter().position(|u| u.id == id) {
+            Some(i) => Repair::EntryReleased {
                 region: meta.unavailable.remove(i),
             },
-            (None, Some(i)) => Repair::ShadowEntryReleased {
-                region: meta.unavailable_shadow.remove(i),
-            },
-            (None, None) => Repair::InvalidEntryReleased {
+            None => Repair::InvalidEntryReleased {
                 page: (id.get() >> 32) as u32,
                 seq: (id.get() & 0xFFFF_FFFF) as u32,
             },

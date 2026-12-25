@@ -59,7 +59,7 @@ where
         copied: Option<&crate::copy::CopyAttrs>,
         data: Option<&mut crate::provision::Content<'_>>,
     ) -> Result<Arc<LiveRegion>, Error> {
-        let (placed, mut holds) = self.place2(name, kind.into(), opts, from, copied, None)?;
+        let (placed, mut holds) = self.place2(name, kind, opts, from, copied, None)?;
         // Any return before the commit drops `holds` armed: every hold
         // given back.
         self.fill_and_commit2(&placed, &mut holds, data)
@@ -76,7 +76,8 @@ where
         g: Geometry,
     ) -> Result<Arc<LiveRegion>, Error> {
         let opts = crate::RegionOptions::default().size(g.data_len());
-        let (placed, mut holds) = self.place2(name, Kind::Shadow, opts, None, None, Some(g))?;
+        let (placed, mut holds) =
+            self.place2(name, RegionKind::Shadow, opts, None, None, Some(g))?;
         self.fill_and_commit2(&placed, &mut holds, None)
     }
 
@@ -110,7 +111,7 @@ where
         let g = sh.geometry;
         let opts = crate::RegionOptions::default().size(g.data_len());
         let (mut placed, mut holds) =
-            self.place2(name, Kind::Shadow, opts, None, Some(copied), Some(g))?;
+            self.place2(name, RegionKind::Shadow, opts, None, Some(copied), Some(g))?;
         placed.root = Some(CopiedRoot {
             root: sh.root.clone(),
             version: sh.version,
@@ -128,7 +129,7 @@ where
     fn place2<'a>(
         &self,
         name: &str,
-        kind: Kind,
+        kind: RegionKind,
         opts: crate::RegionOptions,
         from: Option<&'a mut Reservation<P>>,
         copied: Option<&crate::copy::CopyAttrs>,
@@ -157,7 +158,7 @@ where
         let rname = RegionName::new(name)
             .map_err(|_| not_written(NotWrittenCause::InvalidName, ErrorContext::default()))?;
         let block = inner.layout.block();
-        let slot = kind == Kind::Slot;
+        let slot = kind == RegionKind::Slot;
         let data_size = if slot || (data_size == 0 && copied.is_some()) {
             0
         } else {
@@ -431,16 +432,18 @@ where
         // follows it.
         let ext = std::sync::OnceLock::new();
         let map = match (pl.kind, shadow) {
-            (Kind::Shadow, Some(state)) => {
+            (RegionKind::Shadow, Some(state)) => {
                 let state: Arc<dyn std::any::Any + Send + Sync> = Arc::new(state);
                 if ext.set(state).is_err() {
                     return Err(corrupt());
                 }
                 crate::regionmap::RegionMap::from_extents(&pl.extents, pl.capacity)
             }
-            (Kind::Shadow, None) | (_, Some(_)) => return Err(corrupt()),
-            (Kind::Slot, None) => crate::regionmap::RegionMap::single(pl.offset + 2 * block, 0)
-                .with_room(store_io_format::meta2::max_extents(inner.layout.log2_block) - 1),
+            (RegionKind::Shadow, None) | (_, Some(_)) => return Err(corrupt()),
+            (RegionKind::Slot, None) => {
+                crate::regionmap::RegionMap::single(pl.offset + 2 * block, 0)
+                    .with_room(store_io_format::meta2::max_extents(inner.layout.log2_block) - 1)
+            }
             (_, None) => crate::regionmap::RegionMap::from_extents(&pl.extents, pl.data_size)
                 .with_room(store_io_format::meta2::max_extents(inner.layout.log2_block) - 1),
         };
@@ -449,10 +452,25 @@ where
         // `meta_seq`.
         let mut meta = lock_meta(&inner.meta);
         let meta_seq = crate::v2::next_meta_seq_of(&meta)?;
-        let raw = match pl.kind.public() {
-            Some(kind) if !is_shadow => Entry2 {
+        // `is_shadow` exactly when the kind is `Shadow` (step 4's match).
+        let raw = if is_shadow {
+            ShadowEntry {
                 seq: pl.seq,
-                kind,
+                compat_flags: 0,
+                name: pl.name,
+                tag: pl.tag,
+                header_a: pl.offset,
+                header_b: pl.offset + block,
+                capacity: pl.capacity,
+                span_start: pl.offset,
+                span_end: pl.offset + pl.extent,
+                footprint_seq: meta_seq,
+            }
+            .to_raw()
+        } else {
+            Entry2 {
+                seq: pl.seq,
+                kind: pl.kind,
                 flags: pl.flags,
                 compat_flags: 0,
                 name: pl.name,
@@ -466,21 +484,7 @@ where
                 span_end: pl.offset + pl.extent,
                 footprint_seq: meta_seq,
             }
-            .to_raw(),
-            Some(_) => return Err(corrupt()),
-            None => ShadowEntry {
-                seq: pl.seq,
-                compat_flags: 0,
-                name: pl.name,
-                tag: pl.tag,
-                header_a: pl.offset,
-                header_b: pl.offset + block,
-                capacity: pl.capacity,
-                span_start: pl.offset,
-                span_end: pl.offset + pl.extent,
-                footprint_seq: meta_seq,
-            }
-            .to_raw(),
+            .to_raw()
         };
         let payload = {
             let v2 = meta.v2.as_deref().ok_or_else(corrupt)?;
@@ -547,7 +551,7 @@ where
             map,
             header_at: [pl.offset, pl.offset + block],
             header: Mutex::new(header),
-            frontier: (pl.kind == Kind::Append).then(|| {
+            frontier: (pl.kind == RegionKind::Append).then(|| {
                 AppendFrontier::new(
                     0,
                     pl.data_size,
@@ -561,7 +565,7 @@ where
             }),
             // An append region's position is known from the start (a
             // shadow region has none: as the open makes it).
-            positioned: std::sync::atomic::AtomicBool::new(pl.kind != Kind::Shadow),
+            positioned: std::sync::atomic::AtomicBool::new(pl.kind != RegionKind::Shadow),
             force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             read_only: std::sync::atomic::AtomicBool::new(false),
             superseded: false,
@@ -591,7 +595,7 @@ where
         let inner = &self.inner;
         let h = RegionHeader2 {
             region_id: pl.id,
-            kind: pl.kind.public().ok_or_else(corrupt)?,
+            kind: pl.kind,
             state: RegionState::Ready,
             fill: pl.fill,
             flags: pl.flags,
@@ -859,7 +863,7 @@ where
         first: bool,
     ) -> Result<Option<Arc<LiveRegion>>, Error> {
         let inner = &self.inner;
-        let (pl, mut holds) = self.place2(name, kind.into(), opts, None, Some(copied), None)?;
+        let (pl, mut holds) = self.place2(name, kind, opts, None, Some(copied), None)?;
         // The runs are the data area, byte for byte (a backstop: the caller
         // bounds them to the data size).
         if runs.iter().map(|r| r.1).sum::<u64>() != pl.data_size {
@@ -924,10 +928,6 @@ where
             .any(|r| r.name == *name);
         if live
             || meta.unavailable.iter().any(|u| u.name == name.as_str())
-            || meta
-                .unavailable_shadow
-                .iter()
-                .any(|u| u.name == name.as_str())
             || meta.v2.as_deref().is_some_and(|v| {
                 v.reserved_names.contains(name) || v.claims.iter().any(|c| c.name == *name)
             })
@@ -1017,7 +1017,7 @@ where
 /// A format-2 provisioning placed, marked and claimed (phase 1), for
 /// [`Store::fill_and_commit2`].
 struct Placed {
-    kind: Kind,
+    kind: RegionKind,
     name: RegionName,
     tag: u32,
     flags: u8,
@@ -1039,7 +1039,7 @@ struct Placed {
     fill: FillPattern,
     fill_key: [u8; 16],
     generation: Generation,
-    /// A shadow region's geometry (`kind` is then `Kind::Shadow`).
+    /// A shadow region's geometry (`kind` is then `RegionKind::Shadow`).
     shadow: Option<Geometry>,
     /// A shadow region `copy_store` recreates: its source's root used.
     root: Option<CopiedRoot>,
@@ -1093,7 +1093,7 @@ where
         opts: crate::RegionOptions,
         copied: &crate::copy::CopyAttrs,
     ) -> Result<Pushed<P>, Error> {
-        let (pl, holds) = self.place2(name, kind.into(), opts, None, Some(copied), None)?;
+        let (pl, holds) = self.place2(name, kind, opts, None, Some(copied), None)?;
         Ok(Pushed {
             pl,
             holds,

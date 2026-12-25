@@ -125,8 +125,8 @@ pub use store_io_engine::{
     DurableReceipt, MAX_SET_STORES, Outstanding, Packed, QosReport, RegionKind, RegionOptions,
     RegionPos, Repair, SWAP_LOCK, ScanItem, ScanOptions, ScanSummary, SetStats, ShadowCause,
     ShadowCommit, ShadowLoss, ShadowOptions, ShadowRollback, ShareBlocks, SharedCopy, SpaceReport,
-    StoreOptions, StoreReport, SwapReport, TagSpace, Unavailable, UnavailableRegion,
-    UnavailableShadow, UnshareReport, WriteTicket,
+    StoreOptions, StoreReport, SwapReport, TagSpace, Unavailable, UnavailableRegion, UnshareReport,
+    WriteTicket,
 };
 /// A read stream's items and options ([`ReadStream`]).
 pub use store_io_engine::{Chunk, StreamOptions};

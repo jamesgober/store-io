@@ -195,8 +195,8 @@ impl RegionInfo {
     }
 
     /// Whether a restore into a store of blocks of `block_size` can take
-    /// it as it says, checked as untrusted input: a valid name, a non-zero
-    /// generation, the block size the target's (a power of two from 512 to
+    /// it as it says, checked as untrusted input: a valid name, a kind an
+    /// export holds (no shadow region), a non-zero generation, the block size the target's (a power of two from 512 to
     /// 65,536), a data size and cap in whole blocks with the cap at least
     /// the data size, a durable length only on an append region not
     /// exported in full and at most its data size, an object length only
@@ -210,6 +210,13 @@ impl RegionInfo {
     pub fn validate(&self, block_size: u64) -> Result<(), Error> {
         let bad = || not_written(NotWrittenCause::InvalidOptions, ErrorContext::default());
         if RegionName::new(&self.name).is_err() || self.generation == 0 {
+            return Err(bad());
+        }
+        // Only these are exported: a shadow region is refused at the plan.
+        if !matches!(
+            self.kind,
+            RegionKind::Append | RegionKind::Page | RegionKind::Slot
+        ) {
             return Err(bad());
         }
         let block = self.block_size;

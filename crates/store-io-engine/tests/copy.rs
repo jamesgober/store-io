@@ -137,6 +137,7 @@ fn same(p: &SimPlatform, src: &Store<SimPlatform>) -> Store<SimPlatform> {
                 let (a, b) = (src.slot(name).unwrap(), dst.slot(name).unwrap());
                 assert_eq!(a.read(), b.read(), "{name}");
             }
+            other => panic!("{name}: {other:?}"),
         }
     }
     let tags = |s: &Store<SimPlatform>| {

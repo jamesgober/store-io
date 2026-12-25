@@ -345,7 +345,7 @@ pub(crate) struct Facts {
     /// The source region (a full copy reads its runs and extra extent).
     pub(crate) source: std::sync::Arc<LiveRegion>,
     /// A shadow region (`kind` is then `Page`, unused: a shadow region has
-    /// no public kind in 0.6.x, D-202): its root used. Only a copy's plan
+    /// D-202): its root used. Only a copy's plan
     /// holds one (an export's refuses a shadow region, D-203 Q4).
     pub(crate) shadow: Option<ShadowFacts>,
 }
@@ -1019,7 +1019,7 @@ where
     /// with the gate still live is the listed generation's, and one a retire
     /// may have changed fails `StaleGeneration`, before it is decoded.
     fn header_facts(&self, r: &LiveRegion) -> Result<HeaderFacts, Error> {
-        if r.kind == crate::store::Kind::Shadow {
+        if r.kind == RegionKind::Shadow {
             return Self::shadow_facts(r);
         }
         let inner = &self.inner;
@@ -1049,7 +1049,7 @@ where
                 .ok_or_else(crate::store::corrupt)?;
             (m.fill, m.fill_key, false)
         };
-        let object = if r.kind == crate::store::Kind::Slot {
+        let object = if r.kind == RegionKind::Slot {
             committed_object(&header, &inner.layout)
         } else {
             None
@@ -1139,7 +1139,7 @@ where
         let format_2 = self.inner.layout.format == FORMAT_2;
         // A format-1 slot's header-pair generation counts its commits; a
         // slot is never recycled, so its region generation is 1.
-        let generation = if !format_2 && r.kind == crate::store::Kind::Slot {
+        let generation = if !format_2 && r.kind == RegionKind::Slot {
             1
         } else {
             r.generation.get()
@@ -1148,10 +1148,7 @@ where
         // A slot's object is whole as committed: never copied "in full";
         // nor a shadow region, whose data area is its capacity and copied
         // whole, byte for byte.
-        let full = if matches!(
-            r.kind,
-            crate::store::Kind::Slot | crate::store::Kind::Shadow
-        ) {
+        let full = if matches!(r.kind, RegionKind::Slot | RegionKind::Shadow) {
             None
         } else {
             self.full_copy(meta, r, regions)
@@ -1159,22 +1156,9 @@ where
         let data_size = full
             .as_ref()
             .map_or(r.map.len(), |(ranges, _)| ranges.iter().map(|x| x.1).sum());
-        // A shadow region has no public kind in 0.6.x: its facts carry its
-        // root, and `kind` is a placeholder no path of a shadow region reads.
-        let kind = r
-            .kind
-            .public()
-            .or_else(|| h.shadow.as_ref().map(|_| RegionKind::Page))
-            .ok_or(Error::NotWritten {
-                cause: NotWrittenCause::NotReady,
-                ctx: ErrorContext {
-                    region: Some(r.id),
-                    range: None,
-                },
-            })?;
         Ok(Facts {
             name: r.name.as_str().to_owned(),
-            kind,
+            kind: r.kind,
             data_size,
             // A capped region copied in full holds all of it.
             cap: h.capped.then(|| r.map.capacity().max(data_size)),
@@ -1248,7 +1232,7 @@ where
         // record holds one): refused, named, before its header is read.
         if let Some(r) = regions
             .iter()
-            .find(|r| !shadows && r.kind == crate::store::Kind::Shadow)
+            .find(|r| !shadows && r.kind == RegionKind::Shadow)
         {
             return Err(refused(NotWrittenCause::NotReady, Some(r.id)));
         }
@@ -1283,9 +1267,6 @@ where
                 if let Some(u) = meta.unavailable.iter().find(|u| u.name == **n) {
                     return Err(refused(NotWrittenCause::NotReady, Some(u.id)));
                 }
-                if let Some(u) = meta.unavailable_shadow.iter().find(|u| u.name == **n) {
-                    return Err(refused(NotWrittenCause::NotReady, Some(u.id)));
-                }
                 return Err(refused(NotWrittenCause::InvalidOptions, None));
             }
         }
@@ -1308,9 +1289,6 @@ where
             }
         } else {
             if let Some(u) = meta.unavailable.first() {
-                return Err(refused(NotWrittenCause::NotReady, Some(u.id)));
-            }
-            if let Some(u) = meta.unavailable_shadow.first() {
                 return Err(refused(NotWrittenCause::NotReady, Some(u.id)));
             }
             // An entry whose kind or name does not decode (a newer release's)
@@ -1648,7 +1626,7 @@ where
             // Empty: every other one was copied as its fill (D-137). A
             // region with data reaching here would be committed holding its
             // fill instead: refused (a backstop).
-            RegionKind::Page | RegionKind::Append => {
+            _ => {
                 if f.data_size != 0 {
                     return Err(crate::store::corrupt());
                 }

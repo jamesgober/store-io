@@ -6,8 +6,9 @@
 use std::path::{Path, PathBuf};
 
 use store_io_buf::{BufPool, PoolConfig};
-use store_io_engine::{CONTAINER, Store, StoreOptions};
+use store_io_engine::{CONTAINER, Store, StoreOptions, UnavailableRegion};
 use store_io_format::crc32c::crc32c;
+use store_io_format::meta::RegionKind;
 use store_io_format::meta2::{PageHeader, encode_page};
 use store_io_format::slot::{FORMAT_2, SlotFields, SlotIndex, encode};
 use store_io_platform::{CompletionBuf, FileMode, FileName, IoOp, Platform, Queue, QueueConfig};
@@ -46,6 +47,22 @@ pub(crate) fn create(p: &SimPlatform) -> Store<SimPlatform> {
 
 pub(crate) fn open(p: &SimPlatform) -> Store<SimPlatform> {
     Store::open(p.clone(), Path::new(DIR), opts()).unwrap()
+}
+
+/// The names of the ready shadow regions.
+pub(crate) fn shadows(s: &Store<SimPlatform>) -> Vec<String> {
+    let of_kind = s.regions().into_iter();
+    of_kind
+        .filter(|(_, k)| *k == RegionKind::Shadow)
+        .map(|(n, _)| n)
+        .collect()
+}
+
+/// The shadow regions the open could not use.
+pub(crate) fn shadows_gone(s: &Store<SimPlatform>) -> Vec<UnavailableRegion> {
+    let mut gone = s.unavailable_regions();
+    gone.retain(|u| u.kind == RegionKind::Shadow);
+    gone
 }
 
 /// Power fails with the store still open: no clean close.

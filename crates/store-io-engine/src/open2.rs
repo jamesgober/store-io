@@ -22,7 +22,7 @@ use crate::footprint::{Extent, FreeMap, Unavailable as Gone, Usable, settle, sha
 use crate::frontier::AppendFrontier;
 use crate::gate::Gate;
 use crate::layout::Layout;
-use crate::report::{ShadowCause, ShadowLoss, ShadowRollback, UnavailableShadow};
+use crate::report::{ShadowCause, ShadowLoss, ShadowRollback};
 use crate::shadow_open::{Place, Reader, check_shadow};
 use crate::shadow_state::ShadowState;
 use crate::slots::{PairAt, PairRead, pair_of};
@@ -40,9 +40,6 @@ pub(crate) struct Regions2 {
     /// Regions the table names that cannot be used (their names stay
     /// reserved).
     pub(crate) unavailable: Vec<UnavailableRegion>,
-    /// Shadow regions the table names that cannot be used (their names
-    /// stay reserved).
-    pub(crate) unavailable_shadow: Vec<UnavailableShadow>,
     /// Free space past the table area.
     pub(crate) free: FreeMap,
     /// Per-tag usage `(tag, logical, physical)` of every entry that passed
@@ -107,7 +104,7 @@ struct Checked {
     /// whatever its header says, its header read all the same.
     short: bool,
     /// A shadow region (kind 4): `entry` then stands in for its entry
-    /// (kind Page, one extent, `data_size == capacity`), and this holds
+    /// (one extent, `data_size == capacity`), and this holds
     /// what the section 22 judge found.
     shadow: Option<Box<ShadowFound>>,
 }
@@ -125,7 +122,7 @@ struct ShadowFound {
 fn stand_in(e: &ShadowEntry) -> Entry2 {
     Entry2 {
         seq: e.seq,
-        kind: RegionKind::Page,
+        kind: RegionKind::Shadow,
         flags: 0,
         compat_flags: e.compat_flags,
         name: e.name,
@@ -242,7 +239,6 @@ pub(crate) fn check_regions<Q: Queue>(
     )> = Vec::new();
     let mut usage: Vec<(u32, u64, u64)> = Vec::new();
     let mut unavailable = Vec::new();
-    let mut unavailable_shadow = Vec::new();
     let mut read_only_reason = None;
     let mut reserved_names = Vec::new();
     let mut cut_short = false;
@@ -333,11 +329,11 @@ pub(crate) fn check_regions<Q: Queue>(
                             entry_name,
                         });
                         match entry_name {
-                            // Listed apart, never cut: the list keeps its
-                            // name reserved.
-                            Some(name) => unavailable_shadow.push(UnavailableShadow {
+                            // Never cut: the list keeps its name reserved.
+                            Some(name) => unavailable.push(UnavailableRegion {
                                 name: name.as_str().to_owned(),
                                 id: RegionId::from_raw(id),
+                                kind: RegionKind::Shadow,
                                 reason: if short {
                                     Unavailable::ContainerShort {
                                         needed: raw.span_end,
@@ -744,20 +740,12 @@ pub(crate) fn check_regions<Q: Queue>(
                     .map(|ranges| (e.name, ranges.clone())),
                 entry_name: Some(e.name),
             });
-            if c.shadow.is_some() {
-                unavailable_shadow.push(UnavailableShadow {
-                    name: e.name.as_str().to_owned(),
-                    id: RegionId::from_raw(c.id),
-                    reason,
-                });
-            } else {
-                unavailable.push(UnavailableRegion {
-                    name: e.name.as_str().to_owned(),
-                    id: RegionId::from_raw(c.id),
-                    kind: e.kind,
-                    reason,
-                });
-            }
+            unavailable.push(UnavailableRegion {
+                name: e.name.as_str().to_owned(),
+                id: RegionId::from_raw(c.id),
+                kind: e.kind,
+                reason,
+            });
             continue;
         }
         let s = verdict.unwrap_or_default();
@@ -805,7 +793,7 @@ pub(crate) fn check_regions<Q: Queue>(
             live.push(Arc::new(LiveRegion {
                 id: RegionId::from_raw(c.id),
                 name: e.name,
-                kind: Kind::Shadow,
+                kind: RegionKind::Shadow,
                 generation,
                 map: crate::regionmap::RegionMap::from_extents(&c.extents, e.capacity),
                 header_at: [e.header_a, e.header_b],
@@ -841,7 +829,7 @@ pub(crate) fn check_regions<Q: Queue>(
         live.push(Arc::new(LiveRegion {
             id: RegionId::from_raw(c.id),
             name: e.name,
-            kind: e.kind.into(),
+            kind: e.kind,
             generation,
             map,
             header_at: [e.header_a, e.header_b],
@@ -893,7 +881,6 @@ pub(crate) fn check_regions<Q: Queue>(
     Ok(Regions2 {
         live,
         unavailable,
-        unavailable_shadow,
         free,
         usage,
         read_only_reason,

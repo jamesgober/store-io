@@ -160,6 +160,10 @@ pub(crate) fn summary(s: &Store<SimPlatform>) -> String {
                 .ok()
                 .and_then(|x| x.read())
                 .map_or(0, |o| o.len() as u64),
+            store_io_format::meta::RegionKind::Shadow => s
+                .shadow_region(name)
+                .map_or(u64::MAX, |r| u64::from(r.pages()) * r.page_size() as u64),
+            other => panic!("{name}: {other:?}"),
         })
         .collect();
     let m = &s.report().metadata;

@@ -27,6 +27,7 @@ use store_io_core::error::{
 };
 use store_io_core::id::Generation;
 use store_io_format::crc32c::crc32c;
+use store_io_format::meta::RegionKind;
 use store_io_format::shadow::{Entry, Geometry, Level, TreePage, decode_root, decode_tree_page};
 use store_io_platform::Platform;
 
@@ -36,7 +37,7 @@ use crate::lifecycle::retired_error;
 use crate::open2::rollback_of;
 use crate::report::ShadowRollback;
 use crate::shadow_state::{self, CacheKey, ShadowState};
-use crate::store::{Kind, LiveRegion, Store};
+use crate::store::{LiveRegion, Store};
 
 impl<P: Platform> Store<P>
 where
@@ -48,10 +49,10 @@ where
     ///
     /// [`Error::NotFound`] if no ready shadow region has that name;
     /// `Corruption` naming the region if the table names it but the open
-    /// could not use it ([`Store::unavailable_shadow_regions`]); a page,
+    /// could not use it ([`Store::unavailable_regions`]); a page,
     /// append or slot region of that name is not found here.
     pub fn shadow_region(&self, name: &str) -> Result<ShadowRegion<P>, Error> {
-        let state = self.find(name, Kind::Shadow, Named::Region)?;
+        let state = self.find(name, RegionKind::Shadow, Named::Region)?;
         let Some(geometry) = shadow_state::of(&state).map(|s| s.geometry) else {
             return Err(corrupt(&state, None));
         };

@@ -648,6 +648,7 @@ fn test_region_info_validate_refuses_each_bad_field() {
     push(&page_info, &|i| i.name = String::new());
     push(&page_info, &|i| i.name = "x".repeat(25));
     push(&page_info, &|i| i.generation = 0);
+    push(&page_info, &|i| i.kind = RegionKind::Shadow);
     push(&page_info, &|i| i.block_size = 2 * B);
     push(&page_info, &|i| i.data_size = B + 1);
     push(&page_info, &|i| i.cap = Some(B));

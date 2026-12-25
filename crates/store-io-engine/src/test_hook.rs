@@ -290,7 +290,7 @@ where
     let r = s
         .regions_snapshot()
         .into_iter()
-        .find(|r| r.name.as_str() == name && r.kind == crate::store::Kind::Shadow)?;
+        .find(|r| r.name.as_str() == name && r.kind == store_io_format::meta::RegionKind::Shadow)?;
     let st = crate::shadow_state::of(&r)?;
     let inner = st
         .inner
@@ -334,7 +334,7 @@ where
 {
     s.find(
         name,
-        crate::store::Kind::Shadow,
+        store_io_format::meta::RegionKind::Shadow,
         store_io_core::error::Named::Region,
     )
     .map(|_| ())

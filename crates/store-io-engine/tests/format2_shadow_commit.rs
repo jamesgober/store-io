@@ -577,7 +577,7 @@ fn test_every_crash_of_a_commit_over_two_maps_after_a_reopen() {
         },
         |p, case| {
             let s = open(p);
-            assert!(s.unavailable_shadow_regions().is_empty(), "{case:?}");
+            assert!(shadows_gone(&s).is_empty(), "{case:?}");
             let r = s.shadow_region("sh").unwrap();
             assert!(r.rollback().is_none(), "{case:?}");
             assert_eq!(read(&r, 0), page(2, 0), "{case:?}");
@@ -828,7 +828,7 @@ fn every_crash_of_a_commit(device: Device) {
         },
         |p, case| {
             let s = open(p);
-            assert!(s.unavailable_shadow_regions().is_empty(), "{case:?}");
+            assert!(shadows_gone(&s).is_empty(), "{case:?}");
             let r = s.shadow_region("sh").unwrap();
             let rb = s.report().metadata.shadow_rollbacks.clone();
             match r.version() {

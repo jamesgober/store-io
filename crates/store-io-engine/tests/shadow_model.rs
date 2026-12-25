@@ -287,9 +287,9 @@ impl Life {
     ) -> (Store<SimPlatform>, ShadowRegion<SimPlatform>, u64) {
         let s = open(&self.p);
         assert!(
-            s.unavailable_shadow_regions().is_empty(),
+            shadows_gone(&s).is_empty(),
             "a correct writer's region unavailable: {:?}: {}",
-            s.unavailable_shadow_regions(),
+            shadows_gone(&s),
             self.log
         );
         let r = s.shadow_region("sh").unwrap();
@@ -726,7 +726,7 @@ impl Life {
         self.p.with_world(|w| w.faults_mut().bad_ranges.clear());
         let s = open(&self.p);
         assert!(s.shadow_region("sh").is_err(), "{}", self.log);
-        assert!(s.shadow_regions().is_empty() && s.unavailable_shadow_regions().is_empty());
+        assert!(shadows(&s).is_empty() && shadows_gone(&s).is_empty());
     }
 }
 

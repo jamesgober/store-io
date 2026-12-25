@@ -25,6 +25,7 @@ use store_io_core::error::{Error, NotWrittenCause};
 use store_io_engine::test_hook::shadow_probe;
 use store_io_engine::{ShadowOptions, Store};
 use store_io_format::fill::fill_keyed_v1;
+use store_io_format::meta::RegionKind;
 use store_io_format::shadow::{decode_root, decode_shadow_header};
 use store_io_format::slot::{Expect, FORMAT_1, FORMAT_2, SlotIndex, SlotStatus, validate};
 use store_io_sim::{SimConfig, SimPlatform};
@@ -111,11 +112,11 @@ fn test_provision_then_read() {
             assert!(out.iter().all(|&b| b == 0), "page {page} not zeros");
         }
         drop(snap);
-        assert_eq!(s.shadow_regions(), ["sh"]);
-        assert!(s.regions().is_empty(), "a shadow region is listed apart");
+        assert_eq!(shadows(&s), ["sh"]);
+        assert_eq!(s.regions().len(), 1);
         let found = audit(&p);
         let f = found.iter().find(|f| f.name == "sh").unwrap();
-        assert!(f.shadow);
+        assert_eq!(f.kind, RegionKind::Shadow);
         assert_eq!(f.header_at, [BASE, BASE + B]);
         assert_eq!(f.capacity, 18 * B);
         let a = slot_on_media(&p, f.id, BASE, SlotIndex::A);
@@ -172,7 +173,7 @@ fn test_provision_then_reopen() {
     drop(s);
     let s = open(&p);
     assert!(s.report().metadata.shadow_rollbacks.is_empty());
-    assert!(s.unavailable_shadow_regions().is_empty());
+    assert!(shadows_gone(&s).is_empty());
     assert_eq!(shadow_probe(&s, "sh").unwrap(), live, "the reopen's state");
     let r = s.shadow_region("sh").unwrap();
     assert_eq!((r.version(), r.free_pages(), r.physical()), (1, 709, 709));
@@ -216,7 +217,7 @@ fn test_options_at_each_bound() {
     // More directory pages than a 4 KiB root holds (241).
     assert_eq!(refused(ShadowOptions::new(16_000_000)), TooLarge);
     assert!(media(&p) == before, "a refusal wrote");
-    assert!(s.shadow_regions().is_empty());
+    assert!(shadows(&s).is_empty());
     // The least reserve: N is the format's least, 2 (4 + 2) + 3.
     let r = s
         .provision_shadow_region_with("least", ShadowOptions::new(4).reserve(0))
@@ -286,7 +287,7 @@ fn test_names_taken() {
     let gone = shadow(0, "gone", BASE, 4);
     write_shadow_entries(&p, 0, &[gone.entry]);
     let s = open(&p);
-    assert_eq!(s.unavailable_shadow_regions().len(), 1);
+    assert_eq!(shadows_gone(&s).len(), 1);
     let e = s.provision_shadow_region("gone", 4).unwrap_err();
     assert!(matches!(e, Error::AlreadyExists { .. }), "{e:?}");
     assert!(matches!(
@@ -372,9 +373,9 @@ fn every_crash_of_a_provisioning(config: fn(u64) -> SimConfig, device: &str) {
         |p, case| {
             let s = open(p);
             assert!(
-                s.unavailable_shadow_regions().is_empty(),
+                shadows_gone(&s).is_empty(),
                 "{case:?}: {:?}",
-                s.unavailable_shadow_regions()
+                shadows_gone(&s)
             );
             assert!(
                 s.report().metadata.shadow_rollbacks.is_empty(),

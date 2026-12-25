@@ -541,7 +541,6 @@ pub(crate) struct Policy {
 
 pub use crate::report::{
     Repair, ShadowCause, ShadowLoss, ShadowRollback, Unavailable, UnavailableRegion,
-    UnavailableShadow,
 };
 
 /// What the store learned about its device, and what it decided.
@@ -570,11 +569,6 @@ pub struct StoreReport {
     /// reason (D-090), as the open found them (repairs since:
     /// `Store::unavailable_regions`). Empty for a healthy store.
     pub unavailable: Vec<UnavailableRegion>,
-    /// Shadow regions the region table names that could not be opened,
-    /// with the reason, as the open found them (repairs since:
-    /// `Store::unavailable_shadow_regions`). Listed apart from
-    /// `unavailable`, whose kind cannot name a shadow region in 0.6.
-    pub unavailable_shadow: Vec<UnavailableShadow>,
     /// The container format (1 or 2).
     pub format: u16,
     /// Format 2: what the open found in the metadata (empty for format 1).
@@ -623,56 +617,15 @@ pub(crate) struct Meta {
     /// (the open's list, less those repaired since): lookups, the names
     /// taken and growth read this, never the open-time report.
     pub(crate) unavailable: Vec<UnavailableRegion>,
-    /// The shadow regions the table names that cannot be used, as they
-    /// stand now (as `unavailable`).
-    pub(crate) unavailable_shadow: Vec<UnavailableShadow>,
     /// What the store's repairs did, in order ([`Store::repairs`]).
     pub(crate) repairs: Vec<crate::report::Repair>,
-}
-
-/// A live region's kind: the public [`RegionKind`]s, and shadow regions
-/// (kind 4, `docs/FORMAT.md` section 22), which `RegionKind` gains only at
-/// 0.7 (adding a variant to an exhaustive public enum breaks semver,
-/// D-202).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
-    /// [`RegionKind::Append`].
-    Append,
-    /// [`RegionKind::Page`].
-    Page,
-    /// [`RegionKind::Slot`].
-    Slot,
-    /// A shadow-paged region: no public `RegionKind` in 0.6.x.
-    Shadow,
-}
-
-impl Kind {
-    /// The public kind, `None` for a shadow region.
-    pub(crate) fn public(self) -> Option<RegionKind> {
-        match self {
-            Self::Append => Some(RegionKind::Append),
-            Self::Page => Some(RegionKind::Page),
-            Self::Slot => Some(RegionKind::Slot),
-            Self::Shadow => None,
-        }
-    }
-}
-
-impl From<RegionKind> for Kind {
-    fn from(k: RegionKind) -> Self {
-        match k {
-            RegionKind::Append => Self::Append,
-            RegionKind::Page => Self::Page,
-            RegionKind::Slot => Self::Slot,
-        }
-    }
 }
 
 /// One live region.
 pub(crate) struct LiveRegion {
     pub(crate) id: RegionId,
     pub(crate) name: RegionName,
-    pub(crate) kind: Kind,
+    pub(crate) kind: RegionKind,
     pub(crate) generation: Generation,
     /// Where the data lies in the container (every file offset of the
     /// region's data comes from it).
@@ -952,15 +905,14 @@ where
     pub fn regions(&self) -> Vec<(String, RegionKind)> {
         self.regions_snapshot()
             .iter()
-            // Shadow regions have no public kind in 0.6.x: listed apart.
-            .filter_map(|r| Some((r.name.as_str().to_owned(), r.kind.public()?)))
+            .map(|r| (r.name.as_str().to_owned(), r.kind))
             .collect()
     }
 
     pub(crate) fn find(
         &self,
         name: &str,
-        kind: Kind,
+        kind: RegionKind,
         what: Named,
     ) -> Result<Arc<LiveRegion>, Error> {
         let name = RegionName::new(name).map_err(|_| Error::NotWritten {
@@ -977,18 +929,11 @@ where
         // A region the table names but open could not use is corrupt, not
         // missing: a caller must never mistake it for a fresh start (D-090).
         let meta = lock_meta(&self.inner.meta);
-        let gone = match kind {
-            Kind::Shadow => meta
-                .unavailable_shadow
-                .iter()
-                .find(|u| u.name == name.as_str())
-                .map(|u| (u.id, u.reason)),
-            _ => meta
-                .unavailable
-                .iter()
-                .find(|u| u.name == name.as_str() && Some(u.kind) == kind.public())
-                .map(|u| (u.id, u.reason)),
-        };
+        let gone = meta
+            .unavailable
+            .iter()
+            .find(|u| u.name == name.as_str() && u.kind == kind)
+            .map(|u| (u.id, u.reason));
         match gone {
             Some((id, reason)) => Err(Error::Corruption {
                 kind: reason.corruption_kind(),
@@ -1007,26 +952,6 @@ where
     #[must_use]
     pub fn unavailable_regions(&self) -> Vec<UnavailableRegion> {
         lock_meta(&self.inner.meta).unavailable.clone()
-    }
-
-    /// Names of the ready shadow regions (`docs/FORMAT.md` section 22),
-    /// which [`Self::regions`] leaves out: `RegionKind` cannot name them in
-    /// 0.6.
-    #[must_use]
-    pub fn shadow_regions(&self) -> Vec<String> {
-        self.regions_snapshot()
-            .iter()
-            .filter(|r| r.kind == Kind::Shadow)
-            .map(|r| r.name.as_str().to_owned())
-            .collect()
-    }
-
-    /// Shadow regions the region table names that open could not use,
-    /// with the reason, less any repaired since. Their names stay
-    /// reserved.
-    #[must_use]
-    pub fn unavailable_shadow_regions(&self) -> Vec<UnavailableShadow> {
-        lock_meta(&self.inner.meta).unavailable_shadow.clone()
     }
 
     /// Whether allocation is frozen now (format 2: a table page is stale
@@ -1397,18 +1322,5 @@ pub(crate) fn pair_region(volume: VolumeId, l: &Layout, e: &TableEntry) -> PairA
         log2: l.log2_block,
         format: l.format,
         numbered: false,
-    }
-}
-
-#[cfg(all(test, not(loom)))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_kind_maps_the_public_kinds_and_hides_shadow() {
-        for k in [RegionKind::Append, RegionKind::Page, RegionKind::Slot] {
-            assert_eq!(Kind::from(k).public(), Some(k));
-        }
-        assert_eq!(Kind::Shadow.public(), None);
     }
 }

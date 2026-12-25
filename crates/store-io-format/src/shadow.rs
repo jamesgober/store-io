@@ -984,8 +984,8 @@ pub struct ShadowEntry {
 }
 
 /// The entry checks of `docs/FORMAT.md` section 8 for a kind-4 entry,
-/// in their order. (`RawEntry::check` refuses kind 4: a shadow region
-/// has its own entry type until `RegionKind` can name it.)
+/// in their order. (`RawEntry::check` refuses kind 4: a shadow region's
+/// entry is this type.)
 ///
 /// # Errors
 ///
@@ -1023,9 +1023,9 @@ impl ShadowEntry {
     /// state Ready, flags 0, one extent, `data_size == capacity`.
     #[must_use]
     pub fn to_raw(&self) -> RawEntry {
-        let mut raw = Entry2 {
+        Entry2 {
             seq: self.seq,
-            kind: RegionKind::Page,
+            kind: RegionKind::Shadow,
             flags: 0,
             compat_flags: self.compat_flags,
             name: self.name,
@@ -1039,9 +1039,7 @@ impl ShadowEntry {
             span_end: self.span_end,
             footprint_seq: self.footprint_seq,
         }
-        .to_raw();
-        raw.kind = KIND;
-        raw
+        .to_raw()
     }
 
     /// What [`prepare`] checks each slot's header against, for the entry

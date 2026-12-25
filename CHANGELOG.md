@@ -118,6 +118,14 @@ The advice was wrong, not the code: no copy or import changes its source.
   `PowerSafe` for a store open at `FlushRequired`; now it gives the
   class the store has. Migration: `StoreReport::shared` is a method,
   `report.shared()`.
+- Format and engine: **shadow regions are regions like the others**:
+  `RegionKind` has `Shadow` and is `#[non_exhaustive]`, `regions()`
+  lists them, and `unavailable_regions()` and `StoreReport::unavailable`
+  list one that open could not use. `UnavailableRegion` has `Display`.
+  Nothing on disk changes. An import refuses a region said to be of the
+  kind (no export holds one yet). Migration: a `match` on `RegionKind`
+  needs a wildcard arm, and code that acts on every region `regions()`
+  returns must expect shadow regions among them.
 - Platform: **`RangeState` carries `shared_bytes`**, from the one reading
   of the extent map; an open that finds sharing reads the map once, not
   twice.
@@ -131,6 +139,12 @@ The advice was wrong, not the code: no copy or import changes its source.
 - Core: **`decide_shared`**: set `FsFacts::shared` and call `decide`.
 - Platform: **`Platform::shared_bytes`**: `RangeState::shared_bytes`. A
   backend that had it returns the count from `range_state`.
+- Engine and facade: **`Store::shadow_regions`** and
+  `unavailable_shadow_regions`, `StoreReport::unavailable_shadow`,
+  `UnavailableShadow` and `Repair::ShadowEntryReleased`: use
+  `regions()`, `unavailable_regions()`, `StoreReport::unavailable`,
+  `UnavailableRegion` and `Repair::EntryReleased`, and select
+  `RegionKind::Shadow`.
 - Engine and facade: **`HostOptions`**, `Store::create_with_host`,
   `open_with_host` and `open_readonly_with_host`. Migration:
   `create_with_host(path, opts, HostOptions::default().numa(p))` becomes

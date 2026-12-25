@@ -388,8 +388,8 @@ M = [
  (PROVISION_SRC, '                inner.domain.poison(FirstCause {\n                    op: Some(Op::Write),\n                    raw,\n                });\n                self.wake_frontiers();', '                let _ = inner;\n                self.wake_frontiers();'),
  ("crates/store-io-engine/src/region.rs", "        if self.store.inner.read_only || self.state.is_read_only() {\n            return Err(Error::NotWritten {\n                cause: NotWrittenCause::ReadOnly,", "        if self.state.is_read_only() {\n            return Err(Error::NotWritten {\n                cause: NotWrittenCause::ReadOnly,"),
  # D-090: unavailable regions are reported and never NotFound
- ("crates/store-io-engine/src/store.rs", ".find(|u| u.name == name.as_str() && Some(u.kind) == kind.public())", ".find(|u| u.name == name.as_str() && Some(u.kind) == kind.public() && false)"),
- ("crates/store-io-engine/src/open.rs", "            io: platform.io_path(),\n            unavailable,\n            unavailable_shadow: Vec::new(),\n            format:", "            io: platform.io_path(),\n            unavailable: {\n                drop(unavailable);\n                Vec::new()\n            },\n            unavailable_shadow: Vec::new(),\n            format:"),
+ ("crates/store-io-engine/src/store.rs", ".find(|u| u.name == name.as_str() && u.kind == kind)", ".find(|u| u.name == name.as_str() && u.kind == kind && false)"),
+ ("crates/store-io-engine/src/open.rs", "            io: platform.io_path(),\n            unavailable,\n            format:", "            io: platform.io_path(),\n            unavailable: {\n                drop(unavailable);\n                Vec::new()\n            },\n            format:"),
  # Read errors are classified and media errors name the exact range
  ('crates/store-io-engine/src/settle.rs', '        Err(raw) if is_media_error(raw) => {', '        Err(raw) if true || is_media_error(raw) => {'),
  ("crates/store-io-engine/src/io.rs", "self.first_unreadable(r, start, end).unwrap_or((start, end));", "self.first_unreadable(r, start, end).map(|_| (start, end)).unwrap_or((start, end));"),
@@ -730,7 +730,7 @@ M = [
  # E2b/E3 C5 review: the entry names its own page write; that write's
  # meta_seq is the one chosen first (a torn one heals); free bytes leave
  # reservations out
- ('crates/store-io-engine/src/provision2.rs', '                footprint_seq: meta_seq,\n            }\n            .to_raw(),\n            Some(_)', '                footprint_seq: 1,\n            }\n            .to_raw(),\n            Some(_)', F2P),
+ ('crates/store-io-engine/src/provision2.rs', '                footprint_seq: meta_seq,\n            }\n            .to_raw()\n        };', '                footprint_seq: 1,\n            }\n            .to_raw()\n        };', F2P),
  ('crates/store-io-engine/src/v2.rs', '    let mut next = plan_next(&page.pair, payload, owner_generation)?;\n    next.meta_seq = meta_seq;', '    let mut next = plan_next(&page.pair, payload, owner_generation)?;\n    next.meta_seq = meta_seq + 1;', F2P),
  ('crates/store-io-engine/src/space.rs', '                released: v2.free.free_bytes().saturating_sub(acct.reserved()),', '                released: v2.free.free_bytes(),', F2P),
  # E4 C8: growth within capacity: the fill flushed and verified before the
@@ -1075,7 +1075,7 @@ M = [
  ('crates/store-io-engine/src/directory.rs', "            | '\\u{E0000}'..='\\u{E0FFF}'", "            | '\\u{E0001}'..='\\u{E0FFF}'"),
  ('crates/store-io-engine/src/dirmode.rs', "    round.is_ascii().then(|| round.to_ascii_lowercase())", "    (round.is_ascii() && false).then(|| round.to_ascii_lowercase())"),
  (COPY_SRC, "        } else {\n            r.generation.get()\n        };", "        } else {\n            r.generation.get() & 1\n        };", COPYT),
- (COPY_SRC, "let generation = if !format_2 && r.kind == crate::store::Kind::Slot {", "let generation = if !format_2 && r.kind == crate::store::Kind::Slot && false {", COPYT),
+ (COPY_SRC, "let generation = if !format_2 && r.kind == RegionKind::Slot {", "let generation = if !format_2 && r.kind == RegionKind::Slot && false {", COPYT),
  (COPY_SRC, '                fill_key: h.fill_key,\n                tag,', '                fill_key: [h.fill_key[0] ^ 1; 16],\n                tag,', COPYT),
  (COPY_SRC, "(m.fill, m.fill_key, false)", "(m.fill, [0; 16], false)", COPYT),
  (COPY_SRC, "                tag,\n            },", "                tag: tag & 0,\n            },", COPYT),
@@ -1196,7 +1196,7 @@ M = [
  (COPY_SRC, ".filter(|e| e.1 != r.id.get())", ".filter(|_| false)", COPYS),
  (COPY_SRC, "a < b + m && b < a + n;", "a < b + m && n > 0;", COPYS),
  (COPY_SRC, "a < b + m && b < a + n;", "b < a + n && m > 0;", COPYS),
- (COPY_SRC, "        let full = if matches!(\n            r.kind,\n            crate::store::Kind::Slot | crate::store::Kind::Shadow\n        ) {", "        let full = if false {", COPYS),
+ (COPY_SRC, "        let full = if matches!(r.kind, RegionKind::Slot | RegionKind::Shadow) {", "        let full = if false {", COPYS),
  (COPY_SRC, "            verified_up_to.push((f.name.clone(), *recorded));", "            verified_up_to.truncate(0);\n            let _ = recorded;", COPYS),
  (COPY_SRC, "            superseded.push(f.name.clone());", "            superseded.truncate(0);", COPYS),
  (COPY_SRC, '            omitted = Self::omitted_for_copy(&meta);', '            omitted = Self::omitted_for_copy(&meta).into_iter().filter(|_| false).collect();', COPYS),
@@ -1696,8 +1696,8 @@ M = [
  ("crates/store-io-engine/src/v2.rs", "            Ok(()) => next_meta_seq_of(&meta).ok(),", "            Ok(()) => next_meta_seq_of(&meta).ok().and(None),", MULTI_T),
  ("crates/store-io-engine/src/open.rs", "                crate::frontier::note_open(volume, id, epoch, found_seq);", "                crate::frontier::note_open(volume, id, epoch, found_seq.map(|s| s + 1));", MULTI_T),
  (AFTER_SRC, "        let Some(region) = region else {\n            return Err(not_written(NotWrittenCause::NotReady, c));\n        };", "        let Some(region) = region else {\n            continue;\n        };", MULTI_T),
- (AFTER_SRC, "        if region.kind != crate::store::Kind::Slot && region.generation != d.generation {", "        if region.kind != crate::store::Kind::Slot && region.generation != d.generation && false {", MULTI_T),
- (AFTER_SRC, "        if region.kind != crate::store::Kind::Slot && region.generation != d.generation {", "        if (region.kind != crate::store::Kind::Slot || true) && region.generation != d.generation {", MULTI_T),
+ (AFTER_SRC, "        if region.kind != RegionKind::Slot && region.generation != d.generation {", "        if region.kind != RegionKind::Slot && region.generation != d.generation && false {", MULTI_T),
+ (AFTER_SRC, "        if region.kind != RegionKind::Slot && region.generation != d.generation {", "        if (region.kind != RegionKind::Slot || true) && region.generation != d.generation {", MULTI_T),
  (AFTER_SRC, "        if d.epoch != store.epoch && region.frontier.is_some() {", "        if d.epoch != store.epoch && region.frontier.is_some() && false {", MULTI_T),
  (AFTER_SRC, "        if d.epoch != store.epoch && region.frontier.is_some() {", "        if d.epoch != store.epoch {", MULTI_T),
  (AFTER_SRC, "            if !region.positioned.load(Ordering::Acquire) {", "            if !region.positioned.load(Ordering::Acquire) && false {", MULTI_T),
@@ -1707,7 +1707,7 @@ M = [
  (AFTER_SRC, "            .iter()\n            .map(|r| OwnedPass::enter(r)", "            .iter()\n            .filter(|_| false)\n            .map(|r| OwnedPass::enter(r)", AFTER_RACE),
  (AFTER_SRC, "        .add(Counter::Dependencies, deps.len() as u64);", "        .add(Counter::Dependencies, deps.len() as u64 * 0);", DEPS_OBS),
  # AFTER: the append bit set by the ticket and copied by `receipt_for`.
- (IO_SRC, "            need: self.inner.domain.ticket(),\n            epoch: self.inner.epoch,\n            append: r.kind == crate::store::Kind::Append,", "            need: self.inner.domain.ticket(),\n            epoch: self.inner.epoch,\n            append: r.kind != r.kind,", MULTI_T),
+ (IO_SRC, "            need: self.inner.domain.ticket(),\n            epoch: self.inner.epoch,\n            append: r.kind == RegionKind::Append,", "            need: self.inner.domain.ticket(),\n            epoch: self.inner.epoch,\n            append: r.kind != r.kind,", MULTI_T),
  (IO_SRC, "            append: t.append,", "            append: false && t.append,", MULTI_T),
  # AFTER: every resume of the process recorded; a later open below the end counts.
  ("crates/store-io-engine/src/frontier.rs", ".is_some_and(|list| list.iter().any(|&(e, b)| e > epoch && b < through))", ".is_some_and(|list| list.iter().any(|&(e, b)| e >= epoch && b < through))", MULTI_T),
@@ -2873,7 +2873,7 @@ M = [
  (COMBINE_SRC, '        if staged == 0 {\n            return Ok(());', '        if staged == 0 && false {\n            return Ok(());', COMBINE_LIB),
  (COMBINE_SRC, '            f.claim().map_err(|cause| not_written(cause, ctx(state)))?;', '            let _ = f.claim();', COMBINET),
  # V10b1: the live kind, both-slot reads, a shadow region's state.
- ("crates/store-io-engine/src/store.rs", "            Self::Shadow => None,", "            Self::Shadow => Some(RegionKind::Page),", STORE_LIB_T),
+ ('crates/store-io-format/src/meta.rs', '            Self::Shadow => Err(MetaError::Field("kind")),', '            Self::Shadow => Ok(crate::shadow::KIND),', FORMAT),
  (ENGINE_SLOTS, "        if slots[i].status == SlotStatus::ReadError {", "        if false && slots[i].status == SlotStatus::ReadError {", ENGINE_SLOTS_T),
  (ENGINE_SLOTS, "        writer: if writer {", "        writer: if !writer {", ENGINE_SLOTS_T),
  (ENGINE_SLOTS, "    read_slots(q, file, pool, ats, depth, true)", "    read_slots(q, file, pool, ats, depth, false)", ENGINE_SLOTS_T),
@@ -2911,14 +2911,14 @@ M = [
  (V2, "    let last_writer = (!vm.clean_close).then_some(vm.base.owner_generation);", "    let last_writer = (!report.clean_close).then_some(vm.base.owner_generation);", F2SH),
  (SHADOW_OPEN, "    let written = (!named.is_empty()).then_some(named);", "    let written: Option<Vec<Extent>> = None.filter(|_: &Vec<Extent>| named.is_empty());", F2SH),
  (OPEN2, "            if let Some(r) = found.rollback {", "            if let Some(r) = found.rollback.filter(|_| false) {", F2SH),
- (OPEN2, "            if c.shadow.is_some() {\n                unavailable_shadow.push", "            if false && c.shadow.is_some() {\n                unavailable_shadow.push", F2SH),
+ (OPEN2, '        kind: RegionKind::Shadow,\n        flags: 0,', '        kind: RegionKind::Page,\n        flags: 0,', F2SH),
  (OPEN2, "                decoded: found.region_generation.map(|g| (g, !found.foreign)),", "                decoded: found.region_generation.map(|g| (g, true || found.foreign)),", F2SH),
  (OPEN2, "            if raw.kind == shadow::KIND {", "            if raw.kind == shadow::KIND + 1 {", F2SH),
- ("crates/store-io-engine/src/store.rs", "                .find(|u| u.name == name.as_str())\n                .map(|u| (u.id, u.reason)),\n            _ => meta", "                .find(|u| u.name == name.as_str() && false)\n                .map(|u| (u.id, u.reason)),\n            _ => meta", F2SH),
- ("crates/store-io-engine/src/store.rs", "            .filter(|r| r.kind == Kind::Shadow)", "            .filter(|r| r.kind != Kind::Shadow)", F2SH),
- ("crates/store-io-engine/src/provision2.rs", "                .unavailable_shadow\n                .iter()\n                .any(|u| u.name == name.as_str())", "                .unavailable_shadow\n                .iter()\n                .any(|u| u.name == name.as_str() && false)", F2SH),
- (REPAIR_SRC, "        let shadow = meta.unavailable_shadow.iter().position(|u| u.id == id);", "        let shadow = meta.unavailable_shadow.iter().position(|u| u.id == id && false);", F2SH),
- ("crates/store-io-engine/src/copy.rs", "            .find(|r| !shadows && r.kind == crate::store::Kind::Shadow)", "            .find(|r| !shadows && r.kind == crate::store::Kind::Shadow && false)", F2SH),
+ ('crates/store-io-engine/src/store.rs', '            .find(|u| u.name == name.as_str() && u.kind == kind)', '            .find(|u| u.name == name.as_str())', F2SH),
+ (OPEN2, '                                kind: RegionKind::Shadow,\n                                reason: if short {', '                                kind: RegionKind::Page,\n                                reason: if short {', F2SH),
+ (EXPORTINFO, '        if self.kind == RegionKind::Shadow {', '        if self.kind == RegionKind::Shadow && false {', EXPORTINFO_T),
+ ('crates/store-io-engine/src/export.rs', '            RegionKind::Append | RegionKind::Page | RegionKind::Slot\n        ) {', '            RegionKind::Append | RegionKind::Page | RegionKind::Slot | RegionKind::Shadow\n        ) {', EXPORT_T),
+ ("crates/store-io-engine/src/copy.rs", "            .find(|r| !shadows && r.kind == RegionKind::Shadow)", "            .find(|r| !shadows && r.kind == RegionKind::Shadow && false)", F2SH),
  (SHADOW_STATE, "        if rollback.is_none() && slots[at(other(used))].version().is_none() {", "        if false && rollback.is_none() && slots[at(other(used))].version().is_none() {", SHADOW_STATE_T),
  (SHADOW_STATE, "        if retired.values().flatten().any(|&p| is_free(p)) {", "        if false && retired.values().flatten().any(|&p| is_free(p)) {", SHADOW_STATE_T),
  (SHADOW_STATE, "            p >= physical\n                ||", "            p >= physical && false\n                ||", SHADOW_STATE_T),
@@ -2998,8 +2998,8 @@ M = [
  (SHADOW_STATE, "            .find(|&(&v, &n)| n > usize::from(Some(v) == base))", "            .find(|&(&v, &n)| n > usize::from(Some(v) == base && false))", F2SC),
  (LIFECYCLE2_SRC, "        if Self::shadow_busy(r) {", "        if false && Self::shadow_busy(r) {", F2SA),
  (LIFECYCLE2_SRC, "            Some(st) => vec![st.extent],", "            Some(_) => extents,", F2SA),
- (LIFECYCLE2_SRC, "            self.write_released(r, &mut header, w)", "            if r.kind == Kind::Shadow && false {\n                self.write_released(r, &mut header, w)\n            } else {\n                Ok(())\n            }", F2SA),
- ("crates/store-io-engine/src/lifecycle.rs", "        if r.kind == Kind::Slot || (r.kind == Kind::Shadow && how == Retire::Recycle) {", "        if r.kind == Kind::Slot || r.kind == Kind::Shadow {", F2SA),
+ (LIFECYCLE2_SRC, "            self.write_released(r, &mut header, w)", "            if r.kind == RegionKind::Shadow && false {\n                self.write_released(r, &mut header, w)\n            } else {\n                Ok(())\n            }", F2SA),
+ ("crates/store-io-engine/src/lifecycle.rs", "        if r.kind == RegionKind::Slot || (r.kind == RegionKind::Shadow && how == Retire::Recycle) {", "        if r.kind == RegionKind::Slot || r.kind == RegionKind::Shadow {", F2SA),
  # The V10c2 review's M1: a failure after the root's write is issued.
  (STORE_SRC, "            .map_err(WriteFate::Unknown)?;", "            .map_err(WriteFate::Refused)?;", F2SC),
  (STORE_SRC, "            Self::Unknown(_) => Error::DurabilityUnknown {", "            Self::Unknown(e) => e,\n            #[allow(unreachable_patterns)]\n            Self::Unknown(_) => Error::DurabilityUnknown {", F2SC),
@@ -3029,9 +3029,9 @@ M = [
  (FORMAT_SHADOW, "    let Some(two) = survivor.checked_add(2) else {", "    let Some(two) = survivor.checked_add(1) else {", FORMAT_SHADOW_T),
  (FORMAT_SHADOW, "        } if v > version => Loss::Lost(v),", "        } if v > version => Loss::NoneLost,", SHADOW_MODEL_T),
  # V10d: shadow regions copied.
- (COPY_SRC, "            .find(|r| !shadows && r.kind == crate::store::Kind::Shadow)", "            .find(|r| shadows && r.kind == crate::store::Kind::Shadow)", F2SCP),
+ (COPY_SRC, "            .find(|r| !shadows && r.kind == RegionKind::Shadow)", "            .find(|r| shadows && r.kind == RegionKind::Shadow)", F2SCP),
  (COPY_SRC, "        if now.rollback.is_some() {", "        if now.rollback.is_some() && false {", F2SCP),
- (COPY_SRC, "            .or_else(|| h.shadow.as_ref().map(|_| RegionKind::Page))\n", "", F2SCP),
+ (META2, '    w.u8(h.kind.plain()?)?;', '    w.u8(h.kind.to_u8())?;', FORMAT),
  (COPY_SRC, "            shadow: h.shadow,", "            shadow: None,", F2SCP),
  # Require refused before the target is created; `recreate` checks again
  # (each alone leaves the copy refused; the early one is seen by the

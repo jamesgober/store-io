@@ -226,7 +226,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(s) = Store::open_readonly(p.clone(), Path::new(DIR), opts()) else {
         return;
     };
-    let _ = s.unavailable_shadow_regions();
+    let _ = s.unavailable_regions();
     let _ = s.report();
     let Ok(r) = s.shadow_region("sh") else {
         return;

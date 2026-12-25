@@ -692,7 +692,7 @@ pub fn encode_region_header(
     }
     let mut w = Writer::new(out);
     w.u64(h.region_id)?;
-    w.u8(h.kind.to_u8())?;
+    w.u8(h.kind.plain()?)?;
     w.u8(h.state.to_u8())?;
     w.u8(h.fill.to_u8())?;
     w.u8(h.flags)?;

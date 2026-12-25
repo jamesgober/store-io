@@ -36,9 +36,6 @@ pub(crate) struct Found {
     /// winning copy.
     pub(crate) footprint_seq: u64,
     pub(crate) page_meta_seq: u64,
-    /// A shadow region (kind 4, which `RegionKind` cannot name: `kind`
-    /// then says `Page`).
-    pub(crate) shadow: bool,
 }
 
 /// A kind-4 entry audited (`docs/FORMAT.md` section 22): the entry checks,
@@ -197,7 +194,7 @@ fn audit_with(pf: &SimPlatform, dir: &str, allow_extra: bool) -> Vec<Found> {
                 );
                 found.push(Found {
                     name: e.name.as_str().to_owned(),
-                    kind: RegionKind::Page,
+                    kind: RegionKind::Shadow,
                     id,
                     data_offset: r[2].0,
                     data_size: e.capacity,
@@ -207,7 +204,6 @@ fn audit_with(pf: &SimPlatform, dir: &str, allow_extra: bool) -> Vec<Found> {
                     extra: None,
                     footprint_seq: e.footprint_seq,
                     page_meta_seq,
-                    shadow: true,
                 });
                 continue;
             }
@@ -263,7 +259,6 @@ fn audit_with(pf: &SimPlatform, dir: &str, allow_extra: bool) -> Vec<Found> {
                 extra: fp.extra,
                 footprint_seq: e.footprint_seq,
                 page_meta_seq,
-                shadow: false,
             });
         }
         assert_eq!(count, page.header.count, "page {p}: count");
@@ -668,12 +663,7 @@ pub(crate) fn audit_space_in(pf: &SimPlatform, dir: &str, s: &store_io_engine::S
     let space = s.space();
     assert_eq!(space.container, m.len() as u64, "the container is the file");
     let invalid = s.report().metadata.invalid_entries.clone();
-    let unavailable: Vec<u64> = s
-        .unavailable_regions()
-        .iter()
-        .map(|u| u.id.get())
-        .chain(s.unavailable_shadow_regions().iter().map(|u| u.id.get()))
-        .collect();
+    let unavailable: Vec<u64> = s.unavailable_regions().iter().map(|u| u.id.get()).collect();
     // Every allocated byte, as a union of ranges.
     let mut ranges: Vec<(u64, u64)> = vec![(0, table_end)];
     let mut in_regions = 0u64;
@@ -779,11 +769,7 @@ pub(crate) fn audit_space_in(pf: &SimPlatform, dir: &str, s: &store_io_engine::S
         space.container - allocated,
         "free space is the complement of what is allocated"
     );
-    let names = s
-        .unavailable_regions()
-        .into_iter()
-        .map(|u| u.name)
-        .chain(s.unavailable_shadow_regions().into_iter().map(|u| u.name));
+    let names = s.unavailable_regions().into_iter().map(|u| u.name);
     for name in names {
         let taken = s.provision_slot(&name).map(drop);
         assert!(

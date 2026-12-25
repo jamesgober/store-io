@@ -54,16 +54,6 @@ impl core::fmt::Display for StoreReport {
             writeln!(f, "model            {m}")?;
         }
         for u in &self.unavailable {
-            writeln!(
-                f,
-                "unavailable      region {:?} (id {}, {:?}): {}",
-                u.name,
-                u.id.get(),
-                u.kind,
-                u.reason
-            )?;
-        }
-        for u in &self.unavailable_shadow {
             writeln!(f, "unavailable      {u}")?;
         }
         writeln!(f, "format           {}", self.format)?;
@@ -181,12 +171,6 @@ pub enum Repair {
         /// The page.
         page: u32,
     },
-    /// `repair_unavailable`: an unavailable shadow region's table entry
-    /// released (its bytes untouched).
-    ShadowEntryReleased {
-        /// The region, as `unavailable_shadow_regions` listed it.
-        region: UnavailableShadow,
-    },
     /// `ShadowRegion::accept_rollback`: a shadow region's rollback
     /// accepted (what its lost root held is given up; the root used
     /// stamped above every number that root may have held).
@@ -194,33 +178,6 @@ pub enum Repair {
         /// The rollback as the open reported it.
         rollback: ShadowRollback,
     },
-}
-
-/// A shadow region the region table names that could not be opened
-/// (D-090, `docs/FORMAT.md` section 22). Listed apart from
-/// [`UnavailableRegion`], whose `kind` cannot name a shadow region in 0.6.
-/// Its name stays reserved.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct UnavailableShadow {
-    /// The region's name.
-    pub name: String,
-    /// The region's id.
-    pub id: RegionId,
-    /// Why it could not be opened.
-    pub reason: Unavailable,
-}
-
-impl core::fmt::Display for UnavailableShadow {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "shadow region {:?} (id {}): {}",
-            self.name,
-            self.id.get(),
-            self.reason
-        )
-    }
 }
 
 /// What a shadow region's rollback gave up (`docs/FORMAT.md` section 22).
@@ -319,4 +276,17 @@ pub struct UnavailableRegion {
     pub kind: RegionKind,
     /// Why it could not be opened.
     pub reason: Unavailable,
+}
+
+impl core::fmt::Display for UnavailableRegion {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "region {:?} (id {}, {:?}): {}",
+            self.name,
+            self.id.get(),
+            self.kind,
+            self.reason
+        )
+    }
 }

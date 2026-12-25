@@ -135,7 +135,6 @@ pub use stats::Outstanding;
 pub use store::{
     CONTAINER, DamagedSlot, Healed, MetadataReport, Repair, ShadowCause, ShadowLoss,
     ShadowRollback, SlotDamage, Store, StoreOptions, StoreReport, Unavailable, UnavailableRegion,
-    UnavailableShadow,
 };
 pub use store_io_buf::Registrar;
 pub use store_io_format::meta::{FillPattern, RegionKind};

@@ -120,6 +120,7 @@ fn data(s: &Store<SimPlatform>, name: &str, kind: RegionKind) -> Vec<u8> {
             x
         }
         RegionKind::Slot => s.slot(name).unwrap().read().unwrap_or_default(),
+        other => panic!("{name}: {other:?}"),
     }
 }
 

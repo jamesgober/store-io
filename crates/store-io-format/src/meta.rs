@@ -142,6 +142,7 @@ impl VolumeMeta {
 
 /// What a region is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum RegionKind {
     /// Positions are allocated by store-io from a tail; blocks are never rewritten.
     Append,
@@ -149,6 +150,11 @@ pub enum RegionKind {
     Page,
     /// A small object stored in the region's own header slot pair.
     Slot,
+    /// Logical pages over shadow-paged storage, changed by transactions
+    /// (`docs/FORMAT.md` section 22). Its entry and headers have layouts
+    /// of their own ([`crate::shadow`]): the plain decoders and encoders
+    /// here refuse the kind.
+    Shadow,
 }
 
 impl RegionKind {
@@ -157,9 +163,23 @@ impl RegionKind {
             Self::Append => 1,
             Self::Page => 2,
             Self::Slot => 3,
+            Self::Shadow => crate::shadow::KIND,
         }
     }
 
+    /// The kind as a plain record stores it.
+    ///
+    /// # Errors
+    ///
+    /// [`MetaError::Field`] for a shadow region, which has no plain record.
+    pub(crate) fn plain(self) -> Result<u8, MetaError> {
+        match self {
+            Self::Shadow => Err(MetaError::Field("kind")),
+            _ => Ok(self.to_u8()),
+        }
+    }
+
+    /// The kind of a plain record: never `Shadow` (see [`Self::Shadow`]).
     pub(crate) fn from_u8(v: u8) -> Result<Self, MetaError> {
         match v {
             1 => Ok(Self::Append),
@@ -342,7 +362,7 @@ pub fn encode_table(
     w.zeros(8)?;
     for e in entries {
         w.u32(e.region_id)?;
-        w.u8(e.kind.to_u8())?;
+        w.u8(e.kind.plain()?)?;
         w.u8(e.state.to_u8())?;
         w.u8(e.fill.to_u8())?;
         w.u8(0)?;
@@ -510,7 +530,7 @@ impl RegionMeta {
     pub fn encode(&self, out: &mut [u8]) -> Result<usize, MetaError> {
         let mut w = Writer::new(out);
         w.u32(self.region_id)?;
-        w.u8(self.kind.to_u8())?;
+        w.u8(self.kind.plain()?)?;
         w.u8(self.state.to_u8())?;
         w.u8(self.fill.to_u8())?;
         w.u8(0)?;
@@ -705,5 +725,32 @@ mod tests {
         assert_eq!(RegionMeta::decode(&buf), Ok(m));
         buf[4] = 9;
         assert_eq!(RegionMeta::decode(&buf), Err(MetaError::Field("kind")));
+    }
+
+    /// A shadow region has no plain record: neither encoder writes one,
+    /// and a stored 4 does not decode as one.
+    #[test]
+    fn test_plain_records_refuse_a_shadow_region() {
+        let refused = Err(MetaError::Field("kind"));
+        let mut m = RegionMeta {
+            region_id: 3,
+            kind: RegionKind::Page,
+            state: RegionState::Ready,
+            fill: FillPattern::Zeros,
+            data_offset: 65536,
+            data_size: 1 << 20,
+            fill_key: [0; 16],
+        };
+        let mut buf = [0u8; REGION_META_LEN];
+        assert_eq!(m.encode(&mut buf), Ok(REGION_META_LEN));
+        buf[4] = 4;
+        assert_eq!(RegionMeta::decode(&buf), Err(MetaError::Field("kind")));
+        m.kind = RegionKind::Shadow;
+        assert_eq!(m.encode(&mut buf), refused);
+        let mut e = entry(0, "sh", 16384, 4096);
+        let mut table = [0u8; 512];
+        assert!(encode_table(&mut table, 1, &[e]).is_ok());
+        e.kind = RegionKind::Shadow;
+        assert_eq!(encode_table(&mut table, 1, &[e]), refused);
     }
 }

@@ -270,6 +270,10 @@ impl RegionRecord {
         if self.cap.is_some_and(|c| c < self.data_size) {
             return Err(InfoError::Field("cap"));
         }
+        // A shadow region has no export record.
+        if self.kind == RegionKind::Shadow {
+            return Err(InfoError::Field("kind"));
+        }
         let slot = self.kind == RegionKind::Slot;
         if let Some(d) = self.durable_len {
             if self.kind != RegionKind::Append || self.full_copy || d > self.data_size {
@@ -1200,6 +1204,8 @@ mod tests {
         };
         let both = |e: &'static str| (Some(InfoError::Field(e)), Some(InfoError::Field(e)));
         assert_eq!(bad(&|r| r.generation = 0, a), both("generation"));
+        // No record holds a shadow region.
+        assert_eq!(bad(&|r| r.kind = RegionKind::Shadow, b), both("kind"));
         assert_eq!(bad(&|r| r.cap = Some(r.data_size - 1), a), both("cap"));
         assert_eq!(
             bad(&|r| r.durable_len = Some(r.data_size + 1), a),

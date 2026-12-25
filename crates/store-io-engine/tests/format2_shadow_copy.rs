@@ -176,7 +176,7 @@ fn copy_serves_the_root_used(seed: u64, keyed: bool) {
     assert_eq!(report.regions, 2);
     assert!(report.omitted.is_empty() && report.superseded.is_empty());
     let t = target(&p);
-    assert_eq!(t.shadow_regions(), ["sh"]);
+    assert_eq!(shadows(&t), ["sh"]);
     assert!(t.report().metadata.shadow_rollbacks.is_empty());
     assert_eq!(served(&t), want);
     let live = shadow_probe(&t, "sh").unwrap();

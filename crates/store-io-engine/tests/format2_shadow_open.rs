@@ -2,7 +2,7 @@
 //! 22; V10b2): crafted containers, their header pairs judged by section
 //! 22, the state each served region keeps (its free pages the complement
 //! of what both roots reach), the rollback reported, the regions that
-//! cannot be used listed apart, and what the store refuses meanwhile.
+//! cannot be used listed, and what the store refuses meanwhile.
 
 #![allow(
     clippy::unwrap_used,
@@ -91,14 +91,9 @@ fn test_a_provisioned_twin_pair_opens_with_no_rollback() {
     let st = open(&p);
     let r = st.report();
     assert!(r.unavailable.is_empty(), "{:?}", r.unavailable);
-    assert!(
-        r.unavailable_shadow.is_empty(),
-        "{:?}",
-        r.unavailable_shadow
-    );
     assert!(r.metadata.shadow_rollbacks.is_empty());
-    assert_eq!(st.shadow_regions(), ["sh"]);
-    assert!(st.regions().is_empty(), "no public kind names it");
+    assert_eq!(shadows(&st), ["sh"]);
+    assert_eq!(st.regions(), [("sh".to_owned(), RegionKind::Shadow)]);
     let probe = shadow_probe(&st, "sh").unwrap();
     assert_eq!(probe.physical, 18);
     assert!(probe.used_b, "the partner, one generation up");
@@ -118,7 +113,7 @@ fn test_a_provisioned_twin_pair_opens_with_no_rollback() {
     drop(st);
     // A reopen finds the same.
     let st = open(&p);
-    assert_eq!(st.shadow_regions(), ["sh"]);
+    assert_eq!(shadows(&st), ["sh"]);
     assert!(st.report().metadata.shadow_rollbacks.is_empty());
 }
 
@@ -204,7 +199,7 @@ fn test_a_read_only_open_reports_the_rollback_and_writes_nothing() {
     let before = media(&p);
     let st = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
     assert_eq!(st.report().metadata.shadow_rollbacks.len(), 1);
-    assert_eq!(st.shadow_regions(), ["sh"]);
+    assert_eq!(shadows(&st), ["sh"]);
     drop(st);
     assert!(media(&p) == before, "a read-only open wrote");
 }
@@ -233,11 +228,11 @@ fn test_an_unknown_ro_compat_bit_in_either_slot_serves_it_read_only() {
     }
 }
 
-/// Every way a shadow region cannot be used lands in `unavailable_shadow`
-/// with its reason, never in `unavailable`; a lookup gives `Corruption`
+/// Every way a shadow region cannot be used lands in `unavailable`
+/// with its kind and reason; a lookup gives `Corruption`
 /// naming it; its name stays taken; a repair releases it.
 #[test]
-fn test_each_unavailable_reason_is_listed_apart() {
+fn test_each_unavailable_reason_is_listed() {
     let p = fresh(1106);
     let span = shadow(0, "x", BASE, PAGES4).entry.span_end - BASE;
     let at = |i: u64| BASE + i * span;
@@ -301,12 +296,8 @@ fn test_each_unavailable_reason_is_listed_apart() {
     write_root(&p, s, 0, &root(SlotIndex::B, 2, 1, false, &other.dirs));
 
     let st = open(&p);
-    assert!(
-        st.report().unavailable.is_empty(),
-        "{:?}",
-        st.report().unavailable
-    );
-    assert!(st.shadow_regions().is_empty());
+    assert!(st.regions().is_empty());
+    assert!(shadows(&st).is_empty());
     let want = [
         Unavailable::HeaderReleased,
         Unavailable::HeaderMismatch,
@@ -316,8 +307,8 @@ fn test_each_unavailable_reason_is_listed_apart() {
         Unavailable::HeaderInvalid,
         Unavailable::EntryInvalid,
     ];
-    let listed = st.unavailable_shadow_regions();
-    assert_eq!(listed, st.report().unavailable_shadow);
+    let listed = shadows_gone(&st);
+    assert_eq!(listed, st.report().unavailable);
     for (i, (name, reason)) in names.iter().zip(want).enumerate() {
         let u = listed
             .iter()
@@ -333,6 +324,10 @@ fn test_each_unavailable_reason_is_listed_apart() {
             other => panic!("{name}: {other:?}"),
         }
         assert!(
+            matches!(st.page_region(name), Err(Error::NotFound { .. })),
+            "{name}: a lookup of another kind finds nothing"
+        );
+        assert!(
             matches!(
                 st.provision_page_region(name, 4 * B),
                 Err(Error::AlreadyExists { .. })
@@ -347,20 +342,20 @@ fn test_each_unavailable_reason_is_listed_apart() {
     assert!(
         st.report()
             .to_string()
-            .contains("unavailable      shadow region")
+            .contains("unavailable      region \"released\" (id 0, Shadow): ")
     );
     // A repair releases one; the record names it.
     let id = listed[0].id;
     st.repair_unavailable(id).unwrap();
     assert!(matches!(
         st.repairs().last(),
-        Some(Repair::ShadowEntryReleased { region }) if region.id == id
+        Some(Repair::EntryReleased { region }) if region.id == id
     ));
-    assert_eq!(st.unavailable_shadow_regions().len(), 6);
+    assert_eq!(shadows_gone(&st).len(), 6);
     st.provision_page_region(&listed[0].name, 4 * B).unwrap();
     drop(st);
     let st = open(&p);
-    assert_eq!(st.unavailable_shadow_regions().len(), 6);
+    assert_eq!(shadows_gone(&st).len(), 6);
 }
 
 /// A shadow region whose span reaches past the file's end is unavailable
@@ -378,8 +373,7 @@ fn test_a_cut_short_shadow_region_is_listed_with_its_need() {
     let file_len = media(&p).len() as u64;
     assert!(file_len < far.entry.span_end);
     let st = open(&p);
-    let u = st
-        .unavailable_shadow_regions()
+    let u = shadows_gone(&st)
         .into_iter()
         .find(|u| u.name == "far")
         .unwrap();
@@ -390,7 +384,7 @@ fn test_a_cut_short_shadow_region_is_listed_with_its_need() {
             actual: file_len,
         }
     );
-    assert_eq!(st.shadow_regions(), ["sh"]);
+    assert_eq!(shadows(&st), ["sh"]);
     assert!(st.report().metadata.shadow_rollbacks.is_empty());
 }
 
@@ -429,8 +423,8 @@ fn test_a_non_media_read_error_never_makes_a_root_damaged() {
                         st.report().metadata.shadow_rollbacks.is_empty(),
                         "read_only={read_only}: read {k} made a rollback"
                     );
-                    assert!(st.unavailable_shadow_regions().is_empty());
-                    assert_eq!(st.shadow_regions(), ["sh"]);
+                    assert!(shadows_gone(&st).is_empty());
+                    assert_eq!(shadows(&st), ["sh"]);
                 }
                 Err(Error::Io { raw, .. }) => {
                     assert_eq!(raw.code, 22, "read_only={read_only}: read {k}");
@@ -494,7 +488,7 @@ fn test_an_unshare_moves_a_shadow_regions_bytes_only() {
     assert!(media(&p) == before, "an unshare changed bytes");
     drop(st);
     let st = open(&p);
-    assert_eq!(st.shadow_regions(), ["sh"]);
+    assert_eq!(shadows(&st), ["sh"]);
     assert_eq!(shadow_probe(&st, "sh").unwrap().free, all_but(&s, &reach));
 }
 
@@ -604,11 +598,8 @@ fn test_an_unavailable_shadow_regions_named_extent_supersedes() {
     let h = shadow_header(&over, s.id(0) + 100, &b);
     write_shadow_slot(&p, &s, s.id(0), &b, &h);
     let st = open(&p);
-    assert_eq!(st.unavailable_shadow_regions().len(), 1);
-    assert_eq!(
-        st.unavailable_shadow_regions()[0].reason,
-        Unavailable::HeaderMismatch
-    );
+    assert_eq!(shadows_gone(&st).len(), 1);
+    assert_eq!(shadows_gone(&st)[0].reason, Unavailable::HeaderMismatch);
     assert_eq!(st.report().metadata.superseded.len(), 1);
     let live = st.append_region("live").unwrap();
     assert!(
@@ -646,7 +637,7 @@ fn test_a_superseded_or_unconfirmed_shadow_region_is_read_only() {
     provisioned(&p);
     tear_newer_copy_of(&p, 0);
     let st = open(&p);
-    assert_eq!(st.shadow_regions(), ["sh"]);
+    assert_eq!(shadows(&st), ["sh"]);
     let probe = shadow_probe(&st, "sh").unwrap();
     assert!(probe.read_only, "unconfirmed page");
 }

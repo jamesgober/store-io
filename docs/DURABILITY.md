@@ -43,7 +43,7 @@ Source: [`crates/store-io-engine/src/receipt.rs`](../crates/store-io-engine/src/
 
 Every class except `PowerSafe` needs a device flush for a barrier, including a refused class that was overridden. A read-only open is never refused: reading is always allowed.
 
-Source: [`crates/store-io-core/src/class.rs`](../crates/store-io-core/src/class.rs) (`DurabilityClass`), [`crates/store-io-engine/src/store.rs`](../crates/store-io-engine/src/store.rs) (`refuse`, `open_inner`)
+Source: [`crates/store-io-core/src/class.rs`](../crates/store-io-core/src/class.rs) (`DurabilityClass`), [`crates/store-io-engine/src/open.rs`](../crates/store-io-engine/src/open.rs) (`open_inner`)
 
 ---
 
@@ -54,6 +54,7 @@ The decision is a pure function of the evidence and the caller's trust inputs (s
 1. **Unsafe**, if any unsafe reason applies (section 4): an unsafe file system (tmpfs, ramfs, FUSE, a network file system, overlayfs, FAT or exFAT, a pass-through file system such as 9p, drvfs or virtiofs, bcachefs), a RAM disk, direct I/O that is not honoured, data journaling, no write barriers, disabled syncs, compressed or software-encrypted files, flushes the OS reports unsupported or suppresses, Windows "turn off write-cache buffer flushing", parity RAID with a write hole, or a missing full-flush primitive on macOS. The unverified reasons that also apply are reported alongside.
 2. **Unverified**, if any unverified reason applies: an unqualified file system, a weak error mode, write-through reported over a cache whose presence is unknown, a USB device, a write-behind mirror member, a filter driver, a loop device, a remote target, a storage pool, a hypervisor, or mount options or file flags that could not be read; on macOS, a device not known to be internal, or a full-flush primitive not checked. An attestation lifts this to `FlushRequired`.
 3. Otherwise nothing known makes the stack unsafe, and three facts can still block power-safe: a layer that may allocate on overwrite (thin provisioning, deduplication, a virtual-disk file, a copy-on-write file system, a sparse file, or a container whose blocks a writable open found shared with another file or could not read whole: a reflink copy, D-198), a write-back cache layer, and, on Linux, a stack that could not be followed whole (`Stack` is listed as missing). The first two add their reason to the report; macOS also blocks power-safe.
+   Where possibly shared blocks are the *only* thing in the way, a device that would have been power-safe (by its evidence in step 5 or a certificate in step 4) is **FlushRequired** at once, keeping the label it would have had: its writes are durable, and the flush is for the new block a write into a shared one allocates.
 4. **PowerSafe (certified)**, if the caller supplies a certificate, nothing blocks power-safe, and the device has not reported a failed backup.
 5. If the device reports **no volatile write cache** and nothing blocks power-safe:
    - health readable and the backup working: **PowerSafe**;
@@ -76,7 +77,7 @@ A reason says why a device is below power-safe, or why it was refused. The repor
 
 | Reason | Text | Effect | Raised when |
 |---|---|---|---|
-| `FsUnsafe` | filesystem cannot provide durable direct I/O (tmpfs, FUSE, network, 9p, FAT, RAM disk) | Unsafe | The file system is tmpfs/ramfs, FUSE, network, overlay, FAT/exFAT, pass-through or bcachefs; or the device is a RAM disk; or direct I/O is known not to be honoured. |
+| `FsUnsafe` | filesystem cannot provide durable direct I/O (tmpfs, FUSE, network, 9p, FAT, RAM disk) | Unsafe | The file system is tmpfs/ramfs, FUSE, network, overlay, a Windows cloud placeholder, FAT/exFAT, pass-through or bcachefs; or the device is a RAM disk; or direct I/O is known not to be honoured. |
 | `FsUnqualified` | filesystem not yet qualified for durable writes | Unverified | ReFS, HFS+, btrfs, ZFS, F2FS, Linux ntfs3, or an unrecognised file system. Qualified today: NTFS, ext4 (including ext3 mounts), XFS, APFS, a raw block device. |
 | `DataJournal` | mounted with data journaling | Unsafe | ext4 `data=journal`, or the file's `+j` attribute. |
 | `NoBarrier` | mounted without write barriers | Unsafe | `nobarrier`, `barrier=0`/`none`/`off`, F2FS `fsync_mode=nobarrier`. |
@@ -85,7 +86,7 @@ A reason says why a device is below power-safe, or why it was refused. The repor
 | `WeakErrorMode` | errors=continue or no journal: metadata errors may be ignored | Unverified | `errors=continue`, `journal_async_commit`, `noload`, `norecovery`, an ext4 without a journal, or an external journal (`journal_dev=`, `journal_path=`). |
 | `FlushSuppressed` | operating system reports write-through over a device with a volatile cache | Unsafe | The OS cache mode is write-through while the device reports a volatile cache that is not known to be disabled. |
 | `FlushUnsupported` | operating system reports that cache flushes are not supported | Unsafe | Windows only: the class driver reports no flush support. |
-| `UserPowerProtection` | "turn off write-cache buffer flushing" is set and no power protection is attested | Unsafe | Windows only: the user-defined power protection setting is on. An attestation does not lift it; only an override does. |
+| `UserPowerProtection` | "turn off write-cache buffer flushing" is set: flushes never reach the device | Unsafe | Windows only: the user-defined power protection setting is on. An attestation does not lift it; only an override does. |
 | `ParityWriteHole` | parity RAID without a write journal or partial parity log | Unsafe | An MD RAID 4/5/6 array whose consistency policy is neither `journal` nor `ppl`, or cannot be read. |
 | `WriteBehind` | mirror member acknowledges before writing (write-behind) | Unverified | An MD array whose write-intent bitmap has a non-zero write-behind backlog. |
 | `CacheLayer` | a write-back cache layer sits in the stack | Blocks power-safe | An LVM cache or writecache volume, bcache in write-back mode, or dm-integrity (its journal is held in memory until a flush). |
@@ -124,6 +125,8 @@ Evidence a backend could not obtain is listed in the report and in the `Unverifi
 | `InodeFlags` | file attribute flags | The file system has no inode flags, or they cannot be read. |
 | `PageCache` | page-cache residency of a range (Linux `cachestat`) | Always on Windows; on Linux when `cachestat` is unavailable (before 6.5). |
 
+On macOS every item but `MountOptions` and `InodeFlags` is always listed: the system offers no unprivileged way to read them, and its classes rest on the full flush instead ([Platforms](./PLATFORMS.md)).
+
 Source: [`crates/store-io-core/src/class.rs`](../crates/store-io-core/src/class.rs) (`Missing`), [`crates/store-io-posix/src/probe/mod.rs`](../crates/store-io-posix/src/probe/mod.rs), [`crates/store-io-win/src/probe/mod.rs`](../crates/store-io-win/src/probe/mod.rs)
 
 ---
@@ -135,7 +138,7 @@ Source: [`crates/store-io-core/src/class.rs`](../crates/store-io-core/src/class.
 | Input | Effect | Label |
 |---|---|---|
 | none | The class from evidence alone. | `Evidence` |
-| `certificate: Some(id)` | Promotes to `PowerSafe` (rule 4 in section 3) when the stack is clean, nothing blocks power-safe, and the device has not reported a failed backup. It cannot lift an unsafe or unverified stack. | `Certified(id)` when it promoted; otherwise the label the other rules give |
+| `certificate: Some(id)` | Promotes to `PowerSafe` (rule 4 in section 3) when nothing makes the stack unsafe or unverified, nothing blocks power-safe, and the device has not reported a failed backup. It cannot lift an unsafe or unverified stack. | `Certified(id)` when it promoted, or would have but for shared blocks (rule 3); otherwise the label the other rules give |
 | `attestation: Some(id)` | Lifts `Unverified` to `FlushRequired`. Has no effect on any other class. | `Attested(id)` when it lifted |
 | `override_refusal: true` | Allows a durable open on an `Unverified` or `Unsafe` device. The class stays `Unverified` or `Unsafe`, and every barrier issues a device flush. | `Overridden(reasons)` |
 
@@ -155,15 +158,15 @@ The class fixes a store's write policy for the life of the open:
 
 | Class | Data and metadata writes | Barrier (`sync_through`, batch commit, slot commit) |
 |---|---|---|
-| `PowerSafe` | Durable at completion: `RWF_DSYNC` on Linux files; on Windows and Linux block devices, the write followed by a data flush before completion is reported | No device flush. Returns at once (or `Poisoned`). |
+| `PowerSafe` | Durable at completion: `RWF_DSYNC` on Linux files; on Windows and Linux block devices, the write followed by a data flush before completion is reported. (Provisioning writes a new region's fill plainly, then one full flush.) | No device flush: returns at once (or `Poisoned`). A region that forces data sync (`RegionOptions`) flushes all the same. |
 | `FlushRequired` | Plain direct writes | One device data flush, shared through the flush domain (section 8) |
 | `Unverified`, `Unsafe` (overridden) | Plain direct writes | One device data flush, shared through the flush domain |
 
-Some steps use a **full flush** (data and metadata of the whole file) instead, outside the flush domain: creating a store, the start of every writable open, provisioning a region, and writing a directory-mode file. A failed full flush during provisioning poisons the store.
+Some steps use a **full flush** (data and metadata of the whole file) instead, outside the flush domain: creating a store, the start of every writable open, provisioning or growing a region, unsharing, copying or restoring a store, and writing a directory-mode or exported file. A failed full flush of an open store poisons it.
 
 The [Platforms](./PLATFORMS.md) document lists the exact system calls behind each primitive.
 
-Source: [`crates/store-io-engine/src/store.rs`](../crates/store-io-engine/src/store.rs) (`policy_of`, `durable_slot`, `flush_all_accounted`), [`crates/store-io-engine/src/io.rs`](../crates/store-io-engine/src/io.rs) (`barrier`)
+Source: [`crates/store-io-engine/src/store.rs`](../crates/store-io-engine/src/store.rs) (`policy_of`, `durable_slot`), [`provision.rs`](../crates/store-io-engine/src/provision.rs) (`flush_all_accounted`), [`crates/store-io-engine/src/io.rs`](../crates/store-io-engine/src/io.rs) (`barrier`)
 
 ---
 
@@ -171,7 +174,7 @@ Source: [`crates/store-io-engine/src/store.rs`](../crates/store-io-engine/src/st
 
 Each open store has one **flush domain**, shared by every region of that store. It decides when a barrier needs a new device flush and lets concurrent barriers share one, with no timer, no window and no waiting for company.
 
-The domain keeps two counters: `issued`, the number of flushes started, and `done`, the highest `k` such that flushes `1..=k` all succeeded. By default at most one flush runs at a time (`StoreOptions::flushes_in_flight` allows up to four; `done` still advances only over an unbroken run of successes, so a barrier is never satisfied past a flush that is unfinished or failed).
+The domain keeps two counters: `issued`, the number of flushes started, and `done`, the highest `k` such that flushes `1..=k` all succeeded. By default at most one flush runs at a time (`StoreOptions::flushes_in_flight` allows up to four, on platforms that report a flush failure to each handle; elsewhere one runs at a time whatever it says; `done` still advances only over an unbroken run of successes, so a barrier is never satisfied past a flush that is unfinished or failed).
 
 **The join rule.** A barrier must cover a set of writes that have all completed. After the last of them completed, it reads `e = issued` and needs `done >= e + 1`. Flush `e + 1` is started only after `issued` becomes `e + 1`, which happened after that read, so it was started after every covered write had completed. A device flush makes durable every write that completed before the flush was submitted, so flush `e + 1`, or any later one, covers the barrier's writes.
 
@@ -206,17 +209,17 @@ Each carries the volume, the region, the region generation, and the **epoch**: a
 2. the same volume, the same region and the same region generation;
 3. and either
    - the ticket's flush number is not later than the receipt's: the receipt's flush was started after the ticket's write completed; or
-   - the receipt is an append-region receipt and the ticket's write ends at or before the receipt's `durable_through()`.
+   - the receipt says `is_prefix()` and the ticket's write ends at or before the receipt's `durable_through()`. An append region's `sync_through` gives such a receipt; `Submitter::barrier` and some durable submitter appends do not, because an earlier append may still be in flight.
 
 Consequences worth knowing:
 
 - A page-region receipt covers every ticket of that region and generation whose write completed before the receipt's flush started, not only the ticket passed to `sync_through`.
-- On a power-safe store a receipt covers every ticket of its region, generation and open, because each such write was durable when it completed; except for a region forcing data sync, whose receipts carry a real flush number and cover only writes completed before that flush (so `covers` and `data_synced` together mean the write was flushed).
+- On a power-safe store a receipt covers every ticket of its region, generation and open, because each such write was durable when it completed (a receipt for an append already inside the durable prefix covers only that prefix); except for a region forcing data sync, whose receipts carry a real flush number and cover only writes completed before that flush (so `covers` and `data_synced` together mean the write was flushed).
 - A slot-commit receipt covers no ticket: slots have no tickets, and the receipt stands for the commit alone.
 - A reopened store never vouches for an earlier open's writes: tickets and receipts from different opens never match, and `sync_through` refuses a foreign ticket (`ForeignPosition`). A ticket of an older generation is refused with `StaleGeneration`.
-- `durable_through()` is, for an append region, the offset before which every byte is durable; for a page region or a slot, the end of the covered write.
+- `durable_through()` is, when `is_prefix()`, the offset before which every byte of the region is durable; otherwise the end of the covered write, and earlier bytes may not be durable.
 
-Source: [`crates/store-io-engine/src/receipt.rs`](../crates/store-io-engine/src/receipt.rs), [`crates/store-io-engine/src/io.rs`](../crates/store-io-engine/src/io.rs) (`ticket`, `receipt`, `barrier`), [`crates/store-io-engine/src/region.rs`](../crates/store-io-engine/src/region.rs), [`crates/store-io-engine/src/store.rs`](../crates/store-io-engine/src/store.rs) (`EPOCH`)
+Source: [`crates/store-io-engine/src/receipt.rs`](../crates/store-io-engine/src/receipt.rs), [`crates/store-io-engine/src/io.rs`](../crates/store-io-engine/src/io.rs) (`ticket`, `receipt`, `barrier`), [`crates/store-io-engine/src/region.rs`](../crates/store-io-engine/src/region.rs), [`crates/store-io-engine/src/open.rs`](../crates/store-io-engine/src/open.rs) (`EPOCH`)
 
 ---
 
@@ -232,7 +235,7 @@ The domain is poisoned by:
 | A data or metadata write that fails, or transfers fewer bytes than asked, after it was submitted | `DurabilityUnknown` |
 | An append's reserved range abandoned unwritten (an error, or a panic while the reservation is held) | `DurabilityUnknown`, or the original error |
 | A provisioning fill write that fails, or transfers fewer bytes than asked, after it was submitted (running out of space is `NoSpace` instead and poisons nothing) | `DurabilityUnknown` |
-| A full flush that fails while provisioning | `DurabilityUnknown` |
+| A full flush of an open store that fails (provisioning, growth, unshare, a restore) | `DurabilityUnknown` |
 | A metadata write (region header, region table, slot) that fails after it was submitted, or whose flush fails | `DurabilityUnknown` |
 | `Store::poison()`, for a caller's watchdog that decided the device is hung | &mdash; |
 
@@ -245,9 +248,9 @@ After that:
 
 A poisoned store never recovers. Drop it, reopen, and recover with a scan: the writable open first flushes everything the device still holds, and whatever the scan then finds is durable. A `Directory` handle has its own poison with the same rules.
 
-Failures *before* submission are different: `NotWritten` means no target changed, so a retry once its cause is fixed is safe (a `Directory` change may have written and removed its own temporary files), and `NoSpace` comes only from reservation and provisioning. Neither poisons the data paths.
+Failures *before* submission are different: `NotWritten` means no target changed, so a retry once its cause is fixed is safe (a `Directory` change may have written and removed its own temporary files), and `NoSpace` means that a reservation, provisioning, growth, `unshare`, copy, export, import or `Directory` change found no room. Neither poisons the data paths. A write the operating system refused to accept at all is `Io` with `Op::Write`: nothing was submitted, and nothing is poisoned.
 
-Source: [`crates/store-io-engine/src/domain/mod.rs`](../crates/store-io-engine/src/domain/mod.rs), [`crates/store-io-engine/src/io.rs`](../crates/store-io-engine/src/io.rs) (`unknown`, `Reserved`), [`crates/store-io-engine/src/store.rs`](../crates/store-io-engine/src/store.rs) (`poison`, `durable_slot`, `flip_table`, `provision`), [`crates/store-io-engine/src/directory.rs`](../crates/store-io-engine/src/directory.rs)
+Source: [`crates/store-io-engine/src/domain/mod.rs`](../crates/store-io-engine/src/domain/mod.rs), [`crates/store-io-engine/src/io.rs`](../crates/store-io-engine/src/io.rs) (`unknown`, `Reserved`), [`crates/store-io-engine/src/store.rs`](../crates/store-io-engine/src/store.rs) (`poison`, `durable_slot`), [`provision.rs`](../crates/store-io-engine/src/provision.rs), [`crates/store-io-engine/src/directory.rs`](../crates/store-io-engine/src/directory.rs)
 
 ---
 
@@ -257,7 +260,7 @@ A receipt **proves**:
 
 - every byte it covers was made durable by the primitive its class requires: a completed durable write on a power-safe store, or a device flush started after the write completed and finished without error;
 - at the class it names, for the reason its label gives;
-- for the writes `covers()` accepts (section 9), and for an append region every byte before `durable_through()`.
+- for the writes `covers()` accepts (section 9), and, when `is_prefix()`, every byte of the region before `durable_through()`.
 
 A receipt **does not** prove:
 
@@ -277,6 +280,10 @@ A shadow region's commit ([Format](./FORMAT.md), section 22) gives more than a p
 | Event | What the next open serves |
 |---|---|
 | `commit` returned its `ShadowCommit` | That version, whole: its receipt means every page and the root are durable at the store's class. If its header slot later decays, the previous version is served and a rollback reported, never silently: `Lost` or `PossiblyLost` naming the lost version, or a lower bound of it when the slot's root does not decode; the cause most often `Decayed` (a commit acknowledged and then decayed before an unclean stop reads `UncleanStop`). |
+| Later damage to a tree page of the newest root, found at open | The previous version, whole, with a rollback reported, as for a damaged root. |
+| Later damage to a data page | The newest version; the damaged page's own reads fail with `Corruption` (an open reads the tree, not the data). |
+| Damage to the slot that does not hold the version in use (say, after an accept) | The version in use, whole: a rollback is reported with `NoneLost`. |
+| Neither root usable | Nothing: the region is listed as unavailable with its reason, never served in part. |
 | A crash before the new root's write reached the device | The previous version, whole, with nothing to report: the new pages were written to free pages no durable root names. |
 | A crash while the new root was being written (torn, or its fate unknown) | The new version whole, or the previous version whole. When the torn slot can be seen, the previous version comes with a rollback reported (most often `UncleanStop`), and commits wait for `accept_rollback`. |
 | Any point | Never a mix of two versions, and never bytes that fail their CRC: every tree page and data page is checked against the CRC its parent holds at each read. |
@@ -293,7 +300,7 @@ Source: [`crates/store-io-format/src/shadow.rs`](../crates/store-io-format/src/s
 | Event | What the directory holds after a crash |
 |---|---|
 | `Ok` returned | Every file's new bytes, durably. |
-| A crash, or an error, before the first rename (`BatchError::renamed` 0) | Every file's old bytes; a new file may be left under its temporary name (`<name>.sio-tmp`), never under its own, and the next change of that name removes it. |
+| A crash, or an error, before the first rename (`BatchError::renamed` 0) | Every file's old bytes; a new file may be left under its temporary name (`<name>.sio-tmp`), never under its own, and the next `replace` of that name (alone or in a batch) removes it. |
 | `PartlyApplied { done: n, cause: NameBusy }` (Windows: rename n+1 met a name another handle is removing; `renamed` n > 0) | The first n files' new bytes, durably (flushed before the error returned); every other file's old bytes; every temporary file removed. The handle is not poisoned. With n 0 the error is `NotWritten(NameBusy)` and every file holds its old bytes. |
 | A crash, or any other error, from the first rename on | Each file whole, old or new, never a mix of two versions, a short file, or a temporary file's bytes under the final name. Which files are new is not known: renames are durable only once the directory flush returns, so a file renamed before the crash may be old again after it. Before the crash, the first `renamed` files of the batch named their new bytes. |
 
@@ -322,11 +329,11 @@ Source: [`crates/store-io-core/src/untorn.rs`](../crates/store-io-core/src/untor
 
 ### The deterministic simulator
 
-`store-io-sim` is a platform backend that models one device and decides exactly what survives a crash. The same seed and the same calls give the same run, byte for byte, checked by a trace hash. It models:
+`store-io-sim` is a platform backend that models one device, or several, and decides exactly what survives a crash. The same seed and the same calls give the same run, byte for byte, checked by a trace hash. It models:
 
 - a volatile write cache, or a power-safe device; writes take effect when they complete, optionally in a seeded random order;
-- flushes that persist exactly the writes completed before the flush was submitted, and the flushed file's length; full flushes; durable-at-completion writes;
-- directory entries that become durable only after a directory sync;
+- flushes that persist exactly the flushed file's writes that completed before the flush was submitted, and its length (one file's flush carrying every file's writes is a setting, off by default); full flushes; durable-at-completion writes;
+- directory entries that become durable only after a directory sync; blocks shared by a clone, holes, and NTFS's valid data length;
 - direct-I/O alignment: a misaligned transfer completes with `EINVAL`;
 - crashes that lose every cached write, keep every one, keep any chosen subset (up to 64 writes, enumerable bit by bit), keep, drop or tear each at random from the seed, or give each cached write its exact fate (kept, lost, or torn after so many blocks); tears are at logical-block granularity; then truncate files to their durable length, restore directories, release locks and invalidate handles;
 - crash points: a probe before every step that can change what a crash leaves (each queue operation, and each create, rename, unlink, directory sync, allocation, length change, release and full flush) that can cut the power there, every later step and completion failing with `EIO` until the crash; a journaling file system's metadata commit (names and lengths durable early); a process dying with the machine up (its cache kept for the next flush);
@@ -351,11 +358,11 @@ Together these judge about 13,600 crash states on every test run: about 12,500 f
 
 ### Concurrency models
 
-The flush domain, the append frontier, the per-region admission gate and the buffer pool's free lists have [loom](https://crates.io/crates/loom) models, built only with `RUSTFLAGS="--cfg loom"` and run by a dedicated CI job (with at most three preemptions per execution). loom explores the interleavings of the modelled threads: two barriers racing, one of them failing; two appenders completing in either order; an operation racing a recycle.
+The flush domain, the append frontier, the per-region admission gate, the region map, the barrier over a store set, background pacing, read streams, the buffer pool's free lists and the Linux submit pool have [loom](https://crates.io/crates/loom) models, built only with `RUSTFLAGS="--cfg loom"` and run by a dedicated CI job (with at most three preemptions per execution). loom explores the interleavings of the modelled threads: two barriers racing, one of them failing; two appenders completing in either order; an operation racing a recycle.
 
 ### Compile-time guarantees
 
-Rustdoc `compile_fail` tests show that an integer cannot be passed as a position, that positions and receipts cannot be built by hand, that a ticket is not a position and a receipt is not a ticket, and that a ticket cannot be copied, each next to a compiling twin.
+Rustdoc `compile_fail` tests show that an integer cannot be passed as a position, that positions and receipts cannot be built by hand, that a ticket is not a position and a receipt is not a ticket, and that a ticket cannot be copied. One compiling example beside them shows the valid forms.
 
 ### Real devices
 
@@ -372,7 +379,7 @@ On Linux, CI replays a workload on a real ext4 and XFS through a `dm-log-writes`
 These are on the [roadmap](../dev/ROADMAP.md) and the [later list](../dev/TODO.md):
 
 - **Power-cut certification** (0.9, before the 1.0 API and format freeze): a rig that cuts the test machine's power while a second machine logs acknowledgements (a whole-machine cut leaves the drive the power supply's hold-up time, often 10-20 ms, which can hide a drive that acknowledges flushes it has not done; cutting the drive's own power is the stronger test, and is the follow-up); at least 500 cycles per device class and 3,000 per certified model and firmware, with the rig logs published with the release. Until then, no store-io receipt has been checked against a real power cut.
-- **Fuzz campaigns** (1.0).
+- **Fuzz campaigns** (0.7): long runs on every decoder. Until then CI runs each fuzz target briefly on every push.
 
 Source: [`crates/store-io-sim/`](../crates/store-io-sim/), [`crates/store-io-engine/tests/`](../crates/store-io-engine/tests/), [`crates/store-io-format/src/slot.rs`](../crates/store-io-format/src/slot.rs) (tests), [`crates/store-io-engine/src/domain/mod.rs`](../crates/store-io-engine/src/domain/mod.rs), [`crates/store-io-engine/src/frontier.rs`](../crates/store-io-engine/src/frontier.rs), [`crates/store-io-engine/src/gate.rs`](../crates/store-io-engine/src/gate.rs), [`crates/store-io-buf/src/queue.rs`](../crates/store-io-buf/src/queue.rs), [`crates/store-io-buf/src/stack.rs`](../crates/store-io-buf/src/stack.rs), [`crates/store-io-engine/src/receipt.rs`](../crates/store-io-engine/src/receipt.rs) (compile-fail tests), [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), [`tests/crash.rs`](../tests/crash.rs), [`dev/tools/mutate.py`](../dev/tools/mutate.py), [`.github/workflows/mutation.yml`](../.github/workflows/mutation.yml), [`dev/ROADMAP.md`](../dev/ROADMAP.md), [`dev/TODO.md`](../dev/TODO.md)
 

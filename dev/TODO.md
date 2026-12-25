@@ -1,6 +1,6 @@
 # store-io &mdash; Later List
 
-> Work that is parked, not dropped. Nothing here blocks a usable store-io release or the 1.0 API and format freeze; the hardware items are the 1.x certification (ROADMAP, D-120). Each item says what it unlocks. Tick it when done and note the date.
+> Work that is parked, not dropped. Nothing here blocks a usable store-io release or the 1.0 API and format freeze; the hardware items are 0.9's certification (ROADMAP). Each item says what it unlocks. Tick it when done and note the date.
 
 ---
 

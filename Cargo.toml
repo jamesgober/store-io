@@ -157,6 +157,15 @@ lto = "fat"
 codegen-units = 1
 panic = "unwind"
 
+# The simulator and the codecs, light optimization in test builds: nearly
+# all of the crash enumerations' time is theirs. Debug assertions and
+# overflow checks stay on, and the engine is built as before.
+[profile.dev.package.store-io-sim]
+opt-level = 1
+
+[profile.dev.package.store-io-format]
+opt-level = 1
+
 [profile.bench]
 opt-level = 3
 lto = "fat"

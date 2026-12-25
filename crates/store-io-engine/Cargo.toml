@@ -35,6 +35,8 @@ sim-hooks = []
 
 [dev-dependencies]
 store-io-sim = { path = "../store-io-sim", version = "0.6.4" }
+# The shared shadow-writer oracle for the model test (D-203 Q14).
+store-io-format = { path = "../store-io-format", version = "0.6.4", features = ["__test-oracle"] }
 store-io-engine = { path = ".", features = ["sim-hooks"] }
 
 # Model checker, compiled only with RUSTFLAGS="--cfg loom" (never in a

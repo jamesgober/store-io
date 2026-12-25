@@ -21,7 +21,7 @@ use crate::options::RegionOptions;
 use crate::receipt::{DurableReceipt, RegionPos, WriteTicket};
 use crate::scan::{ScanItem, ScanSummary};
 use crate::settle::{Wrote, settle_pumped};
-use crate::store::{LiveRegion, Store};
+use crate::store::{Kind, LiveRegion, Store};
 
 pub use crate::slot_handle::Slot;
 
@@ -36,7 +36,7 @@ where
     ///
     /// [`Error::NotFound`] if no ready append region has that name.
     pub fn append_region(&self, name: &str) -> Result<AppendRegion<P>, Error> {
-        let state = self.find(name, RegionKind::Append, Named::Region)?;
+        let state = self.find(name, Kind::Append, Named::Region)?;
         Ok(AppendRegion {
             store: self.clone(),
             state,
@@ -123,7 +123,7 @@ where
     ///
     /// [`Error::NotFound`] if no ready page region has that name.
     pub fn page_region(&self, name: &str) -> Result<PageRegion<P>, Error> {
-        let state = self.find(name, RegionKind::Page, Named::Region)?;
+        let state = self.find(name, Kind::Page, Named::Region)?;
         Ok(PageRegion {
             store: self.clone(),
             state,
@@ -163,7 +163,7 @@ where
     ///
     /// [`Error::NotFound`] if no slot has that name.
     pub fn slot(&self, name: &str) -> Result<Slot<P>, Error> {
-        let state = self.find(name, RegionKind::Slot, Named::Slot)?;
+        let state = self.find(name, Kind::Slot, Named::Slot)?;
         Ok(Slot::from_parts(self.clone(), state))
     }
 

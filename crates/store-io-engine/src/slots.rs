@@ -11,7 +11,8 @@ use store_io_core::errno::{is_end_of_file, is_media_error};
 use store_io_core::error::{Error, ErrorContext, NotWrittenCause, Op, OsError};
 use store_io_format::pair::{PairReport, decide};
 use store_io_format::slot::{
-    Expect, HeaderFacts, SlotFields, SlotIndex, SlotStatus, encode, header_facts, validate,
+    Expect, HeaderFacts, HeaderWriter, SlotFields, SlotIndex, SlotStatus, encode, header_facts,
+    header_writer, validate,
 };
 use store_io_platform::{IoOp, Queue};
 
@@ -163,13 +164,84 @@ pub(crate) fn unreadable(raw: OsError) -> bool {
     is_media_error(raw) || is_end_of_file(raw)
 }
 
+/// Reads `out.len()` bytes at file offset `offset` into `out`, one read at
+/// a time, each no longer than the pool's largest buffer (`offset` and the
+/// length are whole blocks, as a shadow region's pages are). `Ok(false)`
+/// when the bytes cannot be read: a media error, a short read or end of
+/// file ([`unreadable`]), weighed by the caller as damage.
+///
+/// # Errors
+///
+/// `Io` for any other read failure or a failed wait (never damage: the
+/// caller fails its open), a pool error if no buffer can be had.
+pub(crate) fn read_range<Q: Queue>(
+    q: &mut Lane<Q>,
+    file: &Q::File,
+    pool: &BufPool,
+    offset: u64,
+    out: &mut [u8],
+) -> Result<bool, Error> {
+    let io = |raw| Error::Io {
+        op: Op::Read,
+        raw,
+        ctx: ErrorContext::default(),
+    };
+    let piece = pool.max_len().max(1);
+    let mut done = 0usize;
+    while done < out.len() {
+        let n = (out.len() - done).min(piece);
+        let buf = pool
+            .take(n)
+            .map_err(|_| pool_err(ErrorContext::default()))?;
+        let at = offset + done as u64;
+        let ran = run(
+            q,
+            IoOp::Read {
+                file,
+                offset: at,
+                buf,
+            },
+        )
+        .map_err(|(_b, raw)| match raw {
+            Some(raw) => io(raw),
+            None => pool_err(ErrorContext::default()),
+        })?;
+        let (got, result) = match ran {
+            Ran::Done { buf, result } => (buf, result),
+            Ran::Abandoned(raw) => return Err(io(raw)),
+        };
+        match landed(got, result, n)? {
+            Ok(buf) => match buf.as_slice().get(..n) {
+                Some(bytes) => out[done..done + n].copy_from_slice(bytes),
+                None => return Ok(false),
+            },
+            Err(_media) => return Ok(false),
+        }
+        done += n;
+    }
+    Ok(true)
+}
+
+/// The pair decision over both slots as read (a shadow region's pair, kept
+/// for the code that locks a region's header: the section 22 judge, not
+/// this decision, picks its root).
+pub(crate) fn pair_of(slots: &[OneSlot; 2]) -> PairRead {
+    assemble(slots[0].clone(), slots[1].clone())
+}
+
 /// One slot as read.
-struct OneSlot {
-    status: SlotStatus,
-    payload: Option<Vec<u8>>,
+#[derive(Debug, Clone)]
+pub(crate) struct OneSlot {
+    pub(crate) status: SlotStatus,
+    /// The payload of a `Valid` slot.
+    pub(crate) payload: Option<Vec<u8>>,
     /// The read failed with a media error.
-    media: bool,
-    facts: Option<HeaderFacts>,
+    pub(crate) media: bool,
+    pub(crate) facts: Option<HeaderFacts>,
+    /// Who wrote it, for a header that passes every check before the
+    /// payload CRC: only a read that keeps both slots ([`read_pairs_both`])
+    /// fills it, `None` otherwise.
+    pub(crate) writer: Option<HeaderWriter>,
 }
 
 impl OneSlot {
@@ -179,6 +251,7 @@ impl OneSlot {
             payload: None,
             media,
             facts: None,
+            writer: None,
         }
     }
 }
@@ -191,6 +264,7 @@ fn read_one<Q: Queue>(
     pool: &BufPool,
     at: &PairAt,
     i: SlotIndex,
+    writer: bool,
 ) -> Result<OneSlot, Error> {
     // Uncapped on purpose: a metadata read may use a large buffer rather
     // than fail when every ordinary one is in use.
@@ -218,7 +292,7 @@ fn read_one<Q: Queue>(
         // overwrite the newer one).
         Ran::Abandoned(raw) => return Err(fail(raw)),
     };
-    finish_one(at, i, got, result)
+    finish_one(at, i, got, result, writer)
 }
 
 /// Reads and decides a pair. Never writes.
@@ -228,8 +302,8 @@ pub(crate) fn read_pair<Q: Queue>(
     pool: &BufPool,
     at: &PairAt,
 ) -> Result<PairRead, Error> {
-    let a = read_one(q, file, pool, at, SlotIndex::A)?;
-    let b = read_one(q, file, pool, at, SlotIndex::B)?;
+    let a = read_one(q, file, pool, at, SlotIndex::A, false)?;
+    let b = read_one(q, file, pool, at, SlotIndex::B, false)?;
     Ok(assemble(a, b))
 }
 
@@ -255,8 +329,8 @@ fn landed(
     }
 }
 
-/// One slot's bytes, validated.
-fn judge_slot(at: &PairAt, i: SlotIndex, bytes: &[u8]) -> OneSlot {
+/// One slot's bytes, validated (`writer`: with who wrote it).
+fn judge_slot(at: &PairAt, i: SlotIndex, bytes: &[u8], writer: bool) -> OneSlot {
     let expect = at.expect(i);
     let status = validate(bytes, &expect);
     let payload = match status {
@@ -268,6 +342,11 @@ fn judge_slot(at: &PairAt, i: SlotIndex, bytes: &[u8]) -> OneSlot {
         payload,
         media: false,
         facts: header_facts(bytes, &expect),
+        writer: if writer {
+            header_writer(bytes, &expect)
+        } else {
+            None
+        },
     }
 }
 
@@ -279,9 +358,10 @@ fn finish_one(
     i: SlotIndex,
     got: Option<store_io_buf::IoBuf>,
     result: Result<usize, OsError>,
+    writer: bool,
 ) -> Result<OneSlot, Error> {
     Ok(match landed(got, result, at.size())? {
-        Ok(buf) => judge_slot(at, i, buf.as_slice()),
+        Ok(buf) => judge_slot(at, i, buf.as_slice(), writer),
         Err(media) => OneSlot::unreadable(media),
     })
 }
@@ -336,6 +416,62 @@ pub(crate) fn read_pairs<Q: Queue>(
     ats: &[PairAt],
     depth: usize,
 ) -> Result<Vec<PairRead>, Error> {
+    Ok(read_slots(q, file, pool, ats, depth, false)?
+        .into_iter()
+        .map(|[a, b]| assemble(a, b))
+        .collect())
+}
+
+/// As [`read_pairs`], but no pair decision: both slots of each pair as
+/// read, each with its payload when `Valid` and who wrote it
+/// ([`OneSlot::writer`]). A shadow region's judge weighs both slots
+/// (`docs/FORMAT.md` section 22); every other pair keeps only its winner's
+/// payload, so this is for those pairs only.
+///
+/// # Errors
+///
+/// As [`read_pairs`].
+pub(crate) fn read_pairs_both<Q: Queue>(
+    q: &mut Lane<Q>,
+    file: &Q::File,
+    pool: &BufPool,
+    ats: &[PairAt],
+    depth: usize,
+) -> Result<Vec<[OneSlot; 2]>, Error> {
+    read_slots(q, file, pool, ats, depth, true)
+}
+
+/// Reads again, once, each slot of `first` whose read failed (as
+/// [`reread_failed`], with no pair decision): a slot that read stays as
+/// read. Returns whether any slot was read again.
+pub(crate) fn reread_failed_both<Q: Queue>(
+    q: &mut Lane<Q>,
+    file: &Q::File,
+    pool: &BufPool,
+    at: &PairAt,
+    first: [OneSlot; 2],
+) -> Result<([OneSlot; 2], bool), Error> {
+    let mut again = false;
+    let mut slots = first;
+    for (i, slot) in [SlotIndex::A, SlotIndex::B].into_iter().enumerate() {
+        if slots[i].status == SlotStatus::ReadError {
+            slots[i] = read_one(q, file, pool, at, slot, true)?;
+            again = true;
+        }
+    }
+    Ok((slots, again))
+}
+
+/// The reads of [`read_pairs`] and [`read_pairs_both`]: both slots of each
+/// pair as read (`writer`: with who wrote each).
+fn read_slots<Q: Queue>(
+    q: &mut Lane<Q>,
+    file: &Q::File,
+    pool: &BufPool,
+    ats: &[PairAt],
+    depth: usize,
+    writer: bool,
+) -> Result<Vec<[OneSlot; 2]>, Error> {
     let io = |raw| Error::Io {
         op: Op::Read,
         raw,
@@ -404,14 +540,15 @@ pub(crate) fn read_pairs<Q: Queue>(
             let at = &ats[i];
             match part {
                 Part::One(s) => {
-                    slots[i][usize::from(s.as_u8())] = Some(finish_one(at, s, c.buf, c.result)?);
+                    slots[i][usize::from(s.as_u8())] =
+                        Some(finish_one(at, s, c.buf, c.result, writer)?);
                 }
                 Part::Both => match landed(c.buf, c.result, 2 * at.size())? {
                     Ok(buf) => {
                         let (a, b) = buf.as_slice().split_at(at.size());
                         slots[i] = [
-                            Some(judge_slot(at, SlotIndex::A, a)),
-                            Some(judge_slot(at, SlotIndex::B, b)),
+                            Some(judge_slot(at, SlotIndex::A, a, writer)),
+                            Some(judge_slot(at, SlotIndex::B, b, writer)),
                         ];
                     }
                     Err(media) => {
@@ -431,10 +568,10 @@ pub(crate) fn read_pairs<Q: Queue>(
     Ok(slots
         .into_iter()
         .map(|[a, b]| {
-            assemble(
+            [
                 a.unwrap_or_else(|| OneSlot::unreadable(false)),
                 b.unwrap_or_else(|| OneSlot::unreadable(false)),
-            )
+            ]
         })
         .collect())
 }
@@ -461,7 +598,7 @@ pub(crate) fn reread_failed<Q: Queue>(
     let mut media = false;
     for (i, slot) in [SlotIndex::A, SlotIndex::B].into_iter().enumerate() {
         if failed(status[i]) {
-            let one = read_one(q, file, pool, at, slot)?;
+            let one = read_one(q, file, pool, at, slot, false)?;
             status[i] = one.status;
             facts[i] = one.facts;
             payloads[i] = one.payload;
@@ -718,5 +855,121 @@ mod tests {
             assert!(after.facts.iter().all(Option::is_some));
             prev = read;
         }
+    }
+
+    /// A read that keeps both slots finds what the pair read finds, slot by
+    /// slot, plus both payloads and who wrote each; a slot whose payload
+    /// CRC fails still names its writer.
+    #[test]
+    fn test_read_both_keeps_both_slots_and_their_writers() {
+        let p = SimPlatform::new(SimConfig::volatile(43));
+        let opts = StoreOptions {
+            container_format: store_io_format::slot::FORMAT_1,
+            ..StoreOptions::default()
+        };
+        let s = Store::create(p, Path::new("/db"), opts).unwrap();
+        let inner = &s.inner;
+        let at = pair_volume(inner.volume, &inner.layout);
+        let mut q = inner.queues.get(0);
+        // Both slots written, the second with a different payload.
+        let prev = read_pair(&mut q, &inner.file, &inner.pool, &at).unwrap();
+        let payload = prev.payload.clone().unwrap();
+        let mut other = payload.clone();
+        other[0] ^= 0xFF;
+        let next = plan_next(&prev, &other, 7).unwrap();
+        let w = write_slot(&mut q, &inner.file, &inner.pool, &at, &next, false, None).unwrap();
+        let both_at = [at, at];
+        let mut retried = 0;
+        let read = |q: &mut Lane<_>, retried: &mut u32| {
+            crate::v2::read_all_both_retried(q, &inner.file, &inner.pool, &both_at, retried)
+                .unwrap()
+        };
+        let both = read(&mut q, &mut retried);
+        assert_eq!(both.len(), 2);
+        let pair = read_pair(&mut q, &inner.file, &inner.pool, &at).unwrap();
+        for [a, b] in &both {
+            assert_eq!((a.status, b.status), (pair.report.a, pair.report.b));
+            assert_eq!([a.facts, b.facts], pair.facts);
+        }
+        let [a, b] = &both[0];
+        let (new, old) = match w.index {
+            SlotIndex::A => (a, b),
+            SlotIndex::B => (b, a),
+        };
+        assert_eq!(new.payload.as_deref(), Some(&other[..]));
+        assert_eq!(old.payload.as_deref(), Some(&payload[..]));
+        let wn = new.writer.unwrap();
+        assert_eq!((wn.generation, wn.owner_generation), (next.generation, 7));
+        assert_eq!(old.writer.unwrap().generation, next.generation - 1);
+        assert_eq!(retried, 0);
+
+        // The new slot's payload damaged: its writer still reads.
+        let size = at.size();
+        let off = at.offset(w.index);
+        let buf = inner.pool.take(size).unwrap();
+        let Ran::Done {
+            buf: Some(mut buf),
+            result: Ok(_),
+        } = run(
+            &mut q,
+            IoOp::Read {
+                file: &inner.file,
+                offset: off,
+                buf,
+            },
+        )
+        .unwrap()
+        else {
+            panic!("read");
+        };
+        let Some(at_payload) = buf
+            .as_slice()
+            .windows(other.len())
+            .position(|x| x == &other[..])
+        else {
+            panic!("payload not found");
+        };
+        buf.as_mut_slice()[at_payload] ^= 1;
+        let Ran::Done { result: Ok(_), .. } = run(
+            &mut q,
+            IoOp::Write {
+                file: &inner.file,
+                offset: off,
+                buf,
+                dsync: false,
+            },
+        )
+        .unwrap() else {
+            panic!("write");
+        };
+        let both = read(&mut q, &mut retried);
+        let [a, b] = &both[0];
+        let damaged = match w.index {
+            SlotIndex::A => a,
+            SlotIndex::B => b,
+        };
+        assert_eq!(damaged.status, SlotStatus::BadPayloadCrc);
+        assert_eq!(damaged.payload, None);
+        assert_eq!(damaged.writer.unwrap().generation, next.generation);
+        assert_eq!(retried, 0);
+
+        // A pair past the end of the file: each slot read again, once.
+        let mut far = at;
+        far.a += 1 << 40;
+        far.b += 1 << 40;
+        let got = crate::v2::read_all_both_retried(
+            &mut q,
+            &inner.file,
+            &inner.pool,
+            &[far, at],
+            &mut retried,
+        )
+        .unwrap();
+        assert_eq!(retried, 1, "one pair read again");
+        for one in &got[0] {
+            assert_eq!(one.status, SlotStatus::ReadError);
+            assert!(one.writer.is_none() && one.payload.is_none());
+        }
+        assert!(got[1].iter().all(|o| o.writer.is_some()));
     }
 }

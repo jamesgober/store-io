@@ -22,3 +22,12 @@ workspace = true
 # No dependencies: every decoder here parses bytes that may be hostile, so the
 # crate stays small enough to audit and fuzz completely.
 [dependencies]
+
+[features]
+default = []
+# The reference model of a correct shadow-region writer (`shadow_oracle`,
+# hidden), so the format's tests and the engine's cannot drift (D-203
+# Q14). Unstable and for this workspace's tests only: not part of the API,
+# no semver promise, may change or go in any release (the leading `__` is
+# Cargo's convention for such a feature). Never enable it outside tests.
+__test-oracle = []

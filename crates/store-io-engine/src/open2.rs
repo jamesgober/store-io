@@ -13,6 +13,7 @@ use store_io_format::footprint::{check_region, footprint_len};
 use store_io_format::judge::Standing;
 use store_io_format::meta::{MetaError, RegionKind};
 use store_io_format::meta2::{Entry2, EntryLimits, decode_region_header};
+use store_io_format::shadow::{self, Loss, RollbackCause, ShadowEntry};
 use store_io_format::slot::FORMAT_2;
 use store_io_platform::Queue;
 
@@ -21,9 +22,12 @@ use crate::footprint::{Extent, FreeMap, Unavailable as Gone, Usable, settle, sha
 use crate::frontier::AppendFrontier;
 use crate::gate::Gate;
 use crate::layout::Layout;
-use crate::slots::{PairAt, PairRead};
+use crate::report::{ShadowCause, ShadowLoss, ShadowRollback, UnavailableShadow};
+use crate::shadow_open::{Place, Reader, check_shadow};
+use crate::shadow_state::ShadowState;
+use crate::slots::{PairAt, PairRead, pair_of};
 use crate::store::*;
-use crate::v2::{Meta2, MetadataReport, read_all_retried};
+use crate::v2::{Meta2, MetadataReport, read_all_both_retried, read_all_retried};
 
 /// The most items each list of [`MetadataReport`] the region checks fill
 /// holds; past it the report says it was cut.
@@ -36,6 +40,9 @@ pub(crate) struct Regions2 {
     /// Regions the table names that cannot be used (their names stay
     /// reserved).
     pub(crate) unavailable: Vec<UnavailableRegion>,
+    /// Shadow regions the table names that cannot be used (their names
+    /// stay reserved).
+    pub(crate) unavailable_shadow: Vec<UnavailableShadow>,
     /// Free space past the table area.
     pub(crate) free: FreeMap,
     /// Per-tag usage `(tag, logical, physical)` of every entry that passed
@@ -99,6 +106,62 @@ struct Checked {
     /// The entry reaches past the file's end (its only fault): unavailable
     /// whatever its header says, its header read all the same.
     short: bool,
+    /// A shadow region (kind 4): `entry` then stands in for its entry
+    /// (kind Page, one extent, `data_size == capacity`), and this holds
+    /// what the section 22 judge found.
+    shadow: Option<Box<ShadowFound>>,
+}
+
+/// What the open found for a shadow region beyond [`Checked`].
+struct ShadowFound {
+    state: Option<ShadowState>,
+    /// The root served's version.
+    version: Option<u64>,
+    rollback: Option<shadow::Rollback>,
+}
+
+/// A shadow entry as the region checks' [`Entry2`] (their footprint,
+/// usage and settling read only what both kinds share).
+fn stand_in(e: &ShadowEntry) -> Entry2 {
+    Entry2 {
+        seq: e.seq,
+        kind: RegionKind::Page,
+        flags: 0,
+        compat_flags: e.compat_flags,
+        name: e.name,
+        tag: e.tag,
+        extent_count: 1,
+        header_a: e.header_a,
+        header_b: e.header_b,
+        data_size: e.capacity,
+        capacity: e.capacity,
+        span_start: e.span_start,
+        span_end: e.span_end,
+        footprint_seq: e.footprint_seq,
+    }
+}
+
+/// A rollback as the report lists it.
+pub(crate) fn rollback_of(
+    name: &str,
+    id: u64,
+    version: u64,
+    r: shadow::Rollback,
+) -> ShadowRollback {
+    ShadowRollback {
+        name: name.to_owned(),
+        id: RegionId::from_raw(id),
+        version,
+        loss: match r.loss {
+            Loss::Lost(v) => ShadowLoss::Lost { version: v },
+            Loss::PossiblyLost(v) => ShadowLoss::PossiblyLost { version: v },
+            Loss::NoneLost => ShadowLoss::NoneLost,
+        },
+        cause: match r.cause {
+            RollbackCause::UncleanStop => ShadowCause::UncleanStop,
+            RollbackCause::Decayed => ShadowCause::Decayed,
+        },
+    }
 }
 
 /// Lists in the report stop at [`REPORT_LIMIT`]; the report says so.
@@ -107,6 +170,17 @@ fn pushed<T>(list: &mut Vec<T>, item: T, truncated: &mut bool) {
         list.push(item);
     } else {
         *truncated = true;
+    }
+}
+
+/// The `footprint_seq` step 4 weighs for an entry the entry checks refuse:
+/// one that is 0, or past its page's write, may be newest and supersedes
+/// as the highest.
+fn stored_seq(footprint_seq: u64, page_meta_seq: u64) -> u64 {
+    if footprint_seq == 0 || footprint_seq > page_meta_seq {
+        u64::MAX
+    } else {
+        footprint_seq
     }
 }
 
@@ -137,7 +211,10 @@ const OWN_QUEUE_FROM: usize = 16;
 /// the header pairs many at a time, and adds what it found to `report`.
 /// The pairs are read through `q`, or, from [`OWN_QUEUE_FROM`] of them, on
 /// a queue `header_queue` makes (one that keeps several operations in flight;
-/// `None` if it cannot, and `q` serves).
+/// `None` if it cannot, and `q` serves). A shadow region's pair is judged
+/// by section 22 (`shadow_open`), its pages read on the same lane;
+/// `last_writer` is the volume record's owner generation as the open found
+/// it, when the store was not closed cleanly.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_regions<Q: Queue>(
     q: &mut Lane<Q>,
@@ -150,6 +227,7 @@ pub(crate) fn check_regions<Q: Queue>(
     append_window: u64,
     report: &mut MetadataReport,
     header_queue: &mut dyn FnMut() -> Option<(Q, usize)>,
+    last_writer: Option<u64>,
 ) -> Result<Regions2, Error> {
     let table_end = v2.volume.table_end();
     let block = layout.block();
@@ -164,6 +242,7 @@ pub(crate) fn check_regions<Q: Queue>(
     )> = Vec::new();
     let mut usage: Vec<(u32, u64, u64)> = Vec::new();
     let mut unavailable = Vec::new();
+    let mut unavailable_shadow = Vec::new();
     let mut read_only_reason = None;
     let mut reserved_names = Vec::new();
     let mut cut_short = false;
@@ -175,6 +254,9 @@ pub(crate) fn check_regions<Q: Queue>(
     // Entries that passed the entry checks, their header pairs to read:
     // (id, page, entry, limits, cut short).
     let mut pending: Vec<(u64, usize, Entry2, EntryLimits, bool)> = Vec::new();
+    // Shadow entries that passed the entry checks: (id, page, entry, cut
+    // short).
+    let mut pending_shadow: Vec<(u64, usize, ShadowEntry, bool)> = Vec::new();
     for (p, page) in v2.pages.iter().enumerate() {
         if !matches!(page.standing, Standing::Confirmed | Standing::Unconfirmed) {
             // A Lost page's regions are unknown (allocation is frozen).
@@ -203,6 +285,78 @@ pub(crate) fn check_regions<Q: Queue>(
             // (spec §9 step 4, D-132), so what it may have written, not its whole
             // span, decides what it supersedes (its span may cover other
             // regions' extents: a region grown beyond its capacity).
+            if raw.kind == shadow::KIND {
+                // Its own entry checks (`RawEntry::check` refuses kind 4).
+                let checked = match shadow::check_entry(raw, &lim) {
+                    Ok(entry) => Some((entry, false)),
+                    Err(_) if short => shadow::check_entry(
+                        raw,
+                        &EntryLimits {
+                            file_len: u64::MAX,
+                            ..lim
+                        },
+                    )
+                    .ok()
+                    .map(|entry| (entry, true)),
+                    Err(_) => None,
+                };
+                match checked {
+                    Some((entry, entry_short)) => {
+                        if !entry_short {
+                            usage.push((
+                                entry.tag,
+                                entry.capacity,
+                                entry.capacity.saturating_add(2 * block),
+                            ));
+                        }
+                        pending_shadow.push((id, p, entry, entry_short));
+                    }
+                    None => {
+                        agrees[p] = false;
+                        let seq = stored_seq(raw.footprint_seq, page_meta_seq);
+                        let span = raw
+                            .reserved_span(&lim)
+                            .map(|(start, end)| (start, end - start));
+                        let entry_name = raw.name();
+                        let bad = (seq, span, entry_name);
+                        bad_entries.push(bad);
+                        holds.push(crate::v2::Hold {
+                            page: p,
+                            seq: raw.seq,
+                            span,
+                            usage: None,
+                            name: None,
+                            short,
+                            footprint_seq: seq,
+                            own: span.into_iter().collect(),
+                            demoted: None,
+                            entry_name,
+                        });
+                        match entry_name {
+                            // Listed apart, never cut: the list keeps its
+                            // name reserved.
+                            Some(name) => unavailable_shadow.push(UnavailableShadow {
+                                name: name.as_str().to_owned(),
+                                id: RegionId::from_raw(id),
+                                reason: if short {
+                                    Unavailable::ContainerShort {
+                                        needed: raw.span_end,
+                                        actual: container_len,
+                                    }
+                                } else {
+                                    Unavailable::EntryInvalid
+                                },
+                            }),
+                            None => pushed(
+                                &mut report.invalid_entries,
+                                (p as u32, raw.seq),
+                                &mut truncated,
+                            ),
+                        }
+                    }
+                }
+                continue;
+            }
             let checked_entry = match raw.check(&lim) {
                 Ok(entry) => Some((entry, false)),
                 Err(_) if short => raw
@@ -216,13 +370,7 @@ pub(crate) fn check_regions<Q: Queue>(
             };
             let Some((entry, entry_short)) = checked_entry else {
                 agrees[p] = false;
-                // A sequence the entry checks refuse may be newest: one that
-                // is 0, or past its page's write, supersedes as the highest.
-                let seq = if raw.footprint_seq == 0 || raw.footprint_seq > page_meta_seq {
-                    u64::MAX
-                } else {
-                    raw.footprint_seq
-                };
+                let seq = stored_seq(raw.footprint_seq, page_meta_seq);
                 let span = raw
                     .reserved_span(&lim)
                     .map(|(start, end)| (start, end - start));
@@ -324,6 +472,7 @@ pub(crate) fn check_regions<Q: Queue>(
                 small: false,
                 outcome: Err(Unavailable::HeaderUnreadable),
                 short,
+                shadow: None,
             };
             if let (Some(bytes), Some((won, info))) =
                 (c.header.payload.as_deref(), c.header.report.winner_info())
@@ -406,6 +555,63 @@ pub(crate) fn check_regions<Q: Queue>(
                 );
             }
             checked.push(c);
+        }
+    }
+    // Shadow regions: both slots of each pair read, then judged by section
+    // 22, their pages read on the same lane.
+    for batch in pending_shadow.chunks(HEADER_BATCH) {
+        let ats: Vec<PairAt> = batch
+            .iter()
+            .map(|&(id, _, entry, _)| PairAt {
+                volume: *volume.as_bytes(),
+                object: layout.region_object(id),
+                a: entry.header_a,
+                b: entry.header_b,
+                log2: layout.log2_block,
+                format: FORMAT_2,
+                numbered: false,
+            })
+            .collect();
+        let pairs = read_all_both_retried(lane, file, pool, &ats, &mut report.retried_reads)?;
+        for (&(id, p, entry, short), slots) in batch.iter().zip(pairs) {
+            let place = Place {
+                view: entry.view(p as u32, table_end),
+                log2_block: layout.log2_block,
+                container_len,
+                short,
+            };
+            let mut rd = Reader {
+                lane: &mut *lane,
+                file,
+                pool,
+            };
+            let found = check_shadow(&mut rd, &slots, &place, last_writer)?;
+            if found.outcome.is_err() {
+                agrees[p] = false;
+            }
+            let extents = found
+                .state
+                .as_ref()
+                .map(|s| vec![s.extent])
+                .unwrap_or_default();
+            checked.push(Checked {
+                id,
+                page: p,
+                entry: stand_in(&entry),
+                header: pair_of(&slots),
+                decoded: found.region_generation.map(|g| (g, !found.foreign)),
+                extents,
+                written: found.written,
+                extra: None,
+                small: false,
+                outcome: found.outcome,
+                short,
+                shadow: Some(Box::new(ShadowFound {
+                    state: found.state,
+                    version: found.version,
+                    rollback: found.rollback,
+                })),
+            });
         }
     }
 
@@ -538,12 +744,20 @@ pub(crate) fn check_regions<Q: Queue>(
                     .map(|ranges| (e.name, ranges.clone())),
                 entry_name: Some(e.name),
             });
-            unavailable.push(UnavailableRegion {
-                name: e.name.as_str().to_owned(),
-                id: RegionId::from_raw(c.id),
-                kind: e.kind,
-                reason,
-            });
+            if c.shadow.is_some() {
+                unavailable_shadow.push(UnavailableShadow {
+                    name: e.name.as_str().to_owned(),
+                    id: RegionId::from_raw(c.id),
+                    reason,
+                });
+            } else {
+                unavailable.push(UnavailableRegion {
+                    name: e.name.as_str().to_owned(),
+                    id: RegionId::from_raw(c.id),
+                    kind: e.kind,
+                    reason,
+                });
+            }
             continue;
         }
         let s = verdict.unwrap_or_default();
@@ -568,6 +782,46 @@ pub(crate) fn check_regions<Q: Queue>(
         // generation is never 0.
         let (raw_generation, writable) = c.decoded.ok_or_else(corrupt)?;
         let generation = Generation::from_raw(raw_generation).ok_or_else(corrupt)?;
+        let read_only = unconfirmed
+            || (!settled && v2.pages[c.page].pair.possibly_accepted())
+            || s.superseded
+            || !writable;
+        if let Some(found) = c.shadow {
+            // Its data area is one extent; its state lives in `ext`.
+            let state = found.state.ok_or_else(corrupt)?;
+            let version = found.version.ok_or_else(corrupt)?;
+            if let Some(r) = found.rollback {
+                // Never cut: a pending rollback refuses commits.
+                report
+                    .shadow_rollbacks
+                    .push(rollback_of(e.name.as_str(), c.id, version, r));
+            }
+            let foreign = !writable;
+            let ext = std::sync::OnceLock::new();
+            let state: Arc<dyn std::any::Any + Send + Sync> = Arc::new(state);
+            if ext.set(state).is_err() {
+                return Err(corrupt());
+            }
+            live.push(Arc::new(LiveRegion {
+                id: RegionId::from_raw(c.id),
+                name: e.name,
+                kind: Kind::Shadow,
+                generation,
+                map: crate::regionmap::RegionMap::from_extents(&c.extents, e.capacity),
+                header_at: [e.header_a, e.header_b],
+                header: Mutex::new(c.header),
+                frontier: None,
+                positioned: std::sync::atomic::AtomicBool::new(false),
+                force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                // As any region's (below); `foreign` from either slot.
+                read_only: std::sync::atomic::AtomicBool::new(read_only),
+                superseded: s.superseded,
+                foreign,
+                ext,
+                gate: Gate::new(),
+            }));
+            continue;
+        }
         let frontier = (e.kind == RegionKind::Append).then(|| {
             AppendFrontier::new(
                 0,
@@ -587,7 +841,7 @@ pub(crate) fn check_regions<Q: Queue>(
         live.push(Arc::new(LiveRegion {
             id: RegionId::from_raw(c.id),
             name: e.name,
-            kind: e.kind,
+            kind: e.kind.into(),
             generation,
             map,
             header_at: [e.header_a, e.header_b],
@@ -601,12 +855,7 @@ pub(crate) fn check_regions<Q: Queue>(
             // may have given another stale page's lost commit its space);
             // possibly superseded; or with a header whose winner carries a
             // feature this version may not write.
-            read_only: std::sync::atomic::AtomicBool::new(
-                unconfirmed
-                    || (!settled && v2.pages[c.page].pair.possibly_accepted())
-                    || s.superseded
-                    || !writable,
-            ),
+            read_only: std::sync::atomic::AtomicBool::new(read_only),
             superseded: s.superseded,
             foreign: !writable,
             ext: std::sync::OnceLock::new(),
@@ -644,6 +893,7 @@ pub(crate) fn check_regions<Q: Queue>(
     Ok(Regions2 {
         live,
         unavailable,
+        unavailable_shadow,
         free,
         usage,
         read_only_reason,

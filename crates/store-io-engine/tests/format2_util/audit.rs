@@ -6,9 +6,11 @@
 
 use store_io_format::footprint::{check_region, footprint_len};
 use store_io_format::meta::RegionKind;
+use store_io_format::meta2::RawEntry;
 use store_io_format::meta2::{
     EntryLimits, VolumeMeta2, decode_page, decode_region_header, entries_per_page,
 };
+use store_io_format::shadow::{self, ShadowEntry};
 use store_io_format::slot::{Expect, FORMAT_2, SlotIndex, SlotStatus, validate};
 use store_io_sim::SimPlatform;
 
@@ -34,6 +36,52 @@ pub(crate) struct Found {
     /// winning copy.
     pub(crate) footprint_seq: u64,
     pub(crate) page_meta_seq: u64,
+    /// A shadow region (kind 4, which `RegionKind` cannot name: `kind`
+    /// then says `Page`).
+    pub(crate) shadow: bool,
+}
+
+/// A kind-4 entry audited (`docs/FORMAT.md` section 22): the entry checks,
+/// its header pair's newer valid copy decoded as a Ready kind-4 header of
+/// this region whose root decodes and whose one extent lies inside the
+/// span past both header blocks, `capacity` long. Returns the entry and
+/// its footprint (the header blocks, then the extent).
+fn shadow_footprint(
+    m: &[u8],
+    volume: [u8; 16],
+    id: u64,
+    raw: &RawEntry,
+    lim: &EntryLimits,
+) -> (ShadowEntry, Vec<(u64, u64)>) {
+    let e =
+        shadow::check_entry(raw, lim).unwrap_or_else(|err| panic!("shadow {id:#x}: entry {err}"));
+    let (hbytes, _) = winner(
+        m,
+        volume,
+        (1 << 62) | id,
+        [e.header_a, e.header_b],
+        12,
+        false,
+    )
+    .unwrap_or_else(|| panic!("shadow {id:#x}: no valid header"));
+    let h = shadow::decode_shadow_header(&hbytes, 12)
+        .unwrap_or_else(|err| panic!("shadow {id:#x}: header {err:?}"));
+    assert!(!h.released, "shadow {id:#x}: released header");
+    assert_eq!(h.region_id, id, "shadow {id:#x}: region id");
+    let (off, len) = h.extent;
+    assert_eq!(len, e.capacity, "shadow {id:#x}: extent length");
+    assert!(
+        off >= e.span_start && off + len <= e.span_end,
+        "shadow {id:#x}: extent outside the span"
+    );
+    for hb in [e.header_a, e.header_b] {
+        assert!(
+            hb + 4096 <= off || hb >= off + len,
+            "shadow {id:#x}: extent over a header block"
+        );
+    }
+    shadow::decode_root(h.root, 12, len).unwrap_or_else(|err| panic!("shadow {id:#x}: root {err}"));
+    (e, vec![(e.header_a, 4096), (e.header_b, 4096), h.extent])
 }
 
 /// The newer valid copy of a pair, as `(payload, meta_seq)`.
@@ -129,6 +177,40 @@ fn audit_with(pf: &SimPlatform, dir: &str, allow_extra: bool) -> Vec<Found> {
                 "page {p}: seq {} not below next_seq",
                 raw.seq
             );
+            if raw.kind == shadow::KIND {
+                let id = (u64::from(p) << 32) | u64::from(raw.seq);
+                let (e, r) = shadow_footprint(&m, volume, id, &raw, &lim);
+                let lo = r.iter().map(|x| x.0).min().unwrap();
+                let hi = r.iter().map(|x| x.0 + x.1).max().unwrap();
+                assert_eq!(
+                    (e.span_start, e.span_end),
+                    (lo, hi),
+                    "shadow {id:#x}: span not tight"
+                );
+                for &(off, len) in &r {
+                    ranges.push((off, off + len, id));
+                }
+                assert!(
+                    names.insert(e.name.as_str().to_owned()),
+                    "name {} twice",
+                    e.name.as_str()
+                );
+                found.push(Found {
+                    name: e.name.as_str().to_owned(),
+                    kind: RegionKind::Page,
+                    id,
+                    data_offset: r[2].0,
+                    data_size: e.capacity,
+                    capacity: e.capacity,
+                    header_at: [e.header_a, e.header_b],
+                    extents: vec![r[2]],
+                    extra: None,
+                    footprint_seq: e.footprint_seq,
+                    page_meta_seq,
+                    shadow: true,
+                });
+                continue;
+            }
             let e = raw
                 .check(&lim)
                 .unwrap_or_else(|err| panic!("page {p} seq {}: entry {err}", raw.seq));
@@ -181,6 +263,7 @@ fn audit_with(pf: &SimPlatform, dir: &str, allow_extra: bool) -> Vec<Found> {
                 extra: fp.extra,
                 footprint_seq: e.footprint_seq,
                 page_meta_seq,
+                shadow: false,
             });
         }
         assert_eq!(count, page.header.count, "page {p}: count");
@@ -585,7 +668,12 @@ pub(crate) fn audit_space_in(pf: &SimPlatform, dir: &str, s: &store_io_engine::S
     let space = s.space();
     assert_eq!(space.container, m.len() as u64, "the container is the file");
     let invalid = s.report().metadata.invalid_entries.clone();
-    let unavailable: Vec<u64> = s.unavailable_regions().iter().map(|u| u.id.get()).collect();
+    let unavailable: Vec<u64> = s
+        .unavailable_regions()
+        .iter()
+        .map(|u| u.id.get())
+        .chain(s.unavailable_shadow_regions().iter().map(|u| u.id.get()))
+        .collect();
     // Every allocated byte, as a union of ranges.
     let mut ranges: Vec<(u64, u64)> = vec![(0, table_end)];
     let mut in_regions = 0u64;
@@ -616,14 +704,31 @@ pub(crate) fn audit_space_in(pf: &SimPlatform, dir: &str, s: &store_io_engine::S
                 // its usage (capacity and headers) in the store's count;
                 // one that fails them its span widened to whole blocks and
                 // clamped to the table and the file (`reserved_span`).
-                match raw.check(&lim) {
-                    Ok(e) => {
-                        ranges.push((e.span_start, e.span_end));
-                        in_regions += e.capacity + 2 * b;
+                let checked = if raw.kind == shadow::KIND {
+                    shadow::check_entry(&raw, &lim)
+                        .map(|e| (e.span_start, e.span_end, e.capacity))
+                        .ok()
+                } else {
+                    raw.check(&lim)
+                        .map(|e| (e.span_start, e.span_end, e.capacity))
+                        .ok()
+                };
+                match checked {
+                    Some((lo, hi, capacity)) => {
+                        ranges.push((lo, hi));
+                        in_regions += capacity + 2 * b;
                     }
-                    Err(_) => ranges.extend(raw.reserved_span(&lim)),
+                    None => ranges.extend(raw.reserved_span(&lim)),
                 }
                 seen_unavailable += usize::from(is_unavailable);
+                continue;
+            }
+            if raw.kind == shadow::KIND {
+                let (_, r) = shadow_footprint(&m, volume, id, &raw, &lim);
+                for (off, len) in r {
+                    ranges.push((off, off + len));
+                    in_regions += len;
+                }
                 continue;
             }
             let e = raw
@@ -674,15 +779,19 @@ pub(crate) fn audit_space_in(pf: &SimPlatform, dir: &str, s: &store_io_engine::S
         space.container - allocated,
         "free space is the complement of what is allocated"
     );
-    for u in s.unavailable_regions() {
-        let taken = s.provision_slot(&u.name).map(drop);
+    let names = s
+        .unavailable_regions()
+        .into_iter()
+        .map(|u| u.name)
+        .chain(s.unavailable_shadow_regions().into_iter().map(|u| u.name));
+    for name in names {
+        let taken = s.provision_slot(&name).map(drop);
         assert!(
             matches!(
                 taken,
                 Err(store_io_core::error::Error::AlreadyExists { .. })
             ),
-            "the unavailable region {:?}'s name not reserved: {taken:?}",
-            u.name
+            "the unavailable region {name:?}'s name not reserved: {taken:?}"
         );
     }
 }

@@ -244,9 +244,12 @@ name = "store-io-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "store-io-buf",
  "store-io-engine",
  "store-io-format",
+ "store-io-platform",
  "store-io-posix",
+ "store-io-sim",
  "store-io-win",
 ]
 
@@ -264,6 +267,15 @@ version = "0.6.4"
 dependencies = [
  "libc",
  "loom",
+ "store-io-buf",
+ "store-io-core",
+ "store-io-platform",
+]
+
+[[package]]
+name = "store-io-sim"
+version = "0.6.4"
+dependencies = [
  "store-io-buf",
  "store-io-core",
  "store-io-platform",

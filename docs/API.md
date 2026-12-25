@@ -22,6 +22,7 @@
 12. [The engine and platforms](#12-the-engine-and-platforms)
 13. [The `store-io` tool](#13-the-store-io-tool)
 14. [Stores on several devices](#14-stores-on-several-devices)
+15. [Shadow regions](#15-shadow-regions)
 
 Every call blocks until its I/O is done. Handles (`Store`, regions, slots) are cheap to clone and safe to share between threads.
 
@@ -42,12 +43,12 @@ Every call blocks until its I/O is done. Handles (`Store`, regions, slots) are c
 | `store.frozen() -> bool` | Allocation frozen: a table page is stale or lost (format 2). No provisioning, growth beyond capacity, release or repair until no page is (`accept_page_rollback`), or copy the store (`copy_store` with `accept_stale_pages`). |
 | `store.repair_unavailable(id) -> Result<()>` | Releases an unavailable region's table entry (format 2, not frozen; an entry of an unknown kind too, by id). Its page is rewritten without it; its space becomes free where no other region uses it, its name reusable; its bytes are not touched. `NotWritten(Overlap)` (naming the region) for an entry another verdict of the open rests on; `NotWritten(Frozen)` while its page cannot be rewritten (not confirmed, or holding an entry newer than its own last write). See [GUIDE §15](GUIDE.md#15-a-damaged-region-table-the-three-ways-out). |
 | `store.accept_page_rollback(pages) -> Result<()>` | Accepts stale table pages as their older copies (format 2): each rewritten over its damaged copy and read back, its newest commit given up. Every page is checked first (a lost page: `NotWritten(NotReady)`; a page holding an entry newer than its last write: `NotWritten(Frozen)`). Regions become writable (not a possibly superseded one, or one with a header feature this version may not write) and allocation unfreezes once no page is stale or lost. A failure after the rewrite poisons the store (the next open decides the page). |
-| `store.repairs() -> Vec<Repair>` | What this handle's repairs and accepts did (`EntryReleased`, `InvalidEntryReleased`, `PageAccepted`), for your own log; store-io prints nothing. `store.report()` stays what the open found. |
+| `store.repairs() -> Vec<Repair>` | What this handle's repairs and accepts did (`EntryReleased`, `InvalidEntryReleased`, `PageAccepted`, and for shadow regions `ShadowEntryReleased` and `ShadowRollbackAccepted`), for your own log; store-io prints nothing. `store.report()` stays what the open found. |
 | `store.provision_append_region(name, bytes)` | Creates an append region with at least `bytes` of data area, writing and verifying every block first. |
 | `store.provision_page_region(name, bytes)` | Creates a page region likewise. |
 | `store.provision_slot(name)` | Creates a small-object slot. |
-| `store.regions() -> Vec<(String, RegionKind)>` | Names and kinds of the ready regions. |
-| `store.report() -> &StoreReport` | The evidence, class decision, block size, table capacity, volume id, owner generation and unavailable regions; for format 2, `metadata` (`MetadataReport`): clean close, stale and lost pages, the volume record stale, the heal, the freeze, why read-only, retried reads, and `damaged_slots`, every candidate and damaged slot of the volume record and the pages (`DamagedSlot`: the pair, slot A or B, and `SlotDamage::Older`, `InFlight` or `Damage`). `Display` prints a readable report. |
+| `store.regions() -> Vec<(String, RegionKind)>` | Names and kinds of the ready regions (shadow regions are listed by `shadow_regions`, [section 15](#15-shadow-regions)). |
+| `store.report() -> &StoreReport` | The evidence, class decision, block size, table capacity, volume id, owner generation, unavailable regions and `unavailable_shadow`; for format 2, `metadata` (`MetadataReport`): clean close, stale and lost pages, the volume record stale, the heal, the freeze, why read-only, retried reads, `shadow_rollbacks` (every shadow rollback the open reported, [section 15](#15-shadow-regions)), and `damaged_slots`, every candidate and damaged slot of the volume record and the pages (`DamagedSlot`: the pair, slot A or B, and `SlotDamage::Older`, `InFlight` or `Damage`). `Display` prints a readable report. |
 | `store.space() -> SpaceReport` | See [Space](#9-space). |
 | `store.reserve(bytes, tag)`, `set_cap(tag, cap)`, `extent_of(bytes)` | See [Space](#9-space). |
 | `store.observe() -> Snapshot` | Event counters (writes, bytes, reads, barriers, flushes, split writes, refused writes, media errors, dependency receipts of dependent writes) and sampled latency histograms per stage (write, read, barrier, flush, slot commit, provisioning). Writes, reads and barriers are the data path (metadata writes are not counted); media errors are counted once per unreadable range reported. Recorded only with the `observe` feature, which is off by default and costs nothing when off; on, 18.5 ns per durable write on one thread and about 20.7 ns with every core busy [measured, harness `observe-cost`]. All zeros without it. The types are in `store_io::observe`. |
@@ -259,7 +260,7 @@ A caller's `scan` is a background call (I/O class `Background`): it reads in `ba
 
 | Variant | Meaning |
 |---|---|
-| `NotWritten { cause: NotWrittenCause, ctx }` | Refused before reaching the device; media untouched. Causes include `Misaligned`, `OutOfBounds`, `ForeignPosition`, `SameDevice`, `StaleGeneration`, `PoolExhausted`, `NotReady`, `RegionFull`, `Empty`, `TooLarge`, `InvalidName`, `ReadOnly`, `QueueFull`, `NotPositioned`, `Overlap`, `NotPrefix`, `SwapPending`, `SourceChanged`, `NoStamp`, `LossyCopy`. |
+| `NotWritten { cause: NotWrittenCause, ctx }` | Refused before reaching the device; media untouched. Causes include `Misaligned`, `OutOfBounds`, `ForeignPosition`, `SameDevice`, `StaleGeneration`, `PoolExhausted`, `NotReady`, `RegionFull`, `Empty`, `TooLarge`, `InvalidName`, `ReadOnly`, `QueueFull`, `NotPositioned`, `Overlap`, `NotPrefix`, `SwapPending`, `SourceChanged`, `NoStamp`, `LossyCopy`, `RollbackPending` (a shadow region with a rollback reported refuses commits until `accept_rollback`). |
 | `DurabilityUnknown { op, raw, ctx }` | Failed after submission; the domain is now poisoned. |
 | `Poisoned { first }` | An earlier failure poisoned the domain. |
 | `NoSpace { tag, ctx }` | A reservation or provisioning ran out of space or quota; nothing poisoned. |
@@ -326,6 +327,83 @@ store-io swap [--accept-losses] <copy> <store>
 | `stats() -> SetStats` | `barriers`; `stores` (stores waited on: each with a ticket that became ready, flushed or not); `sleeps` (waits for a flush thread's answer); `fallbacks` (stores flushed on the calling thread because no flush thread took them). |
 
 A `Submitter` has `append_after_in(&set, &region, &deps, buf, mode, tag)` and `write_after_in(&set, &region, &deps, pos, buf, mode, tag)`: refused with the buffer unless its own store is in the set.
+
+---
+
+## 15. Shadow regions
+
+A shadow region holds logical pages changed only by transactions: each commit writes its pages and tree pages to free physical pages, then a new root to the header slot not holding the root in use, so a crash leaves the old version or the new one, never a mix. Format 2 only. On-disk rules: [FORMAT section 22](FORMAT.md). How to use them: [GUIDE section 18](GUIDE.md#18-shadow-paging-transactions-on-pages).
+
+### On `Store`
+
+| Item | Description |
+|---|---|
+| `store.provision_shadow_region(name, pages) -> Result<ShadowRegion>` | Creates a shadow region of `pages` logical pages of the block size, with the default reserve. |
+| `store.provision_shadow_region_with(name, ShadowOptions) -> Result<ShadowRegion>` | As above, as the options say. The whole extent is written with the store's fill pattern, made durable and verified; then both header slots get the first root (version 1, every page unwritten); then the table entry commits. A crash before that commit leaves no region. `NotWritten(InvalidOptions)` or `NotWritten(TooLarge)` for options the format refuses, `AlreadyExists` for a name any region holds (an unavailable one included), `Unsupported(FormatVersion)` in format 1. |
+| `store.shadow_region(name) -> Result<ShadowRegion>` | Looks up a ready shadow region. `NotFound` for no such name (a page, append or slot region of that name included); `Corruption` naming the region when the table names it but the open could not use it. |
+| `store.shadow_regions() -> Vec<String>` | Names of the ready shadow regions. |
+| `store.unavailable_shadow_regions() -> Vec<UnavailableShadow>` | Shadow regions the table names that open could not use, each with its name, id and reason (`Unavailable`). Listed apart from `unavailable_regions`, whose kind cannot name a shadow region in 0.6. Their names stay reserved; `repair_unavailable(id)` releases one (`Repair::ShadowEntryReleased`). |
+
+### `ShadowOptions`
+
+| Item | Description |
+|---|---|
+| `ShadowOptions::new(pages)` | `pages` logical pages (at least 1) of the store's block size, default reserve. |
+| `.pages(n)`, `.page_size(bytes)`, `.reserve(n)` | Builder methods. `page_size`: a power of two from the block size up to the store's largest single write (`max_io`), so a page is one device write. `reserve`: spare physical pages beyond the logical and tree pages; default twice `pages`, which lets one commit rewrite every page. Fewer is allowed down to the format's least, which always leaves room for a one-page commit. |
+| `.pages_count()`, `.page_size_bytes()`, `.reserve_pages()` | What was asked for. |
+
+The physical pages are `N = max(pages + reserve + 3(M + D), 2(pages + M + D) + 3)`, where M and D are the map and directory pages: about three times `pages` by default.
+
+### `ShadowRegion`
+
+| Item | Description |
+|---|---|
+| `name()`, `generation()`, `pages()`, `page_size()`, `physical()` | The region's name, generation, logical pages, page size in bytes and physical pages. |
+| `version() -> u64` | The version of the root in use: the last commit, or the root a rollback serves. |
+| `rollback() -> Option<ShadowRollback>` | The rollback the open reported that no accept has cleared. While there is one, commits are refused (`RollbackPending`) and reads serve the root in use. |
+| `is_read_only() -> bool` | The region refuses writes for a reason of its own: its table page is not confirmed, it is possibly superseded, or a header slot shows a `ro_compat_flags` bit this version does not know. |
+| `oldest_snapshot() -> Option<u64>` | The oldest version a live snapshot holds: the pages it reaches are not reused while it lives. |
+| `free_pages() -> u32` | Physical pages free now. |
+| `snapshot() -> Result<ShadowSnapshot>` | Holds the version in use for reading. Allowed while a rollback is reported and on a read-only region or store. |
+| `begin() -> Result<ShadowTransaction>` | Begins a transaction on the version in use. One transaction per region at a time (`NotWritten(Overlap)` for a second); `RollbackPending` while a rollback is reported; `ReadOnly` on a read-only store or region. |
+| `accept_rollback() -> Result<u64>` | Gives up what the reported rollback lost and returns the stamp, the version now in use (at least two above the root served, and above the number the loss names). The region is read and judged again first: `NotWritten(SourceChanged)` if it no longer judges as reported. Then two durable header writes. `NotWritten(InvalidOptions)` when no rollback is reported. Records `Repair::ShadowRollbackAccepted`. If the second write is refused before it reaches the device, the first alone is the accept (its slot is the root used) and the call returns `Ok`. |
+| `release(self) -> Result<()>` | Releases the region: its header marked released (the root kept) and its table entry removed; its space becomes free. `NotWritten(Overlap)` while a transaction or snapshot of it lives. Allowed while a rollback is reported (the rollback goes with the region). |
+
+### `ShadowTransaction`
+
+| Item | Description |
+|---|---|
+| `base_version() -> u64` | The version it began on. |
+| `write(page, &[u8]) -> Result<()>` | Writes one whole logical page, copy-on-write into a free physical page. Room for the commit is taken with each write (the data page, and the page's map and directory pages the first time they are touched): `NotWritten(RegionFull)` when the region has too few free pages, with nothing taken and the transaction still usable. |
+| `read(page, &mut [u8]) -> Result<()>` | Reads a page as the transaction sees it: its own write if it made one, else the base version's page. |
+| `commit(self, root) -> Result<ShadowCommit>` | Commits with the caller's root bytes and no log position. |
+| `commit_at(self, root, log_position) -> Result<ShadowCommit>` | Commits with the caller's root bytes and log position (after a rollback, a snapshot of the served version gives its position: replay your log from there). Durable when it returns: every page written, then flushed, then the new root written durably. A failure before the root's write reaches the device changes nothing; after it, `DurabilityUnknown` (the store is poisoned; the next open finds the base version or the new one). |
+| `Drop` | Uncommitted, its pages go back. |
+
+`ShadowCommit { version, receipt }`: the version committed and its `DurableReceipt`.
+
+### `ShadowSnapshot`
+
+| Item | Description |
+|---|---|
+| `version() -> u64` | The version held. |
+| `root() -> &[u8]`, `log_position() -> Option<u64>` | The caller's root bytes and log position of that version's commit. |
+| `read(page, &mut [u8]) -> Result<()>` | Reads one logical page (exactly one page long). A page never written reads as zeros. Every tree page and the data page are checked against the CRC their parent holds: `Corruption(Metadata)` when one fails, `Corruption(MediaError)` when one cannot be read, naming the logical pages left unread; on any error after the argument checks, `out` is zeroed. |
+| `Drop` | Lets the version's pages go. |
+
+### Reports
+
+| Item | Description |
+|---|---|
+| `ShadowRollback { name, id, version, loss, cause }` | A rollback an open reported: the version served, what it gave up and why. `Display` prints it. Listed in `MetadataReport::shadow_rollbacks` (never truncated) and by `ShadowRegion::rollback`. |
+| `ShadowLoss` | `Lost { version }` (a later root is lost; its version, or one above the root served when it did not decode, a lower bound), `PossiblyLost { version }` (the other slot's age is unknown: that version may be lost), `NoneLost` (a copy of the root is damaged, no commit lost). |
+| `ShadowCause` | `UncleanStop` (the store was not closed cleanly and the damaged slot is the last write of the open that stopped: most often a commit torn in flight, never acknowledged; a likely cause, not a proof) or `Decayed` (anything else: treat the lost root as acknowledged). |
+| `UnavailableShadow { name, id, reason }` | A shadow region open could not use. Listed in `StoreReport::unavailable_shadow` and by `unavailable_shadow_regions`. |
+| `Repair::ShadowEntryReleased { region }`, `Repair::ShadowRollbackAccepted { rollback }` | What `repair_unavailable` and `accept_rollback` did, in `store.repairs()`. |
+
+### Limits in 0.6
+
+`copy_store` copies a shadow region from its root in use (the copied tree is checked before the target's region exists), its slots fresh (compatibility flags 0: a feature this release does not know is not carried, and the copy is writable), and refuses one with a rollback reported, with or without `accept_stale_pages`: accept it first. `copy_store_shared` never clones a shadow region's blocks: with `ShareBlocks::Require` it is refused before the target is created (`NotWritten(NotReady)`, naming the region, before the clone checks: also where `Unsupported { what: Clone }` would follow), otherwise the region is copied by bytes. Export never carries a shadow region: `export` (every region) refuses a store holding one, and `export_with` refuses a selection naming one (`NotWritten(NotReady)`, naming the region); a selection without one exports as usual. `RegionKind` has no shadow variant in 0.6: shadow regions have their own lookups and lists above.
 
 ---
 

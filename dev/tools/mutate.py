@@ -125,6 +125,43 @@ SWAPT = ["-p", "store-io-engine", "--test", "swap"]
 COPYT = ["-p", "store-io-engine", "--test", "copy"]
 STAMPT = ["-p", "store-io-engine", "--test", "copy_stamp"]
 CLOSE_T = ["-p", "store-io-engine", "--lib", "close_clean"]
+# A shadow region's live state (V10b1) and the reads that keep both slots.
+SHADOW_STATE = "crates/store-io-engine/src/shadow_state.rs"
+SHADOW_STATE_T = ["-p", "store-io-engine", "--lib", "shadow_state::"]
+# The open of shadow regions (V10b2).
+SHADOW_OPEN = "crates/store-io-engine/src/shadow_open.rs"
+SHADOW_OPEN_T = ["-p", "store-io-engine", "--lib", "shadow_open::"]
+OPEN2 = "crates/store-io-engine/src/open2.rs"
+F2SH = ["-p", "store-io-engine", "--test", "format2_shadow_open"]
+# The read side of shadow regions (V10b3).
+SHADOW_REGION = "crates/store-io-engine/src/shadow_region.rs"
+F2SR = ["-p", "store-io-engine", "--test", "format2_shadow_read"]
+# Provisioning shadow regions (V10c1).
+PROV2 = "crates/store-io-engine/src/provision2.rs"
+ENGINE_OPTIONS = "crates/store-io-engine/src/options.rs"
+F2SP = ["-p", "store-io-engine", "--test", "format2_shadow_provision"]
+# Shadow transactions and their commit (V10c2).
+SHADOW_TXN = "crates/store-io-engine/src/shadow_txn.rs"
+SHADOW_MAP = "crates/store-io-engine/src/shadow_map.rs"
+SHADOW_MAP_T = ["-p", "store-io-engine", "--lib", "shadow_map::"]
+F2SC = ["-p", "store-io-engine", "--test", "format2_shadow_commit"]
+SHADOW_ACCEPT = "crates/store-io-engine/src/shadow_accept.rs"
+F2SA = ["-p", "store-io-engine", "--test", "format2_shadow_accept"]
+# Shadow regions copied (V10d).
+F2SCP = ["-p", "store-io-engine", "--test", "format2_shadow_copy"]
+LIFECYCLE2_SRC = "crates/store-io-engine/src/lifecycle2.rs"
+STORE_SRC = "crates/store-io-engine/src/store.rs"
+FORMAT_SHADOW = "crates/store-io-format/src/shadow.rs"
+# The writer simulated against the format's rules (the shared oracle,
+# V10c4), and the engine driven against it.
+FORMAT_SHADOW_SIM_T = ["-p", "store-io-format", "--lib", "shadow::tests::test_judge_against_a_simulated_writer"]
+SHADOW_MODEL_T = ["-p", "store-io-engine", "--test", "shadow_model"]
+# The format's shadow unit tests: exact verdicts and stamps, where the
+# oracle checks only safety (a weaker loss or a higher stamp is safe).
+FORMAT_SHADOW_T = ["-p", "store-io-format", "--lib", "shadow::tests"]
+ENGINE_SLOTS = "crates/store-io-engine/src/slots.rs"
+ENGINE_SLOTS_T = ["-p", "store-io-engine", "--lib", "slots::"]
+STORE_LIB_T = ["-p", "store-io-engine", "--lib", "store::tests"]
 # Format 1 read-only.
 F1T = ["-p", "store-io-engine", "--test", "format1"]
 # Repairs (v0.5 E6).
@@ -335,8 +372,8 @@ M = [
  (PROVISION_SRC, '                inner.domain.poison(FirstCause {\n                    op: Some(Op::Write),\n                    raw,\n                });\n                self.wake_frontiers();', '                let _ = inner;\n                self.wake_frontiers();'),
  ("crates/store-io-engine/src/region.rs", "        if self.store.inner.read_only || self.state.is_read_only() {\n            return Err(Error::NotWritten {\n                cause: NotWrittenCause::ReadOnly,", "        if self.state.is_read_only() {\n            return Err(Error::NotWritten {\n                cause: NotWrittenCause::ReadOnly,"),
  # D-090: unavailable regions are reported and never NotFound
- ("crates/store-io-engine/src/store.rs", ".find(|u| u.name == name.as_str() && u.kind == kind)", ".find(|u| u.name == name.as_str() && u.kind == kind && false)"),
- ("crates/store-io-engine/src/open.rs", "            io: platform.io_path(),\n            unavailable,\n            format:", "            io: platform.io_path(),\n            unavailable: {\n                drop(unavailable);\n                Vec::new()\n            },\n            format:"),
+ ("crates/store-io-engine/src/store.rs", ".find(|u| u.name == name.as_str() && Some(u.kind) == kind.public())", ".find(|u| u.name == name.as_str() && Some(u.kind) == kind.public() && false)"),
+ ("crates/store-io-engine/src/open.rs", "            io: platform.io_path(),\n            unavailable,\n            unavailable_shadow: Vec::new(),\n            format:", "            io: platform.io_path(),\n            unavailable: {\n                drop(unavailable);\n                Vec::new()\n            },\n            unavailable_shadow: Vec::new(),\n            format:"),
  # Read errors are classified and media errors name the exact range
  ('crates/store-io-engine/src/settle.rs', '        Err(raw) if is_media_error(raw) => {', '        Err(raw) if true || is_media_error(raw) => {'),
  ("crates/store-io-engine/src/io.rs", "self.first_unreadable(r, start, end).unwrap_or((start, end));", "self.first_unreadable(r, start, end).map(|_| (start, end)).unwrap_or((start, end));"),
@@ -677,7 +714,7 @@ M = [
  # E2b/E3 C5 review: the entry names its own page write; that write's
  # meta_seq is the one chosen first (a torn one heals); free bytes leave
  # reservations out
- ('crates/store-io-engine/src/provision2.rs', '            footprint_seq: meta_seq,', '            footprint_seq: 1,', F2P),
+ ('crates/store-io-engine/src/provision2.rs', '                footprint_seq: meta_seq,\n            }\n            .to_raw(),\n            Some(_)', '                footprint_seq: 1,\n            }\n            .to_raw(),\n            Some(_)', F2P),
  ('crates/store-io-engine/src/v2.rs', '    let mut next = plan_next(&page.pair, payload, owner_generation)?;\n    next.meta_seq = meta_seq;', '    let mut next = plan_next(&page.pair, payload, owner_generation)?;\n    next.meta_seq = meta_seq + 1;', F2P),
  ('crates/store-io-engine/src/space.rs', '                released: v2.free.free_bytes().saturating_sub(acct.reserved()),', '                released: v2.free.free_bytes(),', F2P),
  # E4 C8: growth within capacity: the fill flushed and verified before the
@@ -734,7 +771,7 @@ M = [
  ('crates/store-io-engine/src/provision2.rs', '        if filled < pl.extent {', '        if filled < pl.extent && false {', F2OPT),
  ('crates/store-io-engine/src/provision2.rs', '        self.verify_range(pl.offset, filled, cloned)?;', '        self.verify_range(pl.offset, pl.extent.max(filled), cloned)?;', F2OPT),
  ('crates/store-io-engine/src/provision2.rs', '                .ok_or_else(too_large)?\n                .max(data_size),', '                .ok_or_else(too_large)?\n                .min(data_size),', F2OPT),
- ('crates/store-io-engine/src/provision2.rs', '            capacity: pl.capacity,\n            span_start: pl.offset,', '            capacity: pl.data_size + (pl.capacity & 0),\n            span_start: pl.offset,', F2OPT),
+ ('crates/store-io-engine/src/provision2.rs', '                data_size: pl.data_size,\n                capacity: pl.capacity,', '                data_size: pl.data_size,\n                capacity: pl.data_size + (pl.capacity & 0),', F2OPT),
  ('crates/store-io-engine/src/provision.rs', '        opts.validate()?;', '        let _ = opts.validate();', F2OPT),
  ('crates/store-io-engine/src/provision.rs', '        if opts.max_size_bytes().is_some() {\n            return Err(Error::Unsupported {', '        if opts.max_size_bytes().is_some() && false {\n            return Err(Error::Unsupported {', F2OPT),
  ('crates/store-io-engine/src/options.rs', '            Some(cap) if cap < self.size => Err(Error::NotWritten {', '            Some(cap) if cap < self.size && false => Err(Error::NotWritten {', F2OPT),
@@ -846,7 +883,7 @@ M = [
  ('crates/store-io-engine/src/slots.rs', '        if at.a.checked_add(at.size() as u64) == Some(at.b) {', '        if at.a.checked_add(at.size() as u64) == Some(at.b) || at.log2 > 0 {', F2O),
  ('crates/store-io-engine/src/slots.rs', '        if at.a.checked_add(at.size() as u64) == Some(at.b) {', '        if at.a.checked_add(at.size() as u64) == Some(at.b) && at.log2 == 0 {', F2O),
  ('crates/store-io-engine/src/slots.rs', '        Ok(n) if n == len => Ok(got.ok_or(media)),', '        Ok(n) if n <= len => Ok(got.ok_or(media)),', F2O),
- ('crates/store-io-engine/src/slots.rs', '                            Some(OneSlot::unreadable(media)),\n                            Some(OneSlot::unreadable(media)),', '                            Some(judge_slot(at, SlotIndex::A, &vec![0u8; at.size()])),\n                            Some(OneSlot::unreadable(media)),', F2O),
+ ('crates/store-io-engine/src/slots.rs', '                            Some(OneSlot::unreadable(media)),\n                            Some(OneSlot::unreadable(media)),', '                            Some(judge_slot(at, SlotIndex::A, &vec![0u8; at.size()], false)),\n                            Some(OneSlot::unreadable(media)),', F2O),
  ('crates/store-io-engine/src/open2.rs', '        for (&(id, p, entry, lim, short), header) in batch.iter().zip(headers) {', '        for (&(id, p, entry, lim, short), header) in batch.iter().zip(headers.into_iter().rev()) {', F2O),
  # E2b/E3 C8 review: completions matched by tag (out of order too); the
  # open's own queue from 16 header pairs
@@ -897,9 +934,9 @@ M = [
  # foreign-header regions are read-only; overlap and name demote; extra
  # extents are reported; several extents and 512 B blocks are refused
  # or read-only; every reserved overlap and stale page's agreement is said
- ('crates/store-io-engine/src/open2.rs', '                unconfirmed\n                    || (!settled', '                false\n                    || (!settled', F2R + ['--test', 'format2_repair']),
- ('crates/store-io-engine/src/open2.rs', '                    || s.superseded\n                    || !writable,', '                    || !writable,', F2R),
- ('crates/store-io-engine/src/open2.rs', '                    || s.superseded\n                    || !writable,', '                    || s.superseded\n                    || (!writable && false),', F2R),
+ ('crates/store-io-engine/src/open2.rs', '        let read_only = unconfirmed\n            || (!settled', '        let read_only = false\n            || (!settled', F2R + ['--test', 'format2_repair']),
+ ('crates/store-io-engine/src/open2.rs', '            || s.superseded\n            || !writable;', '            || !writable;', F2R),
+ ('crates/store-io-engine/src/open2.rs', '            || s.superseded\n            || !writable;', '            || s.superseded\n            || (!writable && false);', F2R),
  ('crates/store-io-engine/src/open2.rs', '            (Ok(_), Some(s)) if s.overlapped => Some(Unavailable::Overlaps),', '            (Ok(_), Some(s)) if s.overlapped && false => Some(Unavailable::Overlaps),', F2R),
  ('crates/store-io-engine/src/open2.rs', '            (Ok(_), Some(s)) if s.renamed => Some(Unavailable::NameTaken),', '            (Ok(_), Some(s)) if s.renamed && false => Some(Unavailable::NameTaken),', F2R),
  ('crates/store-io-engine/src/open2.rs', '            if c.outcome.is_err() || (c.extra.is_some() && page.standing == Standing::Unconfirmed) {', '            if c.extra.is_some() && page.standing == Standing::Unconfirmed {', F2R),
@@ -918,7 +955,7 @@ M = [
  ('crates/store-io-engine/src/open2.rs', '        if c.small {', '        if c.small && false {', F2R),
  ('crates/store-io-engine/src/open2.rs', '                    c.small = view.header.log2_block == 9;', '                    c.small = view.header.log2_block == 10;', F2R),
  ('crates/store-io-engine/src/space.rs', '                released: v2.free.free_bytes().saturating_sub(acct.reserved()),', '                released: v2.free.free_bytes().min(0),', F2R),
- ('crates/store-io-engine/src/open2.rs', '                let seq = if raw.footprint_seq == 0 || raw.footprint_seq > page_meta_seq {', '                let seq = if raw.footprint_seq == 0 {', F2R),
+ ('crates/store-io-engine/src/open2.rs', '    if footprint_seq == 0 || footprint_seq > page_meta_seq {', '    if footprint_seq == 0 || (footprint_seq > page_meta_seq && false) {', F2R),
  # E2b/E3 C3: settling (the lower footprint_seq of two overlapping or
  # same-named usable regions loses, both on a tie; only a newer
  # unavailable region's own extents supersede; the sweep's stab, inside
@@ -973,7 +1010,7 @@ M = [
  ('crates/store-io-engine/src/domain/mod.rs', '        st.busy &= !1;', '        st.busy &= !0;'),
  # D-124 second review: a metadata flush leads only on slot 0;
  # provisioning's full flush holds slot 0; data leaders take slot 0 last
- ('crates/store-io-engine/src/store.rs', '        domain.barrier_main(need, || flush_data(q, file))?;', '        domain.barrier(need, |_, _| flush_data(q, file))?;'),
+ ('crates/store-io-engine/src/store.rs', '            .barrier_main(need, || flush_data(q, file))\n            .map_err(WriteFate::Unknown)?;', '            .barrier(need, |_, _| flush_data(q, file))\n            .map_err(WriteFate::Unknown)?;'),
  ('crates/store-io-engine/src/provision.rs', '        let flushed = inner.domain.exclusive_main(|| {\n            let r = inner.platform.flush_all(&inner.file);', '        let flushed = (|f: &dyn Fn() -> _| f())(&|| {\n            let r = inner.platform.flush_all(&inner.file);'),
  ('crates/store-io-engine/src/domain/mod.rs', '            let slot = 31 - free.leading_zeros();', '            let slot = free.trailing_zeros();'),
  # a full flush waiting for slot 0 has it before new leaders
@@ -1022,7 +1059,7 @@ M = [
  ('crates/store-io-engine/src/directory.rs', "            | '\\u{E0000}'..='\\u{E0FFF}'", "            | '\\u{E0001}'..='\\u{E0FFF}'"),
  ('crates/store-io-engine/src/directory.rs', "            '\\u{212A}' => 'k',", "            '\\u{212A}' => '\\u{212A}',"),
  (COPY_SRC, "        } else {\n            r.generation.get()\n        };", "        } else {\n            r.generation.get() & 1\n        };", COPYT),
- (COPY_SRC, "let generation = if !format_2 && r.kind == RegionKind::Slot {", "let generation = if !format_2 && r.kind == RegionKind::Slot && false {", COPYT),
+ (COPY_SRC, "let generation = if !format_2 && r.kind == crate::store::Kind::Slot {", "let generation = if !format_2 && r.kind == crate::store::Kind::Slot && false {", COPYT),
  (COPY_SRC, '                fill_key: h.fill_key,\n                tag,', '                fill_key: [h.fill_key[0] ^ 1; 16],\n                tag,', COPYT),
  (COPY_SRC, "(m.fill, m.fill_key, false)", "(m.fill, [0; 16], false)", COPYT),
  (COPY_SRC, "                tag,\n            },", "                tag: tag & 0,\n            },", COPYT),
@@ -1054,7 +1091,7 @@ M = [
  ('crates/store-io-sim/src/world.rs', '        if d.entries.contains_key(to) {\n            return Err(EEXIST);', '        if d.entries.contains_key(to) && false {\n            return Err(EEXIST);', COPYT),
  (COPY_SRC, "            dst[done..done + n].copy_from_slice(&self.current[self.used..self.used + n]);", "            dst[done..done + n].fill(0);", COPYT),
  (COPY_SRC, "                            if v.try_reserve_exact(part.len()).is_err() {", "                            if v.try_reserve_exact(part.len()).is_err() || true {", COPYT),
- ('crates/store-io-engine/src/provision2.rs', '            region_generation: pl.generation.get(),', '            region_generation: 1,', COPYT),
+ ('crates/store-io-engine/src/provision2.rs', '            extent_count: pl.extents.len() as u16,\n            region_generation: pl.generation.get(),', '            extent_count: pl.extents.len() as u16,\n            region_generation: 1,', COPYT),
  ('crates/store-io-engine/src/provision2.rs', '            generation: pl.generation,', '            generation: Generation::FIRST,', COPYT),
  ('crates/store-io-engine/src/provision2.rs', '            Some(c) => (c.fill, c.fill_key),', '            Some(c) => (c.fill, if c.fill_key == [0; 16] { random_uuid() } else { random_uuid() }),', COPYT),
  ('crates/store-io-engine/src/provision2.rs', 'let tag = copied.map_or_else(|| from.as_ref().map_or(0, |r| r.tag()), |c| c.tag);', 'let tag = copied.map_or_else(|| from.as_ref().map_or(0, |r| r.tag()), |c| c.tag & 0);', COPYT),
@@ -1121,8 +1158,8 @@ M = [
  ('crates/store-io-engine/src/slots.rs', "    let twin = same(a.payload.as_deref(), b.payload.as_deref());", "    let twin = false;", F2REP),
  ('crates/store-io-engine/src/slots.rs', "    let twin = same(a.payload.as_deref(), b.payload.as_deref());", "    let twin = a.payload.is_some() && b.payload.is_some();", F2REP),
  ('crates/store-io-engine/src/slots.rs', "    let twin = both\n", "    let twin = false && both\n", F2REP),
- ('crates/store-io-engine/src/open2.rs', "                    || (!settled && v2.pages[c.page].pair.possibly_accepted())", "                    || (!settled && v2.pages[c.page].pair.possibly_accepted() && false)", F2REP),
- ('crates/store-io-engine/src/open2.rs', "                    || (!settled && v2.pages[c.page].pair.possibly_accepted())", "                    || ((!settled || true) && v2.pages[c.page].pair.possibly_accepted())", F2REP),
+ ('crates/store-io-engine/src/open2.rs', "            || (!settled && v2.pages[c.page].pair.possibly_accepted())", "            || (!settled && v2.pages[c.page].pair.possibly_accepted() && false)", F2REP),
+ ('crates/store-io-engine/src/open2.rs', "            || (!settled && v2.pages[c.page].pair.possibly_accepted())", "            || ((!settled || true) && v2.pages[c.page].pair.possibly_accepted())", F2REP),
  ('crates/store-io-engine/src/open2.rs', "    let settled = v2.pages.iter().all(|p| p.standing == Standing::Confirmed);", "    let settled = v2.pages.iter().all(|p| p.standing != Standing::Unconfirmed);", F2REP),
  ('crates/store-io-engine/src/slots.rs', "        self.twin || !matches!(other, SlotStatus::Valid(_) | SlotStatus::Blank)", "        self.twin || (!matches!(other, SlotStatus::Valid(_) | SlotStatus::Blank) && false)", F2REP),
  ('crates/store-io-engine/src/slots.rs', "        self.twin || !matches!(other, SlotStatus::Valid(_) | SlotStatus::Blank)", "        !matches!(other, SlotStatus::Valid(_) | SlotStatus::Blank)", F2REP),
@@ -1143,7 +1180,7 @@ M = [
  (COPY_SRC, ".filter(|e| e.1 != r.id.get())", ".filter(|_| false)", COPYS),
  (COPY_SRC, "a < b + m && b < a + n;", "a < b + m && n > 0;", COPYS),
  (COPY_SRC, "a < b + m && b < a + n;", "b < a + n && m > 0;", COPYS),
- (COPY_SRC, "        let full = if r.kind == RegionKind::Slot {", "        let full = if false {", COPYS),
+ (COPY_SRC, "        let full = if matches!(\n            r.kind,\n            crate::store::Kind::Slot | crate::store::Kind::Shadow\n        ) {", "        let full = if false {", COPYS),
  (COPY_SRC, "            verified_up_to.push((f.name.clone(), *recorded));", "            verified_up_to.truncate(0);\n            let _ = recorded;", COPYS),
  (COPY_SRC, "            superseded.push(f.name.clone());", "            superseded.truncate(0);", COPYS),
  (COPY_SRC, '            omitted = Self::omitted_for_copy(&meta);', '            omitted = Self::omitted_for_copy(&meta).into_iter().filter(|_| false).collect();', COPYS),
@@ -1643,8 +1680,8 @@ M = [
  ("crates/store-io-engine/src/v2.rs", "            Ok(()) => next_meta_seq_of(&meta).ok(),", "            Ok(()) => next_meta_seq_of(&meta).ok().and(None),", MULTI_T),
  ("crates/store-io-engine/src/open.rs", "                crate::frontier::note_open(volume, id, epoch, found_seq);", "                crate::frontier::note_open(volume, id, epoch, found_seq.map(|s| s + 1));", MULTI_T),
  (AFTER_SRC, "        let Some(region) = region else {\n            return Err(not_written(NotWrittenCause::NotReady, c));\n        };", "        let Some(region) = region else {\n            continue;\n        };", MULTI_T),
- (AFTER_SRC, "        if region.kind != RegionKind::Slot && region.generation != d.generation {", "        if region.kind != RegionKind::Slot && region.generation != d.generation && false {", MULTI_T),
- (AFTER_SRC, "        if region.kind != RegionKind::Slot && region.generation != d.generation {", "        if (region.kind != RegionKind::Slot || true) && region.generation != d.generation {", MULTI_T),
+ (AFTER_SRC, "        if region.kind != crate::store::Kind::Slot && region.generation != d.generation {", "        if region.kind != crate::store::Kind::Slot && region.generation != d.generation && false {", MULTI_T),
+ (AFTER_SRC, "        if region.kind != crate::store::Kind::Slot && region.generation != d.generation {", "        if (region.kind != crate::store::Kind::Slot || true) && region.generation != d.generation {", MULTI_T),
  (AFTER_SRC, "        if d.epoch != store.epoch && region.frontier.is_some() {", "        if d.epoch != store.epoch && region.frontier.is_some() && false {", MULTI_T),
  (AFTER_SRC, "        if d.epoch != store.epoch && region.frontier.is_some() {", "        if d.epoch != store.epoch {", MULTI_T),
  (AFTER_SRC, "            if !region.positioned.load(Ordering::Acquire) {", "            if !region.positioned.load(Ordering::Acquire) && false {", MULTI_T),
@@ -1654,7 +1691,7 @@ M = [
  (AFTER_SRC, "            .iter()\n            .map(|r| OwnedPass::enter(r)", "            .iter()\n            .filter(|_| false)\n            .map(|r| OwnedPass::enter(r)", AFTER_RACE),
  (AFTER_SRC, "        .add(Counter::Dependencies, deps.len() as u64);", "        .add(Counter::Dependencies, deps.len() as u64 * 0);", DEPS_OBS),
  # AFTER: the append bit set by the ticket and copied by `receipt_for`.
- (IO_SRC, "            need: self.inner.domain.ticket(),\n            epoch: self.inner.epoch,\n            append: r.kind == RegionKind::Append,", "            need: self.inner.domain.ticket(),\n            epoch: self.inner.epoch,\n            append: r.kind != r.kind,", MULTI_T),
+ (IO_SRC, "            need: self.inner.domain.ticket(),\n            epoch: self.inner.epoch,\n            append: r.kind == crate::store::Kind::Append,", "            need: self.inner.domain.ticket(),\n            epoch: self.inner.epoch,\n            append: r.kind != r.kind,", MULTI_T),
  (IO_SRC, "            append: t.append,", "            append: false && t.append,", MULTI_T),
  # AFTER: every resume of the process recorded; a later open below the end counts.
  ("crates/store-io-engine/src/frontier.rs", ".is_some_and(|list| list.iter().any(|&(e, b)| e > epoch && b < through))", ".is_some_and(|list| list.iter().any(|&(e, b)| e >= epoch && b < through))", MULTI_T),
@@ -2599,7 +2636,7 @@ M = [
  ('crates/store-io-engine/src/provision.rs', '            || (st.shared == Tri::Yes && !shared_ok)', '            || (st.shared == Tri::Yes && (!shared_ok || true))', COPY_SHARED_T),
  ('crates/store-io-posix/src/alloc.rs', '    bsize.try_into().ok().filter(|b: &u64| b.is_power_of_two())', '    bsize.try_into().ok().filter(|b: &u64| *b > 0)', ALLOC_LINUX_T),
  ('crates/store-io-engine/src/copy.rs', '        if sharing.on && f.data_size > 0 && !src.runs_written(&runs) {', '        if sharing.on && f.data_size > 0 && !src.runs_written(&runs) && false {', COPY_SHARED_T),
- ('crates/store-io-engine/src/copy.rs', '            if sharing.require {', '            if false {', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '        if sharing.on && f.data_size > 0 && !src.runs_written(&runs) {\n            if sharing.require {', '        if sharing.on && f.data_size > 0 && !src.runs_written(&runs) {\n            if false {', COPY_SHARED_T),
  ('crates/store-io-engine/src/copy.rs', '                .is_ok_and(|st| st.unwritten == store_io_core::evidence::Tri::No)', '                .is_ok_and(|st| st.unwritten == store_io_core::evidence::Tri::No || true)', COPY_SHARED_T),
  ('crates/store-io-engine/src/copy.rs', '                None => sharing.on = false,', '                None => {}', COPY_SHARED_T),
  ('crates/store-io-engine/src/provision2.rs', '                    Some(Err(raw)) if at_first && store_io_core::errno::is_clone_refused(raw) => {', '                    Some(Err(raw)) if false && store_io_core::errno::is_clone_refused(raw) => {', COPY_SHARED_T),
@@ -2818,6 +2855,178 @@ M = [
  (COMBINE_SRC, '        if p.epoch != s.inner.epoch || p.region != state.id {', '        if p.epoch != s.inner.epoch {', COMBINET),
  (COMBINE_SRC, '        if staged == 0 {\n            return Ok(());', '        if staged == 0 && false {\n            return Ok(());', COMBINE_LIB),
  (COMBINE_SRC, '            f.claim().map_err(|cause| not_written(cause, ctx(state)))?;', '            let _ = f.claim();', COMBINET),
+ # V10b1: the live kind, both-slot reads, a shadow region's state.
+ ("crates/store-io-engine/src/store.rs", "            Self::Shadow => None,", "            Self::Shadow => Some(RegionKind::Page),", STORE_LIB_T),
+ (ENGINE_SLOTS, "        if slots[i].status == SlotStatus::ReadError {", "        if false && slots[i].status == SlotStatus::ReadError {", ENGINE_SLOTS_T),
+ (ENGINE_SLOTS, "        writer: if writer {", "        writer: if !writer {", ENGINE_SLOTS_T),
+ (ENGINE_SLOTS, "    read_slots(q, file, pool, ats, depth, true)", "    read_slots(q, file, pool, ats, depth, false)", ENGINE_SLOTS_T),
+ (V2, "        let (slots, again) = reread_failed_both(q, file, pool, at, slots)?;\n        *retried += u32::from(again);", "        let (slots, again) = reread_failed_both(q, file, pool, at, slots)?;\n        *retried += 0 * u32::from(again);", ENGINE_SLOTS_T),
+ (SHADOW_STATE, "        if free.len() != words || slots[at(used)].version().is_none() {", "        if free.len() > words || slots[at(used)].version().is_none() {", SHADOW_STATE_T),
+ (SHADOW_STATE, "        if free.len() != words || slots[at(used)].version().is_none() {", "        if free.len() != words {", SHADOW_STATE_T),
+ (SHADOW_STATE, "free.last().is_some_and(|w| w >> tail != 0)", "free.last().is_some_and(|w| w >> tail > 1)", SHADOW_STATE_T),
+ (SHADOW_STATE, "            self.free_count -= 1;", "            self.free_count -= 0;", SHADOW_STATE_T),
+ (SHADOW_STATE, "            self.cursor = p + 1;", "            self.cursor = 0;", SHADOW_STATE_T),
+ (SHADOW_STATE, "                    self.free_count += 1;", "                    self.free_count += 0;", SHADOW_STATE_T),
+ (SHADOW_STATE, "        let snaps = self.snapshots.keys().next().copied();", "        let snaps = None::<u64>;", SHADOW_STATE_T),
+ (SHADOW_STATE, "        let later = match keep.checked_add(1) {", "        let later = match keep.checked_add(0) {", SHADOW_STATE_T),
+ (SHADOW_STATE, "        !self.slots.iter().all(SlotNow::writable)", "        !self.slots[0].writable()", SHADOW_STATE_T),
+ (SHADOW_STATE, "        if self.rollback.is_some() {", "        if false && self.rollback.is_some() {", SHADOW_STATE_T),
+ (SHADOW_STATE, "        self.used = plan.side;", "        let _ = plan.side;", SHADOW_STATE_T),
+ (SHADOW_STATE, "        self.retire(plan.version, retired);", "        self.retire(plan.version + 1, retired);", SHADOW_STATE_T),
+ (SHADOW_STATE, "        self.used = plan.partner;\n        self.rollback = None;", "        self.used = plan.partner;\n        let _ = &self.rollback;", SHADOW_STATE_T),
+ (SHADOW_STATE, "slot(plan.generations.0, true, crcs.0, roots.0);", "slot(plan.generations.0, false, crcs.0, roots.0);", SHADOW_STATE_T),
+ (SHADOW_STATE, "            *n -= 1;", "            *n -= 0;", SHADOW_STATE_T),
+ # V10b2: the open of shadow regions.
+ (SHADOW_OPEN, "                generation: w.generation,\n                owner: w.owner_generation,", "                generation: w.owner_generation,\n                owner: w.owner_generation,", SHADOW_OPEN_T),
+ (SHADOW_OPEN, "            SlotInput::Refused\n        }", "            SlotInput::Unreadable\n        }", SHADOW_OPEN_T),
+ (SHADOW_OPEN, "        NoRoot::Invalid(Invalid::Released) => Unavailable::HeaderReleased,", "        NoRoot::Invalid(Invalid::Released) => Unavailable::HeaderInvalid,", SHADOW_OPEN_T),
+ (SHADOW_OPEN, "        _ => s.writer.is_none_or(|w| w.ro_compat_flags == 0),", "        _ => true,", SHADOW_OPEN_T),
+ (SHADOW_OPEN, "    if at.short {", "    if false && at.short {", F2SH),
+ (SHADOW_OPEN, "    if let Some(err) = stashed {\n        return Err(err);\n    }", "    let _ = stashed;", F2SH),
+ (SHADOW_OPEN, "        *f = !taken;", "        *f = !(taken & 0);", F2SH),
+ (SHADOW_OPEN, "            *last &= (1u64 << tail) - 1;", "            *last &= u64::MAX;", F2SH),
+ (SHADOW_OPEN, "        if v_other < version {", "        if v_other > version {", F2SH),
+ (SHADOW_OPEN, "                let mut only = o & !n;", "                let mut only = o & !(n & 0);", F2SH),
+ (SHADOW_OPEN, "        let mut f = vec![(header_a, block), (header_b, block), extent];", "        let mut f = vec![(header_a, block), (header_b, block)];", F2SH),
+ (ENGINE_SLOTS, "                Some(bytes) => out[done..done + n].copy_from_slice(bytes),", "                Some(bytes) => out[done..done + n].fill(bytes.len() as u8 & 0),", F2SH),
+ (V2, "    let last_writer = (!vm.clean_close).then_some(vm.base.owner_generation);", "    let last_writer = Some(vm.base.owner_generation);", F2SH),
+ (V2, "    let last_writer = (!vm.clean_close).then_some(vm.base.owner_generation);", "    let last_writer = (!vm.clean_close).then_some(vm.base.owner_generation + 1);", F2SH),
+ (V2, "    let last_writer = (!vm.clean_close).then_some(vm.base.owner_generation);", "    let last_writer = (!report.clean_close).then_some(vm.base.owner_generation);", F2SH),
+ (SHADOW_OPEN, "    let written = (!named.is_empty()).then_some(named);", "    let written: Option<Vec<Extent>> = None.filter(|_: &Vec<Extent>| named.is_empty());", F2SH),
+ (OPEN2, "            if let Some(r) = found.rollback {", "            if let Some(r) = found.rollback.filter(|_| false) {", F2SH),
+ (OPEN2, "            if c.shadow.is_some() {\n                unavailable_shadow.push", "            if false && c.shadow.is_some() {\n                unavailable_shadow.push", F2SH),
+ (OPEN2, "                decoded: found.region_generation.map(|g| (g, !found.foreign)),", "                decoded: found.region_generation.map(|g| (g, true || found.foreign)),", F2SH),
+ (OPEN2, "            if raw.kind == shadow::KIND {", "            if raw.kind == shadow::KIND + 1 {", F2SH),
+ ("crates/store-io-engine/src/store.rs", "                .find(|u| u.name == name.as_str())\n                .map(|u| (u.id, u.reason)),\n            _ => meta", "                .find(|u| u.name == name.as_str() && false)\n                .map(|u| (u.id, u.reason)),\n            _ => meta", F2SH),
+ ("crates/store-io-engine/src/store.rs", "            .filter(|r| r.kind == Kind::Shadow)", "            .filter(|r| r.kind != Kind::Shadow)", F2SH),
+ ("crates/store-io-engine/src/provision2.rs", "                .unavailable_shadow\n                .iter()\n                .any(|u| u.name == name.as_str())", "                .unavailable_shadow\n                .iter()\n                .any(|u| u.name == name.as_str() && false)", F2SH),
+ (REPAIR_SRC, "        let shadow = meta.unavailable_shadow.iter().position(|u| u.id == id);", "        let shadow = meta.unavailable_shadow.iter().position(|u| u.id == id && false);", F2SH),
+ ("crates/store-io-engine/src/copy.rs", "            .find(|r| !shadows && r.kind == crate::store::Kind::Shadow)", "            .find(|r| !shadows && r.kind == crate::store::Kind::Shadow && false)", F2SH),
+ (SHADOW_STATE, "        if rollback.is_none() && slots[at(other(used))].version().is_none() {", "        if false && rollback.is_none() && slots[at(other(used))].version().is_none() {", SHADOW_STATE_T),
+ (SHADOW_STATE, "        if retired.values().flatten().any(|&p| is_free(p)) {", "        if false && retired.values().flatten().any(|&p| is_free(p)) {", SHADOW_STATE_T),
+ (SHADOW_STATE, "            p >= physical\n                ||", "            p >= physical && false\n                ||", SHADOW_STATE_T),
+ (SHADOW_STATE, "                word &= u64::MAX << (start % 64);", "                word &= u64::MAX;", SHADOW_STATE_T),
+ (SHADOW_STATE, "        let cap = CACHE_PAGES.min(CACHE_BYTES / page_size.max(1));", "        let cap = CACHE_PAGES.max(CACHE_BYTES / page_size.max(1));", SHADOW_STATE_T),
+ (SHADOW_STATE, "        line.2 = tick;", "        line.2 = tick & 0;", SHADOW_STATE_T),
+ (SHADOW_STATE, "        if self.cap == 0 {", "        if false && self.cap == 0 {", SHADOW_STATE_T),
+ (SHADOW_STATE, "        if self.lines.len() >= self.cap {", "        if self.lines.len() > self.cap {", SHADOW_STATE_T),
+ (SHADOW_STATE, "                .min_by_key(|(_, l)| l.2)", "                .max_by_key(|(_, l)| l.2)", SHADOW_STATE_T),
+ (SHADOW_STATE, "        if let Some(line) = self.lines.iter_mut().find(|l| l.0 == key) {", "        if let Some(line) = self.lines.iter_mut().find(|l| l.0 == key && false) {", SHADOW_STATE_T),
+ (SHADOW_STATE, "        self.snapshots\n            .iter()\n            .find(|&(&v, &n)|", "        self.snapshots\n            .iter()\n            .rev()\n            .find(|&(&v, &n)|", SHADOW_STATE_T),
+ (SHADOW_REGION, "        if got.is_err() {", "        if false && got.is_err() {", F2SR),
+ (SHADOW_REGION, "        if !dir.written() {\n            out.fill(0);", "        if !dir.written() {", F2SR),
+ (SHADOW_REGION, "        if !map.written() {\n            out.fill(0);", "        if !map.written() {", F2SR),
+ (SHADOW_REGION, "        if !data.written() {\n            out.fill(0);", "        if !data.written() {", F2SR),
+ (SHADOW_REGION, "        if crc32c(out) != data.crc32c {", "        if false && crc32c(out) != data.crc32c {", F2SR),
+ (SHADOW_REGION, "            .min(u64::from(self.geometry.pages()));", ";", F2SR),
+ (SHADOW_REGION, "        let map_span = self.span(u64::from(m) * u64::from(e), u64::from(e));", "        let map_span = self.span(u64::from(m), u64::from(e));", F2SR),
+ (SHADOW_REGION, "        if keeps {\n            let bytes", "        if false && keeps {\n            let bytes", F2SR),
+ (SHADOW_REGION, "            Ok(n) if n == out.len() => Ok(()),", "            Ok(n) if n <= out.len() => Ok(()),", F2SR),
+ (SHADOW_REGION, "        Error::Corruption { kind, .. } => Error::Corruption { kind, ctx: span },", "        Error::Corruption { kind, ctx } => Error::Corruption { kind, ctx },", F2SR),
+ (SHADOW_REGION, "        Error::Io { op, raw, .. } => Error::Io { op, raw, ctx: span },", "        Error::Io { op, raw, ctx } => Error::Io { op, raw, ctx },", F2SR),
+ (SHADOW_REGION, "        inner.hold(root.version());", "        inner.hold(0);", F2SR),
+ (SHADOW_REGION, "            inner.unhold(self.version);", "            let _ = self.version;", F2SR),
+ (SHADOW_REGION, "            let r = i.rollback?;", "            let r = i.rollback.filter(|_| false)?;", F2SR),
+ (SHADOW_REGION, "        if out.len() != ps {", "        if out.len() > ps {", F2SR),
+ (PROV2, "        let (root_a, payload_a) = encoded(true)?;", "        let (root_a, payload_a) = encoded(false)?;", F2SP),
+ (PROV2, "        let (root_b, payload_b) = encoded(false)?;", "        let (root_b, payload_b) = encoded(true)?;", F2SP),
+ (PROV2, "            &next(SlotIndex::B, 2, crc_a, &payload_b),", "            &next(SlotIndex::B, 1, crc_a, &payload_b),", F2SP),
+ (PROV2, "            FillPattern::KeyedV1 => 1,\n        };\n        let dirs", "            FillPattern::KeyedV1 => 0,\n        };\n        let dirs", F2SP),
+ (SHADOW_STATE, "            *last = (1u64 << tail) - 1;\n        }\n    }\n    Some(free)", "            *last = u64::MAX;\n        }\n    }\n    Some(free)", SHADOW_STATE_T),
+ (SHADOW_STATE, "        if inner.free_count() != geometry.physical() {", "        if false && inner.free_count() != geometry.physical() {", SHADOW_STATE_T),
+ (ENGINE_OPTIONS, "        let reserve = self.reserve.map_or(2 * pages, u64::from);", "        let reserve = self.reserve.map_or(pages, u64::from);", F2SP),
+ (ENGINE_OPTIONS, "        let n = (pages + reserve + 3 * tree).max(2 * (pages + tree) + 3);", "        let n = pages + reserve + 3 * tree;", F2SP),
+ (ENGINE_OPTIONS, "        let tree = map + map.div_ceil(per);", "        let tree = map;", F2SP),
+ (ENGINE_OPTIONS, "        if self.pages == 0\n", "        if false\n", F2SP),
+ (ENGINE_OPTIONS, "            || size < block\n", "            || size < 1\n", F2SP),
+ # V10c1 review (M2, L2).
+ (PROV2, "        let (wb, _need) = durable_write::<P>(", "        let wb = slot_write::<P>(", F2SP),
+ (FORMAT_SHADOW, "            data_size: self.capacity,", "            data_size: 0,", F2SP),
+ (ENGINE_OPTIONS, "            || size > max_page as u64\n", "            || size > 2 * max_page as u64\n", F2SP),
+ (ENGINE_OPTIONS, "        if caller_capacity(log2_block, g.dir_pages()).is_none() {", "        if false && caller_capacity(log2_block, g.dir_pages()).is_none() {", F2SP),
+ (SHADOW_REGION, "        let geometry = opts.geometry(self.inner.layout.log2_block, self.chunk())?;", "        let geometry = opts.geometry(self.inner.layout.log2_block, self.max_op())?;", F2SP),
+ # Shadow transactions (V10c2): the commit's order, its slot, its room,
+ # its patching, what it retires, and what an abort gives back.
+ (SHADOW_TXN, "        let _flushed = s.barrier_for(&r, entry)?;", "        let _flushed = &entry;", F2SC),
+ (SHADOW_TXN, "            index: slot_index(plan.side),", "            index: slot_index(match plan.side {\n                Side::A => Side::B,\n                Side::B => Side::A,\n            }),", F2SC),
+ (SHADOW_TXN, "            generation: plan.generation,", "            generation: plan.generation - 1,", F2SC),
+ (SHADOW_TXN, "            inner.after_commit(&plan, info.header_crc32c, root_bytes, retired);", "            inner.after_commit(&plan, info.header_crc32c, root_bytes, Vec::new());\n            let _ = retired;", F2SC),
+ (SHADOW_TXN, "                let n = 1 + u32::from(new_map) + u32::from(new_dir);", "                let n = 1 + u32::from(new_map);", F2SC),
+ (SHADOW_TXN, "            inner.give_back(&self.taken());", "            let _ = self.taken();", F2SC),
+ (SHADOW_TXN, "                    if crc32c(out) == e.crc32c {", "                    if true || crc32c(out) == e.crc32c {", F2SC),
+ (SHADOW_TXN, "            if named.written() {\n                retired.push(named.physical);", "            if named.written() && false {\n                retired.push(named.physical);", F2SC),
+ (SHADOW_TXN, "            let (entries, replaced) = patch(&old, &changes).ok_or_else(|| corrupt(r))?;\n            retired.extend(replaced);\n            let x = *self.maps", "            let (entries, replaced) = patch(&old, &changes).ok_or_else(|| corrupt(r))?;\n            let _ = replaced;\n            let x = *self.maps", F2SC),
+ (SHADOW_TXN, "                    crc32c: crc32c(data),", "                    crc32c: crc32c(data) ^ 1,", F2SC),
+ (SHADOW_TXN, "                if fate.unknown() {", "                if !fate.unknown() {", F2SC),
+ (SHADOW_TXN, "                        .end_txn();\n                }\n                return Err(fate.fate_error());", "                        .after_commit(&plan, 0, root_bytes.clone(), retired.clone());\n                }\n                return Err(fate.fate_error());", F2SC),
+ (SHADOW_STATE, "        if self.txn {\n            return Err(Refusal::Busy);", "        if false && self.txn {\n            return Err(Refusal::Busy);", F2SC),
+ (SHADOW_STATE, "        let snaps = self.snapshots.keys().next().copied();", "        let snaps = None::<u64>;", F2SC),
+ (SHADOW_MAP, "        if slot.written() && slot.physical != entry.physical {", "        if slot.physical != entry.physical {", SHADOW_MAP_T),
+ (SHADOW_MAP, "        if slot.written() && slot.physical != entry.physical {", "        if slot.written() {", SHADOW_MAP_T),
+ (SHADOW_MAP, "            out.entry(d * e + k).or_default().push((j, entry));", "            out.entry(d * e.min(1) + k).or_default().push((j, entry));", SHADOW_MAP_T),
+ (SHADOW_MAP, "            out.entry(d * e + k).or_default().push((j, entry));", "            out.entry(d * e + k).or_default().push((j / 2, entry));", F2SC),
+ # V10c3: accepting a rollback, releasing a shadow region.
+ (SHADOW_ACCEPT, "            if now != Some(reported) || inner.reported != reported || !same_root {", "            if now.is_none() && inner.reported != reported || !same_root {", F2SA),
+ (SHADOW_ACCEPT, "            if inner.rollback.is_none() {\n                return Err(not_written(NotWrittenCause::InvalidOptions", "            if inner.rollback.is_none() && false {\n                return Err(not_written(NotWrittenCause::InvalidOptions", F2SA),
+ (SHADOW_ACCEPT, "restamped(&used_root, log2, st, plan.stamp, true)", "restamped(&used_root, log2, st, plan.stamp + 1, true)", F2SA),
+ (SHADOW_ACCEPT, "restamped(&used_root, log2, st, plan.stamp, true)", "restamped(&used_root, log2, st, plan.stamp, false)", F2SA),
+ (SHADOW_ACCEPT, "restamped(&used_root, log2, st, plan.stamp, false)", "restamped(&used_root, log2, st, plan.stamp, true)", F2SA),
+ (SHADOW_ACCEPT, "            side: plan.twin,\n            generation: plan.generations.0,", "            side: plan.partner,\n            generation: plan.generations.0,", F2SA),
+ (SHADOW_ACCEPT, "            side: plan.partner,\n            generation: plan.generations.1,", "            side: plan.twin,\n            generation: plan.generations.1,", F2SA),
+ (SHADOW_ACCEPT, "            Err(_) => st\n                .inner\n                .lock()\n                .unwrap_or_else(PoisonError::into_inner)\n                .after_accept_first(&plan, crc1, twin_root),", "            Err(_) if false => st\n                .inner\n                .lock()\n                .unwrap_or_else(PoisonError::into_inner)\n                .after_accept_first(&plan, crc1, twin_root),\n            Err(_) => {}", F2SA),
+ (SHADOW_ACCEPT, "            released: true,", "            released: false,", F2SA),
+ (SHADOW_ACCEPT, "        region_generation: st.region_generation,", "        region_generation: st.region_generation + 1,", F2SA),
+ (SHADOW_ACCEPT, "    let found = check_shadow(&mut rd, &slots, &place, st.last_writer)?;", "    let found = check_shadow(&mut rd, &slots, &place, st.last_writer.and(None))?;", F2SA),
+ (SHADOW_STATE, "        if self.read_only() {\n            return Err(Refusal::ReadOnly);\n        }\n        let Some(rollback) = self.rollback else {", "        if false && self.read_only() {\n            return Err(Refusal::ReadOnly);\n        }\n        let Some(rollback) = self.rollback else {", F2SA),
+ (SHADOW_STATE, "            .find(|&(&v, &n)| n > usize::from(Some(v) == base))", "            .find(|&(&v, &n)| n > usize::from(Some(v) == base && false))", F2SC),
+ (LIFECYCLE2_SRC, "        if Self::shadow_busy(r) {", "        if false && Self::shadow_busy(r) {", F2SA),
+ (LIFECYCLE2_SRC, "            Some(st) => vec![st.extent],", "            Some(_) => extents,", F2SA),
+ (LIFECYCLE2_SRC, "            self.write_released(r, &mut header, w)", "            if r.kind == Kind::Shadow && false {\n                self.write_released(r, &mut header, w)\n            } else {\n                Ok(())\n            }", F2SA),
+ ("crates/store-io-engine/src/lifecycle.rs", "        if r.kind == Kind::Slot || (r.kind == Kind::Shadow && how == Retire::Recycle) {", "        if r.kind == Kind::Slot || r.kind == Kind::Shadow {", F2SA),
+ # The V10c2 review's M1: a failure after the root's write is issued.
+ (STORE_SRC, "            .map_err(WriteFate::Unknown)?;", "            .map_err(WriteFate::Refused)?;", F2SC),
+ (STORE_SRC, "            Self::Unknown(_) => Error::DurabilityUnknown {", "            Self::Unknown(e) => e,\n            #[allow(unreachable_patterns)]\n            Self::Unknown(_) => Error::DurabilityUnknown {", F2SC),
+ # The V10c2 review's L1: a refused data write gives its pages back.
+ (SHADOW_TXN, "                    st.inner\n                        .lock()\n                        .unwrap_or_else(PoisonError::into_inner)\n                        .give_back(&got);", "                    let _ = &got;", F2SC),
+ (SHADOW_TXN, "                    if new_map {\n                        let _gone = self.maps.remove(&m);\n                    }", "                    let _ = new_map;", F2SC),
+ # The V10c3 review: write 1 alone is the accept (M1), the release's
+ # header planned before the metadata lock (M2), the root used compared
+ # by the accept's re-judge (L1).
+ (SHADOW_ACCEPT, "            Err(_) => st\n                .inner\n                .lock()\n                .unwrap_or_else(PoisonError::into_inner)\n                .after_accept_first(&plan, crc1, twin_root),", "            Err(e) => {\n                st.inner\n                    .lock()\n                    .unwrap_or_else(PoisonError::into_inner)\n                    .after_accept_first(&plan, crc1, twin_root);\n                return Err(e);\n            }", F2SA),
+ (SHADOW_ACCEPT, "            Err(e) if s.inner.domain.poisoned().is_some() => return Err(e),", "            Err(e) if s.inner.domain.poisoned().is_some() && false => return Err(e),", F2SA),
+ (SHADOW_ACCEPT, "inner.reported != reported || !same_root {", "inner.reported != reported || !(same_root || true) {", F2SA),
+ (SHADOW_ACCEPT, "            root: inner.root_used().to_vec(),\n        }))", "            root: inner.root_used().to_vec(),\n        }).filter(|_| false))", F2SA),
+ # V10c4 (plan 6.6): a damaged slot's cause, the free set's union, and the
+ # format's rules against the shared oracle and the engine's model.
+ (SHADOW_OPEN, "        SlotStatus::BadPayloadCrc => match s.writer {\n            Some(w) => SlotInput::Damaged {\n                generation: w.generation,\n                owner: w.owner_generation,\n            },", "        SlotStatus::BadPayloadCrc => match s.writer {\n            Some(_) => SlotInput::Unreadable,", F2SH),
+ (SHADOW_STATE, "                    *word |= bit;", "                    *word &= bit;", SHADOW_MODEL_T),
+ (SHADOW_STATE, "            self.free_count -= 1;", "            self.free_count -= 0;", SHADOW_MODEL_T),
+ (SHADOW_STATE, "        self.retire(plan.version, retired);", "        self.retire(plan.version + 1, retired);", SHADOW_MODEL_T),
+ (SHADOW_TXN, "            inner.give_back(&self.taken());", "            let _ = self.taken();", SHADOW_MODEL_T),
+ (SHADOW_ACCEPT, "restamped(&used_root, log2, st, plan.stamp, true)", "restamped(&used_root, log2, st, plan.stamp + 1, true)", SHADOW_MODEL_T),
+ (FORMAT_SHADOW, "            Some(above) if above > two => above,", "            Some(above) if above > two => two,", FORMAT_SHADOW_T),
+ (FORMAT_SHADOW, "        } if v > version => Loss::Lost(v),", "        } if v > version => Loss::Lost(v + 1),", FORMAT_SHADOW_SIM_T),
+ (FORMAT_SHADOW, "        Damaged { generation: g, .. } if twin && Some(g) == generation.checked_add(1) => {", "        Damaged { generation: g, .. } if twin && Some(g) == generation.checked_add(2) => {", FORMAT_SHADOW_SIM_T),
+ (FORMAT_SHADOW, "        ) if owner == w => RollbackCause::UncleanStop,", "        ) if owner != w => RollbackCause::UncleanStop,", FORMAT_SHADOW_SIM_T),
+ (FORMAT_SHADOW, "        Damaged { generation: g, .. } if g < generation => Loss::NoneLost,", "        Damaged { generation: g, .. } if g < generation => Loss::PossiblyLost(next),", FORMAT_SHADOW_T),
+ (FORMAT_SHADOW, "    let Some(two) = survivor.checked_add(2) else {", "    let Some(two) = survivor.checked_add(1) else {", FORMAT_SHADOW_T),
+ (FORMAT_SHADOW, "        } if v > version => Loss::Lost(v),", "        } if v > version => Loss::NoneLost,", SHADOW_MODEL_T),
+ # V10d: shadow regions copied.
+ (COPY_SRC, "            .find(|r| !shadows && r.kind == crate::store::Kind::Shadow)", "            .find(|r| shadows && r.kind == crate::store::Kind::Shadow)", F2SCP),
+ (COPY_SRC, "        if now.rollback.is_some() {", "        if now.rollback.is_some() && false {", F2SCP),
+ (COPY_SRC, "            .or_else(|| h.shadow.as_ref().map(|_| RegionKind::Page))\n", "", F2SCP),
+ (COPY_SRC, "            shadow: h.shadow,", "            shadow: None,", F2SCP),
+ # Require refused before the target is created; `recreate` checks again
+ # (each alone leaves the copy refused; the early one is seen by the
+ # target never created).
+ (COPY_SRC, "    if let Some(f) = facts.iter().find(|f| require && f.shadow.is_some()) {", "    if let Some(f) = facts.iter().find(|f| false && require && f.shadow.is_some()) {", F2SCP),
+ Joint([(COPY_SRC, "    if let Some(f) = facts.iter().find(|f| require && f.shadow.is_some()) {", "    if let Some(f) = facts.iter().find(|f| false && require && f.shadow.is_some()) {"),
+        (COPY_SRC, "            if sharing.require {\n                return Err(refused(NotWrittenCause::NotReady, Some(f.source.id)));\n            }\n            return self.recreate_shadow", "            if false {\n                return Err(refused(NotWrittenCause::NotReady, Some(f.source.id)));\n            }\n            return self.recreate_shadow")], F2SCP),
+ (COPY_SRC, "            0 => FillPattern::Zeros,\n            _ => FillPattern::KeyedV1,\n        };\n        Ok(HeaderFacts {", "            0 => FillPattern::Zeros,\n            _ => FillPattern::Zeros,\n        };\n        Ok(HeaderFacts {", F2SCP),
+ (PROV2, "            } if v == version", "            } if v != version", F2SCP),
+ (PROV2, "                    .is_ok_and(|now| now.used == store_io_format::shadow::Side::B) =>", "                    .is_ok_and(|now| now.used == store_io_format::shadow::Side::A) =>", F2SCP),
+ (COPY_SRC, "            0 => FillPattern::Zeros,\n            _ => FillPattern::KeyedV1,\n        };\n        Ok(HeaderFacts {", "            0 => FillPattern::KeyedV1,\n            _ => FillPattern::KeyedV1,\n        };\n        Ok(HeaderFacts {", F2SCP),
+ (SHADOW_ACCEPT, "    let version = version.unwrap_or(old.version());", "    let version = version.unwrap_or(1);", F2SCP),
 ]
 
 def kill_stuck_tests():

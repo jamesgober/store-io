@@ -240,3 +240,99 @@ pub(crate) mod lib_tests {
         }
     }
 }
+
+/// A shadow region's live state as the open built it, for the engine's own
+/// tests (`docs/FORMAT.md` section 22).
+#[cfg(feature = "sim-hooks")]
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ShadowProbe {
+    /// The region's id.
+    pub id: u64,
+    /// The physical pages, N.
+    pub physical: u32,
+    /// The free pages, in order.
+    pub free: Vec<u32>,
+    /// The retired lists: version, pages.
+    pub retired: Vec<(u64, Vec<u32>)>,
+    /// The root used is slot B's.
+    pub used_b: bool,
+    /// Each slot's root version, when usable.
+    pub versions: [Option<u64>; 2],
+    /// The region refuses writes.
+    pub read_only: bool,
+    /// Its header shows a feature this version may not write.
+    pub foreign: bool,
+    /// Each slot as the state keeps it (version, generation, twin, header
+    /// CRC, compat flags, writability and root bytes), as its `Debug`.
+    pub slots: [String; 2],
+    /// A rollback is reported.
+    pub rollback: bool,
+    /// What never changes for the generation: the extent, the region
+    /// generation, the fill and its key, the logical pages and page size.
+    pub fixed: ((u64, u64), u64, u8, [u8; 16], u32, usize),
+}
+
+/// [`ShadowProbe`] of the ready shadow region `name`, if there is one.
+#[cfg(feature = "sim-hooks")]
+#[doc(hidden)]
+pub fn shadow_probe<P: store_io_platform::Platform>(
+    s: &crate::Store<P>,
+    name: &str,
+) -> Option<ShadowProbe>
+where
+    P::Queue: Send,
+{
+    let r = s
+        .regions_snapshot()
+        .into_iter()
+        .find(|r| r.name.as_str() == name && r.kind == crate::store::Kind::Shadow)?;
+    let st = crate::shadow_state::of(&r)?;
+    let inner = st
+        .inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Some(ShadowProbe {
+        id: r.id.get(),
+        physical: st.geometry.physical(),
+        free: inner.free_pages(),
+        retired: inner.retired_lists(),
+        used_b: inner.used == store_io_format::shadow::Side::B,
+        versions: [inner.slots[0].version(), inner.slots[1].version()],
+        read_only: r.is_read_only(),
+        foreign: r.foreign,
+        slots: [
+            format!("{:?}", inner.slots[0]),
+            format!("{:?}", inner.slots[1]),
+        ],
+        rollback: inner.rollback.is_some(),
+        fixed: (
+            st.extent,
+            st.region_generation,
+            st.fill,
+            st.fill_key,
+            st.geometry.pages(),
+            st.geometry.page_size(),
+        ),
+    })
+}
+
+/// A lookup of the shadow region `name` (what a shadow handle's lookup
+/// will do: `Corruption` naming an unavailable one, `NotFound` for none).
+#[cfg(feature = "sim-hooks")]
+#[doc(hidden)]
+pub fn shadow_lookup<P: store_io_platform::Platform>(
+    s: &crate::Store<P>,
+    name: &str,
+) -> Result<(), store_io_core::error::Error>
+where
+    P::Queue: Send,
+{
+    s.find(
+        name,
+        crate::store::Kind::Shadow,
+        store_io_core::error::Named::Region,
+    )
+    .map(|_| ())
+}

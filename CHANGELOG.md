@@ -32,6 +32,48 @@
   `meta2::RawEntry::check_flags` and `check_shared` (the checks every
   kind shares, factored out of `check`; unchanged for kinds 1 to 3).
   Fuzz targets `shadow_root`, `shadow_dir`, `shadow_map`, with seeds.
+- Engine and facade: **shadow regions** (V10): logical pages changed
+  only by transactions, each commit a new version, a crash leaving the
+  old one or the new one whole. `Store::provision_shadow_region(_with)`
+  and **`ShadowOptions`** (pages, page size up to `max_io`, reserve:
+  twice the pages by default), `shadow_region`, `shadow_regions`,
+  `unavailable_shadow_regions`. **`ShadowRegion`** (`begin`,
+  `snapshot`, `version`, `rollback`, `accept_rollback`, `release`,
+  `oldest_snapshot`, `free_pages`, accessors); **`ShadowTransaction`**
+  (`write` copy-on-write with room for the commit reserved at each
+  write, `read` of its own writes, `commit`, `commit_at` with a log
+  position; `NotWritten(RegionFull)` leaves it usable; dropped, it
+  gives its pages back); **`ShadowCommit`** (version and receipt);
+  **`ShadowSnapshot`** (one version held, its pages kept from reuse,
+  every tree and data page CRC-checked at each read). The open judges
+  both header slots of each region, reports a rollback
+  (**`ShadowRollback`**, **`ShadowLoss`**, **`ShadowCause`**, in
+  `MetadataReport::shadow_rollbacks`) or lists the region as unavailable
+  (**`UnavailableShadow`**, `StoreReport::unavailable_shadow`; its name
+  reserved, `repair_unavailable` releasing it). A region with a rollback
+  reported refuses commits until `accept_rollback` (re-judged first,
+  then two durable header writes; `Repair::ShadowRollbackAccepted`).
+  `copy_store` copies shadow regions from their root used, checking the
+  copied tree before the target region exists, and refuses one with a
+  rollback reported; `copy_store_shared` never shares their blocks
+  (with `ShareBlocks::Require` a store holding one is refused
+  `NotWritten(NotReady)` naming it, before anything is created and
+  before the clone checks, so even where `Unsupported { what: Clone }`
+  would follow); `export` refuses a store holding one, `export_with` a
+  selection naming one. `RegionKind` is unchanged (a
+  shadow variant waits for 0.7). Core: `NotWrittenCause::RollbackPending`.
+- Format: feature **`__test-oracle`** (unstable, for this workspace's
+  tests only): the writer simulation and the ledger of what an open may
+  serve and must report, shared by the format's and the engine's tests.
+  Engine tests: crash enumeration of provisioning, commit, accept and
+  release (also at 512-byte sectors, where a header slot tears), a
+  seeded model of the engine against that oracle, and 10,000 commits
+  with no page lost. Fuzz target `shadow_open`.
+
+### Changed
+
+- CI: the Mutation workflow runs its list in eight shards (six in
+  0.6.3), each well inside its time limit as V10 lengthened it.
 
 ## [0.6.4] - 2026-12-25
 

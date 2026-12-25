@@ -26,5 +26,8 @@ pub mod meta;
 pub mod meta2;
 pub mod pair;
 pub mod shadow;
+#[cfg(any(test, feature = "__test-oracle"))]
+#[doc(hidden)]
+pub mod shadow_oracle;
 pub mod slot;
 pub mod stamp;

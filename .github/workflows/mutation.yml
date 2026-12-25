@@ -55,13 +55,14 @@ jobs:
     # The whole list takes about thirteen hours on one runner: `total` shards
     # of every `total`-th entry, each well inside the limit (`shard` lists
     # 0 to total - 1). At four, the slowest shard of 1,957 entries ran 4h00m
-    # and was cut off: raise `total` before a shard nears three hours.
+    # and was cut off: raise `total` before a shard nears three hours. Eight
+    # since V10 (2,166 entries, many behind crash enumerations).
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        total: [6]
-        shard: [0, 1, 2, 3, 4, 5]
+        total: [8]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable

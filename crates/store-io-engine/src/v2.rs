@@ -16,7 +16,10 @@ use store_io_platform::Platform;
 use crate::domain::Domain;
 use crate::exec::Lane;
 use crate::layout::Layout;
-use crate::slots::{PairAt, PairRead, plan_next, read_pair, read_pairs, reread_failed, write_slot};
+use crate::slots::{
+    OneSlot, PairAt, PairRead, plan_next, read_pair, read_pairs, read_pairs_both, reread_failed,
+    reread_failed_both, write_slot,
+};
 use crate::store::*;
 
 /// The most regions a format-2 store can be created for (a table of
@@ -113,6 +116,10 @@ pub struct MetadataReport {
     /// written (a slot's last commit); a damaged older copy whose header CRC
     /// cannot be read is listed too.
     pub lost_header_writes: Vec<RegionId>,
+    /// Shadow regions served from an older root than their newest
+    /// (`docs/FORMAT.md` section 22): each refuses commits until its
+    /// rollback is accepted. Never cut at the limit.
+    pub shadow_rollbacks: Vec<crate::report::ShadowRollback>,
     /// A list above was cut at its limit (256 items).
     pub truncated: bool,
 }
@@ -182,6 +189,9 @@ impl core::fmt::Display for MetadataReport {
         }
         if !self.lost_header_writes.is_empty() {
             writeln!(f, "lost header      {:?}", self.lost_header_writes)?;
+        }
+        for r in &self.shadow_rollbacks {
+            writeln!(f, "rollback         {r}")?;
         }
         if self.truncated {
             writeln!(f, "(lists cut at 256 items)")?;
@@ -639,6 +649,7 @@ pub(crate) fn create_metadata<P: Platform>(
             stale_extra: Vec::new(),
         })),
         unavailable: Vec::new(),
+        unavailable_shadow: Vec::new(),
         repairs: Vec::new(),
     })
 }
@@ -661,6 +672,7 @@ pub(crate) struct Opened {
     pub(crate) report: MetadataReport,
     pub(crate) regions: Vec<std::sync::Arc<LiveRegion>>,
     pub(crate) unavailable: Vec<UnavailableRegion>,
+    pub(crate) unavailable_shadow: Vec<crate::report::UnavailableShadow>,
     /// A writable open: the next `meta_seq` it found, before it wrote.
     pub(crate) found_seq: Option<u64>,
 }
@@ -730,6 +742,28 @@ pub(crate) fn read_all_retried<Q: store_io_platform::Queue>(
         let (pair, again) = reread_failed(q, file, pool, at, pair)?;
         *retried += u32::from(again);
         out.push(pair);
+    }
+    Ok(out)
+}
+
+/// As [`read_all_retried`], keeping both slots of each pair
+/// ([`read_pairs_both`]): a shadow region's header pairs, which the
+/// section 22 judge weighs, never the pair rule. Each failed slot read is
+/// retried once; `retried` counts the pairs read again (as
+/// [`read_all_retried`]).
+pub(crate) fn read_all_both_retried<Q: store_io_platform::Queue>(
+    q: &mut Lane<Q>,
+    file: &Q::File,
+    pool: &store_io_buf::BufPool,
+    ats: &[PairAt],
+    retried: &mut u32,
+) -> Result<Vec<[OneSlot; 2]>, Error> {
+    let first = read_pairs_both(q, file, pool, ats, usize::MAX)?;
+    let mut out = Vec::with_capacity(first.len());
+    for (at, slots) in ats.iter().zip(first) {
+        let (slots, again) = reread_failed_both(q, file, pool, at, slots)?;
+        *retried += u32::from(again);
+        out.push(slots);
     }
     Ok(out)
 }
@@ -925,9 +959,16 @@ pub(crate) fn open_metadata<P: Platform>(
             stale_extra: Vec::new(),
         })),
         unavailable: Vec::new(),
+        unavailable_shadow: Vec::new(),
         repairs: Vec::new(),
     };
-    // Steps 3-6, before anything is written.
+    // Steps 3-6, before anything is written. A shadow rollback's cause
+    // weighs the last writer: the owner generation of the volume record as
+    // found (before this open's take-over), when that record's own
+    // clean-close flag is clear (section 22: the record's flag, not the
+    // judged one; a stale flag is safe, since a later open's slots carry a
+    // higher owner).
+    let last_writer = (!vm.clean_close).then_some(vm.base.owner_generation);
     let regions = {
         let v2 = meta.v2.as_deref().ok_or_else(corrupt)?;
         crate::open2::check_regions(
@@ -941,6 +982,7 @@ pub(crate) fn open_metadata<P: Platform>(
             append_window,
             &mut report,
             header_queue,
+            last_writer,
         )?
     };
     if let Some(v2) = meta.v2.as_deref_mut() {
@@ -970,6 +1012,7 @@ pub(crate) fn open_metadata<P: Platform>(
             report,
             regions: regions.live,
             unavailable: regions.unavailable,
+            unavailable_shadow: regions.unavailable_shadow,
             found_seq: None,
         });
     }
@@ -1000,6 +1043,7 @@ pub(crate) fn open_metadata<P: Platform>(
         report,
         regions: regions.live,
         unavailable: regions.unavailable,
+        unavailable_shadow: regions.unavailable_shadow,
         found_seq,
     })
 }

@@ -21,14 +21,14 @@ use std::sync::{Arc, PoisonError};
 use store_io_core::error::{CorruptionKind, Error, ErrorContext, NotWrittenCause, Op};
 use store_io_core::evidence::PlatformKind;
 use store_io_core::id::Generation;
-use store_io_format::meta::{REGION_META_LEN, RegionKind, RegionMeta, RegionState};
+use store_io_format::meta::{REGION_META_LEN, RegionMeta, RegionState};
 use store_io_platform::{Platform, ReleaseHow};
 
 use crate::frontier::AppendFrontier;
 use crate::gate::{Gate, Retire, Retired};
 use crate::io::{ctx, not_written};
 use crate::slots::{PairAt, plan_next};
-use crate::store::{LiveRegion, Store, durable_slot, lock_meta};
+use crate::store::{Kind, LiveRegion, Store, durable_slot, lock_meta};
 
 /// The error for an operation on a retired region.
 pub(crate) fn retired_error(why: Retired, r: &LiveRegion) -> Error {
@@ -104,7 +104,9 @@ where
     /// Retires `r` for `how`, waiting out every operation in flight.
     pub(crate) fn retire(&self, r: &LiveRegion, how: Retire) -> Result<(), Error> {
         self.ready_for(r)?;
-        if r.kind == RegionKind::Slot {
+        // A slot region is neither recycled nor released here, and a
+        // shadow region is never recycled (it has no recycle).
+        if r.kind == Kind::Slot || (r.kind == Kind::Shadow && how == Retire::Recycle) {
             return Err(Error::Unsupported {
                 what: store_io_core::error::Capability::Platform,
             });
@@ -188,7 +190,7 @@ where
             map: r.map.clone(),
             header_at: r.header_at,
             header: std::sync::Mutex::new(header),
-            frontier: (r.kind == RegionKind::Append).then(|| {
+            frontier: (r.kind == Kind::Append).then(|| {
                 AppendFrontier::new(
                     0,
                     r.map.len(),

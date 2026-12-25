@@ -8,8 +8,8 @@
 #
 # Targets: slot_validate, pair_torn_update, meta_decode, meta2_decode,
 # judge, table_decode, export_info, source_stamp, shadow_root, shadow_map,
-# shadow_dir, probe_linux, probe_windows (the device probe's parsers; both
-# run on Linux).
+# shadow_dir, shadow_open (a whole store on the simulator), probe_linux,
+# probe_windows (the device probe's parsers; both run on Linux).
 [package]
 name         = "store-io-fuzz"
 version      = "0.0.0"
@@ -32,6 +32,11 @@ store-io-format = { path = "../crates/store-io-format" }
 store-io-engine = { path = "../crates/store-io-engine" }
 # Its probe parsers are pure and build on every platform under `cfg(fuzzing)`.
 store-io-win    = { path = "../crates/store-io-win" }
+# shadow_open: a store on the simulator, its media edited through the
+# platform.
+store-io-sim      = { path = "../crates/store-io-sim" }
+store-io-buf      = { path = "../crates/store-io-buf" }
+store-io-platform = { path = "../crates/store-io-platform" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 store-io-posix = { path = "../crates/store-io-posix" }
@@ -128,6 +133,13 @@ bench = false
 [[bin]]
 name  = "probe_windows"
 path  = "fuzz_targets/probe_windows.rs"
+test  = false
+doc   = false
+bench = false
+
+[[bin]]
+name  = "shadow_open"
+path  = "fuzz_targets/shadow_open.rs"
 test  = false
 doc   = false
 bench = false

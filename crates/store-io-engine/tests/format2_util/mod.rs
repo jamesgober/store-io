@@ -59,6 +59,54 @@ pub(crate) fn crash_open(p: &SimPlatform, s: Store<SimPlatform>) {
     p.with_world(|w| w.crash(&CrashMode::LoseAll));
 }
 
+/// Runs `op`, counting the steps it takes (the simulator's step probe:
+/// each submit, perform and flush).
+pub(crate) fn count_steps<T>(p: &SimPlatform, op: impl FnOnce() -> T) -> (T, usize) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let steps = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&steps);
+    p.with_world(|w| {
+        w.set_step_probe(Some(Arc::new(move || {
+            let _ = c.fetch_add(1, Ordering::Relaxed);
+            false
+        })));
+    });
+    let out = op();
+    p.with_world(|w| w.set_step_probe(None));
+    (out, steps.load(Ordering::Relaxed))
+}
+
+/// Runs `op`, poisoning `s` (as another call's failure would) just before
+/// the `n`-th step it takes, from 1.
+pub(crate) fn poison_before_step<T>(
+    p: &SimPlatform,
+    s: &Store<SimPlatform>,
+    n: usize,
+    op: impl FnOnce() -> T,
+) -> T {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    let poisoner = Arc::new(Mutex::new(Some(s.clone())));
+    let steps = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&steps);
+    let who = Arc::clone(&poisoner);
+    p.with_world(|w| {
+        w.set_step_probe(Some(Arc::new(move || {
+            if c.fetch_add(1, Ordering::Relaxed) + 1 == n {
+                if let Some(s) = who.lock().unwrap().take() {
+                    s.poison();
+                }
+            }
+            false
+        })));
+    });
+    let out = op();
+    p.with_world(|w| w.set_step_probe(None));
+    assert!(poisoner.lock().unwrap().is_none(), "step {n} never came");
+    out
+}
+
 pub(crate) fn media(p: &SimPlatform) -> Vec<u8> {
     media_in(p, DIR)
 }

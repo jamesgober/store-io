@@ -316,6 +316,7 @@ where
                 read_only: false,
                 io: platform.io_path(),
                 unavailable: Vec::new(),
+                unavailable_shadow: Vec::new(),
                 format: store_io_format::slot::FORMAT_2,
                 metadata: MetadataReport::default(),
                 flushes_in_flight: 1,
@@ -378,6 +379,7 @@ where
             read_only: false,
             io: platform.io_path(),
             unavailable: Vec::new(),
+            unavailable_shadow: Vec::new(),
             format: store_io_format::slot::FORMAT_1,
             metadata: MetadataReport::default(),
             flushes_in_flight: 1,
@@ -393,6 +395,7 @@ where
             container_len: header_len,
             v2: None,
             unavailable: Vec::new(),
+            unavailable_shadow: Vec::new(),
             repairs: Vec::new(),
         };
         Ok((

@@ -227,6 +227,10 @@ pub enum NotWrittenCause {
     /// losses): swapped in only when the caller accepts them. Nothing was
     /// moved.
     LossyCopy,
+    /// A shadow region reports a rollback (its open found a later root
+    /// lost): it refuses transactions until the rollback is accepted
+    /// (`docs/FORMAT.md` section 22). Nothing was written.
+    RollbackPending,
 }
 
 impl fmt::Display for NotWrittenCause {
@@ -262,6 +266,9 @@ impl fmt::Display for NotWrittenCause {
             }
             Self::NoStamp => "no source stamp beside the copy: not a copy made by copy_store, or its swap finished",
             Self::LossyCopy => "the copy could not carry everything across: accept its losses to swap it in",
+            Self::RollbackPending => {
+                "the shadow region reports a rollback: accept it before committing"
+            }
             Self::SwapPending => {
                 "the directory holds a copy's source stamp and no store: finish the swap out of it, or remove store.sio.source"
             }

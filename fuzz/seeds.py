@@ -4,6 +4,11 @@ mutates from there (random bytes almost never get past the header CRC).
 
 Run from this directory: python seeds.py
 Layout: docs/FORMAT.md section 3 (slot header) and section 7 (table).
+
+The `engine-*` seeds of shadow_root, shadow_dir and shadow_map are the
+engine's own bytes, written by a test (from the repository root):
+STORE_IO_WRITE_SEEDS=1 cargo test -p store-io-engine --test shadow_seeds
+which otherwise checks that the corpus holds exactly what the engine writes.
 """
 
 import os
@@ -290,4 +295,29 @@ big_dir = sh_page(b"SIOSHDIR", 4, 1, [blank, sh_entry(4, 100, crc32c(big_map))])
 write("shadow_dir", "two-directories", sh_region(
     2 * (big_pages + 256 + 2) + 3, big_pages, 4, [0xFFFFFFFF, 101], [(100, big_map), (101, big_dir)]))
 
+# shadow_open: edits of a whole store's shadow region (its base: slot A
+# holds version 4, the root used, slot B version 3). Raw edits are a
+# 24-bit offset from slot A, a value and an operation (bit 0: XOR); slot
+# edits a 16-bit offset in the slot, a value and an operation, the slot
+# resealed after. The slot's payload starts at 128, the root at 80 in it
+# (136 bytes: the 80-byte fixed part, the root's 32-byte fixed part, one
+# 16-byte directory entry, the 8-byte caller root); directory entry 0's
+# physical field is at slot offset 128 + 80 + 32 + 8 = 248.
+def so_raw(off, value, xor=True):
+    return struct.pack("<I", off)[:3] + bytes([value, 1 if xor else 0])
+
+
+def so_slot(off, value, xor=True):
+    return struct.pack("<HBB", off, value, 1 if xor else 0)
+
+
+write("shadow_open", "clean", bytes([0]))
+write("shadow_open", "torn-a", bytes([0]) + so_raw(128, 0xFF))
+write("shadow_open", "torn-b", bytes([0]) + so_raw(4096 + 128, 0xFF))
+write("shadow_open", "data-page", bytes([0]) + so_raw(2 * 4096 + 7, 0x01))
+write("shadow_open", "root-version", bytes([1]) + so_slot(128 + 80, 0x10, False))
+write("shadow_open", "root-twin", bytes([1]) + so_slot(128 + 80 + 25, 0x02))
+write("shadow_open", "extent", bytes([2]) + so_slot(128 + 64, 0x10))
+write("shadow_open", "dir-entry", bytes([1]) + so_slot(128 + 80 + 32 + 8, 0x01))
+write("shadow_open", "both", bytes([3, 0]) + so_slot(128 + 80, 0x01) + so_raw(4096 + 128, 0xFF))
 print("seeds written")

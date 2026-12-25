@@ -55,6 +55,9 @@ impl core::fmt::Display for StoreReport {
                 u.reason
             )?;
         }
+        for u in &self.unavailable_shadow {
+            writeln!(f, "unavailable      {u}")?;
+        }
         writeln!(f, "format           {}", self.format)?;
         if self.format == store_io_format::slot::FORMAT_2 {
             write!(f, "{}", self.metadata)?;
@@ -170,6 +173,130 @@ pub enum Repair {
         /// The page.
         page: u32,
     },
+    /// `repair_unavailable`: an unavailable shadow region's table entry
+    /// released (its bytes untouched).
+    ShadowEntryReleased {
+        /// The region, as `unavailable_shadow_regions` listed it.
+        region: UnavailableShadow,
+    },
+    /// `ShadowRegion::accept_rollback`: a shadow region's rollback
+    /// accepted (what its lost root held is given up; the root used
+    /// stamped above every number that root may have held).
+    ShadowRollbackAccepted {
+        /// The rollback as the open reported it.
+        rollback: ShadowRollback,
+    },
+}
+
+/// A shadow region the region table names that could not be opened
+/// (D-090, `docs/FORMAT.md` section 22). Listed apart from
+/// [`UnavailableRegion`], whose `kind` cannot name a shadow region in 0.6.
+/// Its name stays reserved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UnavailableShadow {
+    /// The region's name.
+    pub name: String,
+    /// The region's id.
+    pub id: RegionId,
+    /// Why it could not be opened.
+    pub reason: Unavailable,
+}
+
+impl core::fmt::Display for UnavailableShadow {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "shadow region {:?} (id {}): {}",
+            self.name,
+            self.id.get(),
+            self.reason
+        )
+    }
+}
+
+/// What a shadow region's rollback gave up (`docs/FORMAT.md` section 22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ShadowLoss {
+    /// A later root is lost. `version` is its version when its root
+    /// decoded, else one above the root used's (a lower bound).
+    Lost {
+        /// The lost root's version, or a lower bound on it.
+        version: u64,
+    },
+    /// The other slot's age is unknown: a root of this version may be
+    /// lost.
+    PossiblyLost {
+        /// The version that may be lost.
+        version: u64,
+    },
+    /// No commit is lost, but a copy of the root is damaged.
+    NoneLost,
+}
+
+impl core::fmt::Display for ShadowLoss {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Lost { version } => write!(f, "version {version} lost"),
+            Self::PossiblyLost { version } => write!(f, "version {version} possibly lost"),
+            Self::NoneLost => f.write_str("nothing lost, a copy damaged"),
+        }
+    }
+}
+
+/// The likely cause of a shadow region's rollback, not a proof
+/// (`docs/FORMAT.md` section 22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ShadowCause {
+    /// The store was not closed cleanly and the damaged slot is the last
+    /// write of the open that stopped: most often a commit torn in flight,
+    /// never acknowledged.
+    UncleanStop,
+    /// Anything else: treat the lost root as acknowledged.
+    Decayed,
+}
+
+impl core::fmt::Display for ShadowCause {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::UncleanStop => "an unclean stop",
+            Self::Decayed => "decay",
+        })
+    }
+}
+
+/// A rollback a shadow region's open reported: its newest root could not
+/// be used, and the root served is older (`docs/FORMAT.md` section 22).
+/// The region refuses commits until the rollback is accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ShadowRollback {
+    /// The region's name.
+    pub name: String,
+    /// The region's id.
+    pub id: RegionId,
+    /// The version of the root served.
+    pub version: u64,
+    /// What it gave up.
+    pub loss: ShadowLoss,
+    /// Why, most likely.
+    pub cause: ShadowCause,
+}
+
+impl core::fmt::Display for ShadowRollback {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "shadow region {:?} (id {}): version {} served, {}, likely {}",
+            self.name,
+            self.id.get(),
+            self.version,
+            self.loss,
+            self.cause
+        )
+    }
 }
 
 /// A region the region table names that could not be opened (D-090).

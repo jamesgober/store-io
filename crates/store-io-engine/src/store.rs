@@ -32,7 +32,7 @@ use crate::exec::{Lane, QueueSet, Ran, run};
 use crate::frontier::AppendFrontier;
 use crate::gate::Gate;
 use crate::layout::{Layout, TABLE_OBJECT, VOLUME_OBJECT};
-use crate::slots::{NextSlot, PairAt, PairRead, write_slot};
+use crate::slots::{NextSlot, PairAt, PairRead, Written, write_slot};
 use crate::space::Accounting;
 
 /// The container file name inside the store directory.
@@ -314,7 +314,10 @@ pub(crate) struct Policy {
     pub(crate) flush: bool,
 }
 
-pub use crate::report::{Repair, Unavailable, UnavailableRegion};
+pub use crate::report::{
+    Repair, ShadowCause, ShadowLoss, ShadowRollback, Unavailable, UnavailableRegion,
+    UnavailableShadow,
+};
 
 /// What the store learned about its device, and what it decided.
 #[derive(Debug, Clone)]
@@ -342,6 +345,11 @@ pub struct StoreReport {
     /// reason (D-090), as the open found them (repairs since:
     /// `Store::unavailable_regions`). Empty for a healthy store.
     pub unavailable: Vec<UnavailableRegion>,
+    /// Shadow regions the region table names that could not be opened,
+    /// with the reason, as the open found them (repairs since:
+    /// `Store::unavailable_shadow_regions`). Listed apart from
+    /// `unavailable`, whose kind cannot name a shadow region in 0.6.
+    pub unavailable_shadow: Vec<UnavailableShadow>,
     /// The container format (1 or 2).
     pub format: u16,
     /// Format 2: what the open found in the metadata (empty for format 1).
@@ -379,15 +387,56 @@ pub(crate) struct Meta {
     /// (the open's list, less those repaired since): lookups, the names
     /// taken and growth read this, never the open-time report.
     pub(crate) unavailable: Vec<UnavailableRegion>,
+    /// The shadow regions the table names that cannot be used, as they
+    /// stand now (as `unavailable`).
+    pub(crate) unavailable_shadow: Vec<UnavailableShadow>,
     /// What the store's repairs did, in order ([`Store::repairs`]).
     pub(crate) repairs: Vec<crate::report::Repair>,
+}
+
+/// A live region's kind: the public [`RegionKind`]s, and shadow regions
+/// (kind 4, `docs/FORMAT.md` section 22), which `RegionKind` gains only at
+/// 0.7 (adding a variant to an exhaustive public enum breaks semver,
+/// D-202).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// [`RegionKind::Append`].
+    Append,
+    /// [`RegionKind::Page`].
+    Page,
+    /// [`RegionKind::Slot`].
+    Slot,
+    /// A shadow-paged region: no public `RegionKind` in 0.6.x.
+    Shadow,
+}
+
+impl Kind {
+    /// The public kind, `None` for a shadow region.
+    pub(crate) fn public(self) -> Option<RegionKind> {
+        match self {
+            Self::Append => Some(RegionKind::Append),
+            Self::Page => Some(RegionKind::Page),
+            Self::Slot => Some(RegionKind::Slot),
+            Self::Shadow => None,
+        }
+    }
+}
+
+impl From<RegionKind> for Kind {
+    fn from(k: RegionKind) -> Self {
+        match k {
+            RegionKind::Append => Self::Append,
+            RegionKind::Page => Self::Page,
+            RegionKind::Slot => Self::Slot,
+        }
+    }
 }
 
 /// One live region.
 pub(crate) struct LiveRegion {
     pub(crate) id: RegionId,
     pub(crate) name: RegionName,
-    pub(crate) kind: RegionKind,
+    pub(crate) kind: Kind,
     pub(crate) generation: Generation,
     /// Where the data lies in the container (every file offset of the
     /// region's data comes from it).
@@ -667,14 +716,15 @@ where
     pub fn regions(&self) -> Vec<(String, RegionKind)> {
         self.regions_snapshot()
             .iter()
-            .map(|r| (r.name.as_str().to_owned(), r.kind))
+            // Shadow regions have no public kind in 0.6.x: listed apart.
+            .filter_map(|r| Some((r.name.as_str().to_owned(), r.kind.public()?)))
             .collect()
     }
 
     pub(crate) fn find(
         &self,
         name: &str,
-        kind: RegionKind,
+        kind: Kind,
         what: Named,
     ) -> Result<Arc<LiveRegion>, Error> {
         let name = RegionName::new(name).map_err(|_| Error::NotWritten {
@@ -690,16 +740,24 @@ where
         }
         // A region the table names but open could not use is corrupt, not
         // missing: a caller must never mistake it for a fresh start (D-090).
-        match lock_meta(&self.inner.meta)
-            .unavailable
-            .iter()
-            .find(|u| u.name == name.as_str() && u.kind == kind)
-            .cloned()
-        {
-            Some(u) => Err(Error::Corruption {
-                kind: u.reason.corruption_kind(),
+        let meta = lock_meta(&self.inner.meta);
+        let gone = match kind {
+            Kind::Shadow => meta
+                .unavailable_shadow
+                .iter()
+                .find(|u| u.name == name.as_str())
+                .map(|u| (u.id, u.reason)),
+            _ => meta
+                .unavailable
+                .iter()
+                .find(|u| u.name == name.as_str() && Some(u.kind) == kind.public())
+                .map(|u| (u.id, u.reason)),
+        };
+        match gone {
+            Some((id, reason)) => Err(Error::Corruption {
+                kind: reason.corruption_kind(),
                 ctx: ErrorContext {
-                    region: Some(u.id),
+                    region: Some(id),
                     range: None,
                 },
             }),
@@ -713,6 +771,26 @@ where
     #[must_use]
     pub fn unavailable_regions(&self) -> Vec<UnavailableRegion> {
         lock_meta(&self.inner.meta).unavailable.clone()
+    }
+
+    /// Names of the ready shadow regions (`docs/FORMAT.md` section 22),
+    /// which [`Self::regions`] leaves out: `RegionKind` cannot name them in
+    /// 0.6.
+    #[must_use]
+    pub fn shadow_regions(&self) -> Vec<String> {
+        self.regions_snapshot()
+            .iter()
+            .filter(|r| r.kind == Kind::Shadow)
+            .map(|r| r.name.as_str().to_owned())
+            .collect()
+    }
+
+    /// Shadow regions the region table names that open could not use,
+    /// with the reason, less any repaired since. Their names stay
+    /// reserved.
+    #[must_use]
+    pub fn unavailable_shadow_regions(&self) -> Vec<UnavailableShadow> {
+        lock_meta(&self.inner.meta).unavailable_shadow.clone()
     }
 
     /// Whether allocation is frozen now (format 2: a table page is stale
@@ -752,8 +830,83 @@ pub(crate) fn durable_slot<P: Platform>(
     policy: &Policy,
     domain: &Domain,
 ) -> Result<PairRead, Error> {
+    let (written, _need) = durable_write::<P>(q, file, pool, at, next, policy, domain)?;
+    Ok(prev.after(written))
+}
+
+/// [`durable_slot`]'s write, for a caller that keeps its own pair state (a
+/// shadow region's header slots: `docs/FORMAT.md` section 22 picks the
+/// slot and generation, never the pair rule). Returns what was written and
+/// the domain ticket the barrier covered (`0` when the `dsync` write was
+/// the flush). Durable when it returns `Ok`.
+pub(crate) fn durable_write<P: Platform>(
+    q: &mut Lane<P::Queue>,
+    file: &P::File,
+    pool: &BufPool,
+    at: &PairAt,
+    next: &NextSlot<'_>,
+    policy: &Policy,
+    domain: &Domain,
+) -> Result<(Written, u64), Error> {
+    durable_write_fated::<P>(q, file, pool, at, next, policy, domain).map_err(WriteFate::error)
+}
+
+/// How a [`durable_write_fated`] failed: before its slot write reached the
+/// device (nothing written), or after (the slot may be on the media).
+#[derive(Debug)]
+pub(crate) enum WriteFate {
+    /// Refused before the device saw the write: nothing written.
+    Refused(Error),
+    /// The write was issued and its durability is unknown: a write whose
+    /// fate is unknown, or any failure of the barrier after a write that
+    /// completed (a flush failing, or the store poisoned by another call
+    /// while this one waited). The store is poisoned.
+    Unknown(Error),
+}
+
+impl WriteFate {
+    /// The error as [`durable_write`] returns it.
+    pub(crate) fn error(self) -> Error {
+        match self {
+            Self::Refused(e) | Self::Unknown(e) => e,
+        }
+    }
+
+    /// The error for a caller that must report the slot's fate: an
+    /// unknown fate is always `DurabilityUnknown` (a barrier that found
+    /// the store poisoned meanwhile included).
+    pub(crate) fn fate_error(self) -> Error {
+        match self {
+            Self::Refused(e) => e,
+            Self::Unknown(e @ Error::DurabilityUnknown { .. }) => e,
+            Self::Unknown(_) => Error::DurabilityUnknown {
+                op: Op::FlushData,
+                raw: None,
+                ctx: ErrorContext::default(),
+            },
+        }
+    }
+
+    /// Whether the slot may be on the media.
+    pub(crate) fn unknown(&self) -> bool {
+        matches!(self, Self::Unknown(_))
+    }
+}
+
+/// [`durable_write`], telling a failure before the slot write reached the
+/// device from one after ([`WriteFate`]): a shadow region's commit keeps
+/// its pages once its root may be on the media.
+pub(crate) fn durable_write_fated<P: Platform>(
+    q: &mut Lane<P::Queue>,
+    file: &P::File,
+    pool: &BufPool,
+    at: &PairAt,
+    next: &NextSlot<'_>,
+    policy: &Policy,
+    domain: &Domain,
+) -> Result<(Written, u64), WriteFate> {
     if let Some(first) = domain.poisoned() {
-        return Err(Error::Poisoned { first });
+        return Err(WriteFate::Refused(Error::Poisoned { first }));
     }
     // On a power-safe store the `dsync` write is the slot's flush: a
     // commit's marks the device's commits active (a background call's
@@ -763,23 +916,49 @@ pub(crate) fn durable_slot<P: Platform>(
     } else {
         None
     };
-    let written =
-        write_slot(q, file, pool, at, next, policy.dsync, domain.pace()).inspect_err(|e| {
-            if matches!(e, Error::DurabilityUnknown { .. }) {
-                domain.poison(FirstCause {
-                    op: Some(Op::Write),
-                    raw: None,
-                });
-            }
-        })?;
+    let written = slot_write::<P>(q, file, pool, at, next, policy, domain).map_err(|e| {
+        if matches!(e, Error::DurabilityUnknown { .. }) {
+            WriteFate::Unknown(e)
+        } else {
+            WriteFate::Refused(e)
+        }
+    })?;
     // The power-safe slot write was the commit: auto-tuning's sample.
     domain.sample_since(entry);
+    let mut need = 0;
     if policy.flush {
-        let need = domain.ticket();
-        // Through this lane and the main handle: slot 0's.
-        domain.barrier_main(need, || flush_data(q, file))?;
+        need = domain.ticket();
+        // Through this lane and the main handle: slot 0's. The slot is
+        // written: whatever fails now leaves its fate unknown.
+        domain
+            .barrier_main(need, || flush_data(q, file))
+            .map_err(WriteFate::Unknown)?;
     }
-    Ok(prev.after(written))
+    Ok((written, need))
+}
+
+/// [`durable_write`]'s write alone, with no barrier after it: durable at
+/// once on a power-safe store (`dsync`), else only once a later barrier
+/// covers it (a shadow region's provisioning writes slot A so, and slot B
+/// with [`durable_write`], whose barrier covers both: D-203 Q16). A write
+/// whose fate is unknown poisons the store.
+pub(crate) fn slot_write<P: Platform>(
+    q: &mut Lane<P::Queue>,
+    file: &P::File,
+    pool: &BufPool,
+    at: &PairAt,
+    next: &NextSlot<'_>,
+    policy: &Policy,
+    domain: &Domain,
+) -> Result<Written, Error> {
+    write_slot(q, file, pool, at, next, policy.dsync, domain.pace()).inspect_err(|e| {
+        if matches!(e, Error::DurabilityUnknown { .. }) {
+            domain.poison(FirstCause {
+                op: Some(Op::Write),
+                raw: None,
+            });
+        }
+    })
 }
 
 /// One device flush through a queue. A flush refused without an OS error
@@ -985,5 +1164,18 @@ pub(crate) fn pair_region(volume: VolumeId, l: &Layout, e: &TableEntry) -> PairA
         log2: l.log2_block,
         format: l.format,
         numbered: false,
+    }
+}
+
+#[cfg(all(test, not(loom)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_kind_maps_the_public_kinds_and_hides_shadow() {
+        for k in [RegionKind::Append, RegionKind::Page, RegionKind::Slot] {
+            assert_eq!(Kind::from(k).public(), Some(k));
+        }
+        assert_eq!(Kind::Shadow.public(), None);
     }
 }

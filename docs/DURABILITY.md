@@ -265,6 +265,21 @@ A receipt **does not** prove:
 
 Source: [`crates/store-io-engine/src/receipt.rs`](../crates/store-io-engine/src/receipt.rs), [`crates/store-io-core/src/class.rs`](../crates/store-io-core/src/class.rs), [`crates/store-io-engine/src/io.rs`](../crates/store-io-engine/src/io.rs) (`receipt`)
 
+### Shadow regions
+
+A shadow region's commit ([Format](./FORMAT.md), section 22) gives more than a page region's write, because it never overwrites a page any durable version reaches:
+
+| Event | What the next open serves |
+|---|---|
+| `commit` returned its `ShadowCommit` | That version, whole: its receipt means every page and the root are durable at the store's class. If its header slot later decays, the previous version is served and a rollback reported, never silently: `Lost` or `PossiblyLost` naming the lost version, or a lower bound of it when the slot's root does not decode; the cause most often `Decayed` (a commit acknowledged and then decayed before an unclean stop reads `UncleanStop`). |
+| A crash before the new root's write reached the device | The previous version, whole, with nothing to report: the new pages were written to free pages no durable root names. |
+| A crash while the new root was being written (torn, or its fate unknown) | The new version whole, or the previous version whole. When the torn slot can be seen, the previous version comes with a rollback reported (most often `UncleanStop`), and commits wait for `accept_rollback`. |
+| Any point | Never a mix of two versions, and never bytes that fail their CRC: every tree page and data page is checked against the CRC its parent holds at each read. |
+
+Unlike a page region, a shadow region checks its own pages: a read returns bytes that match the CRC-32C their parent holds, or an error; bytes that fail their CRC are never returned. A rollback names the lost commit by version; it carries no log position, and a snapshot of the served version gives that version's (`log_position()`, [Format](./FORMAT.md) section 22). Replaying the caller's log from there recovers what the lost commit held. `version()` is normally the last commit, and a rollback serves the older root, so the log must be kept back to the log position of the commit before the last one (after an accept both slots hold the same root) ([guide](./GUIDE.md#18-shadow-paging-transactions-on-pages)).
+
+Source: [`crates/store-io-format/src/shadow.rs`](../crates/store-io-format/src/shadow.rs) (the judge), [`crates/store-io-engine/src/shadow_txn.rs`](../crates/store-io-engine/src/shadow_txn.rs) (commit), [`shadow_open.rs`](../crates/store-io-engine/src/shadow_open.rs), [`shadow_accept.rs`](../crates/store-io-engine/src/shadow_accept.rs), [`shadow_state.rs`](../crates/store-io-engine/src/shadow_state.rs), [`shadow_map.rs`](../crates/store-io-engine/src/shadow_map.rs), [`shadow_region.rs`](../crates/store-io-engine/src/shadow_region.rs)
+
 ---
 
 ## 12. Untorn writes
@@ -311,7 +326,9 @@ Every change format 2 makes to the media is crashed at every point and judged ag
 - **The open's own writes** (the flush of a dead owner's cached writes, the heal of a torn metadata write, the replacement of a damaged volume copy, the volume record that marks the store open) are enumerated the same way from eleven starting states, among them three dead owners (a process gone with its writes cached) and a store opened read only that must write nothing.
 - **Damage**: a table of 52 cases: each kind of damage the spec's judgement tells apart (torn, damaged in its header, garbage, blank, unreadable, an incompatible flag, a fork, a broken chain, a skipped or an older generation, misplaced, another page's or another store's copy, a copy holding another page, a newer format) on the slots where the spec distinguishes it, eight pairs across pairs, under three histories (after a clean close, a stop, and a crash straight after a page write): the open must reach exactly the spec's verdict, and every way out (the open itself, `accept_page_rollback`, `copy_store` with `accept_stale_pages`) must end in a store that opens writable and audits clean, or be refused as documented.
 
-Together these judge about 12,500 crash states on every test run (most of them from creates of the larger table, whose crash points are sampled).
+- **Shadow regions** (`format2_shadow_provision.rs`, `format2_shadow_commit.rs`, `format2_shadow_accept.rs`, `format2_shadow_copy.rs`): provisioning, commit and `accept_rollback` are enumerated the same way on a device that needs flushes, a power-safe one and one that tears writes at 512-byte sectors (so a header slot can be torn); release on the first and the last (also with a rollback reported); a commit over two map pages after a reopen, and `copy_store` with a power cut after each of its writes, on the first; every state must reopen to the old version or the new one, with exactly the data of the version served, and a torn root must come back as the rollback the spec names. A seeded model (`shadow_model.rs`) drives the engine through commits, snapshots, aborts, crashes inside commits and accepts, decay of either header slot or a tree page between opens, accepts and a release, and checks every open against the format crate's oracle of what may be served and what must be reported.
+
+Together these judge about 13,600 crash states on every test run: about 12,500 from the operations above (most of them from creates of the larger table, whose crash points are sampled) and about 1,100 from shadow regions (1,074 enumerated, 11 cuts of a copy); the shadow model's seeded crashes come on top.
 
 ### Concurrency models
 
@@ -329,7 +346,7 @@ On Linux, CI replays a workload on a real ext4 and XFS through a `dm-log-writes`
 
 ### Mutation testing
 
-`dev/tools/mutate.py` holds a list of deliberate defects in the integrity code (each flush, barrier, poison, directory sync, generation bump, and each rule of the open's judgement), each paired with the tests that must catch it. A guard held in layers (an early refusal backed by a later one before any I/O, so removing either alone changes nothing) has a joint entry that removes every layer at once; a check no outside path can reach (behind a store-wide refusal that has its own entry), an invariant, or an exactness rule that loses nothing when broken is listed in the file with why it has no entry. The Mutation workflow runs the whole list (in four shards) on every push to `main` or `dev` that touches the crates, and a defect that survives, or one that no longer applies, fails it.
+`dev/tools/mutate.py` holds a list of deliberate defects in the integrity code (each flush, barrier, poison, directory sync, generation bump, and each rule of the open's judgement), each paired with the tests that must catch it. A guard held in layers (an early refusal backed by a later one before any I/O, so removing either alone changes nothing) has a joint entry that removes every layer at once; a check no outside path can reach (behind a store-wide refusal that has its own entry), an invariant, or an exactness rule that loses nothing when broken is listed in the file with why it has no entry. The Mutation workflow runs the whole list (in eight shards) on every push to `main` or `dev` that touches the crates, and a defect that survives, or one that no longer applies, fails it.
 
 ### Planned
 

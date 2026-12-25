@@ -259,7 +259,7 @@ where
         let state = Arc::new(LiveRegion {
             id: RegionId::from_raw(u64::from(id)),
             name: rname,
-            kind,
+            kind: kind.into(),
             generation: Generation::FIRST,
             map: crate::regionmap::RegionMap::single(offset + 2 * block, data_size),
             header_at: [offset, offset + block],

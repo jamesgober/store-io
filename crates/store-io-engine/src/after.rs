@@ -45,7 +45,6 @@ use std::sync::atomic::Ordering;
 
 use store_io_core::error::{ByteRange, Error, ErrorContext, NotWrittenCause};
 use store_io_core::observe::Counter;
-use store_io_format::meta::RegionKind;
 use store_io_platform::{IoBuf, Platform};
 
 use crate::completion::{Rejected, WriteMode};
@@ -143,7 +142,7 @@ pub(crate) fn check_deps<P: Platform>(
         // A slot's receipt carries its commit count, not the region's
         // generation (slots are never recycled; each commit replaces the
         // object, as a page write does).
-        if region.kind != RegionKind::Slot && region.generation != d.generation {
+        if region.kind != crate::store::Kind::Slot && region.generation != d.generation {
             return Err(not_written(NotWrittenCause::StaleGeneration, c));
         }
         // An earlier open's receipt of an append region: refused until this

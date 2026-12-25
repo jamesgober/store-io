@@ -2795,197 +2795,9 @@ mod tests {
         );
     }
 
-    // A writer simulated against the judge.
+    // A writer simulated against the judge: the shared oracle.
 
-    /// What a slot truly holds: the root last written to it.
-    #[derive(Debug, Clone, Copy)]
-    struct Held {
-        version: u64,
-        generation: u64,
-        owner: u64,
-        twin: bool,
-        /// The state the root names (twins name one state).
-        state: u64,
-        /// The write completed durably (a commit acknowledged).
-        acked: bool,
-    }
-
-    /// How a slot reads back.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Cond {
-        Ok,
-        /// Its payload CRC fails, its own header readable.
-        Payload,
-        /// Torn: the old header (this generation and owner) over new
-        /// payload bytes.
-        Stale(u64, u64),
-        Unreadable,
-        /// Zeroed (a trim or an unmapped sector): reads as never written.
-        Zeroed,
-        /// A page only its root reaches fails its CRC.
-        Tree,
-    }
-
-    #[derive(Debug, Clone, Copy)]
-    struct Sim {
-        held: Option<Held>,
-        cond: Cond,
-    }
-
-    impl Sim {
-        fn shown(&self) -> RootSlot {
-            let Some(h) = self.held else {
-                return RootSlot::Blank;
-            };
-            match self.cond {
-                Cond::Ok => RootSlot::Usable {
-                    version: h.version,
-                    generation: h.generation,
-                    twin: h.twin,
-                },
-                Cond::Payload => RootSlot::Damaged {
-                    generation: h.generation,
-                    owner: h.owner,
-                    version: None,
-                },
-                Cond::Stale(generation, owner) => RootSlot::Damaged {
-                    generation,
-                    owner,
-                    version: None,
-                },
-                Cond::Unreadable => RootSlot::Unreadable,
-                Cond::Zeroed => RootSlot::Blank,
-                Cond::Tree => RootSlot::Damaged {
-                    generation: h.generation,
-                    owner: h.owner,
-                    version: Some(h.version),
-                },
-            }
-        }
-
-        /// The generation and owner its header shows, if readable.
-        fn header(&self) -> Option<(u64, u64)> {
-            let h = self.held?;
-            match self.cond {
-                Cond::Ok | Cond::Payload | Cond::Tree => Some((h.generation, h.owner)),
-                Cond::Stale(g, o) => Some((g, o)),
-                Cond::Unreadable | Cond::Zeroed => None,
-            }
-        }
-    }
-
-    struct Rng(u64);
-
-    impl Rng {
-        fn below(&mut self, n: u64) -> u64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            self.0 % n
-        }
-    }
-
-    /// One header write by open `owner`: durable, or a crash leaving the
-    /// slot as it was or torn three ways. Returns whether it completed.
-    fn write_slot(rng: &mut Rng, slot: &mut Sim, mut h: Held, crash: bool) -> bool {
-        let before = *slot;
-        let outcome = if crash { 1 + rng.below(4) } else { 0 };
-        if outcome == 1 {
-            return false;
-        }
-        h.acked = outcome == 0;
-        slot.held = Some(h);
-        slot.cond = match outcome {
-            0 => Cond::Ok,
-            2 => Cond::Payload,
-            3 => before
-                .header()
-                .map_or(Cond::Unreadable, |(g, o)| Cond::Stale(g, o)),
-            _ => Cond::Unreadable,
-        };
-        outcome == 0
-    }
-
-    /// Checks a verdict against what the slots truly hold.
-    fn check_verdict(slots: &[Sim; 2], last: Option<u64>, verdict: RootVerdict, log: &str) {
-        // The writer's invariant: a twin's partner generation holds its
-        // state, whatever was written since.
-        for i in 0..2 {
-            if let (Some(t), Some(o)) = (slots[i].held, slots[1 - i].held) {
-                if t.twin && o.generation == t.generation + 1 {
-                    assert_eq!(
-                        (o.state, o.version),
-                        (t.state, t.version),
-                        "a twin's partner generation reused: {log}"
-                    );
-                }
-                if t.version == o.version {
-                    assert_eq!(t.state, o.state, "one version, two states: {log}");
-                }
-            }
-        }
-        let shown = [slots[0].shown(), slots[1].shown()];
-        let usable = |s: RootSlot| matches!(s, RootSlot::Usable { .. });
-        let (side, rollback) = match verdict {
-            RootVerdict::Unavailable(why) => {
-                assert!(
-                    matches!(why, NoRoot::Unreadable | NoRoot::Damaged),
-                    "{why:?} from a correct writer: {log}"
-                );
-                assert!(!usable(shown[0]) && !usable(shown[1]), "{log}");
-                return;
-            }
-            RootVerdict::Use { side, rollback } => (side as usize, rollback),
-        };
-        let (s, o) = (side, 1 - side);
-        let hs = slots[s].held.unwrap();
-        assert!(usable(shown[s]), "{log}");
-        let Some(r) = rollback else {
-            let ho = slots[o].held.unwrap();
-            assert!(usable(shown[o]), "{log}");
-            assert!(
-                (hs.version, hs.generation) > (ho.version, ho.generation),
-                "{log}"
-            );
-            return;
-        };
-        assert!(!usable(shown[o]), "a usable pair reported: {log}");
-        let Some(ho) = slots[o].held else {
-            assert!(!matches!(r.loss, Loss::Lost(_)), "{log}");
-            return;
-        };
-        if ho.acked && ho.state != hs.state && ho.version > hs.version {
-            // An acknowledged commit is gone: always reported, by its
-            // version.
-            assert!(
-                matches!(r.loss, Loss::Lost(v) | Loss::PossiblyLost(v) if v == ho.version),
-                "{r:?} for a lost {ho:?}: {log}"
-            );
-        }
-        if let Loss::Lost(v) = r.loss {
-            assert!(
-                ho.version > hs.version && v <= ho.version,
-                "Lost({v}) for {ho:?} opposite {hs:?}: {log}"
-            );
-        }
-        if slots[o].cond == Cond::Tree {
-            assert_eq!(r.cause, RollbackCause::Decayed, "{log}");
-        }
-        if !ho.acked && slots[o].cond == Cond::Payload && last == Some(ho.owner) {
-            assert_eq!(r.cause, RollbackCause::UncleanStop, "{log}");
-        }
-        if r.cause == RollbackCause::UncleanStop {
-            assert_eq!(
-                Some(ho.owner),
-                last,
-                "UncleanStop for a slot the last open did not write: {log}"
-            );
-            assert!(
-                !(ho.acked && slots[o].cond == Cond::Tree),
-                "UncleanStop for a whole root: {log}"
-            );
-        }
-    }
+    use crate::shadow_oracle::{Cond, Held, Rng, Sim, Truth, check_verdict, write_slot};
 
     /// Random lives of a region: provisioning, opens, commits, crashes
     /// in every write, decay at any time, accepts and copies; after every
@@ -3021,6 +2833,7 @@ mod tests {
                 ]
             };
             let mut slots = pair(1, owner, state);
+            let mut truth = Truth::new(1, state);
             let mut last: Option<u64> = None;
             let mut log = String::new();
             for _ in 0..30 {
@@ -3048,6 +2861,8 @@ mod tests {
                     break;
                 };
                 let mut u = side as usize;
+                let used = slots[u].held.unwrap();
+                truth.check_open(used.version, used.state, rollback, last.is_none(), &log);
                 let mut other_gen = slots[1 - u].header().map(|(g, _)| g);
                 let mut crashed = false;
                 if let Some(r) = rollback {
@@ -3062,6 +2877,7 @@ mod tests {
                             // Accepted, then copied: a copy carries no rollback.
                             let v = stamp_version(hu.version, r.loss).unwrap();
                             slots = pair(v, owner, hu.state);
+                            truth.acked(v, hu.state, &log);
                             last = None;
                             log += " copy";
                             continue;
@@ -3082,15 +2898,18 @@ mod tests {
                             stamped.owner = owner;
                             stamped.twin = true;
                             log += " accept";
+                            truth.issue(stamped.version);
                             let crash = rng.below(6) == 0;
                             if !write_slot(&mut rng, &mut slots[o], stamped, crash) {
                                 crashed = true;
                             } else {
+                                truth.acked(stamped.version, stamped.state, &log);
                                 let mut second = stamped;
                                 second.generation = partner;
                                 second.twin = false;
                                 let crash = rng.below(6) == 0;
                                 if write_slot(&mut rng, &mut slots[u], second, crash) {
+                                    truth.acked(second.version, second.state, &log);
                                     other_gen = Some(g);
                                 } else {
                                     crashed = true;
@@ -3122,7 +2941,9 @@ mod tests {
                     };
                     let crash = rng.below(5) == 0;
                     log += &format!(" commit{}", next.version);
+                    truth.issue(next.version);
                     if write_slot(&mut rng, &mut slots[o], next, crash) {
+                        truth.acked(next.version, next.state, &log);
                         other_gen = Some(hu.generation);
                         u = o;
                     } else {

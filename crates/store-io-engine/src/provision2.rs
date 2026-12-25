@@ -29,14 +29,18 @@ use store_io_format::meta2::{
     Entry2, FLAG_CAPPED, PAGE_HEADER_LEN, PageHeader, RegionHeader2, encode_page,
     encode_region_header, entries_per_page,
 };
-use store_io_format::slot::FORMAT_2;
+use store_io_format::shadow::{
+    Entry, Geometry, RootParts, ShadowEntry, ShadowHeader, encode_root, encode_shadow_header,
+};
+use store_io_format::slot::{FORMAT_2, SlotIndex, SlotStatus};
 use store_io_platform::Platform;
 
 use crate::frontier::AppendFrontier;
 use crate::gate::Gate;
 use crate::io::not_written;
 use crate::layout::DATA_ALIGN;
-use crate::slots::{PairAt, PairRead, plan_next};
+use crate::shadow_state::{ShadowState, all_free};
+use crate::slots::{NextSlot, PairAt, PairRead, plan_next};
 use crate::space::{Reservation, lock_acct, no_space};
 use crate::store::*;
 
@@ -55,23 +59,80 @@ where
         copied: Option<&crate::copy::CopyAttrs>,
         data: Option<&mut crate::provision::Content<'_>>,
     ) -> Result<Arc<LiveRegion>, Error> {
-        let (placed, mut holds) = self.place2(name, kind, opts, from, copied)?;
+        let (placed, mut holds) = self.place2(name, kind.into(), opts, from, copied, None)?;
         // Any return before the commit drops `holds` armed: every hold
         // given back.
         self.fill_and_commit2(&placed, &mut holds, data)
+    }
+
+    /// Provisions a shadow region of geometry `g` (`docs/FORMAT.md`
+    /// sections 19 and 22; the caller checked read-only, poison and the
+    /// format): one extent of `N * page_size` bytes, filled whole with the
+    /// store's pattern, made durable and verified; then both header slots
+    /// with the first root and one flush; then the page commit.
+    pub(crate) fn provision2_shadow(
+        &self,
+        name: &str,
+        g: Geometry,
+    ) -> Result<Arc<LiveRegion>, Error> {
+        let opts = crate::RegionOptions::default().size(g.data_len());
+        let (placed, mut holds) = self.place2(name, Kind::Shadow, opts, None, None, Some(g))?;
+        self.fill_and_commit2(&placed, &mut holds, None)
+    }
+
+    /// A shadow region `copy_store` recreates (`docs/FORMAT.md` section
+    /// 22, "copy_store"): placed as [`Self::provision2_shadow`] places it,
+    /// keeping its source's generation, fill and tag (`copied`); its data
+    /// area the source's bytes from `data`, byte for byte, made durable and
+    /// verified; then both header slots as provisioning writes them
+    /// (generation 1 the twin, 2 its partner) carrying `sh`'s root, the
+    /// source's root used, at its own version; then the copied region
+    /// checked as an open checks it (both slots read back, the tree the
+    /// root reaches walked and every tree page's CRC and structure
+    /// checked), before the page
+    /// commit: a region whose tree does not check never exists. Its state
+    /// is the check's, so the region is live as a reopen would serve it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::provision2_shadow`] and the content's; `Corruption
+    /// (Metadata)` naming `source` when the copied region does not check as
+    /// a region serving that root with nothing to report (a tree page
+    /// decayed since the source's open).
+    pub(crate) fn provision2_shadow_copy(
+        &self,
+        name: &str,
+        copied: &crate::copy::CopyAttrs,
+        sh: &crate::copy::ShadowFacts,
+        source: RegionId,
+        data: &mut crate::provision::Content<'_>,
+    ) -> Result<Arc<LiveRegion>, Error> {
+        let g = sh.geometry;
+        let opts = crate::RegionOptions::default().size(g.data_len());
+        let (mut placed, mut holds) =
+            self.place2(name, Kind::Shadow, opts, None, Some(copied), Some(g))?;
+        placed.root = Some(CopiedRoot {
+            root: sh.root.clone(),
+            version: sh.version,
+            source,
+        });
+        self.fill_and_commit2(&placed, &mut holds, Some(data))
     }
 
     /// Phase 1 of a format-2 provisioning (see the module docs): the name
     /// and a table slot claimed, the space placed and marked, the tag
     /// charged or the reservation's bytes held; what it holds is given back
     /// when the returned [`Holds`] drops armed.
+    /// `shadow`: a shadow region's geometry (its `opts` then its data
+    /// area's length exactly, uncapped).
     fn place2<'a>(
         &self,
         name: &str,
-        kind: RegionKind,
+        kind: Kind,
         opts: crate::RegionOptions,
         from: Option<&'a mut Reservation<P>>,
         copied: Option<&crate::copy::CopyAttrs>,
+        shadow: Option<Geometry>,
     ) -> Result<(Placed, Holds<'a, P>), Error> {
         let inner = &self.inner;
         let data_size = opts.size_bytes();
@@ -96,7 +157,7 @@ where
         let rname = RegionName::new(name)
             .map_err(|_| not_written(NotWrittenCause::InvalidName, ErrorContext::default()))?;
         let block = inner.layout.block();
-        let slot = kind == RegionKind::Slot;
+        let slot = kind == Kind::Slot;
         let data_size = if slot || (data_size == 0 && copied.is_some()) {
             0
         } else {
@@ -249,6 +310,8 @@ where
             fill,
             fill_key,
             generation,
+            shadow,
+            root: None,
         };
         Ok((placed, holds))
     }
@@ -300,6 +363,16 @@ where
         let inner = &self.inner;
         let block = inner.layout.block();
         let (fill, fill_key) = (pl.fill, pl.fill_key);
+        // A shadow region's free bitmap, before anything is written: no
+        // memory, no region (D-203 Q6). A copied one's comes from the check
+        // of its copied tree, which allocates its own.
+        let free = match (pl.shadow, &pl.root) {
+            (Some(g), None) => Some(all_free(g.physical()).ok_or(Error::NotWritten {
+                cause: NotWrittenCause::PoolExhausted,
+                ctx: ErrorContext::default(),
+            })?),
+            _ => None,
+        };
         // 1-3. Fill, make durable, verify (as format 1); a capped region's
         // slack allocated, not written (but where the slack is written),
         // never verified.
@@ -331,22 +404,8 @@ where
         // but for its sharing. (The header blocks and any slack were written
         // after the clone, and a written block is the file's own.)
         self.verify_range(pl.offset, filled, cloned)?;
-        // 4. The header in slot A, generation 1, Ready.
-        let h = RegionHeader2 {
-            region_id: pl.id,
-            kind: pl.kind,
-            state: RegionState::Ready,
-            fill,
-            flags: pl.flags,
-            compat_flags: 0,
-            log2_block: inner.layout.log2_block,
-            extent_count: pl.extents.len() as u16,
-            region_generation: pl.generation.get(),
-            fill_key,
-            object_len: 0,
-        };
-        let mut hbuf = vec![0u8; block as usize];
-        let hlen = encode_region_header(&mut hbuf, &h, &pl.extents, &[]).map_err(|_| meta_err())?;
+        // 4. The header in slot A, generation 1, Ready; a shadow region's
+        // in both slots (`shadow_slots`).
         let at = PairAt {
             volume: *inner.volume.as_bytes(),
             object: inner.layout.region_object(pl.id),
@@ -356,42 +415,72 @@ where
             format: FORMAT_2,
             numbered: false,
         };
-        let blank = PairRead::blank();
-        let next = plan_next(&blank, &hbuf[..hlen], inner.owner_generation)?;
-        let header = {
-            let mut q = inner.queues.get(pl.id as usize);
-            durable_slot::<P>(
-                &mut q,
-                &inner.file,
-                &inner.pool,
-                &at,
-                &blank,
-                &next,
-                &inner.policy,
-                &inner.domain,
-            )
-            .inspect_err(|_| self.wake_frontiers())?
+        let (header, shadow) = match (pl.shadow, free, &pl.root) {
+            (Some(g), free, root) => {
+                let (header, state) = self
+                    .shadow_slots(pl, g, &at, free, root.as_ref())
+                    .inspect_err(|_| self.wake_frontiers())?;
+                (header, Some(state))
+            }
+            (None, None, None) => (self.first_header(pl, &at)?, None),
+            (None, _, _) => return Err(corrupt()),
+        };
+        let is_shadow = shadow.is_some();
+        // A shadow region as the open makes it live: its one extent, its
+        // state in `ext`. Built before the commit, so nothing fallible
+        // follows it.
+        let ext = std::sync::OnceLock::new();
+        let map = match (pl.kind, shadow) {
+            (Kind::Shadow, Some(state)) => {
+                let state: Arc<dyn std::any::Any + Send + Sync> = Arc::new(state);
+                if ext.set(state).is_err() {
+                    return Err(corrupt());
+                }
+                crate::regionmap::RegionMap::from_extents(&pl.extents, pl.capacity)
+            }
+            (Kind::Shadow, None) | (_, Some(_)) => return Err(corrupt()),
+            (Kind::Slot, None) => crate::regionmap::RegionMap::single(pl.offset + 2 * block, 0)
+                .with_room(store_io_format::meta2::max_extents(inner.layout.log2_block) - 1),
+            (_, None) => crate::regionmap::RegionMap::from_extents(&pl.extents, pl.data_size)
+                .with_room(store_io_format::meta2::max_extents(inner.layout.log2_block) - 1),
         };
         // 5. The commit: the page as it is now (other operations may have
         // written it meanwhile) with the entry added, at the next
         // `meta_seq`.
         let mut meta = lock_meta(&inner.meta);
         let meta_seq = crate::v2::next_meta_seq_of(&meta)?;
-        let entry = Entry2 {
-            seq: pl.seq,
-            kind: pl.kind,
-            flags: pl.flags,
-            compat_flags: 0,
-            name: pl.name,
-            tag: pl.tag,
-            extent_count: pl.extents.len() as u16,
-            header_a: pl.offset,
-            header_b: pl.offset + block,
-            data_size: pl.data_size,
-            capacity: pl.capacity,
-            span_start: pl.offset,
-            span_end: pl.offset + pl.extent,
-            footprint_seq: meta_seq,
+        let raw = match pl.kind.public() {
+            Some(kind) if !is_shadow => Entry2 {
+                seq: pl.seq,
+                kind,
+                flags: pl.flags,
+                compat_flags: 0,
+                name: pl.name,
+                tag: pl.tag,
+                extent_count: pl.extents.len() as u16,
+                header_a: pl.offset,
+                header_b: pl.offset + block,
+                data_size: pl.data_size,
+                capacity: pl.capacity,
+                span_start: pl.offset,
+                span_end: pl.offset + pl.extent,
+                footprint_seq: meta_seq,
+            }
+            .to_raw(),
+            Some(_) => return Err(corrupt()),
+            None => ShadowEntry {
+                seq: pl.seq,
+                compat_flags: 0,
+                name: pl.name,
+                tag: pl.tag,
+                header_a: pl.offset,
+                header_b: pl.offset + block,
+                capacity: pl.capacity,
+                span_start: pl.offset,
+                span_end: pl.offset + pl.extent,
+                footprint_seq: meta_seq,
+            }
+            .to_raw(),
         };
         let payload = {
             let v2 = meta.v2.as_deref().ok_or_else(corrupt)?;
@@ -404,7 +493,7 @@ where
                 ));
             }
             let mut raws = page.entries.clone();
-            raws.push(entry.to_raw());
+            raws.push(raw);
             let next = PageHeader {
                 page_index: pl.page as u32,
                 // Past this seq and every one committed meanwhile.
@@ -455,14 +544,10 @@ where
             name: pl.name,
             kind: pl.kind,
             generation: pl.generation,
-            map: match pl.kind == RegionKind::Slot {
-                true => crate::regionmap::RegionMap::single(pl.offset + 2 * block, 0),
-                false => crate::regionmap::RegionMap::from_extents(&pl.extents, pl.data_size),
-            }
-            .with_room(store_io_format::meta2::max_extents(inner.layout.log2_block) - 1),
+            map,
             header_at: [pl.offset, pl.offset + block],
             header: Mutex::new(header),
-            frontier: (pl.kind == RegionKind::Append).then(|| {
+            frontier: (pl.kind == Kind::Append).then(|| {
                 AppendFrontier::new(
                     0,
                     pl.data_size,
@@ -474,12 +559,14 @@ where
                     ),
                 )
             }),
-            positioned: std::sync::atomic::AtomicBool::new(true),
+            // An append region's position is known from the start (a
+            // shadow region has none: as the open makes it).
+            positioned: std::sync::atomic::AtomicBool::new(pl.kind != Kind::Shadow),
             force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             read_only: std::sync::atomic::AtomicBool::new(false),
             superseded: false,
             foreign: false,
-            ext: std::sync::OnceLock::new(),
+            ext,
             gate: Gate::new(),
         });
         // Live before its claim ends and the metadata lock is released:
@@ -496,6 +583,246 @@ where
         }
         drop(meta);
         Ok(state)
+    }
+
+    /// Step 4 of a provisioning (spec §12): the header in slot A,
+    /// generation 1, Ready, durable. Returns the pair as written.
+    fn first_header(&self, pl: &Placed, at: &PairAt) -> Result<PairRead, Error> {
+        let inner = &self.inner;
+        let h = RegionHeader2 {
+            region_id: pl.id,
+            kind: pl.kind.public().ok_or_else(corrupt)?,
+            state: RegionState::Ready,
+            fill: pl.fill,
+            flags: pl.flags,
+            compat_flags: 0,
+            log2_block: inner.layout.log2_block,
+            extent_count: pl.extents.len() as u16,
+            region_generation: pl.generation.get(),
+            fill_key: pl.fill_key,
+            object_len: 0,
+        };
+        let mut hbuf = vec![0u8; inner.layout.block() as usize];
+        let hlen = encode_region_header(&mut hbuf, &h, &pl.extents, &[]).map_err(|_| meta_err())?;
+        let blank = PairRead::blank();
+        let next = plan_next(&blank, &hbuf[..hlen], inner.owner_generation)?;
+        let mut q = inner.queues.get(pl.id as usize);
+        durable_slot::<P>(
+            &mut q,
+            &inner.file,
+            &inner.pool,
+            at,
+            &blank,
+            &next,
+            &inner.policy,
+            &inner.domain,
+        )
+        .inspect_err(|_| self.wake_frontiers())
+    }
+
+    /// Step 4 of a shadow region's provisioning (`docs/FORMAT.md` sections
+    /// 19 and 22): its first root (version 1, every directory entry
+    /// unwritten, no log position, no caller bytes) in both slots, slot A
+    /// at generation 1 flagged a twin, slot B at generation 2 unflagged
+    /// (chained to A's header CRC); A written, then B with its barrier,
+    /// which makes both durable (D-203 Q16: the page commit comes after,
+    /// so their order does not matter). Returns the pair as written and
+    /// the region's state as an open would build it (`free`: every page).
+    /// A region `copy_store` recreates (`copied`: its source's root used
+    /// and the source region) carries that root at its own version in both
+    /// slots instead, and its state is the open's own check of it, read
+    /// back ([`Self::check_copied`]); `free` is then `None`.
+    fn shadow_slots(
+        &self,
+        pl: &Placed,
+        g: Geometry,
+        at: &PairAt,
+        free: Option<Vec<u64>>,
+        copied: Option<&CopiedRoot>,
+    ) -> Result<(PairRead, ShadowState), Error> {
+        let inner = &self.inner;
+        let log2 = inner.layout.log2_block;
+        let block = inner.layout.block() as usize;
+        let extent = *pl.extents.first().ok_or_else(corrupt)?;
+        let fill = match pl.fill {
+            FillPattern::Zeros => 0,
+            FillPattern::KeyedV1 => 1,
+        };
+        let dirs = vec![Entry::UNWRITTEN; g.dir_pages() as usize];
+        // The root and the header payload carrying it.
+        let encoded = |twin: bool| -> Result<(Vec<u8>, Vec<u8>), Error> {
+            let root = match copied {
+                Some(c) => crate::shadow_accept::reencoded(&c.root, log2, extent.1, None, twin)
+                    .ok_or_else(meta_err)?,
+                None => {
+                    let mut root = vec![0u8; block];
+                    let parts = RootParts {
+                        version: 1,
+                        log_position: None,
+                        twin,
+                        geometry: g,
+                        dirs: &dirs,
+                        caller: &[],
+                    };
+                    let n = encode_root(&parts, log2, &mut root).map_err(|_| meta_err())?;
+                    root.truncate(n);
+                    root
+                }
+            };
+            let mut payload = vec![0u8; block];
+            let h = ShadowHeader {
+                region_id: pl.id,
+                released: false,
+                fill,
+                compat_flags: 0,
+                region_generation: pl.generation.get(),
+                fill_key: pl.fill_key,
+                extent,
+                root: &root,
+            };
+            let n = encode_shadow_header(&h, log2, &mut payload).map_err(|_| meta_err())?;
+            payload.truncate(n);
+            Ok((root, payload))
+        };
+        let (root_a, payload_a) = encoded(true)?;
+        let (root_b, payload_b) = encoded(false)?;
+        let crc_of = |w: &crate::slots::Written| match w.status {
+            SlotStatus::Valid(info) => Ok(info.header_crc32c),
+            _ => Err(meta_err()),
+        };
+        if let Some(first) = inner.domain.poisoned() {
+            return Err(Error::Poisoned { first });
+        }
+        let mut q = inner.queues.get(pl.id as usize);
+        let next = |index, generation, prev_header_crc, payload| NextSlot {
+            index,
+            generation,
+            owner_generation: inner.owner_generation,
+            prev_header_crc,
+            payload,
+            meta_seq: 0,
+            compat_flags: 0,
+        };
+        let wa = slot_write::<P>(
+            &mut q,
+            &inner.file,
+            &inner.pool,
+            at,
+            &next(SlotIndex::A, 1, 0, &payload_a),
+            &inner.policy,
+            &inner.domain,
+        )?;
+        let crc_a = crc_of(&wa)?;
+        let (wb, _need) = durable_write::<P>(
+            &mut q,
+            &inner.file,
+            &inner.pool,
+            at,
+            &next(SlotIndex::B, 2, crc_a, &payload_b),
+            &inner.policy,
+            &inner.domain,
+        )?;
+        let crc_b = crc_of(&wb)?;
+        let header = PairRead::blank().after(wa).after(wb);
+        let state = match (copied, free) {
+            (None, Some(free)) => ShadowState::provisioned(
+                g,
+                extent,
+                (pl.offset, pl.offset + pl.extent),
+                pl.generation.get(),
+                fill,
+                pl.fill_key,
+                [(crc_a, root_a), (crc_b, root_b)],
+                free,
+            )
+            .ok_or_else(corrupt)?,
+            (Some(c), None) => self.check_copied(pl, at, c.version, c.source)?,
+            _ => return Err(corrupt()),
+        };
+        Ok((header, state))
+    }
+
+    /// A copied shadow region checked as an open checks it (section 22):
+    /// both header slots read back (each failed read retried once), then
+    /// the tree the root reaches walked, every tree page's CRC and
+    /// structure checked (its data pages are not read: their CRCs travel
+    /// in the map pages, checked at each read, D-203 Q12). It must serve
+    /// slot B's root at `version` with nothing to report. Returns its state.
+    ///
+    /// # Errors
+    ///
+    /// `Corruption(Metadata)` naming `source` when it does not; `Io` for a
+    /// read failing other than as damage; `NotWritten(PoolExhausted)` for
+    /// the check's bitmaps or buffers. The source region is named, not the
+    /// target's: the target is the copy's own temporary store, removed when
+    /// the copy fails, so its ids mean nothing to the caller; and the check
+    /// cannot tell a tree page that decayed in the source since its open
+    /// (the bytes the copy read) from one the target's device spoiled.
+    fn check_copied(
+        &self,
+        pl: &Placed,
+        at: &PairAt,
+        version: u64,
+        source: RegionId,
+    ) -> Result<ShadowState, Error> {
+        let inner = &self.inner;
+        let block = inner.layout.block();
+        let (table_end, container_len) = {
+            let meta = lock_meta(&inner.meta);
+            let v2 = meta.v2.as_deref().ok_or_else(corrupt)?;
+            (v2.volume.table_end(), meta.container_len)
+        };
+        let place = crate::shadow_open::Place {
+            view: store_io_format::shadow::EntryView {
+                region_id: pl.id,
+                headers: [pl.offset, pl.offset + block],
+                span: (pl.offset, pl.offset + pl.extent),
+                capacity: pl.capacity,
+                table_end,
+            },
+            log2_block: inner.layout.log2_block,
+            container_len: container_len.max(pl.offset + pl.extent),
+            short: false,
+        };
+        let mut q = inner.queues.get(pl.id as usize);
+        let mut retried = 0;
+        let pairs = crate::v2::read_all_both_retried(
+            &mut q,
+            &inner.file,
+            &inner.pool,
+            &[*at],
+            &mut retried,
+        )?;
+        let slots = pairs.into_iter().next().ok_or_else(corrupt)?;
+        let mut rd = crate::shadow_open::Reader {
+            lane: &mut q,
+            file: &inner.file,
+            pool: &inner.pool,
+        };
+        let found = crate::shadow_open::check_shadow(&mut rd, &slots, &place, None)?;
+        match found {
+            crate::shadow_open::ShadowChecked {
+                state: Some(state),
+                version: Some(v),
+                rollback: None,
+                foreign: false,
+                ..
+            } if v == version
+                && state
+                    .inner
+                    .lock()
+                    .is_ok_and(|now| now.used == store_io_format::shadow::Side::B) =>
+            {
+                Ok(state)
+            }
+            _ => Err(Error::Corruption {
+                kind: store_io_core::error::CorruptionKind::Metadata,
+                ctx: ErrorContext {
+                    region: Some(source),
+                    ..ErrorContext::default()
+                },
+            }),
+        }
     }
 
     /// A region `copy_store_shared` recreates by sharing its source's
@@ -532,7 +859,7 @@ where
         first: bool,
     ) -> Result<Option<Arc<LiveRegion>>, Error> {
         let inner = &self.inner;
-        let (pl, mut holds) = self.place2(name, kind, opts, None, Some(copied))?;
+        let (pl, mut holds) = self.place2(name, kind.into(), opts, None, Some(copied), None)?;
         // The runs are the data area, byte for byte (a backstop: the caller
         // bounds them to the data size).
         if runs.iter().map(|r| r.1).sum::<u64>() != pl.data_size {
@@ -597,6 +924,10 @@ where
             .any(|r| r.name == *name);
         if live
             || meta.unavailable.iter().any(|u| u.name == name.as_str())
+            || meta
+                .unavailable_shadow
+                .iter()
+                .any(|u| u.name == name.as_str())
             || meta.v2.as_deref().is_some_and(|v| {
                 v.reserved_names.contains(name) || v.claims.iter().any(|c| c.name == *name)
             })
@@ -686,7 +1017,7 @@ where
 /// A format-2 provisioning placed, marked and claimed (phase 1), for
 /// [`Store::fill_and_commit2`].
 struct Placed {
-    kind: RegionKind,
+    kind: Kind,
     name: RegionName,
     tag: u32,
     flags: u8,
@@ -708,6 +1039,20 @@ struct Placed {
     fill: FillPattern,
     fill_key: [u8; 16],
     generation: Generation,
+    /// A shadow region's geometry (`kind` is then `Kind::Shadow`).
+    shadow: Option<Geometry>,
+    /// A shadow region `copy_store` recreates: its source's root used.
+    root: Option<CopiedRoot>,
+}
+
+/// A shadow region's root used, as `copy_store` recreates the region.
+struct CopiedRoot {
+    /// Its encoding.
+    root: Vec<u8>,
+    /// Its version, which the copied region must serve.
+    version: u64,
+    /// The source region, named if the copied tree does not check.
+    source: RegionId,
 }
 
 /// A format-2 region placed (phase 1) whose data area is given to it in
@@ -748,7 +1093,7 @@ where
         opts: crate::RegionOptions,
         copied: &crate::copy::CopyAttrs,
     ) -> Result<Pushed<P>, Error> {
-        let (pl, holds) = self.place2(name, kind, opts, None, Some(copied))?;
+        let (pl, holds) = self.place2(name, kind.into(), opts, None, Some(copied), None)?;
         Ok(Pushed {
             pl,
             holds,

@@ -23,6 +23,7 @@
 15. [A damaged region table: the three ways out](#15-a-damaged-region-table-the-three-ways-out)
 16. [Pointing at durable bytes: dependent writes](#16-pointing-at-durable-bytes-dependent-writes)
 17. [Durable together across devices: StoreSet](#17-durable-together-across-devices-storeset)
+18. [Shadow paging: transactions on pages](#18-shadow-paging-transactions-on-pages)
 
 ---
 
@@ -563,6 +564,46 @@ let receipts = set.barrier_each(&written)?;
 Reading each device's identity is on a ditto's path: about 0.2 ms per store on Windows (a few storage queries) and 0.3 ms on Linux (a walk of sysfs), measured in D-145, about what an append costs; beside a flush it is small, and the barrier after a ditto flushes the stores in parallel.
 
 `distinct(i, j)` tells whether two stores share no physical device, read afresh at each call (a volume moved online changes it); it is false whenever either device's identity is incomplete, as it is on most virtual and cloud disks. Like `sync_through`, a ticket behind the calling thread's own unreaped `Submitter` appends waits for completions only that thread can reap.
+
+---
+
+## 18. Shadow paging: transactions on pages
+
+A page region is overwritten in place: a write torn by a power cut leaves a page half old, half new, and keeping several pages consistent is yours to arrange. A **shadow region** does that for you. Its logical pages change only through transactions, and a commit never overwrites a page any durable version reaches: it writes the new pages and the tree pages above them to free physical pages, flushes them, then writes a new root to the header slot not holding the root in use. A crash leaves the old version or the new one, whole. Use one for a B-tree, an index or any structure whose pages must change together; keep append regions for logs.
+
+```rust
+let region = store.provision_shadow_region("index", 10_000)?; // 10,000 pages of the block size
+
+let mut t = region.begin()?;
+t.write(7, &page_a)?;                 // one whole page each
+t.write(8, &page_b)?;
+let done = t.commit_at(b"my root", log_pos)?; // durable when it returns
+assert_eq!(region.version(), done.version);
+
+let snap = region.snapshot()?;        // one version, held for reading
+let mut buf = vec![0u8; region.page_size()];
+snap.read(7, &mut buf)?;              // a page never written reads as zeros
+```
+
+**What it costs.** Provisioning writes the whole extent once (the store's fill pattern), as every region does. The extent holds `N` physical pages: the logical pages, the tree's map and directory pages, and a reserve of spare pages for the pages a commit writes while the previous version still holds the old ones. The default reserve is twice the logical pages, so `N` is about three times them and any one commit may rewrite every page. A smaller reserve (`ShadowOptions::reserve`) saves space and limits how much one commit, or the commits a live snapshot holds back, can change; the format's least always leaves room for a one-page commit. A page is one device write: `page_size` goes from the block size up to the store's `max_io`.
+
+**Transactions.** `begin` starts one on the version in use; one is open on a region at a time. `write` takes one whole page and reserves the room its commit needs, so a commit never runs out of space: when the region has too few free pages, `write` returns `NotWritten(RegionFull)` with nothing taken, and the transaction stays usable (commit what it holds, or let old snapshots go and write again). `read` on the transaction sees its own writes. Dropping it uncommitted gives its pages back. `commit_at` stores your root bytes (the root of your own structure: up to the block size less the slot header and the directory entries, about 3.8 KiB with 4 KiB blocks) and a log position with the version; `commit` stores no position.
+
+**Snapshots.** A snapshot holds one version: its pages are not reused until it drops, so a reader sees the same bytes however many commits follow. A long-lived snapshot holds back the pages later commits replaced, and with them free space (`oldest_snapshot` tells which version is oldest). Every read checks the CRC of each tree page and of the data page against what its parent holds: a failure is `Corruption`, never wrong bytes.
+
+**After a crash: rollbacks.** Opening a store judges both header slots of each shadow region. Usually the newer one is whole and is used, with nothing to report. When the newer slot is damaged (torn by a crash, or decayed since), the older version is served and the open reports a **rollback** in its `MetadataReport::shadow_rollbacks` and in `region.rollback()`: the version served, what was lost (`Lost { version }`, `PossiblyLost { version }` or `NoneLost`) and the likely cause (`UncleanStop`: a commit torn in flight, most likely never acknowledged; `Decayed`: treat the lost commit as acknowledged). While a rollback is reported the region refuses commits, so nothing is built on top of it by accident. What to do:
+
+1. Read the served version as usual. The rollback carries no log position: take a snapshot of the served version, and its `log_position()` is where that commit stood in your log.
+2. Replay your log from that position: whatever the lost commit held is in the log after it. For this to work, **keep your log back to the log position of the commit before the last one**: `version()` is normally the last commit, and a rollback serves the older root (after an accept both slots hold the same root, so the last position is enough until the next commit).
+3. `region.accept_rollback()` gives the loss up and returns the new version (stamped above every number the lost commit may have held, so no version number names two states). Commits are allowed again; commit what you replayed.
+
+`accept_rollback` reads and judges the region again first, and refuses with `SourceChanged` if the region no longer judges as reported (reopen to see why). A store opened read-only reports rollbacks and serves reads, and accepts nothing.
+
+**Memory.** An open region keeps a bitmap of free physical pages (`N / 8` bytes, about `3 * pages / 8` with the default reserve), 4 bytes for each page waiting for reuse, and a cache of up to 64 tree pages or 4 MiB, whichever is smaller. Opening walks both versions' trees and needs two more bitmaps for the walk, dropped when it ends; an allocation that fails fails the open (`PoolExhausted`) rather than guessing. A region of a million pages opens in about a quarter of a second on the dev box.
+
+**Damage.** A shadow region whose header slots cannot be judged (both unreadable, a fork, a header that belongs elsewhere) is listed by `store.unavailable_shadow_regions()` with its reason; its name stays reserved, a lookup returns `Corruption` naming it, and `repair_unavailable(id)` releases its entry. A region either of whose header slots shows a `ro_compat_flags` bit this version does not know is read-only: open it with the release that wrote it.
+
+**Copies and the limits of 0.6.** `copy_store` copies shadow regions from their version in use, checking the copied tree before the target region exists; the copy reports no rollback, and its header slots are fresh: what this release reads is carried, a header feature it does not know is not, and the copy is writable. A region with a rollback reported is refused, with or without `accept_stale_pages`: accept it first, then copy. `copy_store_shared` never shares a shadow region's blocks (refused before anything is created with `ShareBlocks::Require`, written by bytes otherwise). Export never carries a shadow region: `export` refuses a store holding one, and `export_with` a selection naming one; a selection without one exports as usual. `RegionKind` has no shadow variant in 0.6: use `shadow_region`, `shadow_regions` and `unavailable_shadow_regions`.
 
 ---
 

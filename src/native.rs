@@ -36,6 +36,15 @@ fn path_of<P: AsRef<Path> + ?Sized>(p: &P) -> &Path {
 pub type AppendRegion = store_io_engine::AppendRegion<NativePlatform>;
 /// A region of caller-addressed blocks (see [`store_io_engine::PageRegion`]).
 pub type PageRegion = store_io_engine::PageRegion<NativePlatform>;
+/// A region of logical pages changed by transactions (see
+/// [`store_io_engine::ShadowRegion`]).
+pub type ShadowRegion = store_io_engine::ShadowRegion<NativePlatform>;
+/// One version of a shadow region, held for reading (see
+/// [`store_io_engine::ShadowSnapshot`]).
+pub type ShadowSnapshot = store_io_engine::ShadowSnapshot<NativePlatform>;
+/// A transaction on a shadow region (see
+/// [`store_io_engine::ShadowTransaction`]).
+pub type ShadowTransaction = store_io_engine::ShadowTransaction<NativePlatform>;
 /// A small object committed atomically (see [`store_io_engine::Slot`]).
 pub type Slot = store_io_engine::Slot<NativePlatform>;
 /// Many appends, one barrier (see [`store_io_engine::AppendBatch`]).

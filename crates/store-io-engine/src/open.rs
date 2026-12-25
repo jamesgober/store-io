@@ -204,6 +204,7 @@ where
                     read_only: opened.read_only,
                     io: platform.io_path(),
                     unavailable: opened.unavailable,
+                    unavailable_shadow: opened.unavailable_shadow,
                     format: store_io_format::slot::FORMAT_2,
                     metadata: opened.report,
                     flushes_in_flight: 1,
@@ -302,7 +303,7 @@ where
             regions.push(Arc::new(LiveRegion {
                 id: RegionId::from_raw(u64::from(e.region_id)),
                 name: e.name,
-                kind: e.kind,
+                kind: e.kind.into(),
                 generation,
                 map: crate::regionmap::RegionMap::single(
                     e.offset + 2 * layout.block(),
@@ -330,6 +331,7 @@ where
             container_len,
             v2: None,
             unavailable: Vec::new(),
+            unavailable_shadow: Vec::new(),
             repairs: Vec::new(),
         };
         // Format 1 opens for reading only (a writable open was refused
@@ -346,6 +348,7 @@ where
             read_only,
             io: platform.io_path(),
             unavailable,
+            unavailable_shadow: Vec::new(),
             format: store_io_format::slot::FORMAT_1,
             metadata: MetadataReport::default(),
             flushes_in_flight: 1,
@@ -424,6 +427,7 @@ where
         report.flushes_in_flight = 1 + flush_files.len() as u8;
         let mut meta = meta;
         meta.unavailable = report.unavailable.clone();
+        meta.unavailable_shadow = report.unavailable_shadow.clone();
         let frozen = std::sync::atomic::AtomicBool::new(report.metadata.frozen);
         let block = layout.block() as usize;
         let ordinary = crate::store::io_max(&opts).max(pool.min_len());

@@ -73,6 +73,12 @@ mod report;
 mod restore;
 mod scan;
 mod settle;
+mod shadow_accept;
+mod shadow_map;
+mod shadow_open;
+mod shadow_region;
+mod shadow_state;
+mod shadow_txn;
 mod slot_handle;
 mod slots;
 mod space;
@@ -114,16 +120,19 @@ pub use file_source::{FileSource, FileSourceOptions};
 pub use flusher::SubmitterWaker;
 pub use import::{ImportError, ImportOptions, ImportReport, import};
 pub use multi::{MAX_SET_STORES, SetStats, StoreSet};
-pub use options::RegionOptions;
+pub use options::{RegionOptions, ShadowOptions};
 pub use qos::{CommitHold, QosReport};
 pub use receipt::{DurableReceipt, RegionPos, WriteTicket};
 pub use region::{AppendRegion, PageRegion, Slot};
 pub use scan::{ScanItem, ScanOptions, ScanSummary};
+pub use shadow_region::{ShadowRegion, ShadowSnapshot};
+pub use shadow_txn::{ShadowCommit, ShadowTransaction};
 pub use space::{Reservation, SpaceReport, TagSpace};
 pub use stats::Outstanding;
 pub use store::{
-    CONTAINER, DamagedSlot, Healed, MetadataReport, Repair, SlotDamage, Store, StoreOptions,
-    StoreReport, Unavailable, UnavailableRegion,
+    CONTAINER, DamagedSlot, Healed, MetadataReport, Repair, ShadowCause, ShadowLoss,
+    ShadowRollback, SlotDamage, Store, StoreOptions, StoreReport, Unavailable, UnavailableRegion,
+    UnavailableShadow,
 };
 pub use store_io_format::meta::{FillPattern, RegionKind};
 pub use store_io_format::stamp::Losses as CopyLosses;

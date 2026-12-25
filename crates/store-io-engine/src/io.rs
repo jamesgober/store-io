@@ -10,7 +10,6 @@ use store_io_core::error::{
     ByteRange, CorruptionKind, Error, ErrorContext, FirstCause, NotWrittenCause, Op, OsError,
 };
 use store_io_core::observe::{Counter, Observer, Stage};
-use store_io_format::meta::RegionKind;
 use store_io_platform::{IoBuf, IoOp, Performed, Platform, Queue, QueueConfig};
 
 use std::ops::ControlFlow;
@@ -903,7 +902,7 @@ where
             end,
             need: self.inner.domain.ticket(),
             epoch: self.inner.epoch,
-            append: r.kind == RegionKind::Append,
+            append: r.kind == crate::store::Kind::Append,
         }
     }
 
@@ -934,7 +933,7 @@ where
             prefix,
             synced,
             epoch: self.inner.epoch,
-            append: r.kind == RegionKind::Append,
+            append: r.kind == crate::store::Kind::Append,
         }
     }
 

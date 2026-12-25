@@ -695,7 +695,7 @@ where
                 ));
             }
         }
-        let plan = self.plan_of(opts.accept_stale_pages, opts.regions.as_deref())?;
+        let plan = self.plan_of(opts.accept_stale_pages, opts.regions.as_deref(), false)?;
         // A region of a stale page is read by container offset: on a
         // writable open an accepted rollback may free its extra extent
         // under it. A superseded or at-risk region may be made writable

@@ -23,6 +23,16 @@
 //! there meanwhile is kept, the copy refused): a crash leaves no store
 //! under the target name, or the whole copy with its stamp.
 //!
+//! A shadow region (`docs/FORMAT.md` section 22, "copy_store"; V10d) is
+//! copied from its root used as the source's open judged it (the source is
+//! the copy's own read-only open: nothing commits there): its data area,
+//! the whole extent, byte for byte as a fill; both header slots as
+//! provisioning writes them, carrying that root at its own version; then
+//! the copied tree walked and checked as an open checks it, before the
+//! region's page commit. One with a rollback reported is refused, with or
+//! without `accept_stale_pages` (accept it first); its blocks are never
+//! shared in 0.6.x.
+//!
 //! [`copy_store_shared`] (D-198, V7e) builds the same target, but where it
 //! can, each region's data area shares the source's blocks (a reflink range
 //! clone) instead of being written: only from a format-2 source closed
@@ -240,6 +250,18 @@ struct HeaderFacts {
     fill_key: [u8; 16],
     capped: bool,
     object: Option<Vec<u8>>,
+    shadow: Option<ShadowFacts>,
+}
+
+/// A shadow region's root used, as a copy recreates it (`docs/FORMAT.md`
+/// section 22, "copy_store"): from the source's state as its open judged
+/// it (the source is the copy's own read-only open: nothing commits).
+#[derive(Debug, Clone)]
+pub(crate) struct ShadowFacts {
+    pub(crate) geometry: store_io_format::shadow::Geometry,
+    /// The root used's encoding.
+    pub(crate) root: Vec<u8>,
+    pub(crate) version: u64,
 }
 
 /// A copy's plan ([`Store::copy_plan`]): every region's facts, in the
@@ -302,6 +324,10 @@ pub(crate) struct Facts {
     pub(crate) superseded: bool,
     /// The source region (a full copy reads its runs and extra extent).
     pub(crate) source: std::sync::Arc<LiveRegion>,
+    /// A shadow region (`kind` is then `Page`, unused: a shadow region has
+    /// no public kind in 0.6.x, D-202): its root used. Only a copy's plan
+    /// holds one (an export's refuses a shadow region, D-203 Q4).
+    pub(crate) shadow: Option<ShadowFacts>,
 }
 
 /// The largest piece a copy's reader hands the fill (a scan buffer is cut
@@ -529,7 +555,9 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// (kept: the copy's temporary store is removed); `NotWritten(NotReady)`
 /// for a source with unavailable regions or table entries that do not
 /// decode (the first in the error's context; the source's report lists
-/// them all), `NotWritten(Frozen)` for one with a stale or lost table
+/// them all), and naming a shadow region with a rollback reported, with
+/// or without [`CopyOptions::accept_stale_pages`] (`docs/FORMAT.md`
+/// sections 20 and 22: accept it first), `NotWritten(Frozen)` for one with a stale or lost table
 /// page (both unless [`CopyOptions::accept_stale_pages`]: then copied as
 /// far as they can be; a full copy's read fails as a region read does:
 /// `Corruption(MediaError)` naming the region and range, `Io`,
@@ -548,6 +576,9 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// copied region's read errors as a scan's (`Corruption(MediaError)`
 /// naming the source's region and range, also for a read cut short),
 /// `NotWritten(PoolExhausted)` if the reader's pieces cannot be allocated;
+/// `Corruption(Metadata)` naming a shadow region whose copied tree does not
+/// check as the open checks it (a tree page decayed since the source's
+/// open: the region is never committed in the copy);
 /// then any error of provisioning, reading or writing, of the copy's
 /// clean close or of writing its source stamp (the target left under its
 /// temporary name, removed with any stamp by the next copy into `to`; a
@@ -594,15 +625,19 @@ where
 /// # Errors
 ///
 /// As [`copy_store`] (a written copy's read errors only for the regions
-/// written); with [`ShareBlocks::Require`], `NotWritten(NotReady)` for a
+/// written); with [`ShareBlocks::Require`], `NotWritten(NotReady)` naming a
+/// shadow region, before anything is created (its blocks are never shared
+/// in 0.6.x: with [`ShareBlocks::Prefer`] it is written), and for a
 /// source that is not format 2, was not closed cleanly, or (with
 /// [`CopyOptions::accept_stale_pages`]) is frozen or holds anything left
 /// out or uncertain, before anything is created (without it such a source
 /// is refused as by [`copy_store`]), and naming the region for one whose
 /// source data holds a hole or an unwritten extent; `Unsupported { what:
 /// Clone }` when the platform tells no clone block or the store's block is
-/// not whole clone blocks (before anything is created), or when the first
-/// clone is refused (after the target is created: it is left under its
+/// not whole clone blocks (before anything is created, after the
+/// `NotWritten(NotReady)` refusals made before then: a store holding a
+/// shadow region is refused `NotReady` even on a platform without clone),
+/// or when the first clone is refused (after the target is created: it is left under its
 /// temporary name and removed by the next copy into `to`); with either,
 /// `Unsupported { what: Clone }` when a clone after the first finds that
 /// the file system cannot share, `NoSpace` or `Io { op: Clone }` for a
@@ -635,6 +670,11 @@ where
     let require = share == ShareBlocks::Require;
     if require && !whole {
         return Err(refused(NotWrittenCause::NotReady, None));
+    }
+    // A shadow region's blocks are never shared in 0.6.x (D-203 Q17):
+    // refused before anything is created (`recreate` checks again).
+    if let Some(f) = facts.iter().find(|f| require && f.shadow.is_some()) {
+        return Err(refused(NotWrittenCause::NotReady, Some(f.source.id)));
     }
     let on = share != ShareBlocks::Never && whole && src.clone_aligned(block);
     if require && !on {
@@ -944,6 +984,9 @@ where
     /// with the gate still live is the listed generation's, and one a retire
     /// may have changed fails `StaleGeneration`, before it is decoded.
     fn header_facts(&self, r: &LiveRegion) -> Result<HeaderFacts, Error> {
+        if r.kind == crate::store::Kind::Shadow {
+            return Self::shadow_facts(r);
+        }
         let inner = &self.inner;
         let header = r
             .header
@@ -971,7 +1014,7 @@ where
                 .ok_or_else(crate::store::corrupt)?;
             (m.fill, m.fill_key, false)
         };
-        let object = if r.kind == RegionKind::Slot {
+        let object = if r.kind == crate::store::Kind::Slot {
             committed_object(&header, &inner.layout)
         } else {
             None
@@ -981,6 +1024,46 @@ where
             fill_key,
             capped,
             object,
+            shadow: None,
+        })
+    }
+
+    /// [`Self::header_facts`] of a shadow region: its fill and key from
+    /// its state, never capped, no object, and its root used. A region
+    /// with a rollback reported is refused, with or without
+    /// `accept_stale_pages` (`docs/FORMAT.md` sections 20 and 22: a copy's
+    /// report has no place for it in 0.6; accept it first).
+    ///
+    /// # Errors
+    ///
+    /// `NotWritten(NotReady)` naming the region for a rollback reported;
+    /// `NotWritten(StaleGeneration)` for a region retired meanwhile.
+    fn shadow_facts(r: &LiveRegion) -> Result<HeaderFacts, Error> {
+        let st = crate::shadow_state::of(r).ok_or_else(crate::store::corrupt)?;
+        r.gate
+            .live()
+            .map_err(|_| refused(NotWrittenCause::StaleGeneration, Some(r.id)))?;
+        let now = st
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if now.rollback.is_some() {
+            return Err(refused(NotWrittenCause::NotReady, Some(r.id)));
+        }
+        let fill = match st.fill {
+            0 => FillPattern::Zeros,
+            _ => FillPattern::KeyedV1,
+        };
+        Ok(HeaderFacts {
+            fill,
+            fill_key: st.fill_key,
+            capped: false,
+            object: None,
+            shadow: Some(ShadowFacts {
+                geometry: st.geometry,
+                root: now.root_used().to_vec(),
+                version: now.version_used(),
+            }),
         })
     }
 
@@ -1021,14 +1104,19 @@ where
         let format_2 = self.inner.layout.format == FORMAT_2;
         // A format-1 slot's header-pair generation counts its commits; a
         // slot is never recycled, so its region generation is 1.
-        let generation = if !format_2 && r.kind == RegionKind::Slot {
+        let generation = if !format_2 && r.kind == crate::store::Kind::Slot {
             1
         } else {
             r.generation.get()
         };
         let tag = Self::tag_of(meta, r)?;
-        // A slot's object is whole as committed: never copied "in full".
-        let full = if r.kind == RegionKind::Slot {
+        // A slot's object is whole as committed: never copied "in full";
+        // nor a shadow region, whose data area is its capacity and copied
+        // whole, byte for byte.
+        let full = if matches!(
+            r.kind,
+            crate::store::Kind::Slot | crate::store::Kind::Shadow
+        ) {
             None
         } else {
             self.full_copy(meta, r, regions)
@@ -1036,9 +1124,22 @@ where
         let data_size = full
             .as_ref()
             .map_or(r.map.len(), |(ranges, _)| ranges.iter().map(|x| x.1).sum());
+        // A shadow region has no public kind in 0.6.x: its facts carry its
+        // root, and `kind` is a placeholder no path of a shadow region reads.
+        let kind = r
+            .kind
+            .public()
+            .or_else(|| h.shadow.as_ref().map(|_| RegionKind::Page))
+            .ok_or(Error::NotWritten {
+                cause: NotWrittenCause::NotReady,
+                ctx: ErrorContext {
+                    region: Some(r.id),
+                    range: None,
+                },
+            })?;
         Ok(Facts {
             name: r.name.as_str().to_owned(),
-            kind: r.kind,
+            kind,
             data_size,
             // A capped region copied in full holds all of it.
             cap: h.capped.then(|| r.map.capacity().max(data_size)),
@@ -1052,6 +1153,7 @@ where
             full,
             superseded: r.superseded || Self::at_risk(meta, r),
             source: std::sync::Arc::clone(r),
+            shadow: h.shadow,
         })
     }
 
@@ -1074,7 +1176,7 @@ where
     /// cannot hold; `Corruption(Metadata)` for a header or entry that does
     /// not decode.
     pub(crate) fn copy_plan(&self, accept: bool) -> Result<CopyPlan, Error> {
-        self.plan_of(accept, None)
+        self.plan_of(accept, None, true)
     }
 
     /// [`Self::copy_plan`] of the regions `subset` names (each once; all
@@ -1087,11 +1189,15 @@ where
     /// # Errors
     ///
     /// As [`Self::copy_plan`]; `NotWritten(InvalidOptions)` for a name in
-    /// `subset` no region has.
+    /// `subset` no region has. `shadows`: shadow regions are planned (a
+    /// copy's); else one among those picked is refused `NotWritten
+    /// (NotReady)` naming it, before any header is read (an export's: no
+    /// export record holds one in 0.6.x, D-203 Q4).
     pub(crate) fn plan_of(
         &self,
         accept: bool,
         subset: Option<&[String]>,
+        shadows: bool,
     ) -> Result<CopyPlan, Error> {
         let report = self.report();
         let block = report.block_size;
@@ -1103,6 +1209,14 @@ where
             .into_iter()
             .filter(|r| picked(r))
             .collect();
+        // A shadow region is not exported in this release (no export
+        // record holds one): refused, named, before its header is read.
+        if let Some(r) = regions
+            .iter()
+            .find(|r| !shadows && r.kind == crate::store::Kind::Shadow)
+        {
+            return Err(refused(NotWrittenCause::NotReady, Some(r.id)));
+        }
         let mut headers = Vec::with_capacity(regions.len());
         for r in &regions {
             headers.push(self.header_facts(r)?);
@@ -1134,6 +1248,9 @@ where
                 if let Some(u) = meta.unavailable.iter().find(|u| u.name == **n) {
                     return Err(refused(NotWrittenCause::NotReady, Some(u.id)));
                 }
+                if let Some(u) = meta.unavailable_shadow.iter().find(|u| u.name == **n) {
+                    return Err(refused(NotWrittenCause::NotReady, Some(u.id)));
+                }
                 return Err(refused(NotWrittenCause::InvalidOptions, None));
             }
         }
@@ -1156,6 +1273,9 @@ where
             }
         } else {
             if let Some(u) = meta.unavailable.first() {
+                return Err(refused(NotWrittenCause::NotReady, Some(u.id)));
+            }
+            if let Some(u) = meta.unavailable_shadow.first() {
                 return Err(refused(NotWrittenCause::NotReady, Some(u.id)));
             }
             // An entry whose kind or name does not decode (a newer release's)
@@ -1265,6 +1385,16 @@ where
         reading: Option<&Pace>,
         sharing: &mut Sharing,
     ) -> Result<u64, Error> {
+        // A shadow region: copied byte for byte, never sharing blocks in
+        // 0.6.x (D-203 Q17: written whatever `ShareBlocks` asks; one that
+        // requires sharing was refused before the target was created, and
+        // is refused here again should a caller ever reach this with it).
+        if let Some(sh) = &f.shadow {
+            if sharing.require {
+                return Err(refused(NotWrittenCause::NotReady, Some(f.source.id)));
+            }
+            return self.recreate_shadow(src, f, sh, reading);
+        }
         let mut opts = RegionOptions::default().size(f.data_size);
         if let Some(cap) = f.cap {
             opts = opts.max_size(cap);
@@ -1320,7 +1450,61 @@ where
         // copied as its provisioning's fill (D-137): one write per byte,
         // the source's reads in flight on a second thread.
         if f.full.is_none() && f.kind != RegionKind::Slot && f.data_size > 0 {
-            let made = std::thread::scope(|s| {
+            let made = self.fed(src, f, reading, |content| {
+                self.provision2(&f.name, f.kind, opts, None, Some(&f.attrs), Some(content))
+            })?;
+            debug_assert_eq!(made.generation.get(), f.attrs.generation, "{}", f.name);
+            // Every byte of the data area was asked for: one the fill did
+            // not cover would be committed unread (a backstop: the check
+            // above makes the sizes equal).
+            if made.map.len() != f.data_size {
+                return Err(crate::store::corrupt());
+            }
+            return Ok(f.data_size);
+        }
+        let made = self.provision2(&f.name, f.kind, opts, None, Some(&f.attrs), None)?;
+        debug_assert_eq!(made.generation.get(), f.attrs.generation, "{}", f.name);
+        // The data size as the source's (checked above).
+        debug_assert_eq!(made.map.len(), f.data_size, "{}", f.name);
+        self.copy_rest(src, f, &made, reading)
+    }
+
+    /// Recreates shadow region `f` (section 22, "copy_store"): its data
+    /// area, the whole extent, copied byte for byte as a fill, durable and
+    /// verified; both header slots as provisioning writes them carrying the
+    /// source's root used at its own version; the copied tree checked as an
+    /// open checks it before the page commit
+    /// ([`Self::provision2_shadow_copy`]). Returns the bytes copied.
+    fn recreate_shadow(
+        &self,
+        src: &Store<P>,
+        f: &Facts,
+        sh: &ShadowFacts,
+        reading: Option<&Pace>,
+    ) -> Result<u64, Error> {
+        let made = self.fed(src, f, reading, |content| {
+            self.provision2_shadow_copy(&f.name, &f.attrs, sh, f.source.id, content)
+        })?;
+        debug_assert_eq!(made.generation.get(), f.attrs.generation, "{}", f.name);
+        if made.map.len() != f.data_size {
+            return Err(crate::store::corrupt());
+        }
+        Ok(f.data_size)
+    }
+
+    /// Runs `make` (a provisioning) with the content of `f`'s source data,
+    /// `[0, f.data_size)`, read in order on a second thread (D-137).
+    fn fed(
+        &self,
+        src: &Store<P>,
+        f: &Facts,
+        reading: Option<&Pace>,
+        make: impl FnOnce(
+            &mut crate::provision::Content<'_>,
+        ) -> Result<std::sync::Arc<LiveRegion>, Error>,
+    ) -> Result<std::sync::Arc<LiveRegion>, Error> {
+        {
+            std::thread::scope(|s| {
                 // The reader starts at the fill's first request, after the
                 // region is placed: a region read in one piece is then read
                 // while this thread waits for it, in a fixed order with this
@@ -1352,14 +1536,7 @@ where
                         None => Err(crate::store::corrupt()),
                     }
                 };
-                let made = self.provision2(
-                    &f.name,
-                    f.kind,
-                    opts,
-                    None,
-                    Some(&f.attrs),
-                    Some(&mut content),
-                );
+                let made = make(&mut content);
                 // A failed provisioning stops the reader (its queue closed)
                 // before it is joined. The provisioning's error comes first
                 // (a reader's error reached it through the queue); else one
@@ -1380,20 +1557,19 @@ where
                     (Ok(made), Ok(())) => Ok(made),
                     (Err(e), _) | (Ok(_), Err(e)) => Err(e),
                 }
-            })?;
-            debug_assert_eq!(made.generation.get(), f.attrs.generation, "{}", f.name);
-            // Every byte of the data area was asked for: one the fill did
-            // not cover would be committed unread (a backstop: the check
-            // above makes the sizes equal).
-            if made.map.len() != f.data_size {
-                return Err(crate::store::corrupt());
-            }
-            return Ok(f.data_size);
+            })
         }
-        let made = self.provision2(&f.name, f.kind, opts, None, Some(&f.attrs), None)?;
-        debug_assert_eq!(made.generation.get(), f.attrs.generation, "{}", f.name);
-        // The data size as the source's (checked above).
-        debug_assert_eq!(made.map.len(), f.data_size, "{}", f.name);
+    }
+
+    /// The rest of [`Self::recreate`] for a region provisioned without its
+    /// data (`made`): a full copy's bytes, or a slot's object.
+    fn copy_rest(
+        &self,
+        src: &Store<P>,
+        f: &Facts,
+        made: &LiveRegion,
+        reading: Option<&Pace>,
+    ) -> Result<u64, Error> {
         if let Some((ranges, _)) = &f.full {
             // This call's pieces (the target's `Domain::pace`), each
             // admitted before it is written and never across one of the

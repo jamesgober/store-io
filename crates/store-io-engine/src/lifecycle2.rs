@@ -38,6 +38,20 @@ where
         self.retire(r, Retire::Release)?;
         // The region lock, then the metadata lock, both held throughout.
         let mut header = r.header.lock().unwrap_or_else(PoisonError::into_inner);
+        // A shadow region: refused while a transaction or snapshot of it
+        // lives (none can begin with its gate closed), or when its released
+        // header could not be written (section 22: before the commit).
+        if Self::shadow_busy(r) {
+            r.gate.restore();
+            return Err(not_written(NotWrittenCause::Overlap, c));
+        }
+        let shadow_write = match Self::shadow_release_plan(r) {
+            Ok(w) => w,
+            Err(e) => {
+                r.gate.restore();
+                return Err(e);
+            }
+        };
         let mut meta = lock_meta(&inner.meta);
         let id = r.id.get();
         let seq = (id & 0xFFFF_FFFF) as u32;
@@ -118,6 +132,12 @@ where
         let block = inner.layout.block();
         let committed = usize::from(removed.extent_count);
         let extents = committed_extents(&header, inner.layout.log2_block, committed);
+        // A shadow region's one extent is its state's (its header is not a
+        // region header: `committed_extents` reads none from it).
+        let extents = match crate::shadow_state::of(r) {
+            Some(st) => vec![st.extent],
+            None => extents,
+        };
         let mut footprint = vec![(removed.header_a, block), (removed.header_b, block)];
         footprint.extend(extents.iter().copied());
         if let Some(v2) = meta.v2.as_deref_mut() {
@@ -160,8 +180,16 @@ where
         //    place instead (that rollback would find the region whole); one
         //    that failed after submission has poisoned the store, and fails
         //    the call. Either way the release is committed.
-        match self.rewrite_header2(r, &mut header, RegionState::Released, 0, committed, None) {
-            Ok(_) => {}
+        let rewritten = if let Some(w) = &shadow_write {
+            // The root used's header, released with the root kept, to the
+            // other slot (section 22).
+            self.write_released(r, &mut header, w)
+        } else {
+            self.rewrite_header2(r, &mut header, RegionState::Released, 0, committed, None)
+                .map(|_| ())
+        };
+        match rewritten {
+            Ok(()) => {}
             Err(_) if inner.domain.poisoned().is_none() => return Ok(()),
             Err(e) => return Err(e),
         }

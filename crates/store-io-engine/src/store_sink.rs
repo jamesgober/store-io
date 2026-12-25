@@ -92,6 +92,15 @@ pub struct StoreSinkOptions {
     pub store: StoreOptions,
 }
 
+impl StoreSinkOptions {
+    /// Sets [`Self::store`].
+    #[must_use]
+    pub fn with_store(mut self, store: StoreOptions) -> Self {
+        self.store = store;
+        self
+    }
+}
+
 /// Where the sink is in its calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {

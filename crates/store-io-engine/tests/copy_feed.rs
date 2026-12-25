@@ -174,10 +174,7 @@ fn copy_met(p: &SimPlatform, to: &str) -> Race {
         p.clone(),
         Path::new("/a"),
         Path::new(to),
-        CopyOptions {
-            store: opts(),
-            ..CopyOptions::default()
-        },
+        CopyOptions::default().with_store(opts()),
     )
     .unwrap();
     p.with_world(|w| w.set_submit_probe(None));

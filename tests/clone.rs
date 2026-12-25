@@ -149,10 +149,7 @@ fn copy(
     opts: &StoreOptions,
     share: ShareBlocks,
 ) -> store_io::Result<store_io::SharedCopy> {
-    let c = CopyOptions {
-        store: opts.clone(),
-        ..CopyOptions::default()
-    };
+    let c = CopyOptions::default().with_store(opts.clone());
     store_io::copy_store_shared(from, to, c, share)
 }
 

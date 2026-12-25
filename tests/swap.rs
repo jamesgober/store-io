@@ -71,15 +71,7 @@ fn page(s: &Store) -> u8 {
 }
 
 fn copy(from: &Path, to: &Path, opts: &StoreOptions) -> store_io::CopyReport {
-    store_io::copy_store(
-        from,
-        to,
-        CopyOptions {
-            store: opts.clone(),
-            ..CopyOptions::default()
-        },
-    )
-    .unwrap()
+    store_io::copy_store(from, to, CopyOptions::default().with_store(opts.clone())).unwrap()
 }
 
 /// The copy in the source's place, with a reader of the source open

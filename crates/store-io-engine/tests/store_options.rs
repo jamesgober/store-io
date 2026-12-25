@@ -111,3 +111,31 @@ fn test_the_options_are_unwind_safe() {
     unwind_safe::<store_io_engine::FileSinkOptions>();
     unwind_safe::<store_io_engine::FileSourceOptions>();
 }
+
+/// Each `with_*` of the other options types sets its own field.
+#[test]
+fn test_the_other_options_builders_set_their_fields() {
+    use store_io_engine::{
+        CopyOptions, ExportOptions, FileSinkOptions, FileSourceOptions, ImportOptions,
+        StoreSinkOptions,
+    };
+    let store = StoreOptions::default().with_queues(7);
+    let c = CopyOptions::default()
+        .with_store(store.clone())
+        .with_accept_stale_pages(true);
+    assert_eq!((c.store.queues, c.accept_stale_pages), (7, true));
+    let e = ExportOptions::default()
+        .with_regions(vec!["a".to_owned()])
+        .with_depth(3)
+        .with_accept_stale_pages(true);
+    assert_eq!(e.regions.as_deref(), Some(&["a".to_owned()][..]));
+    assert_eq!((e.depth, e.accept_stale_pages), (Some(3), true));
+    let f = FileSinkOptions::default()
+        .with_store(store.clone())
+        .with_sync_batch(9);
+    assert_eq!((f.store.queues, f.sync_batch), (7, 9));
+    let i = ImportOptions::default().with_store(store.clone());
+    let k = StoreSinkOptions::default().with_store(store.clone());
+    let r = FileSourceOptions::default().with_store(store);
+    assert_eq!((i.store.queues, k.store.queues, r.store.queues), (7, 7, 7));
+}

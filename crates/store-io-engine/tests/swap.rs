@@ -33,10 +33,7 @@ fn copy(p: &SimPlatform) -> CopyReport {
         p.clone(),
         Path::new(DIR),
         Path::new(TO),
-        CopyOptions {
-            store: opts(),
-            ..CopyOptions::default()
-        },
+        CopyOptions::default().with_store(opts()),
     )
     .unwrap()
 }
@@ -591,10 +588,7 @@ fn test_what_only_one_comparison_sees() {
                     p.clone(),
                     Path::new(DIR),
                     Path::new("/copy2"),
-                    CopyOptions {
-                        store: opts(),
-                        ..CopyOptions::default()
-                    },
+                    CopyOptions::default().with_store(opts()),
                 )
                 .unwrap();
                 rename_over(&p, "/copy2", CONTAINER, TO);
@@ -612,10 +606,7 @@ fn test_what_only_one_comparison_sees() {
                     p.clone(),
                     Path::new("/other"),
                     Path::new("/copy3"),
-                    CopyOptions {
-                        store: opts(),
-                        ..CopyOptions::default()
-                    },
+                    CopyOptions::default().with_store(opts()),
                 )
                 .unwrap();
                 let bytes = p.with_world(|w| {

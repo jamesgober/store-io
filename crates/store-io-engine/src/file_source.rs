@@ -49,6 +49,15 @@ pub struct FileSourceOptions {
     pub store: StoreOptions,
 }
 
+impl FileSourceOptions {
+    /// Sets [`Self::store`].
+    #[must_use]
+    pub fn with_store(mut self, store: StoreOptions) -> Self {
+        self.store = store;
+        self
+    }
+}
+
 /// The largest read when the source is not paced.
 const UNPACED_PIECE: usize = 256 << 10;
 /// The window `regions.info`'s records are read through.

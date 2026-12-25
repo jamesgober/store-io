@@ -51,6 +51,15 @@ pub struct ImportOptions {
     pub store: StoreOptions,
 }
 
+impl ImportOptions {
+    /// Sets [`Self::store`].
+    #[must_use]
+    pub fn with_store(mut self, store: StoreOptions) -> Self {
+        self.store = store;
+        self
+    }
+}
+
 /// How far an import got.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]

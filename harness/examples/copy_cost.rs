@@ -91,10 +91,7 @@ mod cost {
                 p.clone(),
                 &src,
                 &dst,
-                CopyOptions {
-                    store: opts(),
-                    ..CopyOptions::default()
-                },
+                CopyOptions::default().with_store(opts()),
             )
             .unwrap();
             let secs = t.elapsed().as_secs_f64();

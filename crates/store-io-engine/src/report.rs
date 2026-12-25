@@ -309,6 +309,7 @@ impl core::fmt::Display for ShadowRollback {
 
 /// A region the region table names that could not be opened (D-090).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UnavailableRegion {
     /// The region's name.
     pub name: String,

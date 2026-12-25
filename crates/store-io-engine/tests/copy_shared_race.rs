@@ -72,10 +72,7 @@ fn world(seed: u64) -> SimPlatform {
 }
 
 fn copy(p: &SimPlatform) -> Result<u64, store_io_core::error::Error> {
-    let c = CopyOptions {
-        store: opts(),
-        ..CopyOptions::default()
-    };
+    let c = CopyOptions::default().with_store(opts());
     copy_store_shared(
         p.clone(),
         Path::new(FROM),

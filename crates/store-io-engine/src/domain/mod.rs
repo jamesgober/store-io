@@ -293,6 +293,7 @@ impl core::fmt::Debug for PoisonWakers {
 
 /// Counters a domain exposes for observability.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DomainStats {
     /// Flushes issued.
     pub flushes: u64,

@@ -1058,10 +1058,7 @@ fn test_a_quiet_copy_writes_larger_pieces_one_at_a_time() {
         advance(&p, 6 * SECOND);
         assert!(!w.qos().active, "commits still active");
         let store = StoreOptions::default().with_background_unpaced(unpaced);
-        let opts = CopyOptions {
-            store,
-            ..CopyOptions::default()
-        };
+        let opts = CopyOptions::default().with_store(store);
         copy_store(p.clone(), Path::new("/a"), Path::new("/c"), opts).unwrap();
         let lens = write_lens(&p, "/c");
         assert!(
@@ -1231,10 +1228,8 @@ fn test_a_scan_with_a_piece_of_no_class_s_size_still_reads() {
 fn test_a_copy_with_a_piece_of_no_class_s_size_still_copies() {
     let p = two_devices(81, DeviceKind::VolatileCache);
     copy_source(&p);
-    let opts = CopyOptions {
-        store: StoreOptions::default().with_background_io(12 << 10),
-        ..CopyOptions::default()
-    };
+    let opts =
+        CopyOptions::default().with_store(StoreOptions::default().with_background_io(12 << 10));
     copy_store(p.clone(), Path::new("/a"), Path::new("/c"), opts).unwrap();
     let c = Store::open(p.clone(), Path::new("/c"), StoreOptions::default()).unwrap();
     let log = c.append_region("log").unwrap();

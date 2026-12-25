@@ -52,10 +52,7 @@ fn src_opts(format: u16) -> StoreOptions {
 }
 
 fn copy_opts() -> CopyOptions {
-    CopyOptions {
-        store: opts(),
-        ..CopyOptions::default()
-    }
+    CopyOptions::default().with_store(opts())
 }
 
 /// The container names in `dir` (durable entries).
@@ -850,10 +847,7 @@ fn test_a_copied_capped_region_keeps_its_slack_written_on_windows() {
         .unwrap();
     drop(r);
     drop(s);
-    let copts = CopyOptions {
-        store: o,
-        ..CopyOptions::default()
-    };
+    let copts = CopyOptions::default().with_store(o);
     copy_store(p.clone(), Path::new(OTHER), Path::new(DIR), copts).unwrap();
     let slack = |dir: &str| {
         let f = audit_in(&p, dir)
@@ -942,10 +936,7 @@ fn test_a_large_region_copied_through_a_full_queue() {
         drop(s);
         p
     };
-    let wide = || CopyOptions {
-        store: opts().with_max_io(4 << 20),
-        ..CopyOptions::default()
-    };
+    let wide = || CopyOptions::default().with_store(opts().with_max_io(4 << 20));
     let p = setup();
     let before = writes(&p);
     copy_store(p.clone(), Path::new(OTHER), Path::new(DIR), wide()).unwrap();

@@ -58,10 +58,9 @@ fn copy_with(p: &SimPlatform, accept: bool) -> Result<CopyReport, Error> {
         p.clone(),
         Path::new(DIR),
         Path::new(TO),
-        CopyOptions {
-            store: opts(),
-            accept_stale_pages: accept,
-        },
+        CopyOptions::default()
+            .with_store(opts())
+            .with_accept_stale_pages(accept),
     )
 }
 
@@ -381,10 +380,7 @@ fn test_sharing_writes_a_shadow_region() {
         let s = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
         shadow_probe(&s, "sh").unwrap().id
     };
-    let c = || CopyOptions {
-        store: opts(),
-        ..CopyOptions::default()
-    };
+    let c = || CopyOptions::default().with_store(opts());
     for shares in [false, true] {
         p.with_world(|w| w.set_shared_blocks(shares));
         let e = copy_store_shared(

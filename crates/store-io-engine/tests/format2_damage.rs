@@ -314,10 +314,9 @@ fn copy_of(p: &SimPlatform, accept: bool) -> Result<CopyReport, Error> {
         p.clone(),
         Path::new(DIR),
         Path::new("/copy"),
-        CopyOptions {
-            store: opts(),
-            accept_stale_pages: accept,
-        },
+        CopyOptions::default()
+            .with_store(opts())
+            .with_accept_stale_pages(accept),
     )
 }
 

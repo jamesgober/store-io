@@ -89,7 +89,17 @@ The advice was wrong, not the code: no copy or import changes its source.
 - Engine and facade: **`StoreOptions` gains `numa` and `registrar`**, the
   fields `HostOptions` held in 0.6.7. A copy's target and an import's
   store are now placed and registered as their own options ask; in 0.6
-  they never were. A copy's source still is not. `dyn Registrar` prints as `Registrar`.
+  they never were. A copy's source still is not. `dyn Registrar` prints
+  as `Registrar`.
+- Engine and facade: **`CopyOptions` is `#[non_exhaustive]`**, and so are
+  the reports `CopyReport`, `SpaceReport`, `TagSpace`, `ScanSummary`,
+  `UnavailableRegion`, `DomainStats` and `SetStats`, which only store-io
+  builds. `CopyOptions`, `ExportOptions`, `ImportOptions`,
+  `FileSinkOptions`, `FileSourceOptions` and `StoreSinkOptions` gain a
+  `with_*` method for each field. Migration: `CopyOptions { store: o,
+  ..CopyOptions::default() }` becomes
+  `CopyOptions::default().with_store(o)`; a pattern on a report needs
+  `..`.
 
 ### Removed
 

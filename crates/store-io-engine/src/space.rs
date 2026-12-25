@@ -29,6 +29,7 @@ use crate::store::{Meta, Store, lock_meta};
 
 /// Usage of one tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct TagSpace {
     /// The tag.
     pub tag: u32,
@@ -46,6 +47,7 @@ pub struct TagSpace {
 
 /// Where a store's space goes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct SpaceReport {
     /// Bytes the container file holds.
     pub container: u64,

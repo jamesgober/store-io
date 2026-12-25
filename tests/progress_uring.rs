@@ -266,16 +266,7 @@ fn copy_in(mode: Mode) {
     let (mut before, mut after) = (0u64, 0u64);
     let report = within(
         &name,
-        move || {
-            copy_store(
-                from,
-                to,
-                CopyOptions {
-                    store: opts(),
-                    ..CopyOptions::default()
-                },
-            )
-        },
+        move || copy_store(from, to, CopyOptions::default().with_store(opts())),
         |running| {
             while running() {
                 let n = holder.qos().in_flight;

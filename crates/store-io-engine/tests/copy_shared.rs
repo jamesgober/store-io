@@ -91,10 +91,7 @@ fn source(p: &SimPlatform, format: u16) -> Store<SimPlatform> {
 }
 
 fn copy(p: &SimPlatform, share: ShareBlocks) -> Result<SharedCopy, Error> {
-    let c = CopyOptions {
-        store: opts(2),
-        ..CopyOptions::default()
-    };
+    let c = CopyOptions::default().with_store(opts(2));
     copy_store_shared(p.clone(), Path::new(FROM), Path::new(TO), c, share)
 }
 

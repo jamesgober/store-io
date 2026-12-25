@@ -27,10 +27,7 @@ fn copy(p: &SimPlatform) -> Result<store_io_engine::CopyReport, Error> {
         p.clone(),
         Path::new(DIR),
         Path::new(TO),
-        CopyOptions {
-            store: opts(),
-            ..CopyOptions::default()
-        },
+        CopyOptions::default().with_store(opts()),
     )
 }
 

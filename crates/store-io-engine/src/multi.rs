@@ -114,6 +114,7 @@ impl<P: Platform> core::fmt::Debug for StoreSet<P> {
 
 /// What a set's barriers did ([`StoreSet::stats`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SetStats {
     /// Set barrier calls.
     pub barriers: u64,

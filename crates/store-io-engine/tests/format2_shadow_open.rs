@@ -455,10 +455,7 @@ fn test_copy_of_a_crafted_shadow_region() {
         p.clone(),
         Path::new(DIR),
         Path::new("/copy"),
-        CopyOptions {
-            store: opts(),
-            ..CopyOptions::default()
-        },
+        CopyOptions::default().with_store(opts()),
     )
     .unwrap();
     let t = Store::open(p.clone(), Path::new("/copy"), opts()).unwrap();

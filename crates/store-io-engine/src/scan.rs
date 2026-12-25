@@ -80,6 +80,7 @@ pub enum ScanItem<'a> {
 
 /// How a scan ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct ScanSummary {
     /// One past the last byte delivered, as data or as unreadable.
     pub end: u64,

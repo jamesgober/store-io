@@ -651,7 +651,7 @@ use store_io::CopyOptions;
 let report = store_io::copy_store(
     "data/orders",
     "data/orders-2",
-    CopyOptions { accept_stale_pages: true, ..CopyOptions::default() },
+    CopyOptions::default().with_accept_stale_pages(true),
 )?;
 ```
 

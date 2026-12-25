@@ -79,6 +79,29 @@ pub struct ExportOptions {
     pub accept_stale_pages: bool,
 }
 
+impl ExportOptions {
+    /// Sets [`Self::regions`].
+    #[must_use]
+    pub fn with_regions(mut self, regions: Vec<String>) -> Self {
+        self.regions = Some(regions);
+        self
+    }
+
+    /// Sets [`Self::depth`].
+    #[must_use]
+    pub fn with_depth(mut self, depth: usize) -> Self {
+        self.depth = Some(depth);
+        self
+    }
+
+    /// Sets [`Self::accept_stale_pages`].
+    #[must_use]
+    pub fn with_accept_stale_pages(mut self, accept_stale_pages: bool) -> Self {
+        self.accept_stale_pages = accept_stale_pages;
+        self
+    }
+}
+
 /// What the plan found about the volume as a whole (the facts
 /// [`CopyReport`](crate::CopyReport) carries), so a restore never hides a
 /// loss.

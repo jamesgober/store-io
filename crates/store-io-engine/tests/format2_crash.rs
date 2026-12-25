@@ -972,9 +972,8 @@ fn test_every_crash_of_a_copy_from_format_1() {
 /// newest commit torn), copied with `accept_stale_pages`.
 #[test]
 fn test_every_crash_of_a_copy_accepting_stale_pages() {
-    copy_crash(1742, "copy accepting stale pages", create, || CopyOptions {
-        accept_stale_pages: true,
-        ..CopyOptions::default()
+    copy_crash(1742, "copy accepting stale pages", create, || {
+        CopyOptions::default().with_accept_stale_pages(true)
     });
 }
 
@@ -1009,10 +1008,7 @@ fn copy_crash(
         (p, ())
     };
     let copy = |p: &SimPlatform| {
-        let o = CopyOptions {
-            store: opts(),
-            ..options()
-        };
+        let o = options().with_store(opts());
         copy_store(p.clone(), Path::new(DIR), Path::new("/copy"), o)
     };
     // The source's bytes as this run made them (a store's ids are random).

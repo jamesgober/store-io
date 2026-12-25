@@ -74,6 +74,7 @@ pub const COPY_LOCK: &str = "store.sio.copy-lock";
 
 /// How [`copy_store`] builds its target.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct CopyOptions {
     /// The target store's options (trust, buffers, queues...); the source
     /// is opened read-only with the same, but its memory is never placed
@@ -109,8 +110,25 @@ pub struct CopyOptions {
     pub accept_stale_pages: bool,
 }
 
+impl CopyOptions {
+    /// Sets [`Self::store`].
+    #[must_use]
+    pub fn with_store(mut self, store: StoreOptions) -> Self {
+        self.store = store;
+        self
+    }
+
+    /// Sets [`Self::accept_stale_pages`].
+    #[must_use]
+    pub fn with_accept_stale_pages(mut self, accept_stale_pages: bool) -> Self {
+        self.accept_stale_pages = accept_stale_pages;
+        self
+    }
+}
+
 /// What [`copy_store`] copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CopyReport {
     /// Regions recreated in the target (slots included).
     pub regions: usize,

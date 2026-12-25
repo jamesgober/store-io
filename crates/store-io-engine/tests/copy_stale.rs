@@ -60,10 +60,9 @@ fn copy(p: &SimPlatform, accept: bool) -> Result<CopyReport, Error> {
         p.clone(),
         Path::new(DIR),
         Path::new(OTHER),
-        CopyOptions {
-            store: opts(),
-            accept_stale_pages: accept,
-        },
+        CopyOptions::default()
+            .with_store(opts())
+            .with_accept_stale_pages(accept),
     )?;
     let bytes = p.with_world(|w| {
         w.media_of(&std::path::PathBuf::from(OTHER), stamp::FILE_NAME)
@@ -465,10 +464,9 @@ fn test_a_large_region_and_a_distant_extra_extent_are_copied_piece_by_piece() {
         p.clone(),
         Path::new(DIR),
         Path::new(OTHER),
-        CopyOptions {
-            store: opts().with_max_io(128 << 10),
-            accept_stale_pages: true,
-        },
+        CopyOptions::default()
+            .with_store(opts().with_max_io(128 << 10))
+            .with_accept_stale_pages(true),
     )
     .unwrap();
     let s = target(&p);
@@ -650,10 +648,9 @@ fn test_a_full_copy_writes_in_background_pieces() {
         p.clone(),
         Path::new(DIR),
         Path::new(OTHER),
-        CopyOptions {
-            store: opts().with_background_io(piece as u32),
-            accept_stale_pages: true,
-        },
+        CopyOptions::default()
+            .with_store(opts().with_background_io(piece as u32))
+            .with_accept_stale_pages(true),
     )
     .unwrap();
     p.with_world(|w| w.set_submit_probe(None));

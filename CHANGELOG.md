@@ -137,7 +137,9 @@ The advice was wrong, not the code: no copy or import changes its source.
 - Core: **`Reason::MountUnread`** says that the mount options or the
   file's flags could not be read; 0.6.6 gave `FsUnqualified` for it. The
   class is the same (`Unverified`). `Reason` and `Missing` are
-  `#[non_exhaustive]`.
+  `#[non_exhaustive]`. Migration: look for `MountUnread` where you looked
+  for `FsUnqualified` to detect unread options; give a `match` on either
+  enum a wildcard arm.
 - Engine and facade: **one `copy_store`, one report**: whether a copy
   shares the source's blocks is `CopyOptions::share`, and what it shared
   is `CopyReport::shared_bytes`. A report also holds the stamp of the

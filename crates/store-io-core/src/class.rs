@@ -151,7 +151,7 @@ flag_enum! {
         RemoteTarget = 22,
         /// a storage pool (Windows Storage Spaces) with its own resiliency and caching sits under the volume
         StoragePool = 23,
-        /// mount options or file flags could not be read (one of them may drop flushes)
+        /// mount options or file flags could not be read (one of them may make writes unsafe)
         MountUnread = 24,
     }
 }

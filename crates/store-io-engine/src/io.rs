@@ -1138,8 +1138,9 @@ enum Via<'a, Q: Queue> {
 /// `fill` is not free: it still calls the C library's `memset`, whose
 /// AVX-512 form ends in a masked store with an empty mask at the tail's
 /// address, here the page after a buffer; where that page is not mapped
-/// writable the store takes a microcode assist, 95 ns of a 4 KiB page
-/// write's 222 ns (Ryzen 9 9950X3D, glibc 2.39).
+/// writable the store takes a microcode assist of about 95 ns. Leaving the
+/// call out took a 4 KiB page write's CPU cost from 222 ns to 103 (Ryzen 9
+/// 9950X3D, glibc 2.39).
 #[inline]
 pub(crate) fn zero_tail(tail: &mut [u8]) {
     if !tail.is_empty() {

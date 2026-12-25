@@ -314,11 +314,23 @@ impl fmt::Display for IoInterface {
 /// The kernel interface a platform's queues use, and why (reported in
 /// `StoreReport`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IoPath {
     /// The interface.
     pub interface: IoInterface,
     /// Why it was chosen.
     pub reason: String,
+}
+
+impl IoPath {
+    /// `interface`, chosen for `reason`.
+    #[must_use]
+    pub fn new(interface: IoInterface, reason: impl Into<String>) -> Self {
+        Self {
+            interface,
+            reason: reason.into(),
+        }
+    }
 }
 
 /// Ends a [`Queue::wait`] from another thread (D-083): the queue's current
@@ -973,10 +985,7 @@ pub trait Platform: Send + Sync + 'static {
 
     /// The kernel interface this platform's queues use, and why.
     fn io_path(&self) -> IoPath {
-        IoPath {
-            interface: IoInterface::Other,
-            reason: "the backend's only interface".to_owned(),
-        }
+        IoPath::new(IoInterface::Other, "the backend's only interface")
     }
 
     /// Takes the exclusive ownership lock on an open file. At most one lock

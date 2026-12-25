@@ -339,9 +339,9 @@ pub(crate) struct Facts {
     pub(crate) superseded: bool,
     /// The source region (a full copy reads its runs and extra extent).
     pub(crate) source: std::sync::Arc<LiveRegion>,
-    /// A shadow region (`kind` is then `Page`, unused: a shadow region has
-    /// D-202): its root used. Only a copy's plan
-    /// holds one (an export's refuses a shadow region, D-203 Q4).
+    /// A shadow region's root used (`kind` is then `Shadow`), else `None`.
+    /// Only a copy's plan holds one (an export's refuses a shadow region,
+    /// D-203 Q4).
     pub(crate) shadow: Option<ShadowFacts>,
 }
 
@@ -664,9 +664,9 @@ pub fn copy_store<P: Platform + Clone>(
 where
     P::Queue: Send,
 {
+    let share = opts.share;
     // The placement and the registrar asked for are the target's: the
     // source is held only while its bytes are read.
-    let share = opts.share;
     let src = Store::open_readonly(platform.clone(), from, opts.store.unplaced())?;
     let plan = src.copy_plan(opts.accept_stale_pages)?;
     let source = src.source_side()?;
@@ -1044,7 +1044,7 @@ where
     /// its state, never capped, no object, and its root used. A region
     /// with a rollback reported is refused, with or without
     /// `accept_stale_pages` (`docs/FORMAT.md` sections 20 and 22: a copy's
-    /// report has no place for it in 0.6; accept it first).
+    /// report has no place for it; accept it first).
     ///
     /// # Errors
     ///

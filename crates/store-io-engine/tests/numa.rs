@@ -346,8 +346,8 @@ fn told() -> (StoreOptions, Arc<Recorder>) {
     (opts, rec)
 }
 
-/// A store at `/a` with one durable append; the flush threads placed so
-/// far, and the arenas a create with [`told`]'s options registers.
+/// A store at `/a` with one durable append, and the arenas a create with
+/// [`told`]'s options registers.
 fn a_source(p: &SimPlatform) -> (Store<SimPlatform>, Vec<usize>) {
     let (opts, rec) = told();
     let s = Store::create(p.clone(), Path::new("/one"), opts).unwrap();

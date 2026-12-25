@@ -147,10 +147,10 @@ impl Platform for WinPlatform {
     }
 
     fn io_path(&self) -> store_io_platform::IoPath {
-        store_io_platform::IoPath {
-            interface: store_io_platform::IoInterface::Iocp,
-            reason: "the Windows backend's only interface".to_owned(),
-        }
+        store_io_platform::IoPath::new(
+            store_io_platform::IoInterface::Iocp,
+            "the Windows backend's only interface",
+        )
     }
 
     fn allocate(&self, file: &WinFile, len: u64) -> RawResult<()> {

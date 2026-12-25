@@ -589,9 +589,10 @@ pub struct StoreReport {
 impl StoreReport {
     /// Whether the container's blocks may be shared with another file (a
     /// range clone, a reflink copy), as the open read the extent map
-    /// (D-198): the evidence's [`FsFacts::shared`]. Asked at a writable open on a file system that can share
-    /// blocks and does not copy on write anyway; `NotAsked` at a create,
-    /// a read-only open, and elsewhere. Sharing that may exist caps the
+    /// (D-198): the evidence's [`FsFacts::shared`]. Asked at a writable
+    /// open on a file system that can share blocks and does not copy on
+    /// write anyway; `NotAsked` at a create, a read-only open, and
+    /// elsewhere. Sharing that may exist caps the
     /// class at `FlushRequired`: an overwrite of a shared block allocates.
     /// A clone of the container made while the store is open (a backup
     /// tool's reflink copy) is not seen until the next open.

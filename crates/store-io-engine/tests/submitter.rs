@@ -18,8 +18,7 @@ use std::time::Duration;
 use store_io_core::error::{CorruptionKind, Error, NotWrittenCause};
 use store_io_engine::completion::{Completion, Done};
 use store_io_engine::{
-    AppendRegion, Outstanding, Store, StoreOptions, Submitter, SubmitterConfig, WriteMode,
-    WriteTicket,
+    AppendRegion, Store, StoreOptions, Submitter, SubmitterConfig, WriteMode, WriteTicket,
 };
 use store_io_sim::{SimConfig, SimPlatform};
 
@@ -870,11 +869,8 @@ fn test_oldest_outstanding_moves_to_the_next_operation() {
         if tags == [0] {
             // The newer one was never the oldest before: first seen now.
             assert_eq!(
-                s.oldest_outstanding(),
-                Some(Outstanding {
-                    age: Duration::ZERO,
-                    flush: false,
-                })
+                s.oldest_outstanding().map(|o| (o.age, o.flush)),
+                Some((Duration::ZERO, false))
             );
             seen = true;
         } else {
@@ -920,25 +916,21 @@ fn test_oldest_outstanding_sees_submitted_operations() {
     assert_eq!(s.oldest_outstanding(), None);
     sub.append(&wal, filled(&sub, b"a"), WriteMode::Plain, 0)
         .unwrap();
-    let at = |ms| {
-        Some(Outstanding {
-            age: Duration::from_millis(ms),
-            flush: false,
-        })
-    };
-    assert_eq!(s.oldest_outstanding(), at(0));
+    let oldest = |s: &Store<SimPlatform>| s.oldest_outstanding().map(|o| (o.age, o.flush));
+    let at = |ms| Some((Duration::from_millis(ms), false));
+    assert_eq!(oldest(&s), at(0));
     p.with_world(|w| w.advance_clock(3_000));
     sub.append(&wal, filled(&sub, b"b"), WriteMode::Plain, 1)
         .unwrap();
     // The newer operation does not hide the older one.
-    assert_eq!(s.oldest_outstanding(), at(3_000));
+    assert_eq!(oldest(&s), at(3_000));
     assert_eq!(sub.wait(2).unwrap().count(), 2);
     assert_eq!(s.oldest_outstanding(), None);
     sub.append(&wal, filled(&sub, b"c"), WriteMode::Plain, 2)
         .unwrap();
     p.with_world(|w| w.advance_clock(1_000));
     // A new operation is not dated from the old one.
-    assert_eq!(s.oldest_outstanding(), at(0));
+    assert_eq!(oldest(&s), at(0));
     drop(sub);
     assert_eq!(s.oldest_outstanding(), None);
 }

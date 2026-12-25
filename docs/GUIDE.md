@@ -752,7 +752,7 @@ snap.read(7, &mut buf)?;              // a page never written reads as zeros
 
 **Damage.** A shadow region whose header slots cannot be judged (both unreadable, a fork, a header that belongs elsewhere) is listed by `store.unavailable_regions()` (kind `Shadow`) with its reason; its name stays reserved, a lookup returns `Corruption` naming it, and `repair_unavailable(id)` releases its entry. A region either of whose header slots shows a `ro_compat_flags` bit this version does not know is read-only: open it with the release that wrote it.
 
-**Copies and the limits of 0.6.** `copy_store` copies shadow regions from their version in use, checking the copied tree before the target region exists; the copy reports no rollback, and its header slots are fresh: what this release reads is carried, a header feature it does not know is not, and the copy is writable. A region with a rollback reported is refused, with or without `accept_stale_pages`: accept it first, then copy. A copy never shares a shadow region's blocks (refused before anything is created with `ShareBlocks::Require`, written by bytes otherwise). Export never carries a shadow region: `export` refuses a store holding one, and `export_with` a selection naming one; a selection without one exports as usual.
+**Copies and limits.** `copy_store` copies shadow regions from their version in use, checking the copied tree before the target region exists; the copy reports no rollback, and its header slots are fresh: what this release reads is carried, a header feature it does not know is not, and the copy is writable. A region with a rollback reported is refused, with or without `accept_stale_pages`: accept it first, then copy. A copy never shares a shadow region's blocks (refused before anything is created with `ShareBlocks::Require`, written by bytes otherwise). Export never carries a shadow region: `export` refuses a store holding one, and `export_with` a selection naming one; a selection without one exports as usual.
 
 ---
 
@@ -803,7 +803,7 @@ store_io::import(&mut source, "restored/orders", store_io::ImportOptions::defaul
 - **What a reopened store exports.** A positioned append region exports its durable prefix; after a reopen (before `resume_at`) its whole data area. A page region exports its pages as read, so on a writable store bytes not yet durable, or written while the export runs, can be in it: export from a read-only open for a copy of durable bytes only. The imported append region's `durable_len` is where to `resume_at`.
 - **Your own framing.** An `ExportSink` of your own sees the header, each region's info and its chunks in order; `ExportHeader::to_bytes` and `RegionInfo::to_bytes` give the records to frame them with, and an `ImportSource` of your own feeds them back. Everything an import is given is checked as untrusted.
 
-Shadow regions are not exported in 0.6: `export` refuses a store holding one, and `export_with` exports a selection without them; `copy_store` copies them.
+Shadow regions are not exported: `export` refuses a store holding one, and `export_with` exports a selection without them; `copy_store` copies them.
 
 ---
 

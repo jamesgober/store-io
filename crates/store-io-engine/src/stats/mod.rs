@@ -20,6 +20,7 @@ use crate::store::Store;
 
 /// The oldest operation in flight on the store's queues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Outstanding {
     /// How long it has been outstanding, at least: measured from the first
     /// query that saw it (0 on that query).

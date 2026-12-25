@@ -243,10 +243,10 @@ impl Platform for PosixPlatform {
     }
 
     fn io_path(&self) -> IoPath {
-        IoPath {
-            interface: IoInterface::Synchronous,
-            reason: "macOS: one system call per operation, inline or on the submit pool".to_owned(),
-        }
+        IoPath::new(
+            IoInterface::Synchronous,
+            "macOS: one system call per operation, inline or on the submit pool",
+        )
     }
 
     fn allocate(&self, file: &PosixFile, len: u64) -> RawResult<()> {

@@ -2998,7 +2998,7 @@ M = [
  (SHADOW_STATE, "            .find(|&(&v, &n)| n > usize::from(Some(v) == base))", "            .find(|&(&v, &n)| n > usize::from(Some(v) == base && false))", F2SC),
  (LIFECYCLE2_SRC, "        if Self::shadow_busy(r) {", "        if false && Self::shadow_busy(r) {", F2SA),
  (LIFECYCLE2_SRC, "            Some(st) => vec![st.extent],", "            Some(_) => extents,", F2SA),
- (LIFECYCLE2_SRC, "            self.write_released(r, &mut header, w)", "            if r.kind == RegionKind::Shadow && false {\n                self.write_released(r, &mut header, w)\n            } else {\n                Ok(())\n            }", F2SA),
+ (LIFECYCLE2_SRC, "            self.write_released(r, &mut header, w)", "            if r.kind == store_io_format::meta::RegionKind::Shadow && false {\n                self.write_released(r, &mut header, w)\n            } else {\n                Ok(())\n            }", F2SA),
  ("crates/store-io-engine/src/lifecycle.rs", "        if r.kind == RegionKind::Slot || (r.kind == RegionKind::Shadow && how == Retire::Recycle) {", "        if r.kind == RegionKind::Slot || r.kind == RegionKind::Shadow {", F2SA),
  # The V10c2 review's M1: a failure after the root's write is issued.
  (STORE_SRC, "            .map_err(WriteFate::Unknown)?;", "            .map_err(WriteFate::Refused)?;", F2SC),

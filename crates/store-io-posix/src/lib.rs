@@ -610,15 +610,13 @@ mod platform {
                     sys::errno(code)
                 ));
             }
-            IoPath {
-                // Every queue so far fell back: the store is synchronous.
-                interface: if self.tier == LinuxTier::Uring && (ringed > 0 || fell_back == 0) {
-                    IoInterface::IoUring
-                } else {
-                    IoInterface::Synchronous
-                },
-                reason,
-            }
+            // Every queue so far fell back: the store is synchronous.
+            let interface = if self.tier == LinuxTier::Uring && (ringed > 0 || fell_back == 0) {
+                IoInterface::IoUring
+            } else {
+                IoInterface::Synchronous
+            };
+            IoPath::new(interface, reason)
         }
 
         fn allocate(&self, file: &PosixFile, len: u64) -> RawResult<()> {

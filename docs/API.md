@@ -28,6 +28,8 @@
 18. [Export and import](#18-export-and-import)
 19. [Copies that share blocks](#19-copies-that-share-blocks)
 20. [What may grow](#20-what-may-grow)
+21. [The report, field by field](#21-the-report-field-by-field)
+22. [The observer](#22-the-observer)
 
 Every call blocks until its I/O is done (the `Submitter`, read streams and exports keep I/O in flight within or between calls). Handles (`Store`, regions, slots) are cheap to clone and safe to share between threads.
 
@@ -449,9 +451,9 @@ The physical pages are `N = max(pages + reserve + 3(M + D), 2(pages + M + D) + 3
 | `ShadowCause` | `UncleanStop` (the store was not closed cleanly and the damaged slot is the last write of the open that stopped: most often a commit torn in flight, never acknowledged; a likely cause, not a proof) or `Decayed` (anything else: treat the lost root as acknowledged). |
 | `Repair::ShadowRollbackAccepted { rollback }` | What `accept_rollback` did, in `store.repairs()`. |
 
-### Limits in 0.6
+### Limits
 
-`copy_store` copies a shadow region from its root in use (the copied tree is checked before the target's region exists), its slots fresh (compatibility flags 0: a feature this release does not know is not carried, and the copy is writable), and refuses one with a rollback reported, with or without `accept_stale_pages`: accept it first. It never shares a shadow region's blocks: with `ShareBlocks::Require` it is refused before the target is created (`NotWritten(NotReady)`, naming the region, before the clone checks: also where `Unsupported { what: Clone }` would follow), otherwise the region is copied by bytes. Export never carries a shadow region: `export` (every region) refuses a store holding one, and `export_with` refuses a selection naming one (`NotWritten(NotReady)`, naming the region); a selection without one exports as usual. `RegionKind` has no shadow variant in 0.6: shadow regions have their own lookups and lists above.
+`copy_store` copies a shadow region from its root in use (the copied tree is checked before the target's region exists), its slots fresh (compatibility flags 0: a feature this release does not know is not carried, and the copy is writable), and refuses one with a rollback reported, with or without `accept_stale_pages`: accept it first. It never shares a shadow region's blocks: with `ShareBlocks::Require` it is refused before the target is created (`NotWritten(NotReady)`, naming the region, before the clone checks: also where `Unsupported { what: Clone }` would follow), otherwise the region is copied by bytes. Export never carries a shadow region: `export` (every region) refuses a store holding one, and `export_with` refuses a selection naming one (`NotWritten(NotReady)`, naming the region); a selection without one exports as usual.
 
 ---
 
@@ -535,10 +537,6 @@ Sharing costs both stores: a shared copy is no protection against losing the sou
 
 ---
 
-<div align="center"><sub>Apache-2.0 OR MIT &middot; &copy; 2026 James Gober</sub></div>
-
----
-
 ## 20. What may grow
 
 Most option and report structs, and most enums, are `#[non_exhaustive]`: a later release can add a field or a variant without breaking your build. Build them from `default()` (or `new`) and the `with_*` methods, end a pattern on a report with `..`, and give a `match` on such an enum a wildcard arm.
@@ -552,6 +550,74 @@ These stay open on purpose, so that a new member stops your build instead of pas
 | `FillPattern` | How the bytes past a region's data read. A restore that filled an unknown pattern as another one would write the wrong bytes. |
 | `DeviceId`, `DeviceIdentity` | Whether two stores share a device. Every backend must answer a new part. |
 | `IoOp`, `Performed`, `FileMode`, `ReleaseHow` | What the engine asks of a `Platform`. A backend must carry out or refuse each one. |
-| `ByteRange`, `OsError`, `FileIdentity`, `OsCacheMode`, `Privilege`, `UntornPath` | Complete as they are. |
-| The records of `store-io-format` | They follow the on-disk format ([FORMAT](FORMAT.md)), which has its own version and feature flags. |
+| `errno::Stage`, `errno::ErrorKind` | When a call failed and what that means for the data. A backend or a caller that classifies must cover each. |
+| `ByteRange`, `OsError`, `FileIdentity`, `OsCacheMode`, `Privilege`, `UntornPath`, `observe::Histogram`, the platform layer's `Completion`, `store-io-buf`'s `PoolConfig` and `ClassSpec` | Complete as they are. |
+| The records of `store-io-format`, except `Losses` and `RegionKind` | They follow the on-disk format ([FORMAT](FORMAT.md)), which has its own version and feature flags. |
 | The settings of `store-io-sim` | A test tool: its fields are for struct literals in tests. |
+
+---
+
+## 21. The report, field by field
+
+`store.report()` returns what the open found: `StoreReport`. It never changes afterwards; what a repair or a release changed since is in the calls named here.
+
+| `StoreReport` | |
+|---|---|
+| `evidence: Evidence` | What the platform read of the device, below. |
+| `decision: ClassDecision` | The class decided from it; `needs_flush()` tells whether durable writes flush. |
+| `block_size`, `table_capacity`, `format` | The block (slot) size in bytes, the regions the table holds, the container format (1 or 2). |
+| `volume: VolumeId`, `owner_generation` | The store's identity, and this open's generation (0 when read-only). |
+| `read_only` | Opened read-only. |
+| `io: IoPath` | The kernel interface and why, as of the open. Now: `store.io_path()`. |
+| `flushes_in_flight` | Flushes run at once, as far as the store and platform allow. |
+| `unavailable: Vec<UnavailableRegion>` | Regions the open could not use. Now: `store.unavailable_regions()`. `Unavailable::corruption_kind` is what a lookup of one reports. |
+| `shared()`, `shared_bytes` | Shared blocks ([section 19](#19-copies-that-share-blocks)). `SharedExtents::may_share` is true for `Yes`, `Unknown` and `Undetectable`. |
+| `numa: NumaReport` | Where the pool and the flush thread were placed. |
+| `metadata: MetadataReport` | What a format-2 open found in its metadata (empty for format 1), next. |
+
+| `MetadataReport` | |
+|---|---|
+| `clean_close` | The last writer closed cleanly. |
+| `stale_pages`, `lost_pages` | Table pages whose newest copy is damaged (their regions read-only), and those with no usable copy (their regions unknown). Either freezes allocation. |
+| `frozen` | Allocation was frozen at the open. Now: `store.frozen()`. |
+| `volume_stale` | The volume record's newest copy was damaged; a writable open replaces it. |
+| `healed: Option<Healed>` | The one metadata write a crash left torn, which this open rewrote: `VolumeRecord` or `Page(p)`. |
+| `read_only_reason` | Why a writable open was made read-only, if it was. |
+| `retried_reads` | Metadata pairs read a second time because a read failed. |
+| `damaged_slots: Vec<DamagedSlot>` | Every damaged slot: its pair (`page`, `None` for the volume record), `slot_b`, and `damage` (`SlotDamage::Older`, `InFlight` or `Damage`). |
+| `invalid_entries` | Table entries whose kind or name do not decode, as (page, sequence number): their space stays reserved. |
+| `extra_extents` | Extents a region's header lists past its entry's count (a growth cut short); not part of the region. |
+| `superseded` | Regions that may read another region's bytes; read-only. |
+| `shares_reserved` | Regions an unavailable region's span overlaps. |
+| `stale_page_agreement` | For each stale page, whether every region header on it agrees with its entry. Agreement does not prove that nothing was lost. |
+| `lost_header_writes` | Regions whose header pair shows a newer version that cannot be read: the older one is served. |
+| `shadow_rollbacks` | Shadow regions served from an older root ([section 15](#15-shadow-regions)); never cut. |
+| `truncated` | A list above was cut at 256 items. |
+
+`Evidence` is what a class rests on. Every fact that could not be read says so (`Tri::Unknown`, `None`, 0), and an unknown never raises the class ([Durability](./DURABILITY.md), sections 4 and 5).
+
+| `Evidence` | |
+|---|---|
+| `platform`, `kernel`, `privilege`, `hypervisor` | Where it was read: `PlatformKind`, the kernel version, `Privilege::Full` or `Unprivileged`, the `Hypervisor` if one is detected. |
+| `stack: Vec<StackLayer>` | The layers from the file system down to the device: `Linear`, `Crypt`, `Thin`, `WriteBackCache`, `Mirror`, `ParityProtected`, `ParityUnprotected`, `WriteBehind`, `Loop`, `Dedupe`, `VirtualDisk`, `Filter`, `Pool`. |
+| `missing: MissingSet` | What could not be obtained. |
+| `timings: Timings` | Advisory, never part of the decision: `flush_idle_ns`, `flush_loaded_ns`, `fua_extra_ns`, `flush_blocks_writes_pct`. |
+| `device: DeviceFacts` | `model`, `firmware`, `bus` (`Bus`), `internal`; the cache: `cache_present`, `cache_enabled`, `os_cache_mode`, `os_flush_supported`, `user_power_protection` (Windows' "turn off write-cache buffer flushing"), `backup_failed`, `fua_supported`; sizes in bytes: `logical_block`, `physical_block`, `optimal_write`, `max_transfer`; `atomic` (`AtomicFields`: NVMe's `awupf`, `nsabp`, `nawupf`, `nabspf`, `nabo`, raw); `numa_node`, `multi_controller`, `identity`, `members`. |
+| `fs: FsFacts` | `kind` (`FsKind`); what weakens it: `data_journal`, `no_barrier`, `sync_disabled`, `weak_error_mode`, `transformed` (compressed, or encrypted in software); `cow`, `shared`; what it supports: `direct_io`, `full_flush` (macOS), `dir_flush`; `os_atomic_unit`, `dio_mem_align`, `dio_offset_align` in bytes; `device`. |
+
+---
+
+## 22. The observer
+
+Built with the `observe` feature, `store.observe()` returns a `store_io::observe::Snapshot` of the store's counts and times. Without it the same calls compile, `observe::enabled()` is false and every count is 0.
+
+| Item | Description |
+|---|---|
+| `snapshot.counter(Counter) -> u64` | Exact: `Writes`, `WriteBytes`, `Reads`, `ReadBytes`, `Barriers`, `Flushes`, `Splits`, `Refused`, `MediaErrors`, `Dependencies`. |
+| `snapshot.stage(Stage) -> &Histogram` | Times of `Write`, `Read`, `Barrier`, `Flush`, `SlotCommit` or `Provision`, one span in `SAMPLE` (64) timed. |
+| `histogram.quantile_ns(q) -> Option<u64>` | The upper bound of the bucket holding quantile `q` (0 to 1), in nanoseconds; `None` without samples. |
+| `histogram.samples()`, `buckets` | How many spans were timed, and the counts themselves: bucket `b` holds times from `2^(b-1)` up to `2^b` ns (`bucket_of`, `bucket_upper_ns`; `BUCKETS` is 64). |
+
+---
+
+<div align="center"><sub>Apache-2.0 OR MIT &middot; &copy; 2026 James Gober</sub></div>

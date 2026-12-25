@@ -23,7 +23,7 @@ use format2_util::craft::{lose_page, region, tear_newer_copy_of, write_regions};
 use format2_util::*;
 use store_io_core::error::{Error, NotWrittenCause};
 use store_io_core::id::RegionId;
-use store_io_engine::{CopyOptions, CopyReport, Store, copy_store};
+use store_io_engine::{CopyOptions, CopyReport, Store, copy_store, swap_into};
 use store_io_format::meta::{RegionKind, RegionState};
 use store_io_format::stamp::{self, Losses};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
@@ -192,6 +192,44 @@ fn test_an_extra_extent_over_another_region_is_left_out() {
     assert!(page_bytes(&s, "p") == pdata, "the capacity only");
     drop(s);
     audit_in(&p, OTHER);
+}
+
+/// A copy with losses swapped in by its own report: refused `LossyCopy`
+/// until the losses are accepted, then in its source's place, with the
+/// losses given back.
+#[test]
+fn test_a_lossy_copy_is_swapped_in_by_its_own_report() {
+    let p = fresh(1609);
+    write_regions(&p, 0, &[region(0, RegionKind::Page, "p", BASE, CAP)]);
+    let data = pattern(5, CAP);
+    put(&p, BASE + 2 * B, &data);
+    tear_newer_copy_of(&p, 0);
+    let report = copy(&p, true).unwrap();
+    assert_ne!(report.losses(), Losses::default());
+    let swap = |accept| {
+        swap_into(
+            p.clone(),
+            Path::new(OTHER),
+            Path::new(DIR),
+            Some(&report),
+            accept,
+        )
+    };
+    let e = swap(false).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            Error::NotWritten {
+                cause: NotWrittenCause::LossyCopy,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(swap(true).unwrap().losses, report.losses());
+    let s = Store::open(p.clone(), Path::new(DIR), opts()).unwrap();
+    assert!(!s.frozen());
+    assert!(page_bytes(&s, "p") == data);
 }
 
 /// A lost page reported (its regions unknown, so no extra extent of a

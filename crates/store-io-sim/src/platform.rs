@@ -812,10 +812,10 @@ impl Platform for SimPlatform {
     }
 
     fn io_path(&self) -> store_io_platform::IoPath {
-        store_io_platform::IoPath {
-            interface: store_io_platform::IoInterface::Simulator,
-            reason: "the deterministic simulator".to_owned(),
-        }
+        store_io_platform::IoPath::new(
+            store_io_platform::IoInterface::Simulator,
+            "the deterministic simulator",
+        )
     }
 
     fn lock_shared(&self, file: &SimFile) -> RawResult<SimLock> {

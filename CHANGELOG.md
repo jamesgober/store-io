@@ -129,8 +129,9 @@ The advice was wrong, not the code: no copy or import changes its source.
 - Core and format: **what may gain a member is `#[non_exhaustive]`**:
   `ErrorContext`, `FirstCause`, `CopyLosses`, `OsErrorSource`, `Named`,
   `PlatformKind`, `Bus`, `FsKind`, `StackLayer`, `Hypervisor`,
-  `observe::Stage` and `observe::Counter`. `ErrorContext::new` and
-  `FirstCause::new` build one. Migration: a `match` on one of the enums
+  `observe::Stage` and `observe::Counter`; the platform layer's `IoPath`
+  and the engine's `Outstanding` too. `ErrorContext::new`,
+  `FirstCause::new` and `IoPath::new` build one. Migration: a `match` on one of the enums
   needs a wildcard arm, a pattern on one of the structs `..`. What stays
   open on purpose, and why, is listed in `docs/API.md` section 20.
 - Engine and facade: **one `copy_store`, one report**: whether a copy

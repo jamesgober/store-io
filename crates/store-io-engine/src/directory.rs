@@ -33,7 +33,7 @@ use store_io_core::error::{
 use store_io_platform::{FileMode, FileName, IoOp, Platform, QueueConfig};
 
 use crate::exec::{QueueSet, Ran, run};
-use crate::io::not_written;
+use crate::io::{not_written, zero_tail};
 
 /// Block granularity of directory-mode transfers.
 const BLOCK: u64 = 4096;
@@ -477,7 +477,7 @@ impl<P: Platform> Directory<P> {
                 .map_err(|_| not_written(NotWrittenCause::PoolExhausted, c))?;
             let dst = buf.as_mut_slice();
             dst[..piece.len()].copy_from_slice(piece);
-            dst[piece.len()..].fill(0);
+            zero_tail(&mut dst[piece.len()..]);
             let ran = run(
                 &mut lane,
                 IoOp::Write {

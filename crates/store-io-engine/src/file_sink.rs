@@ -109,7 +109,7 @@ use store_io_platform::{
 use crate::call::{self, CallState};
 use crate::exec::{Lane, LaneMark, owned_lane};
 use crate::export::{ExportHeader, ExportSink, RegionInfo, SinkError};
-use crate::io::not_written;
+use crate::io::{not_written, zero_tail};
 use crate::pace::{Held, Pace, Registered};
 use crate::qos::Collect;
 use crate::store::StoreOptions;
@@ -1014,7 +1014,7 @@ impl<P: Platform> FileSink<P> {
         let block = self.block as usize;
         let len = self.fill.div_ceil(block) * block;
         if let Some(b) = self.stage.as_mut() {
-            b.as_mut_capacity()[self.fill..len].fill(0);
+            zero_tail(&mut b.as_mut_capacity()[self.fill..len]);
         }
         self.write_stage(len, self.fill, info_file)?;
         self.fill = 0;

@@ -35,7 +35,7 @@ use store_io_platform::{IoBuf, Platform};
 use crate::exec::{Next, Source};
 use crate::frontier::AppendFrontier;
 use crate::gate::Pass;
-use crate::io::{ctx, not_written};
+use crate::io::{ctx, not_written, zero_tail};
 use crate::lifecycle::retired_error;
 use crate::mapped::Mapped;
 use crate::receipt::{DurableReceipt, WriteTicket};
@@ -365,7 +365,7 @@ where
             return Err(self.poisoned());
         };
         let padded = (r.end - r.start) as usize;
-        buf.as_mut_capacity()[staged..padded].fill(0);
+        zero_tail(&mut buf.as_mut_capacity()[staged..padded]);
         // A pooled buffer's capacity is whole blocks, at least a chunk.
         let _fits = buf.set_len(padded);
         let mut src = TailSource {
@@ -494,7 +494,7 @@ where
         if let Some((from, to, bytes)) = part {
             let dst = &mut out[(from - offset) as usize..(to - offset) as usize];
             dst[..bytes.len()].copy_from_slice(&bytes);
-            dst[bytes.len()..].fill(0);
+            zero_tail(&mut dst[bytes.len()..]);
         }
         Ok(n)
     }

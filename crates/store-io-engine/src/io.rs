@@ -80,7 +80,7 @@ impl Stream<'_> {
         let padded = n.div_ceil(self.block) * self.block;
         let dst = buf.as_mut_capacity();
         dst[..n].copy_from_slice(&self.data[at..at + n]);
-        dst[n..padded].fill(0);
+        zero_tail(&mut dst[n..padded]);
         // `padded ≤ chunk ≤ capacity`: the length always fits.
         let _fits = buf.set_len(padded);
         self.staged = at + n;
@@ -1136,11 +1136,25 @@ enum Via<'a, Q: Queue> {
     Lane(IoBuf, LaneGuard<'a, Q>),
 }
 
+/// Zeros `tail`, the padding between a write's data and the end of its last
+/// block: often empty (whole blocks), and then not touched at all. An empty
+/// `fill` is not free: it still calls the C library's `memset`, whose
+/// AVX-512 form ends in a masked store with an empty mask at the tail's
+/// address, here the page after a buffer; where that page is not mapped
+/// writable the store takes a microcode assist, 95 ns of a 4 KiB page
+/// write's 222 ns (Ryzen 9 9950X3D, glibc 2.39).
+#[inline]
+pub(crate) fn zero_tail(tail: &mut [u8]) {
+    if !tail.is_empty() {
+        tail.fill(0);
+    }
+}
+
 /// Stages `data` in `dst`'s first `padded` bytes (`data.len() <= padded <=
 /// dst.len()`): the data, then zeros to the block.
 fn fill(dst: &mut [u8], data: &[u8], padded: usize) {
     dst[..data.len()].copy_from_slice(data);
-    dst[data.len()..padded].fill(0);
+    zero_tail(&mut dst[data.len()..padded]);
 }
 
 /// A write performed at once over the staged buffer (`lent` bytes, `padded`

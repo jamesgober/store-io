@@ -14,7 +14,7 @@
 use store_io_core::error::{Error, NotWrittenCause, Op};
 use store_io_platform::{IoBuf, Platform};
 
-use crate::io::{Chunks, Placed, ctx, ctx_range, not_written};
+use crate::io::{Chunks, Placed, ctx, ctx_range, not_written, zero_tail};
 use crate::mapped::Mapped;
 use crate::receipt::{DurableReceipt, RegionPos, WriteTicket};
 use crate::region::{AppendRegion, PageRegion};
@@ -262,7 +262,7 @@ where
         if let Some(last) = self.chunks.last_mut() {
             let l = last.len();
             let padded = l.div_ceil(block) * block;
-            last.as_mut_capacity()[l..padded].fill(0);
+            zero_tail(&mut last.as_mut_capacity()[l..padded]);
             // A staged buffer's capacity is a whole number of blocks.
             let _fits = last.set_len(padded);
         }

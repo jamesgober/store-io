@@ -32,7 +32,7 @@ use crate::completion::{Completions, Rejected, SubmitterConfig, WriteMode};
 use crate::exec::LaneMark;
 use crate::flusher::{Inbox, SubmitterWaker, WakerOf};
 use crate::gate::{Gate, Gated, OwnedPass};
-use crate::io::{ctx, ctx_range, not_written};
+use crate::io::{ctx, ctx_range, not_written, zero_tail};
 use crate::lifecycle::retired_error;
 use crate::optable::{Finish, Kind, Parked, Split, Table};
 use crate::queue_core::Core;
@@ -410,7 +410,7 @@ where
         // drops. The store is the region's (`admit` checked it is this one).
         let held = region.store().hold_reservation(r);
         let padded = (r.end - r.start) as usize;
-        buf.as_mut_capacity()[len..padded].fill(0);
+        zero_tail(&mut buf.as_mut_capacity()[len..padded]);
         let _fits = buf.set_len(padded);
         let pos = RegionPos {
             volume: self.store.inner.volume,

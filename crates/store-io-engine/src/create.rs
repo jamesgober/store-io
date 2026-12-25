@@ -12,6 +12,7 @@ use store_io_format::meta::{VOLUME_META_LEN, VolumeMeta, encode_table};
 use store_io_platform::{FileMode, FileName, IoOp, Platform, Queue};
 
 use crate::exec::{Lane, QueueSet, Ran, run};
+use crate::io::zero_tail;
 use crate::layout::{Layout, choose_log2_block};
 use crate::pace::{Joined, Pace};
 use crate::slots::{PairRead, plan_next, write_slot};
@@ -456,7 +457,7 @@ fn holds_slot_header<Q: Queue>(
         if result.ok()? != want {
             return None;
         }
-        b.as_mut_slice()[want..].fill(0);
+        zero_tail(&mut b.as_mut_slice()[want..]);
         let expect = Expect {
             volume_uuid: [0; 16],
             object_id: 0,

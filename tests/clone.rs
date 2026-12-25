@@ -219,15 +219,15 @@ fn test_a_shared_copy_on_this_file_system() {
 
     if cow {
         // A file system that copies on write anyway is not asked.
-        assert_eq!(report.shared, SharedExtents::NotAsked, "{fs}");
-        assert_eq!(src_report.shared, SharedExtents::NotAsked, "{fs}");
+        assert_eq!(report.shared(), SharedExtents::NotAsked, "{fs}");
+        assert_eq!(src_report.shared(), SharedExtents::NotAsked, "{fs}");
         return;
     }
     // XFS: each store's open found the sharing, with its count (every
     // region's data, less the block the copy's overwrite took out before
     // the source's open).
     for (who, rep) in [("copy", &report), ("source", &src_report)] {
-        assert_eq!(rep.shared, SharedExtents::Yes, "{who}: {rep}");
+        assert_eq!(rep.shared(), SharedExtents::Yes, "{who}: {rep}");
         // Shared blocks are an allocating layer: at most flush-required.
         assert_ne!(
             rep.decision.class,
@@ -254,7 +254,7 @@ fn test_a_shared_copy_on_this_file_system() {
     drop(s);
     for dir in [&to, &from] {
         let s = Store::open_with(dir, opts.clone()).unwrap();
-        assert_eq!(s.report().shared, SharedExtents::No, "{}", dir.display());
+        assert_eq!(s.report().shared(), SharedExtents::No, "{}", dir.display());
         drop(s);
     }
     let theirs = data(&to, &opts, "pages", RegionKind::Page);

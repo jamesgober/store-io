@@ -265,12 +265,12 @@ let opts = StoreOptions::default()
 
 Use an override for development on virtual machines, CI runners and laptops, never for data you cannot lose.
 
-**Shared blocks.** A reflink copy of a store (`cp --reflink`, a backup tool's clone) shares the container's blocks with the copy, and an overwrite of a shared block allocates a new one: it is not durable the moment the write completes, even on a power-safe device. A writable open reads the container's extent map where the file system can share blocks (XFS on Linux) and reports it as `StoreReport::shared`; sharing found, or a map it cannot read whole, opens the store at `FlushRequired` at most. `Store::unshare` gives the container blocks of its own (it allocates, so it can run out of space; a piece it unshares has its holes allocated too, and where the map cannot be read that is every piece), and the next open decides the class again:
+**Shared blocks.** A reflink copy of a store (`cp --reflink`, a backup tool's clone) shares the container's blocks with the copy, and an overwrite of a shared block allocates a new one: it is not durable the moment the write completes, even on a power-safe device. A writable open reads the container's extent map where the file system can share blocks (XFS on Linux) and reports it as `StoreReport::shared()`; sharing found, or a map it cannot read whole, opens the store at `FlushRequired` at most. `Store::unshare` gives the container blocks of its own (it allocates, so it can run out of space; a piece it unshares has its holes allocated too, and where the map cannot be read that is every piece), and the next open decides the class again:
 
 ```rust
 use store_io::SharedExtents;
 
-if store.report().shared == SharedExtents::Yes {
+if store.report().shared() == SharedExtents::Yes {
     let done = store.unshare()?;
     if done.shared_after == SharedExtents::No {
         // Reopen to run at the device's own class again.

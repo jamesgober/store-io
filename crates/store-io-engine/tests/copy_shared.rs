@@ -196,7 +196,7 @@ fn test_a_shared_copy_shares_every_region_s_data() {
 
     // Both share blocks now: each writable open finds it.
     let dst = Store::open(p.clone(), Path::new(TO), opts(2)).unwrap();
-    assert_eq!(dst.report().shared, SharedExtents::Yes);
+    assert_eq!(dst.report().shared(), SharedExtents::Yes);
     assert_eq!(dst.report().decision.class, DurabilityClass::FlushRequired);
     let c = dst.page_region("capped").unwrap();
     assert_eq!((c.len(), c.capacity()), (16 * B, 64 * B), "the cap kept");
@@ -217,7 +217,7 @@ fn test_a_shared_copy_shares_every_region_s_data() {
         .unwrap();
     drop((c, pages, dst));
     let src = Store::open(p.clone(), Path::new(FROM), opts(2)).unwrap();
-    assert_eq!(src.report().shared, SharedExtents::Yes);
+    assert_eq!(src.report().shared(), SharedExtents::Yes);
     let mut x = vec![0u8; B as usize];
     let pages = src.page_region("pages").unwrap();
     pages.read(pages.pos(5 * B).unwrap(), &mut x).unwrap();
@@ -237,7 +237,7 @@ fn test_a_shared_copy_s_target_is_an_allocating_layer() {
     assert_eq!(r.shared_bytes, shareable(&r));
     let dst = Store::open(p.clone(), Path::new(TO), opts(2)).unwrap();
     let rep = dst.report();
-    assert_eq!(rep.shared, SharedExtents::Yes);
+    assert_eq!(rep.shared(), SharedExtents::Yes);
     assert_eq!(rep.decision.class, DurabilityClass::FlushRequired);
     assert!(
         rep.decision.reasons.contains(Reason::AllocatingLayer),
@@ -296,7 +296,7 @@ fn test_the_source_written_after_its_copy_leaves_the_copy() {
     assert_eq!(r.shared_bytes, shareable(&r));
     let before = data(&same(&p), "pages", RegionKind::Page);
     let src = Store::open(p.clone(), Path::new(FROM), opts(2)).unwrap();
-    assert_eq!(src.report().shared, SharedExtents::Yes);
+    assert_eq!(src.report().shared(), SharedExtents::Yes);
     assert_eq!(src.report().decision.class, DurabilityClass::FlushRequired);
     let container = |dir: &str| {
         p.with_world(|w| {

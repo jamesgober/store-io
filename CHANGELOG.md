@@ -112,6 +112,15 @@ The advice was wrong, not the code: no copy or import changes its source.
   what it knows. `DeviceIdentity` and `DeviceId` stay open on purpose:
   they decide whether two stores share a device, so a new field must be
   answered by every backend.
+- Core and engine: **what an open finds of shared blocks is part of the
+  evidence** (`FsFacts::shared`), and `decide` reads it there. In 0.6,
+  `decide` on a store's reported evidence ignored it and could answer
+  `PowerSafe` for a store open at `FlushRequired`; now it gives the
+  class the store has. Migration: `StoreReport::shared` is a method,
+  `report.shared()`.
+- Platform: **`RangeState` carries `shared_bytes`**, from the one reading
+  of the extent map; an open that finds sharing reads the map once, not
+  twice.
 
 ### Removed
 
@@ -119,6 +128,9 @@ The advice was wrong, not the code: no copy or import changes its source.
   the operating system's lock with the acquire barrier (D-049), so no
   handle can be fenced. Migration: delete the match arm (`Error` is
   `#[non_exhaustive]`, so a wildcard arm is already there).
+- Core: **`decide_shared`**: set `FsFacts::shared` and call `decide`.
+- Platform: **`Platform::shared_bytes`**: `RangeState::shared_bytes`. A
+  backend that had it returns the count from `range_state`.
 - Engine and facade: **`HostOptions`**, `Store::create_with_host`,
   `open_with_host` and `open_readonly_with_host`. Migration:
   `create_with_host(path, opts, HostOptions::default().numa(p))` becomes

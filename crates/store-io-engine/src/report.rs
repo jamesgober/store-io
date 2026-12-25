@@ -34,10 +34,10 @@ impl core::fmt::Display for StoreReport {
         writeln!(f, "block size       {}", self.block_size)?;
         writeln!(f, "table capacity   {} regions", self.table_capacity)?;
         writeln!(f, "filesystem       {:?}", self.evidence.fs.kind)?;
-        if self.shared != store_io_core::evidence::SharedExtents::NotAsked {
+        if self.shared() != store_io_core::evidence::SharedExtents::NotAsked {
             match self.shared_bytes {
-                Some(n) => writeln!(f, "shared blocks    {:?} ({n} bytes)", self.shared)?,
-                None => writeln!(f, "shared blocks    {:?}", self.shared)?,
+                Some(n) => writeln!(f, "shared blocks    {:?} ({n} bytes)", self.shared())?,
+                None => writeln!(f, "shared blocks    {:?}", self.shared())?,
             }
         }
         if self.numa.policy != crate::NumaPolicy::Off {

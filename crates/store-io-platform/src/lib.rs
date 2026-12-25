@@ -161,6 +161,15 @@ pub struct RangeState {
     pub unwritten: store_io_core::evidence::Tri,
     /// Some extent in the range is shared with another file (reflink).
     pub shared: store_io_core::evidence::Tri,
+    /// The range's bytes whose blocks are shared with another file, from
+    /// the same reading as [`Self::shared`] (PLANNING R5.7). `None` where
+    /// the platform has no such count, the extent map could not be read
+    /// whole, or the file system does not mark shared extents: never read
+    /// as "none shared". A file system may count a whole extent shared
+    /// while any part of it is (btrfs): a count can be high, never low. It
+    /// holds as the map was read: a clone or snapshot by another process
+    /// can share blocks after.
+    pub shared_bytes: Option<u64>,
     /// Pages of the range resident in the OS page cache, if knowable.
     pub cached_pages: Option<u64>,
     /// Valid data length covers the range (Windows), if knowable.
@@ -1059,23 +1068,6 @@ pub trait Platform: Send + Sync + 'static {
     ///
     /// The raw error.
     fn range_state(&self, file: &Self::File, offset: u64, len: u64) -> RawResult<RangeState>;
-
-    /// The bytes of `[offset, offset + len)` whose blocks the file shares
-    /// with another file (a reflink clone), from the same extent map
-    /// [`Self::range_state`] reads (PLANNING R5.7). `Ok(None)` where the
-    /// platform has no such count (the default), the extent map could not
-    /// be read whole, or the file system does not mark shared extents:
-    /// never read as "none shared". A file system may count a whole
-    /// extent shared while any part of it is (btrfs): a count can be
-    /// high, never low. It holds as the map was read: a clone or snapshot
-    /// by another process can share blocks after.
-    ///
-    /// # Errors
-    ///
-    /// The raw error.
-    fn shared_bytes(&self, _file: &Self::File, _offset: u64, _len: u64) -> RawResult<Option<u64>> {
-        Ok(None)
-    }
 
     /// Shares `len` bytes of `from` at `from_offset` into `to` at
     /// `to_offset` without copying them: both files then name the same

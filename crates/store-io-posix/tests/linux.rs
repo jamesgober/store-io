@@ -497,12 +497,12 @@ fn test_a_range_clone_shares_where_the_file_system_can() {
     p.allocate(&dst, len).unwrap();
     // A length of 0 does nothing (FICLONERANGE would read it as "to the end").
     p.clone_range(&src, 0, &dst, 0, 0).unwrap().unwrap();
-    let before = p.shared_bytes(&dst, 0, len).unwrap();
+    let before = p.range_state(&dst, 0, len).unwrap().shared_bytes;
     match p.clone_range(&src, 0, &dst, 0, len).unwrap() {
         Err(e) => {
             assert!(is_clone_unsupported(e), "{e:?} in {}", t.path().display());
             assert!(before.is_none_or(|n| n == 0));
-            assert_eq!(p.shared_bytes(&src, 0, len).unwrap(), before);
+            assert_eq!(p.range_state(&src, 0, len).unwrap().shared_bytes, before);
             let u = p.unshare_range(&dst, 0, len).unwrap();
             assert!(
                 u.is_ok() || u.is_err_and(|e| e.code == libc::EOPNOTSUPP || e.code == libc::EINVAL),
@@ -512,7 +512,7 @@ fn test_a_range_clone_shares_where_the_file_system_can() {
         Ok(()) => {
             p.flush_all(&dst).unwrap();
             let marks = marks_shared(t.path());
-            let n = p.shared_bytes(&dst, 0, len).unwrap();
+            let n = p.range_state(&dst, 0, len).unwrap().shared_bytes;
             assert_eq!(n, marks.then_some(len));
             // Where FIEMAP may be missing (ZFS block cloning, NFS 4.2),
             // never "no".
@@ -527,8 +527,14 @@ fn test_a_range_clone_shares_where_the_file_system_can() {
                 Err(e) => assert_eq!(e.code, libc::EOPNOTSUPP, "{e:?}"),
                 Ok(()) => {
                     p.flush_all(&dst).unwrap();
-                    assert_eq!(p.shared_bytes(&dst, 0, len).unwrap(), marks.then_some(0));
-                    assert_eq!(p.shared_bytes(&src, 0, len).unwrap(), marks.then_some(0));
+                    assert_eq!(
+                        p.range_state(&dst, 0, len).unwrap().shared_bytes,
+                        marks.then_some(0)
+                    );
+                    assert_eq!(
+                        p.range_state(&src, 0, len).unwrap().shared_bytes,
+                        marks.then_some(0)
+                    );
                     assert_ne!(p.range_state(&dst, 0, len).unwrap().shared, Tri::Yes);
                 }
             }
@@ -606,7 +612,7 @@ fn test_a_range_clone_shares_where_the_file_system_can() {
     // A length of 0 inside the file does nothing (fallocate would refuse
     // it).
     p.unshare_range(&dst, 0, 0).unwrap().unwrap();
-    assert_eq!(p.shared_bytes(&src, 0, 0).unwrap(), Some(0));
+    assert_eq!(p.range_state(&src, 0, 0).unwrap().shared_bytes, Some(0));
 }
 
 #[test]

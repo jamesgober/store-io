@@ -29,9 +29,7 @@
 //! Operating-system cache toggles, vendor tables and timings never promote.
 
 use crate::class::{CertId, DurabilityClass, Missing, MissingSet, Reason, ReasonSet, ReceiptLabel};
-use crate::evidence::{
-    Bus, Evidence, FsKind, OsCacheMode, PlatformKind, SharedExtents, StackLayer, Tri,
-};
+use crate::evidence::{Bus, Evidence, FsKind, OsCacheMode, PlatformKind, StackLayer, Tri};
 
 /// Caller-supplied trust inputs. Every field is an explicit, reported choice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -110,27 +108,22 @@ impl ClassDecision {
     }
 }
 
-/// Decides the durability class of a path from its evidence: as
-/// [`decide_shared`] with sharing not asked.
-#[must_use]
-pub fn decide(ev: &Evidence, trust: &Trust) -> ClassDecision {
-    decide_shared(ev, trust, SharedExtents::NotAsked)
-}
-
-/// Decides the durability class of a path from its evidence and what a
-/// writable open found of its container's shared blocks (PLANNING R5.7).
+/// Decides the durability class of a path from its evidence.
 ///
-/// A container that may share blocks ([`SharedExtents::may_share`]) is
-/// an allocating layer: the class is at most `FlushRequired`, and where
-/// the store is allowed on its evidence `AllocatingLayer` is among the
-/// reasons (a refusal or an attestation reports its own), since a write into a shared block allocates (its
+/// A file that may share blocks ([`FsFacts::shared`], as a writable open
+/// found it, PLANNING R5.7) is an allocating layer: the class is at most
+/// `FlushRequired`, and where the store is allowed on its evidence
+/// `AllocatingLayer` is among the reasons (a refusal or an attestation
+/// reports its own), since a write into a shared block allocates (its
 /// new mapping is made durable by the flush). When sharing alone keeps
 /// the class from `PowerSafe`, the class is `FlushRequired` under the
 /// same label (a certificate's, or the evidence's), not the check of
 /// whether flushes reach the device, which could refuse the store and so
 /// leave it never unshared.
+///
+/// [`FsFacts::shared`]: crate::evidence::FsFacts::shared
 #[must_use]
-pub fn decide_shared(ev: &Evidence, trust: &Trust, shared: SharedExtents) -> ClassDecision {
+pub fn decide(ev: &Evidence, trust: &Trust) -> ClassDecision {
     let unsafe_r = unsafe_reasons(ev);
     let unverified_r = unverified_reasons(ev);
     let missing = ev.missing;
@@ -156,7 +149,7 @@ pub fn decide_shared(ev: &Evidence, trust: &Trust, shared: SharedExtents) -> Cla
         )
     }) || ev.fs.cow == Tri::Yes;
     let cache_layer = ev.stack.contains(&StackLayer::WriteBackCache);
-    let sharing = shared.may_share();
+    let sharing = ev.fs.shared.may_share();
     if allocating || sharing {
         reasons.insert(Reason::AllocatingLayer);
     }
@@ -441,7 +434,7 @@ fn refused(
 mod tests {
     use super::*;
     use crate::class::Missing;
-    use crate::evidence::Hypervisor;
+    use crate::evidence::{Hypervisor, SharedExtents};
 
     #[test]
     fn test_trust_builders_set_their_fields() {
@@ -796,6 +789,13 @@ mod tests {
         }
     }
 
+    /// The decision with the evidence's sharing set to `shared`.
+    fn decide_shared(ev: &Evidence, trust: &Trust, shared: SharedExtents) -> ClassDecision {
+        let mut ev = ev.clone();
+        ev.fs.shared = shared;
+        decide(&ev, trust)
+    }
+
     const SHARING: [SharedExtents; 3] = [
         SharedExtents::Yes,
         SharedExtents::Unknown,
@@ -803,7 +803,7 @@ mod tests {
     ];
 
     #[test]
-    fn test_decide_is_decide_shared_not_asked_and_no_sharing_changes_nothing() {
+    fn test_sharing_not_asked_or_none_changes_nothing() {
         let cert = Trust::default().with_certificate(CertId(4));
         for ev in [consumer_linux(), plp_linux()] {
             for t in [Trust::default(), cert] {

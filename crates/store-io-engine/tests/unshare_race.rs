@@ -115,7 +115,7 @@ fn cloned_store(seed: u64) -> (SimPlatform, Store<SimPlatform>) {
     p.flush_all(&to).unwrap();
     p.sync_dir(&dir).unwrap();
     let s = Store::open(p.clone(), Path::new("/db"), opts()).unwrap();
-    assert_eq!(s.report().shared, SharedExtents::Yes);
+    assert_eq!(s.report().shared(), SharedExtents::Yes);
     (p, s)
 }
 
@@ -185,14 +185,18 @@ fn test_an_unshare_stops_at_a_poison_and_a_punched_piece_is_left_alone() {
         drop(s);
         assert!(data(&p) == pattern(), "cut at piece {cut}: the data");
         let s = Store::open(p.clone(), Path::new("/db"), opts()).unwrap();
-        assert_eq!(s.report().shared, SharedExtents::Yes, "cut at piece {cut}");
+        assert_eq!(
+            s.report().shared(),
+            SharedExtents::Yes,
+            "cut at piece {cut}"
+        );
         assert_eq!(s.report().shared_bytes, Some(shared), "cut at piece {cut}");
         let r = s.unshare().unwrap();
         assert_eq!(r.shared_after, SharedExtents::No, "cut at piece {cut}");
         assert!(r.unshared_bytes >= shared, "cut at piece {cut}: {r:?}");
         drop(s);
         let s = Store::open(p.clone(), Path::new("/db"), opts()).unwrap();
-        assert_eq!(s.report().shared, SharedExtents::No, "cut at piece {cut}");
+        assert_eq!(s.report().shared(), SharedExtents::No, "cut at piece {cut}");
         assert_eq!(
             s.report().decision.class,
             store_io_core::class::DurabilityClass::PowerSafe,

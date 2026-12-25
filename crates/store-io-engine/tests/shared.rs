@@ -18,6 +18,7 @@
 use std::path::Path;
 
 use store_io_core::class::{DurabilityClass, Reason};
+use store_io_core::decide::{Trust, decide};
 use store_io_core::error::{Capability, Error, NotWrittenCause, Op};
 use store_io_core::evidence::{FsKind, SharedExtents, Tri};
 use store_io_engine::{CONTAINER, Store, StoreOptions};
@@ -30,7 +31,7 @@ fn closed_store(seed: u64) -> SimPlatform {
     let p = SimPlatform::new(SimConfig::power_safe(seed));
     p.with_world(|w| w.set_shared_blocks(true));
     let s = Store::create(p.clone(), Path::new("/db"), StoreOptions::default()).unwrap();
-    assert_eq!(s.report().shared, SharedExtents::NotAsked);
+    assert_eq!(s.report().shared(), SharedExtents::NotAsked);
     assert_eq!(s.report().decision.class, DurabilityClass::PowerSafe);
     drop(s);
     p
@@ -72,7 +73,7 @@ fn test_an_open_finds_nothing_shared_and_keeps_the_class() {
     let p = closed_store(1);
     let s = open(&p);
     let r = s.report();
-    assert_eq!(r.shared, SharedExtents::No);
+    assert_eq!(r.shared(), SharedExtents::No);
     assert_eq!(r.shared_bytes, Some(0));
     assert_eq!(r.decision.class, DurabilityClass::PowerSafe);
     assert!(!r.decision.reasons.contains(Reason::AllocatingLayer));
@@ -83,7 +84,7 @@ fn test_an_open_finds_nothing_shared_and_keeps_the_class() {
     drop(s);
     // A reader does not ask.
     let s = Store::open_readonly(p.clone(), Path::new("/db"), StoreOptions::default()).unwrap();
-    assert_eq!(s.report().shared, SharedExtents::NotAsked);
+    assert_eq!(s.report().shared(), SharedExtents::NotAsked);
     assert_eq!(s.report().shared_bytes, None);
     assert!(!format!("{}", s.report()).contains("shared blocks"));
 }
@@ -94,10 +95,12 @@ fn test_a_cloned_container_opens_flush_required() {
     let len = clone_container(&p);
     let s = open(&p);
     let r = s.report();
-    assert_eq!(r.shared, SharedExtents::Yes);
+    assert_eq!(r.shared(), SharedExtents::Yes);
     assert_eq!(r.shared_bytes, Some(len));
     assert_eq!(r.decision.class, DurabilityClass::FlushRequired);
     assert!(r.decision.reasons.contains(Reason::AllocatingLayer));
+    // The reported evidence alone gives the store's own decision.
+    assert_eq!(decide(&r.evidence, &Trust::default()), r.decision);
     assert!(
         format!("{r}").contains(&format!("shared blocks    Yes ({len} bytes)")),
         "{r}"
@@ -111,7 +114,7 @@ fn test_an_unreadable_extent_map_is_unknown_never_none() {
     p.with_world(|w| w.set_shared_map_unreadable(true));
     let s = open(&p);
     let r = s.report();
-    assert_eq!(r.shared, SharedExtents::Unknown);
+    assert_eq!(r.shared(), SharedExtents::Unknown);
     assert_eq!(r.shared_bytes, None);
     assert_eq!(r.decision.class, DurabilityClass::FlushRequired);
     assert!(r.decision.reasons.contains(Reason::AllocatingLayer));
@@ -138,7 +141,7 @@ fn test_a_file_system_that_never_shares_blocks_is_not_asked() {
         never.fs.cow = Tri::No;
         p.with_world(|w| w.set_evidence(Some(never)));
         let s = open(&p);
-        assert_eq!(s.report().shared, SharedExtents::NotAsked, "{kind:?}");
+        assert_eq!(s.report().shared(), SharedExtents::NotAsked, "{kind:?}");
         assert_eq!(s.report().shared_bytes, None);
         assert_eq!(s.report().decision.class, DurabilityClass::PowerSafe);
         // Nor does an unshare do anything there (not even a flush).
@@ -159,7 +162,7 @@ fn test_a_file_system_that_never_shares_blocks_is_not_asked() {
     other.fs.cow = Tri::No;
     p.with_world(|w| w.set_evidence(Some(other)));
     let s = open(&p);
-    assert_eq!(s.report().shared, SharedExtents::Yes);
+    assert_eq!(s.report().shared(), SharedExtents::Yes);
     assert_eq!(s.report().decision.class, DurabilityClass::FlushRequired);
     drop(s);
 }
@@ -198,7 +201,7 @@ fn test_an_unshare_gives_the_container_its_own_blocks_and_the_next_open_its_clas
     drop(s);
     // The store reopens (every region verified) at its class.
     let s = open(&p);
-    assert_eq!(s.report().shared, SharedExtents::No);
+    assert_eq!(s.report().shared(), SharedExtents::No);
     assert_eq!(s.report().decision.class, DurabilityClass::PowerSafe);
     drop(s);
 }
@@ -211,7 +214,7 @@ fn test_an_unshare_runs_only_over_pieces_that_share() {
     clone_prefix(&p, 65536);
     let opts = StoreOptions::default().with_background_io(65536);
     let s = Store::open(p.clone(), Path::new("/db"), opts).unwrap();
-    assert_eq!(s.report().shared, SharedExtents::Yes);
+    assert_eq!(s.report().shared(), SharedExtents::Yes);
     assert_eq!(s.report().shared_bytes, Some(65536));
     let r = s.unshare().unwrap();
     // The pieces over the clone (grown while commits are quiet), never the
@@ -234,7 +237,7 @@ fn test_an_unshare_runs_over_a_map_it_cannot_read() {
         .with_background_io(256 << 10)
         .with_max_io(4 << 20);
     let s = Store::open(p.clone(), Path::new("/db"), opts).unwrap();
-    assert_eq!(s.report().shared, SharedExtents::Unknown);
+    assert_eq!(s.report().shared(), SharedExtents::Unknown);
     let r = s.unshare().unwrap();
     assert_eq!(r.unshared_bytes, len);
     // Commits quiet, its pieces grew past the call's 256 KiB, never past
@@ -248,7 +251,7 @@ fn test_an_unshare_runs_over_a_map_it_cannot_read() {
     // Its map readable again: nothing is shared.
     p.with_world(|w| w.set_shared_map_unreadable(false));
     let s = open(&p);
-    assert_eq!(s.report().shared, SharedExtents::No);
+    assert_eq!(s.report().shared(), SharedExtents::No);
     drop(s);
 }
 
@@ -308,7 +311,7 @@ fn test_an_unshare_is_refused_read_only_and_unsupported_where_the_platform_has_n
         w.set_shared_blocks(false);
     });
     let s = open(&p);
-    assert_eq!(s.report().shared, SharedExtents::Unknown);
+    assert_eq!(s.report().shared(), SharedExtents::Unknown);
     assert!(matches!(
         s.unshare(),
         Err(Error::Unsupported {
@@ -345,7 +348,7 @@ fn test_an_unshare_survives_a_crash() {
     p.with_world(|w| w.crash(&CrashMode::LoseAll));
     drop(s);
     let s = open(&p);
-    assert_eq!(s.report().shared, SharedExtents::No);
+    assert_eq!(s.report().shared(), SharedExtents::No);
     assert_eq!(s.report().decision.class, DurabilityClass::PowerSafe);
     drop(s);
 }

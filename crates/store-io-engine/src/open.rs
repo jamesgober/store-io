@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use store_io_buf::BufPool;
-use store_io_core::decide::decide_shared;
+use store_io_core::decide::decide;
 use store_io_core::error::{Error, ErrorContext, Named, NotWrittenCause, Op, OsError};
 use store_io_core::evidence::{Evidence, FsKind, SharedExtents, Tri};
 use store_io_core::id::{Generation, RegionId, VolumeId};
@@ -93,7 +93,7 @@ where
         // A writable open's probe may flush (the macOS flush check): its
         // failure leaves a dead owner's writes unknown, as the drain's below
         // does. A reader's probe never flushes.
-        let evidence = platform.probe(&dir, &file).map_err(|e| {
+        let mut evidence = platform.probe(&dir, &file).map_err(|e| {
             if read_only {
                 io(Op::Probe, e)
             } else {
@@ -105,15 +105,16 @@ where
             }
         })?;
         let container_len = platform.size(&file).map_err(|e| io(Op::Open, e))?;
-        let mut decision = decide_shared(&evidence, &opts.trust, SharedExtents::NotAsked);
-        let (mut shared, mut shared_bytes) = (SharedExtents::NotAsked, None);
+        let mut decision = decide(&evidence, &opts.trust);
+        let mut shared_bytes = None;
         if !read_only {
             refuse(&decision)?;
             // Whether the container shares blocks (D-198), asked only of a
             // store that opens: sharing lowers a class to `FlushRequired`
             // at most and never refuses an open (core's decide tests).
-            (shared, shared_bytes) = container_sharing(&platform, &file, &evidence, container_len);
-            decision = decide_shared(&evidence, &opts.trust, shared);
+            (evidence.fs.shared, shared_bytes) =
+                container_sharing(&platform, &file, &evidence, container_len);
+            decision = decide(&evidence, &opts.trust);
             // Drain a dead owner's completed-but-unflushed writes before
             // reading any slot (a later write to the other slot could
             // otherwise lose both copies at the next power cut).
@@ -209,7 +210,6 @@ where
                     format: store_io_format::slot::FORMAT_2,
                     metadata: opened.report,
                     flushes_in_flight: 1,
-                    shared,
                     shared_bytes,
                 };
                 return Ok(Self::assemble(
@@ -356,7 +356,6 @@ where
             format: store_io_format::slot::FORMAT_1,
             metadata: MetadataReport::default(),
             flushes_in_flight: 1,
-            shared,
             shared_bytes,
         };
         Ok(Self::assemble(
@@ -730,13 +729,13 @@ pub(crate) fn container_sharing<P: Platform>(
     if ev.fs.cow == Tri::Yes || !may_share_blocks(ev.fs.kind) {
         return (SharedExtents::NotAsked, None);
     }
-    match platform.range_state(file, 0, len).map(|st| st.shared) {
-        Ok(Tri::No) => (SharedExtents::No, Some(0)),
-        Ok(Tri::Yes) => (
-            SharedExtents::Yes,
-            platform.shared_bytes(file, 0, len).ok().flatten(),
-        ),
-        Ok(Tri::Unknown) | Err(_) => (SharedExtents::Unknown, None),
+    let Ok(state) = platform.range_state(file, 0, len) else {
+        return (SharedExtents::Unknown, None);
+    };
+    match state.shared {
+        Tri::No => (SharedExtents::No, Some(0)),
+        Tri::Yes => (SharedExtents::Yes, state.shared_bytes),
+        Tri::Unknown => (SharedExtents::Unknown, None),
     }
 }
 

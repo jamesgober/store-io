@@ -584,21 +584,29 @@ pub struct StoreReport {
     /// needs no flush, or a platform that cannot keep flush failures per
     /// handle; fewer where a handle for a further slot could not be made.
     pub flushes_in_flight: u8,
-    /// Whether the container's blocks may be shared with another file (a
-    /// range clone, a reflink copy), as the open read the extent map
-    /// (D-198). Asked at a writable open on a file system that can share
-    /// blocks and does not copy on write anyway; `NotAsked` at a create,
-    /// a read-only open, and elsewhere. Sharing that may exist caps the
-    /// class at `FlushRequired`: an overwrite of a shared block allocates.
-    /// A clone of the container made while the store is open (a backup
-    /// tool's reflink copy) is not seen until the next open.
-    pub shared: SharedExtents,
     /// The container's bytes in shared extents: `Some(0)` where none is
     /// shared, the count where the platform gives one, else `None`.
     pub shared_bytes: Option<u64>,
     /// Where the store placed its pool and flush thread (PLANNING R5.11;
     /// `NumaPolicy::Off` unless [`StoreOptions::numa`] asks).
     pub numa: crate::NumaReport,
+}
+
+impl StoreReport {
+    /// Whether the container's blocks may be shared with another file (a
+    /// range clone, a reflink copy), as the open read the extent map
+    /// (D-198): the evidence's [`FsFacts::shared`]. Asked at a writable open on a file system that can share
+    /// blocks and does not copy on write anyway; `NotAsked` at a create,
+    /// a read-only open, and elsewhere. Sharing that may exist caps the
+    /// class at `FlushRequired`: an overwrite of a shared block allocates.
+    /// A clone of the container made while the store is open (a backup
+    /// tool's reflink copy) is not seen until the next open.
+    ///
+    /// [`FsFacts::shared`]: store_io_core::evidence::FsFacts::shared
+    #[must_use]
+    pub fn shared(&self) -> SharedExtents {
+        self.evidence.fs.shared
+    }
 }
 
 /// In-memory metadata, guarded by the metadata lock.

@@ -892,6 +892,8 @@ impl Platform for SimPlatform {
         let mut state = RangeState::default();
         state.unwritten = if unwritten { Tri::Yes } else { Tri::No };
         state.shared = shared;
+        state.shared_bytes = (w.shares_blocks() && !w.shared_map_unreadable())
+            .then(|| w.shared_bytes_of(file.id, offset, len));
         state.cached_pages = Some(if w.cached_pages() {
             len.div_ceil(4096)
         } else {
@@ -903,15 +905,6 @@ impl Platform for SimPlatform {
             Tri::Yes
         };
         Ok(state)
-    }
-
-    fn shared_bytes(&self, file: &SimFile, offset: u64, len: u64) -> RawResult<Option<u64>> {
-        let w = lock(&self.world);
-        file.check(&w, false)?;
-        if !w.shares_blocks() || w.shared_map_unreadable() {
-            return Ok(None);
-        }
-        Ok(Some(w.shared_bytes_of(file.id, offset, len)))
     }
 
     fn clone_range(

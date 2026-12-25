@@ -1101,7 +1101,7 @@ fn range_clone<P: Platform>(c: &Ctx<'_, P>) -> Check {
         st.shared != Tri::No,
         "a cloned range reports no shared extent"
     );
-    let n = ok(c.p.shared_bytes(&dst, 0, 4 * u), "shared_bytes")?;
+    let n = ok(c.p.range_state(&dst, 0, 4 * u), "range_state")?.shared_bytes;
     let cloned = 2 * u;
     check!(
         n.is_none_or(|n| n >= cloned),
@@ -1117,7 +1117,7 @@ fn range_clone<P: Platform>(c: &Ctx<'_, P>) -> Check {
         r == Ok(BLOCK) && back.is_some_and(|b| b.as_slice() == &data[U..U + BLOCK]),
         "a write into the target changed the source"
     );
-    let n = ok(c.p.shared_bytes(&src, 0, 4 * u), "shared_bytes")?;
+    let n = ok(c.p.range_state(&src, 0, 4 * u), "range_state")?.shared_bytes;
     check!(
         n.is_none_or(|n| n >= u),
         "after a write the source reports {n:?} shared bytes"
@@ -1128,12 +1128,12 @@ fn range_clone<P: Platform>(c: &Ctx<'_, P>) -> Check {
         Some(r) => {
             ok(r, "unshare_range")?;
             ok(c.p.flush_all(&dst), "flush_all after unshare")?;
-            let n = ok(c.p.shared_bytes(&dst, 0, 4 * u), "shared_bytes")?;
+            let st = ok(c.p.range_state(&dst, 0, 4 * u), "range_state")?;
+            let n = st.shared_bytes;
             check!(
                 n.is_none_or(|n| n == 0),
                 "unshared, {n:?} bytes still shared"
             );
-            let st = ok(c.p.range_state(&dst, 0, 4 * u), "range_state")?;
             check!(st.shared != Tri::Yes, "unshared, a shared extent remains");
             const REST: usize = 2 * U - BLOCK;
             let (r, back) = read_one(&mut q, &dst, 2 * u + BLOCK as u64, c.buf(&[0; REST])?)?;

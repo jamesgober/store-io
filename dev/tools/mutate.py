@@ -2479,7 +2479,7 @@ M = [
  ('crates/store-io-posix/src/uring/sys.rs', '        let _ignored = unsafe { libc::madvise(p, len, libc::MADV_DONTFORK) };', '        let _ignored = unsafe { libc::madvise(p, len, libc::MADV_NORMAL) };', ["-p", "store-io-posix", "--lib", "uring::sys::fork_tests"]),
  ('crates/store-io-buf/src/arena.rs', '        let _advice_status = unsafe { libc::madvise(p, len, libc::MADV_DONTFORK) };', '        let _advice_status = unsafe { libc::madvise(p, len, libc::MADV_NORMAL) };', ARENA_ALIGN),
     # V7a (D-198): sharing caps the class; the simulator's shared blocks.
- ('crates/store-io-core/src/decide.rs', '    let sharing = shared.may_share();', '    let sharing = shared.may_share() && false;', DECIDE),
+ ('crates/store-io-core/src/decide.rs', '    let sharing = ev.fs.shared.may_share();', '    let sharing = ev.fs.shared.may_share() && false;', DECIDE),
  ('crates/store-io-core/src/evidence.rs', '        matches!(self, Self::Yes | Self::Unknown | Self::Undetectable)', '        matches!(self, Self::Yes)', DECIDE),
  ('crates/store-io-core/src/decide.rs', '    let only_sharing = sharing && !ps_blocked_other;', '    let only_sharing = sharing;', DECIDE),
  ('crates/store-io-core/src/decide.rs', '        if only_sharing && d.backup_failed != Tri::Yes {', '        if only_sharing {', DECIDE),
@@ -2561,7 +2561,7 @@ M = [
  ('crates/store-io-posix/src/probe/fs.rs', '            | EXT4_SUPER_MAGIC\n            | F2FS', '            | F2FS', LINUX_PROBE),
  ('crates/store-io-posix/src/alloc.rs', '            shared_bytes: Some(0),\n        });\n    }', '            shared_bytes: Some(1),\n        });\n    }', POSIX_LINUX_T),
  ('crates/store-io-sim/src/platform.rs', '        } else if w.shared_bytes_of(file.id, offset, len) > 0 {', '        } else if w.shared_bytes_of(file.id, offset, len) > u64::MAX - 1 {', CONF_SIM_T),
- ('crates/store-io-sim/src/platform.rs', '        Ok(Some(w.shared_bytes_of(file.id, offset, len)))', '        Ok(Some(w.shared_bytes_of(file.id, offset, len) / 2))', CONF_SIM_T),
+ ("crates/store-io-sim/src/platform.rs", "            .then(|| w.shared_bytes_of(file.id, offset, len));", "            .then(|| w.shared_bytes_of(file.id, offset, len) / 2);", CONF_SIM_T),
  ('crates/store-io-sim/src/platform.rs', '            to.check(&w, true)?;', '            to.check(&w, false)?;', CONF_SIM_T),
  ('crates/store-io-sim/src/platform.rs', '            w.unshare_range(file.id, offset, len)', '            w.unshare_range(file.id, offset, len.min(0))', CONF_SIM_T),
     # V7c (D-198): a writable open asks whether the container shares
@@ -2569,14 +2569,15 @@ M = [
     # sharing found, or an answer it cannot read, caps the class.
  ('crates/store-io-engine/src/open.rs', '    if ev.fs.cow == Tri::Yes || !may_share_blocks(ev.fs.kind) {', '    if ev.fs.cow == Tri::No || !may_share_blocks(ev.fs.kind) {', OPEN_LIB_T),
  ('crates/store-io-engine/src/open.rs', '    if ev.fs.cow == Tri::Yes || !may_share_blocks(ev.fs.kind) {', '    if ev.fs.cow == Tri::Yes || !may_share_blocks(FsKind::Sim) {', OPEN_LIB_T),
- ('crates/store-io-engine/src/open.rs', '        Ok(Tri::No) => (SharedExtents::No, Some(0)),', '        Ok(Tri::No) => (SharedExtents::No, None),', OPEN_LIB_T),
- ('crates/store-io-engine/src/open.rs', '            SharedExtents::Yes,\n            platform.shared_bytes(', '            SharedExtents::No,\n            platform.shared_bytes(', OPEN_LIB_T),
- ('crates/store-io-engine/src/open.rs', '            platform.shared_bytes(file, 0, len).ok().flatten(),', '            platform.shared_bytes(file, 0, len).ok().flatten().map(|n| n / 2),', OPEN_LIB_T),
- ('crates/store-io-engine/src/open.rs', '        Ok(Tri::Unknown) | Err(_) => (SharedExtents::Unknown, None),', '        Ok(Tri::Unknown) | Err(_) => (SharedExtents::No, None),', OPEN_LIB_T),
+ ("crates/store-io-engine/src/open.rs", "        Tri::No => (SharedExtents::No, Some(0)),", "        Tri::No => (SharedExtents::No, None),", OPEN_LIB_T),
+ ("crates/store-io-engine/src/open.rs", "        Tri::Yes => (SharedExtents::Yes, state.shared_bytes),", "        Tri::Yes => (SharedExtents::No, state.shared_bytes),", OPEN_LIB_T),
+ ("crates/store-io-engine/src/open.rs", "        Tri::Yes => (SharedExtents::Yes, state.shared_bytes),", "        Tri::Yes => (SharedExtents::Yes, state.shared_bytes.map(|n| n / 2)),", OPEN_LIB_T),
+ ("crates/store-io-engine/src/open.rs", "        Tri::Unknown => (SharedExtents::Unknown, None),", "        Tri::Unknown => (SharedExtents::No, None),", OPEN_LIB_T),
+ ("crates/store-io-engine/src/open.rs", "        return (SharedExtents::Unknown, None);", "        return (SharedExtents::No, None);", OPEN_LIB_T),
  ('crates/store-io-engine/src/open.rs', '            | FsKind::Ext4\n            | FsKind::Ntfs\n', '            | FsKind::Ntfs\n', OPEN_LIB_T),
- ('crates/store-io-engine/src/open.rs', '            (shared, shared_bytes) = container_sharing(&platform, &file, &evidence, container_len);', '            (shared, shared_bytes) = container_sharing(&platform, &file, &evidence, container_len.min(0));', SHARED_T),
- ('crates/store-io-engine/src/open.rs', '            decision = decide_shared(&evidence, &opts.trust, shared);', '            decision = decide_shared(&evidence, &opts.trust, SharedExtents::NotAsked);', SHARED_T),
- ('crates/store-io-engine/src/report.rs', '        if self.shared != store_io_core::evidence::SharedExtents::NotAsked {', '        if self.shared == store_io_core::evidence::SharedExtents::NotAsked {', SHARED_T),
+ ("crates/store-io-engine/src/open.rs", "                container_sharing(&platform, &file, &evidence, container_len);", "                container_sharing(&platform, &file, &evidence, container_len.min(0));", SHARED_T),
+ ("crates/store-io-engine/src/open.rs", "            decision = decide(&evidence, &opts.trust);", "            if false {\n                decision = decide(&evidence, &opts.trust);\n            }", SHARED_T),
+ ('crates/store-io-engine/src/report.rs', '        if self.shared() != store_io_core::evidence::SharedExtents::NotAsked {', '        if self.shared() == store_io_core::evidence::SharedExtents::NotAsked {', SHARED_T),
     # V7d (D-198): Store::unshare refuses a reader and a poisoned store,
     # also one poisoned part way or after its last piece (no piece and no
     # flush follows), does nothing (not even a flush) where nothing is

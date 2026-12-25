@@ -92,7 +92,7 @@ fn test_without_shared_blocks_neither_call_exists() {
     let b = file_in(&p, "/s", "b");
     assert!(p.clone_range(&a, 0, &b, 0, 4096).is_none());
     assert!(p.unshare_range(&a, 0, 4096).is_none());
-    assert_eq!(p.shared_bytes(&a, 0, MIB).unwrap(), None);
+    assert_eq!(p.range_state(&a, 0, MIB).unwrap().shared_bytes, None);
     assert_eq!(p.range_state(&a, 0, MIB).unwrap().shared, Tri::No);
 }
 
@@ -102,16 +102,19 @@ fn test_a_clone_shares_the_bytes_and_both_files_report_them() {
     p.clone_range(&a, 0, &b, 8192, 16384).unwrap().unwrap();
     assert_eq!(bytes(&p, &b, 8192, 16384), vec![7; 16384]);
     assert_eq!(bytes(&p, &b, 0, 8192), vec![0; 8192]);
-    assert_eq!(p.shared_bytes(&a, 0, MIB).unwrap(), Some(16384));
-    assert_eq!(p.shared_bytes(&b, 0, MIB).unwrap(), Some(16384));
-    assert_eq!(p.shared_bytes(&b, 0, 12288).unwrap(), Some(4096));
+    assert_eq!(p.range_state(&a, 0, MIB).unwrap().shared_bytes, Some(16384));
+    assert_eq!(p.range_state(&b, 0, MIB).unwrap().shared_bytes, Some(16384));
+    assert_eq!(
+        p.range_state(&b, 0, 12288).unwrap().shared_bytes,
+        Some(4096)
+    );
     assert_eq!(p.range_state(&b, 8192, 4096).unwrap().shared, Tri::Yes);
     assert_eq!(p.range_state(&b, 0, 8192).unwrap().shared, Tri::No);
     assert_eq!(p.with_world(|w| w.clones()), 1);
     // The map unreadable: unknown, never "none".
     p.with_world(|w| w.set_shared_map_unreadable(true));
     assert_eq!(p.range_state(&b, 0, 8192).unwrap().shared, Tri::Unknown);
-    assert_eq!(p.shared_bytes(&b, 0, MIB).unwrap(), None);
+    assert_eq!(p.range_state(&b, 0, MIB).unwrap().shared_bytes, None);
 }
 
 #[test]

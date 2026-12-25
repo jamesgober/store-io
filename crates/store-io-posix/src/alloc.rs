@@ -102,9 +102,9 @@ pub(crate) fn release(file: &PosixFile, offset: u64, len: u64, how: ReleaseHow) 
 /// unavailable or refused. `valid_data` is a Windows notion and stays
 /// `Unknown`.
 pub(crate) fn range_state(file: &PosixFile, offset: u64, len: u64) -> RawResult<RangeState> {
-    let (unwritten, shared) = match extents(file, offset, len) {
-        Ok(w) => (w.unwritten, w.shared),
-        Err(e) if no_extent_map(e) => (Tri::Unknown, Tri::Unknown),
+    let (unwritten, shared, shared_bytes) = match extents(file, offset, len) {
+        Ok(w) => (w.unwritten, w.shared, w.shared_bytes),
+        Err(e) if no_extent_map(e) => (Tri::Unknown, Tri::Unknown, None),
         Err(e) => return Err(e),
     };
     let cached_pages = sys::cachestat(file.raw(), offset, len)
@@ -113,6 +113,7 @@ pub(crate) fn range_state(file: &PosixFile, offset: u64, len: u64) -> RawResult<
     let mut state = RangeState::default();
     state.unwritten = unwritten;
     state.shared = shared;
+    state.shared_bytes = shared_bytes;
     state.cached_pages = cached_pages;
     Ok(state)
 }
@@ -120,18 +121,6 @@ pub(crate) fn range_state(file: &PosixFile, offset: u64, len: u64) -> RawResult<
 /// Whether FIEMAP's error means the file system has no extent map.
 fn no_extent_map(e: OsError) -> bool {
     e.code == libc::ENOTTY || e.code == libc::EOPNOTSUPP
-}
-
-/// The bytes of `[offset, offset + len)` in extents FIEMAP marks shared;
-/// `None` where the file system has no extent map, the walk hit its
-/// bound, or the file system is not one known to mark shared extents
-/// (never read as "none shared").
-pub(crate) fn shared_bytes(file: &PosixFile, offset: u64, len: u64) -> RawResult<Option<u64>> {
-    match extents(file, offset, len) {
-        Ok(w) => Ok(w.shared_bytes),
-        Err(e) if no_extent_map(e) => Ok(None),
-        Err(e) => Err(e),
-    }
 }
 
 /// Shares `len` bytes of `from` at `from_offset` into `to` at `to_offset`

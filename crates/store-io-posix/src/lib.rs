@@ -651,10 +651,6 @@ mod platform {
             alloc::range_state(file, offset, len)
         }
 
-        fn shared_bytes(&self, file: &PosixFile, offset: u64, len: u64) -> RawResult<Option<u64>> {
-            alloc::shared_bytes(file, offset, len)
-        }
-
         fn clone_range(
             &self,
             from: &PosixFile,

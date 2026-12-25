@@ -194,10 +194,10 @@ pub enum FsKind {
 ///
 /// A write into a shared block allocates a new one: it is durable after
 /// its flush, but it is not an overwrite in place, and it can fail for
-/// want of space inside a provisioned region. [`decide_shared`] reads
+/// want of space inside a provisioned region. [`decide`] reads
 /// every value but `NotAsked` and `No` as "may share".
 ///
-/// [`decide_shared`]: crate::decide::decide_shared
+/// [`decide`]: crate::decide::decide
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SharedExtents {
@@ -248,6 +248,10 @@ pub struct FsFacts {
     pub transformed: bool,
     /// Copy-on-write or snapshots may make overwrites allocate.
     pub cow: Tri,
+    /// Whether the store's file shares blocks with another file. A probe
+    /// leaves it `NotAsked`; a writable open asks the extent map and sets
+    /// it before the class is decided (PLANNING R5.7).
+    pub shared: SharedExtents,
     /// Direct I/O is honoured (the canary write stayed out of the page cache).
     pub direct_io: Tri,
     /// The full-flush primitive is supported (macOS F_FULLFSYNC).

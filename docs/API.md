@@ -576,6 +576,14 @@ Sharing costs both stores: a shared copy is no protection against losing the sou
 
 ## 20. What may grow
 
+### What the promise will cover
+
+From 1.0, the SemVer promise covers the `store-io` crate: every item its root and its `submit` and `observe` modules export, the errors they return, and the container format.
+
+It does not cover `store_io::engine`, what `Store::engine()` returns, or the other crates (`store-io-core`, `-engine`, `-format`, `-platform`, `-buf`, `-posix`, `-win`, `-sim`, `-conformance`). They are the parts `store-io` is built from, released together under one version, and a minor release may change them. If you use one directly, to write a platform backend or a test on the simulator, pin it exactly (`=1.2.3`). A type of theirs that the `store-io` root exports is covered as exported there.
+
+### Types that may gain members
+
 Most option and report structs, and most enums, are `#[non_exhaustive]`: a later release can add a field or a variant without breaking your build. Build them from `default()` (or `new`) and the `with_*` methods, end a pattern on a report with `..`, and give a `match` on such an enum a wildcard arm.
 
 These stay open on purpose, so that a new member stops your build instead of passing unseen:

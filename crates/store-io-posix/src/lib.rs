@@ -1,6 +1,7 @@
 //! # store-io-posix
 //!
-//! The Linux backend of store-io. `PosixPlatform` implements
+//! The Linux and macOS backends of store-io (macOS: `mac`; the rest of this
+//! page is about Linux). `PosixPlatform` implements
 //! `store_io_platform::Platform` over `O_DIRECT` file descriptors, on one of
 //! two tiers chosen at run time (`LinuxTier`, D-082): io_uring through
 //! store-io's own binding (`uring`: rings restricted to reads, writes, NOP
@@ -23,8 +24,9 @@
 //! - takes the ownership lock with `fcntl(F_OFD_SETLK)` on the very open file
 //!   description used for I/O (`flock` on kernels without OFD locks), never a
 //!   POSIX `F_SETLK`, which any `close()` of the inode would drop;
-//! - allocates with `fallocate` mode 0 only (never `KEEP_SIZE`); the engine
-//!   fills the unwritten extents with direct writes before a region is ready;
+//! - allocates with `fallocate`: mode 0 for new space at the file's end,
+//!   `KEEP_SIZE` for released space inside it; the engine fills the
+//!   unwritten extents with direct writes before a region is ready;
 //! - reports extents with `FS_IOC_FIEMAP` and page-cache residency with
 //!   `cachestat(2)`;
 //! - writes with `pwritev2(RWF_DSYNC)` when durability at completion is
@@ -48,12 +50,9 @@
 //! I/O. Data system calls on `O_DIRECT` files are not interrupted before I/O
 //! in practice, so their `EINTR` is returned as the raw outcome.
 //!
-//! Every module is gated on `target_os = "linux"`; on other operating systems
-//! the crate compiles to an empty shell so a workspace build succeeds
-//! everywhere. Every `unsafe` block lives in `sys.rs`, `posix.rs` and the io_uring
-//! binding (`uring/sys.rs`: its system calls and shared memory; `ring.rs`
-//! and `queue.rs`: pushing entries and the wake read's target), each preceded
-//! by a `SAFETY` comment citing the contract it relies on; tests aside.
+//! On systems other than Linux and macOS the crate is empty, so a workspace
+//! build succeeds everywhere. Every `unsafe` block is preceded by a
+//! `SAFETY` comment citing the contract it relies on.
 
 #![deny(warnings)]
 

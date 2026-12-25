@@ -20,10 +20,10 @@ categories    = ["filesystem", "database-implementations"]
 workspace = true
 
 [dependencies]
-store-io-core     = { path = "../store-io-core", version = "0.6.7" }
-store-io-format   = { path = "../store-io-format", version = "0.6.7" }
-store-io-buf      = { path = "../store-io-buf", version = "0.6.7" }
-store-io-platform = { path = "../store-io-platform", version = "0.6.7" }
+store-io-core     = { path = "../store-io-core", version = "0.6.8" }
+store-io-format   = { path = "../store-io-format", version = "0.6.8" }
+store-io-buf      = { path = "../store-io-buf", version = "0.6.8" }
+store-io-platform = { path = "../store-io-platform", version = "0.6.8" }
 
 [features]
 default = []
@@ -34,9 +34,9 @@ observe = ["store-io-core/observe"]
 sim-hooks = []
 
 [dev-dependencies]
-store-io-sim = { path = "../store-io-sim", version = "0.6.7" }
+store-io-sim = { path = "../store-io-sim", version = "0.6.8" }
 # The shared shadow-writer oracle for the model test (D-203 Q14).
-store-io-format = { path = "../store-io-format", version = "0.6.7", features = ["__test-oracle"] }
+store-io-format = { path = "../store-io-format", version = "0.6.8", features = ["__test-oracle"] }
 store-io-engine = { path = ".", features = ["sim-hooks"] }
 
 # Model checker, compiled only with RUSTFLAGS="--cfg loom" (never in a

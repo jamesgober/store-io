@@ -52,7 +52,7 @@ The engine asks a backend for ten things. The table lists what each backend does
 
 How the engine combines them: on a power-safe store every write is a durable write and a barrier issues nothing; on every other class writes are plain and a barrier is one data flush shared between concurrent writers ([Durability](./DURABILITY.md), sections 7&ndash;8). No backend asks for FUA (forced unit access) writes directly: the Linux kernel may use FUA inside `RWF_DSYNC` as it chooses, the Windows backend never relies on write-through, whose FUA path is not certified, and macOS has no write-through primitive that flushes the drive.
 
-**NUMA placement** (PLANNING R5.11; asked only through `HostOptions::numa(NumaPolicy::DeviceNode)`, never a durability primitive: it changes where buffers and the flush thread live, never bytes or durability, and never fails an open):
+**NUMA placement** (PLANNING R5.11; asked only through `StoreOptions::numa` (`NumaPolicy::DeviceNode`), never a durability primitive: it changes where buffers and the flush thread live, never bytes or durability, and never fails an open):
 
 | | Windows | Linux | macOS | Simulator |
 |---|---|---|---|---|

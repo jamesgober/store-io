@@ -11,13 +11,13 @@ use store_io_core::id::VolumeId;
 use store_io_format::meta::{VOLUME_META_LEN, VolumeMeta, encode_table};
 use store_io_platform::{FileMode, FileName, IoOp, Platform, Queue};
 
+use crate::NumaReport;
 use crate::exec::{Lane, QueueSet, Ran, run};
 use crate::io::zero_tail;
 use crate::layout::{Layout, choose_log2_block};
 use crate::pace::{Joined, Pace};
 use crate::slots::{PairRead, plan_next, write_slot};
 use crate::store::*;
-use crate::{HostOptions, NumaReport};
 
 /// Whose a new store's writes are, from its first metadata write to its
 /// clean close (PLANNING R5.4).
@@ -53,34 +53,8 @@ where
     /// ([`StoreOptions::background_io`](crate::StoreOptions::background_io)
     /// and the fields after it), before anything is created.
     pub fn create(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {
-        Self::create_with_host(platform, path, opts, HostOptions::default())
-    }
-
-    /// [`Self::create`], placed and registered as `host` asks (PLANNING
-    /// R5.11, R5.12): the pool on the device's NUMA node and the flush
-    /// thread on its CPUs under [`crate::NumaPolicy::DeviceNode`], and
-    /// `host`'s registrar told of every arena the store maps. What
-    /// placement did is in [`StoreReport::numa`](crate::StoreReport::numa);
-    /// it never fails the create.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::create`].
-    pub fn create_with_host(
-        platform: P,
-        path: &Path,
-        opts: StoreOptions,
-        host: HostOptions,
-    ) -> Result<Self, Error> {
         crate::store::check_pacing(&opts)?;
-        Self::create_as(
-            platform,
-            path,
-            opts,
-            &container_name()?,
-            Creator::Commit,
-            &host,
-        )
+        Self::create_as(platform, path, opts, &container_name()?, Creator::Commit)
     }
 
     /// [`Self::create`] with the container under `name` (`copy_store`
@@ -101,7 +75,7 @@ where
         } else {
             Creator::Commit
         };
-        Self::create_as(platform, path, opts, name, creator, &HostOptions::default())
+        Self::create_as(platform, path, opts, name, creator)
     }
 
     /// [`Self::create_named`] for `creator`: a store an import builds is a
@@ -113,7 +87,6 @@ where
         opts: StoreOptions,
         name: &store_io_platform::FileName,
         creator: Creator<'_>,
-        host: &HostOptions,
     ) -> Result<Self, Error> {
         let dir = platform
             .open_dir(path, true)
@@ -131,11 +104,11 @@ where
                 (file, lock)
             }
             Err(e) if store_io_core::errno::is_already_exists(e) => {
-                Self::reclaim_abandoned(&platform, &dir, &name, &opts, host)?
+                Self::reclaim_abandoned(&platform, &dir, &name, &opts)?
             }
             Err(e) => return Err(io(Op::Create, e)),
         };
-        let built = Self::build_new(&platform, &dir, &file, &opts, creator, host);
+        let built = Self::build_new(&platform, &dir, &file, &opts, creator);
         match built {
             Ok((meta, report, layout, policy, pool, queues, joined)) => {
                 if let Err(e) = platform.sync_dir(&dir) {
@@ -196,7 +169,6 @@ where
         dir: &P::Dir,
         name: &FileName,
         opts: &StoreOptions,
-        host: &HostOptions,
     ) -> Result<(P::File, P::Lock), Error> {
         let exists = || Error::AlreadyExists { what: Named::Store };
         let file = platform
@@ -247,7 +219,6 @@ where
             &Layout::v1(crate::layout::MAX_LOG2_BLOCK, crate::layout::MAX_LOG2_BLOCK),
             opts,
             false,
-            host,
         )?;
         let queues = make_queues(platform, opts, 1)?;
         let len = platform.size(&file).map_err(|e| io(Op::Open, e))?;
@@ -280,7 +251,6 @@ where
         file: &P::File,
         opts: &StoreOptions,
         creator: Creator<'_>,
-        host: &HostOptions,
     ) -> Result<
         (
             Meta,
@@ -313,7 +283,7 @@ where
             Creator::Background => Some(Pace::new(&qos, platform.clock())),
             Creator::Call(call) => call.pace_for(&qos, &platform.clock()),
         };
-        let pool = make_pool(&evidence, &layout, opts, true, host)?;
+        let pool = make_pool(&evidence, &layout, opts, true)?;
         let lanes = if policy.flush {
             flush_slots(platform, opts)
         } else {
@@ -340,7 +310,7 @@ where
             };
             let report = StoreReport {
                 // Before `evidence` moves in.
-                numa: NumaReport::new(host, &evidence, pool.binding()),
+                numa: NumaReport::new(opts.numa, &evidence, pool.binding()),
                 evidence,
                 decision,
                 block_size: layout.block(),
@@ -406,7 +376,7 @@ where
         let table_pair = empty.after(table_slot);
         let report = StoreReport {
             // Before `evidence` moves in.
-            numa: NumaReport::new(host, &evidence, pool.binding()),
+            numa: NumaReport::new(opts.numa, &evidence, pool.binding()),
             evidence,
             decision,
             block_size: layout.block(),

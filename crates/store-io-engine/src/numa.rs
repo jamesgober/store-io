@@ -1,6 +1,6 @@
 //! NUMA placement and memory registration (PLANNING R5.11, R5.12): what a
-//! store is asked beside its [`StoreOptions`](crate::StoreOptions)
-//! ([`HostOptions`]), and what it did ([`NumaReport`]).
+//! store is asked ([`StoreOptions::numa`], [`StoreOptions::registrar`]),
+//! and what it did ([`NumaReport`]).
 //!
 //! On a machine of several NUMA nodes the bytes a commit moves are copied
 //! through the store's pool, so where the pool lives matters: a pool on the
@@ -11,9 +11,11 @@
 
 use std::sync::{Arc, OnceLock};
 
-use store_io_buf::{NodeBinding, Placement, Registrar};
+use store_io_buf::{NodeBinding, Placement};
 use store_io_core::evidence::Evidence;
 use store_io_platform::RawResult;
+
+use crate::StoreOptions;
 
 /// Where a store places its memory and its flush thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -33,76 +35,31 @@ pub enum NumaPolicy {
     DeviceNode,
 }
 
-/// What a store is asked beside its
-/// [`StoreOptions`](crate::StoreOptions): NUMA placement and a memory
-/// registrar (PLANNING R5.11, R5.12). The default asks for neither, as
-/// `create`, `open` and `open_readonly` do.
-///
-/// Taken by `Store::create_with_host`, `open_with_host` and
-/// `open_readonly_with_host`. A separate type in 0.6.x, since
-/// `StoreOptions` cannot gain fields without breaking callers that build
-/// it field by field; its fields join `StoreOptions` at 0.7.
-#[derive(Clone, Default)]
-#[non_exhaustive]
-pub struct HostOptions {
-    /// Where the store places its pool and flush thread (default
-    /// [`NumaPolicy::Off`]).
-    pub numa: NumaPolicy,
-    /// Told of every arena the store maps for its buffers (its pool, the
-    /// short-lived pool an open reads the metadata with, its direct-write
-    /// slots), once each after it is mapped, placed and protected and
-    /// before any buffer is used, and again, with the same range, before
-    /// it is unmapped: when the last reference to it goes (the store's
-    /// last handle and every buffer taken from it, so possibly on a
-    /// caller's thread after the store has closed; the metadata pool
-    /// before `open` returns), and on every failure path of `create` and
-    /// `open`. Must not panic or call back into the store (see
-    /// [`Registrar`]). Default none.
-    pub registrar: Option<Arc<dyn Registrar>>,
-}
-
-impl HostOptions {
-    /// Places the store as `policy` says.
-    #[must_use]
-    pub fn numa(mut self, policy: NumaPolicy) -> Self {
-        self.numa = policy;
-        self
+impl StoreOptions {
+    /// These options with nothing placed and no registrar.
+    pub(crate) fn unplaced(&self) -> Self {
+        let mut o = self.clone();
+        o.numa = NumaPolicy::Off;
+        o.registrar = None;
+        o
     }
 
-    /// Tells `registrar` of every arena the store maps.
-    #[must_use]
-    pub fn registrar(mut self, registrar: Arc<dyn Registrar>) -> Self {
-        self.registrar = Some(registrar);
-        self
-    }
-
-    /// The node asked for: the device's, under [`NumaPolicy::DeviceNode`].
-    fn node(&self, ev: &Evidence) -> Option<u16> {
-        match self.numa {
-            NumaPolicy::DeviceNode => ev.device.numa_node,
-            NumaPolicy::Off => None,
-        }
-    }
-
-    /// The pool placement for a store on `ev`'s device.
+    /// The pool placement for a store on `ev`'s device: on the node the
+    /// device reports, under [`NumaPolicy::DeviceNode`], and told to the
+    /// registrar.
     pub(crate) fn placement(&self, ev: &Evidence) -> Placement {
         let mut p = Placement::default();
-        if let Some(node) = self.node(ev) {
+        let node = match self.numa {
+            NumaPolicy::DeviceNode => ev.device.numa_node,
+            NumaPolicy::Off => None,
+        };
+        if let Some(node) = node {
             p = p.on_node(node);
         }
         if let Some(r) = &self.registrar {
             p = p.with_registrar(Arc::clone(r));
         }
         p
-    }
-}
-
-impl core::fmt::Debug for HostOptions {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("HostOptions")
-            .field("numa", &self.numa)
-            .field("registrar", &self.registrar.is_some())
-            .finish()
     }
 }
 
@@ -172,11 +129,11 @@ pub struct NumaReport {
 }
 
 impl NumaReport {
-    /// The report of a store placed as `host` asks on `ev`'s device, its
+    /// The report of a store placed as `policy` asks on `ev`'s device, its
     /// pool bound as `arena` says.
-    pub(crate) fn new(host: &HostOptions, ev: &Evidence, arena: NodeBinding) -> Self {
+    pub(crate) fn new(policy: NumaPolicy, ev: &Evidence, arena: NodeBinding) -> Self {
         let node = ev.device.numa_node;
-        let (arena, thread) = match (host.numa, node) {
+        let (arena, thread) = match (policy, node) {
             (NumaPolicy::Off, _) => (NodePlacement::NotAsked, Some(NodePlacement::NotAsked)),
             (NumaPolicy::DeviceNode, None) => (NodePlacement::NoNode, Some(NodePlacement::NoNode)),
             (NumaPolicy::DeviceNode, Some(_)) => (NodePlacement::of_binding(arena), None),
@@ -186,7 +143,7 @@ impl NumaReport {
             let _first = flush_thread.set(t);
         }
         Self {
-            policy: host.numa,
+            policy,
             node,
             arena,
             flush_thread,

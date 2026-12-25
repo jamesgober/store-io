@@ -15,7 +15,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use store_io::{HostOptions, NodePlacement, NumaPolicy, Registrar, Store, StoreOptions, Trust};
+use store_io::{NodePlacement, NumaPolicy, Registrar, Store, StoreOptions, Trust};
 
 struct TempDir(PathBuf);
 
@@ -105,10 +105,10 @@ fn test_a_placed_store_opens_and_reports_as_the_probe_reads_its_device() {
         ..Trust::default()
     });
     let live = Arc::new(Live::default());
-    let host = HostOptions::default()
-        .numa(NumaPolicy::DeviceNode)
-        .registrar(Arc::clone(&live) as Arc<dyn Registrar>);
-    let s = Store::create_with_host(&t.0, opts.clone(), host.clone()).unwrap();
+    let opts = opts
+        .with_numa(NumaPolicy::DeviceNode)
+        .with_registrar(Arc::clone(&live) as Arc<dyn Registrar>);
+    let s = Store::create(&t.0, opts.clone()).unwrap();
     let n = s.report().numa.clone();
     assert_eq!(n.policy, NumaPolicy::DeviceNode);
     assert_eq!(n.node, probe.evidence.device.numa_node);
@@ -158,7 +158,7 @@ fn test_a_placed_store_opens_and_reports_as_the_probe_reads_its_device() {
         live.0.lock().unwrap().0.is_empty(),
         "every arena unregistered"
     );
-    let s = Store::open_with_host(&t.0, opts, host).unwrap();
+    let s = Store::open_with(&t.0, opts).unwrap();
     let mut out = [0u8; 4096];
     s.append_region("wal").unwrap().read(0, &mut out).unwrap();
     assert_eq!(out, [3u8; 4096]);

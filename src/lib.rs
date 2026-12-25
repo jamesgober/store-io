@@ -138,10 +138,10 @@ pub use store_io_engine::{
     FileSourceOptions, FillPattern, ImportError, ImportOptions, ImportReport, ImportSource,
     REGIONS_INFO, RegionInfo, SinkError, StoreSinkOptions, VolumeFacts,
 };
-/// NUMA placement and memory registration (`Store::create_with_host`,
-/// `open_with_host`, `open_readonly_with_host`): the options, what a store
-/// did, and the registrar trait.
-pub use store_io_engine::{HostOptions, NodePlacement, NumaPolicy, NumaReport, Registrar};
+/// NUMA placement and memory registration ([`StoreOptions::numa`],
+/// [`StoreOptions::registrar`]): the policy, what a store did, and the
+/// registrar trait.
+pub use store_io_engine::{NodePlacement, NumaPolicy, NumaReport, Registrar};
 pub use store_io_platform::{IoInterface, IoPath, LinuxTier};
 
 /// The [`Submitter`]'s types: its configuration, buffers, completions and

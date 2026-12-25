@@ -75,7 +75,9 @@ pub const COPY_LOCK: &str = "store.sio.copy-lock";
 /// How [`copy_store`] builds its target.
 #[derive(Debug, Clone, Default)]
 pub struct CopyOptions {
-    /// The target store's options (trust, buffers, queues...). Its block
+    /// The target store's options (trust, buffers, queues...); the source
+    /// is opened read-only with the same, but its memory is never placed
+    /// or told to the registrar. The target's block
     /// size is the source's whatever this says, and its table holds at
     /// least the source's regions; the container format is 2.
     pub store: StoreOptions,
@@ -666,7 +668,9 @@ pub fn copy_store_shared<P: Platform + Clone>(
 where
     P::Queue: Send,
 {
-    let src = Store::open_readonly(platform.clone(), from, opts.store.clone())?;
+    // The placement and the registrar asked for are the target's: the
+    // source is held only while its bytes are read.
+    let src = Store::open_readonly(platform.clone(), from, opts.store.unplaced())?;
     let plan = src.copy_plan(opts.accept_stale_pages)?;
     let source = src.source_side()?;
     let whole = plan.whole(src.report().metadata.clean_close);

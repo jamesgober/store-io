@@ -357,19 +357,19 @@ These run only when you call them; store-io never reclaims space on its own.
 
 The engine layer, a per-thread submitter with owned buffers and completion tags for full asynchronous control, is `Store::submitter` ([section 13](#13-many-operations-from-one-thread-the-submitter)).
 
-**NUMA placement.** On a machine with several NUMA nodes (two-socket servers, some large single-socket parts), every byte a commit moves is copied through the store's buffer pool, and a pool on the far node sends that traffic across the link between nodes. `HostOptions::default().numa(NumaPolicy::DeviceNode)`, given to `Store::create_with_host` or `open_with_host`, puts the pool on the node the device reports, before anything touches it, and restricts the store's flush thread to that node's CPUs:
+**NUMA placement.** On a machine with several NUMA nodes (two-socket servers, some large single-socket parts), every byte a commit moves is copied through the store's buffer pool, and a pool on the far node sends that traffic across the link between nodes. `StoreOptions::default().with_numa(NumaPolicy::DeviceNode)` puts the pool on the node the device reports, before anything touches it, and restricts the store's flush thread to that node's CPUs:
 
 ```rust
-use store_io::{HostOptions, NumaPolicy, Store, StoreOptions};
+use store_io::{NumaPolicy, Store, StoreOptions};
 
-let host = HostOptions::default().numa(NumaPolicy::DeviceNode);
-let store = Store::open_with_host("data/orders", StoreOptions::default(), host)?;
+let opts = StoreOptions::default().with_numa(NumaPolicy::DeviceNode);
+let store = Store::open_with("data/orders", opts)?;
 println!("{}", store.report()); // "numa  pool node 1, flush thread node 1"
 ```
 
 Buffer placement is the part that matters: barriers are led by your own threads, not the store's, so pin the threads that write to the same node yourself (`taskset`, `numactl --cpunodebind`, or your runtime's affinity setting). Placement never changes bytes or durability, and never fails the open: a device that reports no node (one-node machines and most virtual disks), a node the system refuses, or a platform that cannot place (macOS) is reported in `report().numa`, and the store runs as without. On a one-node machine it binds to the only node, which changes nothing (a device there that reports node 0 is reported `Placed { node: 0 }`). On Linux the pool prefers the node and takes pages from another only when it has none free (never the OOM killer for want of one node's memory).
 
-**Memory registration.** A layer that registers memory with a device (an RDMA adapter, a GPU) can give the store a `Registrar` through `HostOptions::registrar`: it hears every range the store's buffers can come from, once, before any buffer is used, and the same range again before it is unmapped, which happens when the last buffer taken from it drops, so possibly on your own thread after the store has closed. Neither call can fail, panic or call back into the store; keep a failed registration's fallback in the registrar.
+**Memory registration.** A layer that registers memory with a device (an RDMA adapter, a GPU) can give the store a `Registrar` through `StoreOptions::registrar`: it hears every range the store's buffers can come from, once, before any buffer is used, and the same range again before it is unmapped, which happens when the last buffer taken from it drops, so possibly on your own thread after the store has closed. Neither call can fail, panic or call back into the store; keep a failed registration's fallback in the registrar.
 
 ---
 

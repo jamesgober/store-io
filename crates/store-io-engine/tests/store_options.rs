@@ -1,10 +1,16 @@
 //! `StoreOptions`' builders: each sets its own field and no other.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use store_io_core::decide::Trust;
-use store_io_engine::{RegionOptions, StoreOptions};
+use store_io_engine::{NumaPolicy, RegionOptions, Registrar, StoreOptions};
 use store_io_platform::LinuxTier;
+
+/// A registrar that does nothing.
+struct Deaf;
+
+impl Registrar for Deaf {}
 
 /// Every line of the options' `Debug` output (one per field at least) that
 /// differs from the default's.
@@ -73,6 +79,14 @@ fn test_each_builder_sets_its_own_field_only() {
             }),
             vec!["override_refusal: true"],
         ),
+        (
+            d().with_numa(NumaPolicy::DeviceNode),
+            vec!["numa: DeviceNode"],
+        ),
+        (
+            d().with_registrar(Arc::new(Deaf)),
+            vec!["registrar: Some(", "Registrar", ")"],
+        ),
     ];
     for (o, want) in cases {
         assert_eq!(changed(&o), want);
@@ -83,4 +97,17 @@ fn test_each_builder_sets_its_own_field_only() {
     let mut back = o;
     back.region_defaults = None;
     assert!(changed(&back).is_empty());
+}
+
+/// The options, and every options type holding them, cross `catch_unwind`
+/// as in 0.6, though they may hold a `dyn Registrar`.
+#[test]
+fn test_the_options_are_unwind_safe() {
+    fn unwind_safe<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    unwind_safe::<StoreOptions>();
+    unwind_safe::<store_io_engine::CopyOptions>();
+    unwind_safe::<store_io_engine::ImportOptions>();
+    unwind_safe::<store_io_engine::StoreSinkOptions>();
+    unwind_safe::<store_io_engine::FileSinkOptions>();
+    unwind_safe::<store_io_engine::FileSourceOptions>();
 }

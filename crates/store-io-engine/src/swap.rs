@@ -251,13 +251,7 @@ fn read_stamp<P: Platform>(
         Err(raw) => return Err(io(Op::Open, raw)),
     };
     let ev = p.probe(dir, &file).map_err(|raw| io(Op::Probe, raw))?;
-    let pool = make_pool(
-        &ev,
-        &Layout::v1(12, 12),
-        &StoreOptions::default(),
-        false,
-        &crate::HostOptions::default(),
-    )?;
+    let pool = make_pool(&ev, &Layout::v1(12, 12), &StoreOptions::default(), false)?;
     let buf = pool
         .take(4096)
         .map_err(|_| refused(NotWrittenCause::PoolExhausted))?;
@@ -307,13 +301,7 @@ struct View {
 /// reads it, without writing.
 fn read_volume<P: Platform>(p: &P, dir: &P::Dir, file: &P::File) -> Result<View, Error> {
     let ev = p.probe(dir, file).map_err(|raw| io(Op::Probe, raw))?;
-    let pool = make_pool(
-        &ev,
-        &Layout::v1(16, 16),
-        &StoreOptions::default(),
-        false,
-        &crate::HostOptions::default(),
-    )?;
+    let pool = make_pool(&ev, &Layout::v1(16, 16), &StoreOptions::default(), false)?;
     let queue = p
         .queue(QueueConfig {
             depth: 1,

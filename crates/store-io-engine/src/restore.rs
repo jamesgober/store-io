@@ -110,7 +110,6 @@ where
             target_opts,
             &target.temp,
             Creator::Call(call),
-            &crate::HostOptions::default(),
         )?;
         // A device that needs larger blocks than the export's would round
         // every size up: refused.

@@ -86,6 +86,10 @@ The advice was wrong, not the code: no copy or import changes its source.
   ..StoreOptions::default() }` becomes
   `StoreOptions::default().with_queues(4)`; assigning a field of a `mut`
   value and reading any field still work.
+- Engine and facade: **`StoreOptions` gains `numa` and `registrar`**, the
+  fields `HostOptions` held in 0.6.7. A copy's target and an import's
+  store are now placed and registered as their own options ask; in 0.6
+  they never were. A copy's source still is not. `dyn Registrar` prints as `Registrar`.
 
 ### Removed
 
@@ -93,6 +97,13 @@ The advice was wrong, not the code: no copy or import changes its source.
   the operating system's lock with the acquire barrier (D-049), so no
   handle can be fenced. Migration: delete the match arm (`Error` is
   `#[non_exhaustive]`, so a wildcard arm is already there).
+- Engine and facade: **`HostOptions`**, `Store::create_with_host`,
+  `open_with_host` and `open_readonly_with_host`. Migration:
+  `create_with_host(path, opts, HostOptions::default().numa(p))` becomes
+  `create(path, opts.with_numa(p))`, and `.registrar(r)` becomes
+  `.with_registrar(r)`. `open_with_host` becomes `open_with`, and
+  `open_readonly_with_host` becomes `open_readonly_with` (the engine's
+  `open` and `open_readonly` take the options themselves).
 
 ### Fixed
 

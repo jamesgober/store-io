@@ -16,6 +16,7 @@ use store_io_format::meta::{
 use store_io_format::pair::Winner;
 use store_io_platform::{FileMode, FileName, IoOp, Platform, Queue, QueueConfig};
 
+use crate::NumaReport;
 use crate::domain::Domain;
 use crate::exec::{Lane, QueueSet, Ran, run};
 use crate::frontier::AppendFrontier;
@@ -24,7 +25,6 @@ use crate::layout::Layout;
 use crate::slots::{PairRead, read_pair};
 use crate::space::Accounting;
 use crate::store::*;
-use crate::{HostOptions, NumaReport};
 
 impl<P: Platform> Store<P>
 where
@@ -56,25 +56,8 @@ where
     /// `NotWritten(InvalidOptions)` for pacing options out of range
     /// ([`StoreOptions::background_io`] and the fields after it).
     pub fn open(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {
-        Self::open_with_host(platform, path, opts, HostOptions::default())
-    }
-
-    /// [`Self::open`], placed and registered as `host` asks (PLANNING
-    /// R5.11, R5.12; see [`Self::create_with_host`]). What placement did is
-    /// in [`StoreReport::numa`](crate::StoreReport::numa); it never fails
-    /// the open.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::open`].
-    pub fn open_with_host(
-        platform: P,
-        path: &Path,
-        opts: StoreOptions,
-        host: HostOptions,
-    ) -> Result<Self, Error> {
         crate::store::check_pacing(&opts)?;
-        Self::open_inner(platform, path, opts, false, &host)
+        Self::open_inner(platform, path, opts, false)
     }
 
     /// Opens an existing store read-only: no write rights, nothing modified,
@@ -84,24 +67,8 @@ where
     ///
     /// As [`Store::open`], without the refusal errors.
     pub fn open_readonly(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {
-        Self::open_readonly_with_host(platform, path, opts, HostOptions::default())
-    }
-
-    /// [`Self::open_readonly`], placed and registered as `host` asks
-    /// (PLANNING R5.11, R5.12; see [`Self::create_with_host`]). A
-    /// read-only store runs no flush thread: only its pool is placed.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::open_readonly`].
-    pub fn open_readonly_with_host(
-        platform: P,
-        path: &Path,
-        opts: StoreOptions,
-        host: HostOptions,
-    ) -> Result<Self, Error> {
         crate::store::check_pacing(&opts)?;
-        Self::open_inner(platform, path, opts, true, &host)
+        Self::open_inner(platform, path, opts, true)
     }
 
     fn open_inner(
@@ -109,7 +76,6 @@ where
         path: &Path,
         opts: StoreOptions,
         read_only: bool,
-        host: &HostOptions,
     ) -> Result<Self, Error> {
         let dir = platform
             .open_dir(path, false)
@@ -187,12 +153,12 @@ where
         let queues = make_queues(&platform, &opts, lanes)?;
         // Geometry is in the volume record; the record's own location depends
         // on it, so try every legal block size.
-        let boot_pool = make_pool(&evidence, &Layout::v1(16, 16), &opts, false, host)?;
+        let boot_pool = make_pool(&evidence, &Layout::v1(16, 16), &opts, false)?;
         let (volume, layout, found, volume_pair) = {
             let mut q = queues.get(0);
             find_volume(&mut q, &file, &boot_pool)?
         };
-        let pool = make_pool(&evidence, &layout, &opts, true, host)?;
+        let pool = make_pool(&evidence, &layout, &opts, true)?;
         let vmeta = match found {
             // Format 1 is read-only from 0.5 (D-112, D-116): refused before
             // any write (nothing above wrote).
@@ -230,7 +196,7 @@ where
                 };
                 let report = StoreReport {
                     // Before `evidence` moves in.
-                    numa: NumaReport::new(host, &evidence, pool.binding()),
+                    numa: NumaReport::new(opts.numa, &evidence, pool.binding()),
                     evidence,
                     decision,
                     block_size: layout.block(),
@@ -378,7 +344,7 @@ where
         let owner_generation = 0;
         let report = StoreReport {
             // Before `evidence` moves in.
-            numa: NumaReport::new(host, &evidence, pool.binding()),
+            numa: NumaReport::new(opts.numa, &evidence, pool.binding()),
             evidence,
             decision,
             block_size: layout.block(),

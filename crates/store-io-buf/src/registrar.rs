@@ -47,3 +47,10 @@ pub trait Registrar: Send + Sync {
         let _ = (base, len);
     }
 }
+
+/// A registrar prints as its type's role: it need not be `Debug` itself.
+impl core::fmt::Debug for dyn Registrar {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Registrar")
+    }
+}

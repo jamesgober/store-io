@@ -211,7 +211,30 @@ pub struct StoreOptions {
     /// admit while commits are active (1 to 8; default 8), and never more
     /// than `background_unpaced`. Stores of one device take the smallest.
     pub background_depth_max: u32,
+    /// Where the store places its pool and flush thread (PLANNING R5.11;
+    /// default [`NumaPolicy::Off`](crate::NumaPolicy::Off)). Placement
+    /// never fails a create or open: what it came to is in
+    /// [`StoreReport::numa`].
+    pub numa: crate::NumaPolicy,
+    /// Told of every arena the store maps for its buffers (its pool, the
+    /// short-lived pool an open reads the metadata with, its direct-write
+    /// slots), once each after it is mapped, placed and protected and
+    /// before any buffer is used, and again, with the same range, before
+    /// it is unmapped: when the last reference to it goes (the store's
+    /// last handle and every buffer taken from it, so possibly on a
+    /// caller's thread after the store has closed; the metadata pool
+    /// before `open` returns), and on every failure path of `create` and
+    /// `open`. Must not panic or call back into the store (see
+    /// [`Registrar`](store_io_buf::Registrar)). Default none.
+    pub registrar: Option<std::sync::Arc<dyn store_io_buf::Registrar>>,
 }
+
+// Unwind safety, as in 0.6 (`dyn Registrar` has neither trait, which would
+// remove both from every options type holding this one). Sound: options are
+// plain values, and a registrar is only told of ranges, never read through
+// them; its own state after a panic is the registrar's (see `Arena`'s).
+impl std::panic::UnwindSafe for StoreOptions {}
+impl std::panic::RefUnwindSafe for StoreOptions {}
 
 impl Default for StoreOptions {
     fn default() -> Self {
@@ -240,6 +263,8 @@ impl Default for StoreOptions {
             background_depth_max: 8,
             background_pacing: true,
             commit_quiet: std::time::Duration::from_secs(5),
+            numa: crate::NumaPolicy::Off,
+            registrar: None,
         }
     }
 }
@@ -414,6 +439,23 @@ impl StoreOptions {
         self.background_depth_max = background_depth_max;
         self
     }
+
+    /// Sets [`Self::numa`].
+    #[must_use]
+    pub fn with_numa(mut self, numa: crate::NumaPolicy) -> Self {
+        self.numa = numa;
+        self
+    }
+
+    /// Sets [`Self::registrar`].
+    #[must_use]
+    pub fn with_registrar(
+        mut self,
+        registrar: std::sync::Arc<dyn store_io_buf::Registrar>,
+    ) -> Self {
+        self.registrar = Some(registrar);
+        self
+    }
 }
 
 /// Checks the pacing options (PLANNING R5.4): `NotWritten(InvalidOptions)`
@@ -555,7 +597,7 @@ pub struct StoreReport {
     /// shared, the count where the platform gives one, else `None`.
     pub shared_bytes: Option<u64>,
     /// Where the store placed its pool and flush thread (PLANNING R5.11;
-    /// `NumaPolicy::Off` unless asked through `HostOptions`).
+    /// `NumaPolicy::Off` unless [`StoreOptions::numa`] asks).
     pub numa: crate::NumaReport,
 }
 
@@ -1205,7 +1247,6 @@ pub(crate) fn make_pool(
     layout: &Layout,
     opts: &StoreOptions,
     large: bool,
-    host: &crate::HostOptions,
 ) -> Result<BufPool, Error> {
     let align = [
         4096usize,
@@ -1229,7 +1270,7 @@ pub(crate) fn make_pool(
             count: opts.large_buffers,
         });
     }
-    BufPool::with_placement(&cfg, &host.placement(ev)).map_err(|_| Error::NotWritten {
+    BufPool::with_placement(&cfg, &opts.placement(ev)).map_err(|_| Error::NotWritten {
         cause: NotWrittenCause::PoolExhausted,
         ctx: ErrorContext::default(),
     })

@@ -1135,7 +1135,7 @@ Provisioning is section 19's, with the whole data area filled with the region's 
 
 ### Older readers
 
-A reader that knows kinds 1 to 3 only (store-io 0.5 to 0.6.3) finds kind 4 failing entry check 2 (section 8): the region is unavailable, listed by place, its name and span reserved. `repair_unavailable` by its id removes its entry, giving up its contents, as for any kind such a reader does not know.
+A reader that knows kinds 1 to 3 only (store-io 0.5 to 0.6.4) finds kind 4 failing entry check 2 (section 8): the region is unavailable, listed by place, its name and span reserved. `repair_unavailable` by its id removes its entry, giving up its contents, as for any kind such a reader does not know.
 
 ### What shadow regions do not check
 

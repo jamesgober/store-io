@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-25
+
 ### Added
 
 - Format: **`shadow`** (shadow paging, region kind 4, V10;
@@ -3238,7 +3240,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/jamesgober/store-io/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/jamesgober/store-io/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/jamesgober/store-io/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/jamesgober/store-io/compare/v0.6.1...v0.6.2

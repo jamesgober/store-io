@@ -189,12 +189,12 @@ G's writes are ordinary buffered writes, so the probe asks whether the file syst
 
 | Stack | (1) G overwritten in place | (1) G extended | (2) G created |
 |---|---|---|---|
-| ext4 (default `data=ordered`), the runner's kernel | measured on CI, see "Crash replay (dm-log-writes, ext4)", step "Flush sharing per stack (recorded, not asserted)" | measured on CI, see the same job | measured on CI, see the same job |
-| XFS, the runner's kernel | measured on CI, see "Crash replay (dm-log-writes, xfs)", step "Flush sharing per stack (recorded, not asserted)" | measured on CI, see the same job | measured on CI, see the same job |
+| ext4 (default `data=ordered`), Linux 7.0.0-1021-aws | absent | absent | F overwritten: absent, no name. F extended: name only, empty |
+| XFS, Linux 7.0.0-1024-azure | absent | absent | F overwritten: absent, no name. F extended: name only, empty |
 | Other kernels (the `kernels` job) | not measured: that job has no `dm-log-writes` | not measured | not measured |
 | btrfs, F2FS, bcachefs, NTFS, ReFS, APFS | not measured | not measured | not measured |
 
-A cell is one run on one kernel, not a promise: a write the kernel happens to write back on its own before the mark counts as present. Each cell is to hold the outcome, the kernel and the run once the step has run on CI; until then the job's log is the record. Where a new G's data is absent, a layer that writes a file and relies on a flush of another needs its own sync of that file (and of its directory, for the name).
+A cell is one run on one kernel, not a promise: a write the kernel happens to write back on its own before the mark counts as present. The measured cells are from CI run 51923159585 (2026-12-26), and where a cell names no form of F's barrier, both forms gave the same outcome. Every later run prints its own table in the crash-replay jobs, step "Flush sharing per stack (recorded, not asserted)". On both file systems a barrier through F made none of G's data durable, and at most a new G's name. Where a new G's data is absent, a layer that writes a file and relies on a flush of another needs its own sync of that file (and of its directory, for the name).
 
 ### Ownership lock
 

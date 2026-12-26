@@ -124,6 +124,7 @@ mod guide {
     use store_io_format::meta::RegionKind;
     use store_io_sim::SimPlatform;
     type Store = store_io_engine::Store<SimPlatform>;
+    type ShadowSnapshot = store_io_engine::ShadowSnapshot<SimPlatform>;
     include!("include/same_contents.rs");
 
     pub(super) fn same(a: &Store, b: &Store) -> bool {
@@ -145,10 +146,7 @@ fn test_the_guide_s_comparison_refuses_a_source_serving_an_older_slot() {
             damage_header(&p, copy_holding(&p, V2));
         }
         let to = Path::new("/copy");
-        let o = CopyOptions {
-            store: opts(),
-            ..CopyOptions::default()
-        };
+        let o = CopyOptions::default().with_store(opts());
         copy_store(p.clone(), Path::new(DIR), to, o).unwrap();
         let src = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
         let dst = Store::open(p.clone(), to, opts()).unwrap();

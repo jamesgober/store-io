@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use store_io::{
     CopyOptions, Directory, DurabilityClass, Error, ReceiptLabel, RegionKind, ScanItem,
-    ShadowRegion, Store, StoreOptions, Trust,
+    ShadowRegion, ShadowSnapshot, Store, StoreOptions, Trust,
 };
 
 struct TempDir(PathBuf);
@@ -1111,10 +1111,7 @@ fn test_a_copy_is_compared_with_its_source_before_the_source_goes() {
     std::fs::create_dir(&from).unwrap();
     let (opts, _) = options_for(&from);
     drop(every_kind(&from, &opts));
-    let copy_opts = CopyOptions {
-        store: opts.clone(),
-        ..CopyOptions::default()
-    };
+    let copy_opts = CopyOptions::default().with_store(opts.clone());
     store_io::copy_store(&from, &to, copy_opts).unwrap();
     let source = Store::open_readonly(&from).unwrap();
     let copy = Store::open_with(&to, opts).unwrap();
@@ -1159,21 +1156,12 @@ fn test_a_foreign_container_never_looks_like_a_finished_copy() {
     std::fs::create_dir(&to).unwrap();
     let (opts, _) = options_for(&from);
     drop(every_kind(&from, &opts));
-    let run = || {
-        store_io::copy_store(
-            &from,
-            &to,
-            CopyOptions {
-                store: opts.clone(),
-                ..CopyOptions::default()
-            },
-        )
-    };
+    let run = || store_io::copy_store(&from, &to, CopyOptions::default().with_store(opts.clone()));
     let target = to.join(store_io::CONTAINER);
     let source_whole = || {
         let s = Store::open_readonly(&from).unwrap();
         assert!(same_contents(&s, &s).unwrap());
-        assert_eq!(s.regions().len(), 3);
+        assert_eq!(s.regions().len(), 4);
     };
     for bytes in [Vec::new(), vec![0u8; 1 << 16], b"not a store".repeat(9000)] {
         std::fs::write(&target, &bytes).unwrap();

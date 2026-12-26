@@ -33,6 +33,7 @@ GUIDE = [
     ("let opts = StoreOptions::default().with_numa(", ""),
     ("const DEPTH: usize = 32;", "store: Store, pages: PageRegion, dirty_pages: Vec<Page>"),
     ("let report = store_io::copy_store(", ""),
+    ("fn same_contents(", ""),
     ("let opts = CopyOptions::default().with_share(", ""),
     ("for u in store.unavailable_regions() {", "store: Store"),
     ("let stale = store.report()", "store: Store"),
@@ -58,9 +59,11 @@ HEAD = '''//! Every Rust example of `docs/GUIDE.md` and `README.md`, compiled.
 #![allow(clippy::all, clippy::pedantic, clippy::restriction)]
 #![allow(unused, unused_results, missing_docs)]
 
+use std::result::Result;
+
 use store_io::*;
 
-type Tried = std::result::Result<(), Error>;
+type Tried = Result<(), Error>;
 
 /// The guide's stand-ins for a caller's own code.
 struct MyLog;

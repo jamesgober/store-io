@@ -469,7 +469,7 @@ The check, with every writer of the source stopped:
 3. **Close both, and only then remove the source.**
 
 ```rust
-use store_io::{Error, RegionKind, Store};
+use store_io::{Error, RegionKind, ShadowSnapshot, Store};
 
 /// Whether both stores are whole and hold the same regions with the same
 /// bytes.
@@ -490,20 +490,36 @@ fn same_contents(a: &Store, b: &Store) -> Result<bool, Error> {
         }
         Ok(true)
     }
+    // Two shadow regions' versions in use, page by page.
+    fn same_pages(
+        pages: u32,
+        size: usize,
+        x: &ShadowSnapshot,
+        y: &ShadowSnapshot,
+    ) -> Result<bool, Error> {
+        let (mut p, mut q) = (vec![0; size], vec![0; size]);
+        for page in 0..pages {
+            x.read(page, &mut p)?;
+            y.read(page, &mut q)?;
+            if p != q {
+                return Ok(false);
+            }
+        }
+        Ok(x.root() == y.root() && x.log_position() == y.log_position())
+    }
     let regions = |s: &Store| {
-        let (mut r, mut shadow) = (s.regions(), s.shadow_regions());
+        let mut r = s.regions();
         r.sort_by(|x, y| x.0.cmp(&y.0));
-        shadow.sort();
-        (r, shadow)
+        r
     };
-    // Closed cleanly (format 1 does not say), and nothing damaged, lost or given up. The lists
-    // above leave out only what the open could not use: each check counts.
+    // Closed cleanly (format 1 does not say), and nothing damaged, lost or
+    // given up. The list above leaves out only what the open could not use:
+    // each check counts.
     let whole = |s: &Store| {
         let table = &s.report().metadata;
         (table.clean_close || s.report().format == 1)
             && !s.frozen()
             && s.unavailable_regions().is_empty()
-            && s.unavailable_shadow_regions().is_empty()
             && table.invalid_entries.is_empty()
             && table.lost_header_writes.is_empty()
             && table.superseded.is_empty()
@@ -529,30 +545,18 @@ fn same_contents(a: &Store, b: &Store) -> Result<bool, Error> {
                     })?
             }
             RegionKind::Slot => a.slot(&name)?.read() == b.slot(&name)?.read(),
+            RegionKind::Shadow => {
+                let (x, y) = (a.shadow_region(&name)?, b.shadow_region(&name)?);
+                x.generation() == y.generation()
+                    && x.pages() == y.pages()
+                    && x.page_size() == y.page_size()
+                    && same_pages(x.pages(), x.page_size(), &x.snapshot()?, &y.snapshot()?)?
+            }
+            // A kind added since: not compared, so not the same.
+            _ => false,
         };
         if !same {
             return Ok(false);
-        }
-    }
-    for name in a.shadow_regions() {
-        let (x, y) = (a.shadow_region(&name)?, b.shadow_region(&name)?);
-        if x.generation() != y.generation()
-            || x.pages() != y.pages()
-            || x.page_size() != y.page_size()
-        {
-            return Ok(false);
-        }
-        let (mut p, mut q) = (vec![0; x.page_size()], vec![0; y.page_size()]);
-        let (pages, x, y) = (x.pages(), x.snapshot()?, y.snapshot()?);
-        if x.root() != y.root() || x.log_position() != y.log_position() {
-            return Ok(false);
-        }
-        for page in 0..pages {
-            x.read(page, &mut p)?;
-            y.read(page, &mut q)?;
-            if p != q {
-                return Ok(false);
-            }
         }
     }
     Ok(true)

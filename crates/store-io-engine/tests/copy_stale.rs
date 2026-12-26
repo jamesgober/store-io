@@ -34,6 +34,7 @@ mod guide {
     use store_io_format::meta::RegionKind;
     use store_io_sim::SimPlatform;
     type Store = store_io_engine::Store<SimPlatform>;
+    type ShadowSnapshot = store_io_engine::ShadowSnapshot<SimPlatform>;
     include!("include/same_contents.rs");
 
     pub(super) fn same(a: &Store, b: &Store) -> bool {

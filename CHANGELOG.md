@@ -11,73 +11,6 @@
 
 ## [Unreleased]
 
-## [0.6.8] - 2026-12-26
-
-**Do not delete a source store because a copy or an import returned
-`AlreadyExists`.** The docs of `copy_store` (0.5.0 to 0.6.7) and of
-`import` (0.6.0 to 0.6.7) said that after `DurabilityUnknown` you could
-run the call again, and that `AlreadyExists` then means the store is in
-place. That is wrong: any file named `store.sio` in the target gives that
-error, another store's or a broken one included, and on Windows one still
-being deleted. What to do instead:
-
-- After `AlreadyExists` or `DurabilityUnknown`: keep the source, delete
-  nothing, and copy again into another, empty directory.
-- Before removing any source: open the copy with `Store::open` (which also
-  makes its name durable; `open_readonly` does not), compare it with the
-  source, and only then remove the source. `docs/GUIDE.md`, section 14,
-  has the code.
-- If you already removed a source on that advice: open the target now and
-  check its regions against your own records or a backup. If it is not
-  your store, stop writing to the disk the source was on.
-
-The advice was wrong, not the code: no copy or import changes its source.
-
-### Added
-
-- CI: **flush sharing per stack** (PLANNING R5.14, exit criterion 3),
-  in the crash-replay job on ext4 and XFS: on a `dm-log-writes` log of
-  its own, whether a barrier through one file makes another file's
-  unsynced writes durable (a file's blocks overwritten in place, a file
-  extended, a file newly created), each barrier made two ways (a store's
-  form: an overwrite and `fdatasync`; and an extending write and
-  `fdatasync`). The outcomes are printed as a table in the job's log and
-  summary and never asserted: store-io shares no flush across files. The
-  step fails only if the probe cannot run. `docs/PLATFORMS.md`, "Flush
-  sharing per stack".
-- CI: **G19n** in G19's variants leg (PLANNING R5.14's sporadic commits
-  with no hold, D-194), published and never gated: 20 commits one every
-  7 s with no `CommitHold` (the group quiet before each) beside the
-  background writer at depth `background_unpaced` (16: up to 4 MiB of
-  256 KiB pieces ahead of a commit), the commits' latencies and the
-  pieces in flight ahead of each beside idle p99. The leg fails if it is
-  not REPORTED (an integrity failure fails it).
-- Docs: `docs/API.md` lists every public item 0.6 added: background
-  I/O and pacing (section 16), read streams and prefetch (17), export and
-  import (18), copies that share blocks (19), the `StoreOptions` fields
-  of 0.6, and the platform methods of 0.6. `docs/GUIDE.md` section 19,
-  background work: pacing, read streams, export and import.
-- Core: **`NotWrittenCause::NameBusy`**: a `Directory` replace whose
-  target name another handle or process is removing (Windows keeps a
-  removed file's name until the remover's handle closes, or on a volume
-  without POSIX delete semantics until its last handle closes): the
-  rename changed nothing. A cause of its own: nothing was refused and I/O
-  was issued, so no existing cause fits. `errno::is_delete_pending` tells
-  the error (`ERROR_DELETE_PENDING`, `STATUS_DELETE_PENDING`).
-- Core: **`Error::PartlyApplied { done, cause }`**: a batch stopped
-  partway with every target's state known, its first `done` changes made
-  and durable, the next refused for `cause`; this call poisoned nothing.
-  Not `NotWritten`, which promises no target changed; today only
-  `Directory::replace_batch` at a busy name after `done` renames.
-  `NotWritten`'s contract now reads "refused before any target changed"
-  (a `Directory` change's temporary files are the library's scratch,
-  removed again), and `NotWritten(NameBusy)` displays "targets
-  untouched"; every other cause's text is unchanged.
-- Simulator: **`World::set_fail_rename`** and `World::replace_renames`:
-  the n-th rename over a name fails with a given error, renaming
-  nothing. On `World`, not `FaultPlan`, whose fields callers may set in a
-  struct literal.
-
 ### Changed
 
 - Engine and facade: **`StoreOptions` is `#[non_exhaustive]`**, so a
@@ -149,7 +82,6 @@ The advice was wrong, not the code: no copy or import changes its source.
 - Platform: **`RangeState` carries `shared_bytes`**, from the one reading
   of the extent map; an open that finds sharing reads the map once, not
   twice.
-
 - Engine: **an export to `FileSink` on NTFS and ReFS writes up to 1 MiB
   at once while the device group does not pace** (no commit is active, or
   pacing is off), not 256 KiB. NTFS performs a new file's writes one at a
@@ -190,6 +122,73 @@ The advice was wrong, not the code: no copy or import changes its source.
   `.with_registrar(r)`. `open_with_host` becomes `open_with`, and
   `open_readonly_with_host` becomes `open_readonly_with` (the engine's
   `open` and `open_readonly` take the options themselves).
+
+## [0.6.8] - 2026-12-26
+
+**Do not delete a source store because a copy or an import returned
+`AlreadyExists`.** The docs of `copy_store` (0.5.0 to 0.6.7) and of
+`import` (0.6.0 to 0.6.7) said that after `DurabilityUnknown` you could
+run the call again, and that `AlreadyExists` then means the store is in
+place. That is wrong: any file named `store.sio` in the target gives that
+error, another store's or a broken one included, and on Windows one still
+being deleted. What to do instead:
+
+- After `AlreadyExists` or `DurabilityUnknown`: keep the source, delete
+  nothing, and copy again into another, empty directory.
+- Before removing any source: open the copy with `Store::open` (which also
+  makes its name durable; `open_readonly` does not), compare it with the
+  source, and only then remove the source. `docs/GUIDE.md`, section 14,
+  has the code.
+- If you already removed a source on that advice: open the target now and
+  check its regions against your own records or a backup. If it is not
+  your store, stop writing to the disk the source was on.
+
+The advice was wrong, not the code: no copy or import changes its source.
+
+### Added
+
+- CI: **flush sharing per stack** (PLANNING R5.14, exit criterion 3),
+  in the crash-replay job on ext4 and XFS: on a `dm-log-writes` log of
+  its own, whether a barrier through one file makes another file's
+  unsynced writes durable (a file's blocks overwritten in place, a file
+  extended, a file newly created), each barrier made two ways (a store's
+  form: an overwrite and `fdatasync`; and an extending write and
+  `fdatasync`). The outcomes are printed as a table in the job's log and
+  summary and never asserted: store-io shares no flush across files. The
+  step fails only if the probe cannot run. `docs/PLATFORMS.md`, "Flush
+  sharing per stack".
+- CI: **G19n** in G19's variants leg (PLANNING R5.14's sporadic commits
+  with no hold, D-194), published and never gated: 20 commits one every
+  7 s with no `CommitHold` (the group quiet before each) beside the
+  background writer at depth `background_unpaced` (16: up to 4 MiB of
+  256 KiB pieces ahead of a commit), the commits' latencies and the
+  pieces in flight ahead of each beside idle p99. The leg fails if it is
+  not REPORTED (an integrity failure fails it).
+- Docs: `docs/API.md` lists every public item 0.6 added: background
+  I/O and pacing (section 16), read streams and prefetch (17), export and
+  import (18), copies that share blocks (19), the `StoreOptions` fields
+  of 0.6, and the platform methods of 0.6. `docs/GUIDE.md` section 19,
+  background work: pacing, read streams, export and import.
+- Core: **`NotWrittenCause::NameBusy`**: a `Directory` replace whose
+  target name another handle or process is removing (Windows keeps a
+  removed file's name until the remover's handle closes, or on a volume
+  without POSIX delete semantics until its last handle closes): the
+  rename changed nothing. A cause of its own: nothing was refused and I/O
+  was issued, so no existing cause fits. `errno::is_delete_pending` tells
+  the error (`ERROR_DELETE_PENDING`, `STATUS_DELETE_PENDING`).
+- Core: **`Error::PartlyApplied { done, cause }`**: a batch stopped
+  partway with every target's state known, its first `done` changes made
+  and durable, the next refused for `cause`; this call poisoned nothing.
+  Not `NotWritten`, which promises no target changed; today only
+  `Directory::replace_batch` at a busy name after `done` renames.
+  `NotWritten`'s contract now reads "refused before any target changed"
+  (a `Directory` change's temporary files are the library's scratch,
+  removed again), and `NotWritten(NameBusy)` displays "targets
+  untouched"; every other cause's text is unchanged.
+- Simulator: **`World::set_fail_rename`** and `World::replace_renames`:
+  the n-th rename over a name fails with a given error, renaming
+  nothing. On `World`, not `FaultPlan`, whose fields callers may set in a
+  struct literal.
 
 ### Fixed
 

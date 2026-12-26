@@ -23,10 +23,12 @@ fn same_contents(a: &Store, b: &Store) -> Result<bool, Error> {
         shadow.sort();
         (r, shadow)
     };
-    // Nothing damaged, lost or given up: such a region is in neither list.
+    // Closed cleanly, and nothing damaged, lost or given up. The lists
+    // above leave out only what the open could not use: each check counts.
     let whole = |s: &Store| {
         let table = &s.report().metadata;
-        !s.frozen()
+        table.clean_close
+            && !s.frozen()
             && s.unavailable_regions().is_empty()
             && s.unavailable_shadow_regions().is_empty()
             && table.invalid_entries.is_empty()

@@ -158,3 +158,38 @@ fn test_the_guide_s_comparison_refuses_a_source_serving_an_older_slot() {
         assert_eq!(guide::same(&src, &dst), !damaged);
     }
 }
+
+/// The same damage after a crash looks like a commit cut short, so no open
+/// reports it: the guide's comparison refuses any store that was not closed
+/// cleanly. An open for writing and a clean close later the damage is told,
+/// and the comparison refuses the source for good; without damage that
+/// open and close are all it takes.
+#[test]
+fn test_the_guide_s_comparison_refuses_a_source_that_crashed() {
+    use std::path::Path;
+    use store_io_engine::{CopyOptions, Store, copy_store};
+    for damaged in [false, true] {
+        let p = two_commits(u64::from(damaged) + 1631, false);
+        if damaged {
+            damage_header(&p, copy_holding(&p, V2));
+        }
+        let to = Path::new("/copy");
+        let o = CopyOptions {
+            store: opts(),
+            ..CopyOptions::default()
+        };
+        copy_store(p.clone(), Path::new(DIR), to, o).unwrap();
+        let same = || {
+            let src = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
+            let dst = Store::open(p.clone(), to, opts()).unwrap();
+            let value = src.slot("manifest").unwrap().read();
+            assert_eq!(value.as_deref(), Some(if damaged { V1 } else { V2 }));
+            assert_eq!(dst.slot("manifest").unwrap().read(), value);
+            guide::same(&src, &dst)
+        };
+        assert!(!same(), "damaged: {damaged}");
+        drop(open(&p));
+        assert_eq!(same(), !damaged);
+        assert_eq!(reported(&p).1.is_empty(), !damaged);
+    }
+}

@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use store_io::{
-    CopyOptions, Directory, DurabilityClass, Error, ReceiptLabel, RegionKind, ScanItem, Store,
-    StoreOptions, Trust,
+    CopyOptions, Directory, DurabilityClass, Error, ReceiptLabel, RegionKind, ScanItem,
+    ShadowRegion, Store, StoreOptions, Trust,
 };
 
 struct TempDir(PathBuf);
@@ -1089,6 +1089,14 @@ fn test_the_guide_prints_the_comparison_tested_here() {
     assert!(text("crates/store-io-engine/tests/include/same_contents.rs") == code);
 }
 
+/// Commits page 63 of a shadow region, all `byte`, with a root and a log
+/// position.
+fn commit_page(tree: &ShadowRegion, byte: u8, root: &[u8], log: u64) {
+    let mut t = tree.begin().unwrap();
+    t.write(63, &vec![byte; tree.page_size()]).unwrap();
+    t.commit_at(root, log).unwrap();
+}
+
 /// A store in `dir` with a region of each kind.
 fn every_kind(dir: &Path, opts: &StoreOptions) -> Store {
     let s = Store::create(dir, opts.clone()).unwrap();
@@ -1101,13 +1109,15 @@ fn every_kind(dir: &Path, opts: &StoreOptions) -> Store {
         .write_durable(pages.pos(64 << 10).unwrap(), &block)
         .unwrap();
     s.provision_slot("manifest").unwrap().commit(b"v1").unwrap();
-    s.provision_shadow_region("tree", 64).unwrap();
+    let tree = s.provision_shadow_region("tree", 64).unwrap();
+    commit_page(&tree, 3, b"root", 5);
     s
 }
 
 /// The guide's way to a source's removal: the copy opened for writing and
 /// compared with the source; a copy that differs in one slot, one page (the
-/// region's last) or by a region more is told.
+/// region's last), a shadow region's page, root or log position, or by a
+/// region more is told.
 #[test]
 fn test_a_copy_is_compared_with_its_source_before_the_source_goes() {
     let t = TempDir::new("copy-check");
@@ -1136,6 +1146,17 @@ fn test_a_copy_is_compared_with_its_source_before_the_source_goes() {
     assert!(!same_contents(&source, &copy).unwrap(), "a page");
     pages.write_durable(last, &kept).unwrap();
     assert!(same_contents(&source, &copy).unwrap());
+    let tree = copy.shadow_region("tree").unwrap();
+    for (byte, root, log, what) in [
+        (4, &b"root"[..], 5, "a shadow page"),
+        (3, b"toor", 5, "a shadow root"),
+        (3, b"root", 6, "a shadow log position"),
+    ] {
+        commit_page(&tree, byte, root, log);
+        assert!(!same_contents(&source, &copy).unwrap(), "{what}");
+        commit_page(&tree, 3, b"root", 5);
+        assert!(same_contents(&source, &copy).unwrap(), "{what} put back");
+    }
     copy.provision_page_region("more", 64 << 10).unwrap();
     assert!(!same_contents(&source, &copy).unwrap(), "a region");
 }

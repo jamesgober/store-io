@@ -498,10 +498,12 @@ fn same_contents(a: &Store, b: &Store) -> Result<bool, Error> {
         shadow.sort();
         (r, shadow)
     };
-    // Nothing damaged, lost or given up: such a region is in neither list.
+    // Closed cleanly, and nothing damaged, lost or given up. The lists
+    // above leave out only what the open could not use: each check counts.
     let whole = |s: &Store| {
         let table = &s.report().metadata;
-        !s.frozen()
+        table.clean_close
+            && !s.frozen()
             && s.unavailable_regions().is_empty()
             && s.unavailable_shadow_regions().is_empty()
             && table.invalid_entries.is_empty()
@@ -567,9 +569,11 @@ if same {
 }
 ```
 
-- **What it compares:** every region's name, kind, generation, size and bytes, a slot's object, and a shadow region's pages, root and log position. Either store with a stale or lost table page, a region or table entry that cannot be used, a region another may have written over, a header copy that may have held a newer version (`lost_header_writes`), or a shadow rollback is never the same.
+- **What it compares:** every region's name, kind, generation, size and bytes, a slot's object, and a shadow region's pages, root and log position. Either store with a stale or lost table page, a region or table entry that cannot be used, a region another may have written over, a header copy reported as one that may have held a newer version (`lost_header_writes`), or a shadow rollback is never the same, nor is a store that was not closed cleanly.
 - **What it leaves out:** tags, caps, fill patterns and keys, and shadow regions' version numbers. **A format-1 store** does not report when it serves an older copy of its table or of a slot because the newer one is damaged: the copy then holds the older version too, and the two compare the same. Check what matters in it against your own records. For a copy that shares blocks it says nothing about the device: both stores read the same blocks.
-- **`false` for a source that crashed** can be a header write cut short and never acknowledged, or a slot commit, recycle or growth that was lost: check the regions `report().metadata.lost_header_writes` names against your own records.
+- **`false` for a store that was not closed cleanly** (`report().metadata.clean_close`), its process killed or the power cut: until then, a newer version lost to damage looks like a write the crash cut short, and no open reports it. First, if its `report().metadata.damaged_slots` is not empty, compare its regions' names and sizes with your own records: a provision, growth or release may have been lost, and the next open for writing repairs that page and reports it for the last time. Then open the store for writing, close it, and run the check again; the copy need not be made again.
+- **`false` that stays, with `report().metadata.lost_header_writes` not empty**, is a header write cut short and never acknowledged, or a slot commit, recycle or growth that was lost: check the regions it names against your own records.
+- **What no check can tell**: after a crash, a table write that was acknowledged and then damaged, once an open for writing has repaired the page. If the source ever crashed, check that the regions you expect are there.
 - **`false` for an import** can be right: an append region exported from its writer's handle, or after `resume_at`, is restored without the bytes past its durable length. Compare its records up to that length.
 - **Do not open a copy for writing that you mean to swap in**: the swap (next) then refuses it. It reads the copy's stamp instead, and refuses if either store was opened for writing since the copy.
 

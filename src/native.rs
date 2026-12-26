@@ -9,13 +9,13 @@ use store_io_platform::{FileName, LinuxTier, Platform};
 use crate::observe::Snapshot;
 use crate::submit::{IoBuf, Rejected, SubmitterConfig, WriteMode};
 use crate::{
-    BatchError, ClassDecision, CommitHold, CopyOptions, CopyReport, DomainStats, DurabilityClass,
-    DurableReceipt, ExportError, ExportOptions, ExportReport, ExportSink, FileSinkOptions,
-    FileSourceOptions, FirstCause, ImportError, ImportOptions, ImportReport, ImportSource, IoPath,
-    NativePlatform, Outstanding, Probe, QosReport, RegionEntry, RegionId, RegionOptions, RegionPos,
-    Repair, SetStats, ShadowOptions, SpaceReport, StoreOptions, StoreReport, StoreSinkOptions,
-    StreamOptions, SwapOptions, SwapReport, UnavailableRegion, UnshareReport, VolumeId,
-    WriteTicket,
+    BatchError, CheckOptions, ClassDecision, CommitHold, CopyCheck, CopyOptions, CopyReport,
+    DomainStats, DurabilityClass, DurableReceipt, ExportError, ExportOptions, ExportReport,
+    ExportSink, FileSinkOptions, FileSourceOptions, FirstCause, ImportError, ImportOptions,
+    ImportReport, ImportSource, IoPath, NativePlatform, Outstanding, Probe, QosReport, RegionEntry,
+    RegionId, RegionOptions, RegionPos, Repair, SetStats, ShadowOptions, SpaceReport, StoreOptions,
+    StoreReport, StoreSinkOptions, StreamOptions, SwapOptions, SwapReport, UnavailableRegion,
+    UnshareReport, VolumeId, WriteTicket,
 };
 
 /// The native platform on the kernel interface `tier` asks for (only
@@ -1242,11 +1242,10 @@ fn io(op: Op, raw: OsError) -> Error {
 /// `AlreadyExists` never means the copy is there: any file named
 /// `store.sio` in `to` gives it. Do not delete that file. After it, and
 /// after `DurabilityUnknown`, keep the source and copy again into another,
-/// empty directory. After an `Ok`, open the target with [`Store::open`]
-/// (which makes its name durable; a read-only open does not), compare the
-/// two, and only then remove the source. The
+/// empty directory. After an `Ok`, ask [`check_copy`], and only then remove
+/// the source: the
 /// [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md#14-stores-made-before-05),
-/// section 14, has the comparison.
+/// section 14, says what its answer covers.
 pub fn copy_store(
     from: impl AsRef<Path>,
     to: impl AsRef<Path>,
@@ -1256,6 +1255,58 @@ pub fn copy_store(
         platform(opts.store.linux_tier)?,
         path_of(&from),
         path_of(&to),
+        opts,
+    )
+}
+
+/// Says whether the store in `copy` is a complete copy of the store in
+/// `source`, and if not, why: both opened read-only and compared, every
+/// region's attributes and every byte, then the copy's name made durable.
+/// No byte of either is changed, so the copy can still be swapped in
+/// afterwards ([`swap_into`]).
+///
+/// ```no_run
+/// use store_io::CheckOptions;
+///
+/// let c = store_io::check_copy("data/orders-2", "data/orders", CheckOptions::default())?;
+/// for p in &c.problems {
+///     println!("not complete: {p}");
+/// }
+/// for l in &c.limits {
+///     println!("not shown: {l}");
+/// }
+/// if c.is_complete() {
+///     // The copy holds what the source holds.
+/// }
+/// # Ok::<(), store_io::Error>(())
+/// ```
+///
+/// A yes does not say that the source itself is right, and holds only while
+/// no one writes the source: keep its writers stopped until it is gone. See
+/// [`store_io_engine::check_copy`] and the
+/// [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md#14-stores-made-before-05),
+/// section 14.
+///
+/// # Errors
+///
+/// An error is never "not a copy": the check did not finish, so keep the
+/// source. As [`store_io_engine::check_copy`]: `NotFound`; `Locked` while a
+/// writer holds either store, or a copy, import, swap or check runs in the
+/// copy's directory; `NotWritten(InvalidOptions)` for one store given
+/// twice; `Corruption` for a store that does not open or bytes its device
+/// cannot read; `NotWritten(SourceChanged)` if either was renamed away
+/// meanwhile; `Io`; `Unsupported { what: DirectoryFlush }`;
+/// `DurabilityUnknown` if the copy's directory could not be synced (copy
+/// again into another directory).
+pub fn check_copy(
+    copy: impl AsRef<Path>,
+    source: impl AsRef<Path>,
+    opts: CheckOptions,
+) -> Result<CopyCheck, Error> {
+    store_io_engine::check_copy(
+        platform(opts.store.linux_tier)?,
+        path_of(&copy),
+        path_of(&source),
         opts,
     )
 }

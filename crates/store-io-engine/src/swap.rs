@@ -27,7 +27,7 @@ use store_io_format::stamp::{self, Losses, OtherSlot, SourceStamp};
 use store_io_platform::{FileIdentity, FileMode, FileName, IoOp, Platform, QueueConfig};
 
 use crate::StoreOptions;
-use crate::copy::{COPY_LOCK, CopyReport, other_slot};
+use crate::copy::{COPY_LOCK, COPY_UNPROVED, CopyReport, other_slot};
 use crate::exec::{LaneMark, Ran, owned_lane, run};
 use crate::layout::Layout;
 use crate::open::{Found, find_volume, locked_container, not_found_or};
@@ -194,18 +194,7 @@ pub fn swap_into<P: Platform>(
     // The copy, locked exclusively, as it was closed.
     let (copy, _copy_held) = locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;
     let c = read_volume(p, &cdir, &copy)?;
-    let as_closed = View {
-        volume: stamp.copy_volume,
-        generation: stamp.copy_generation,
-        owner_generation: stamp.copy_owner_generation,
-        clean: true,
-        other: OtherSlot::Valid {
-            generation: stamp.copy_other_generation,
-        },
-        // Not in the stamp (its generations move with every write).
-        meta_seq: c.meta_seq,
-    };
-    if c != as_closed {
+    if c != closed_view(&stamp, &c) {
         return Err(refused(NotWrittenCause::SourceChanged));
     }
 
@@ -263,13 +252,16 @@ fn finish<P: Platform>(
 ) -> Result<(), Error> {
     p.sync_dir(sdir).map_err(|raw| unknown(Op::SyncDir, raw))?;
     p.sync_dir(cdir).map_err(|raw| unknown(Op::SyncDir, raw))?;
+    // A mark a stopped copy left doubts the name just let go, and nothing
+    // here any more. Left behind, the next copy here takes it over.
+    let _none = p.unlink(cdir, &name(COPY_UNPROVED)?);
     p.unlink(cdir, stamp_name)
         .map_err(|raw| io(Op::Unlink, raw))?;
     p.sync_dir(cdir).map_err(|raw| io(Op::SyncDir, raw))
 }
 
 /// The copy's source stamp.
-fn read_stamp<P: Platform>(
+pub(crate) fn read_stamp<P: Platform>(
     p: &P,
     dir: &P::Dir,
     stamp_name: &FileName,
@@ -314,18 +306,34 @@ fn read_stamp<P: Platform>(
 
 /// A container's volume record as the swap compares it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct View {
-    volume: [u8; 16],
+pub(crate) struct View {
+    pub(crate) volume: [u8; 16],
     generation: u64,
     meta_seq: u64,
-    owner_generation: u64,
+    pub(crate) owner_generation: u64,
     clean: bool,
     other: OtherSlot,
 }
 
+/// The copy's volume record as its stamp says it was closed; `now` is what
+/// it reads as now, for the one field the stamp leaves out (its `meta_seq`:
+/// the generations move with every write).
+pub(crate) fn closed_view(stamp: &SourceStamp, now: &View) -> View {
+    View {
+        volume: stamp.copy_volume,
+        generation: stamp.copy_generation,
+        owner_generation: stamp.copy_owner_generation,
+        clean: true,
+        other: OtherSlot::Valid {
+            generation: stamp.copy_other_generation,
+        },
+        meta_seq: now.meta_seq,
+    }
+}
+
 /// The volume record of the container `file` (in `dir`), read as an open
 /// reads it, without writing.
-fn read_volume<P: Platform>(p: &P, dir: &P::Dir, file: &P::File) -> Result<View, Error> {
+pub(crate) fn read_volume<P: Platform>(p: &P, dir: &P::Dir, file: &P::File) -> Result<View, Error> {
     let ev = p.probe(dir, file).map_err(|raw| io(Op::Probe, raw))?;
     let pool = make_pool(&ev, &Layout::v1(16, 16), &StoreOptions::default(), false)?;
     let queue = p
@@ -349,7 +357,7 @@ fn read_volume<P: Platform>(p: &P, dir: &P::Dir, file: &P::File) -> Result<View,
 }
 
 /// The identity of the file `n` names in `dir`, `None` if nothing.
-fn identity_at<P: Platform>(
+pub(crate) fn identity_at<P: Platform>(
     p: &P,
     dir: &P::Dir,
     n: &FileName,

@@ -198,7 +198,7 @@ where
     pub fn distinct(&self, i: usize, j: usize) -> bool {
         let identity = |s: &Store<P>| {
             let inner = &s.inner;
-            inner.platform.device_identity(&inner._dir, &inner.file)
+            inner.platform.device_identity(&inner.dir, &inner.file)
         };
         identity(&self.stores[i]).distinct(&identity(&self.stores[j]))
     }
@@ -276,7 +276,7 @@ where
             .iter()
             .map(|&i| {
                 let inner = &self.stores[i].inner;
-                inner.platform.device_identity(&inner._dir, &inner.file)
+                inner.platform.device_identity(&inner.dir, &inner.file)
             })
             .collect();
         for (a, x) in identities.iter().enumerate() {

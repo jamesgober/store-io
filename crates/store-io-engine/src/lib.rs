@@ -23,6 +23,7 @@
 mod after;
 mod batch;
 mod call;
+mod check;
 mod combine;
 pub mod completion;
 mod copy;
@@ -105,9 +106,14 @@ mod unshare;
 mod v2;
 
 pub use batch::{AppendBatch, PageBatch};
+pub use check::{
+    Attribute, CheckLimit, CheckOptions, CopyCheck, CopyProblem, Doubt, Side, check_copy,
+};
 pub use combine::{CombiningRegion, Packed};
 pub use completion::{SubmitterConfig, WriteMode};
-pub use copy::{COPY_LOCK, COPYING, CopyOptions, CopyReport, ShareBlocks, copy_store};
+pub use copy::{
+    COPY_LOCK, COPY_UNPROVED, COPYING, CopyOptions, CopyReport, ShareBlocks, copy_store,
+};
 pub use directory::{BatchError, Directory, DirectoryOptions};
 pub use domain::DomainStats;
 pub use export::{

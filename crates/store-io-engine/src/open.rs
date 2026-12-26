@@ -472,7 +472,7 @@ where
                 qos,
                 flush_files: flush_files.into_boxed_slice(),
                 platform,
-                _dir: dir,
+                dir,
                 file,
                 _lock: lock,
                 volume,
@@ -734,7 +734,7 @@ pub(crate) fn container_sharing<P: Platform>(
 /// Whether a file system of this kind may share a file's blocks with
 /// another's (reflink, block cloning). The kinds that never do are listed;
 /// any other, a new one or one not recognised included, is asked.
-fn may_share_blocks(kind: FsKind) -> bool {
+pub(crate) fn may_share_blocks(kind: FsKind) -> bool {
     !matches!(
         kind,
         FsKind::Raw

@@ -110,7 +110,7 @@ wal.resume_at(end)?; // before the first append
 store-io = "0.7"
 ```
 
-The `store-io` command-line tool (`store-io probe <dir>`, `store-io info <store>`, `store-io copy <old> <new>`, `store-io swap <copy> <store>`) is behind the `cli` feature. The feature `observe` counts and times what a store does (`Store::observe`); the feature `engine` exposes the generic engine crate, outside the 1.0 promise.
+The `store-io` command-line tool (`store-io probe <dir>`, `store-io info <store>`, `store-io copy <old> <new>`, `store-io check <copy> <source>`, `store-io swap <copy> <store>`) is behind the `cli` feature. The feature `observe` counts and times what a store does (`Store::observe`); the feature `engine` exposes the generic engine crate, outside the 1.0 promise.
 
 <hr>
 <br>

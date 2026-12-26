@@ -5,6 +5,8 @@
 //! store-io info <store>   a store's device report, regions and space (read-only)
 //! store-io copy [--override-refusal] [--accept-stale-pages] <old> <new>
 //!                         copy a store into a new format-2 store
+//! store-io check <copy> <source>
+//!                         compare a copy with the store it was made from
 //! store-io swap [--accept-losses] <copy> <store>
 //!                         put a copy in its source's place
 //! ```
@@ -26,6 +28,12 @@ const USAGE: &str = "usage:
                           damaged (frozen, or with unavailable regions) as far
                           as it can, and lists what it left out or could not
                           verify (exit status 3 when it lists anything)
+  store-io check <copy> <source>
+                          compare the copy in <copy> with the store in <source>
+                          it was made from, every byte, changing neither:
+                          exit status 0 if it is complete, 3 if not (each
+                          reason on a line), 1 if the check could not finish;
+                          what it cannot show is listed either way
   store-io swap [--accept-losses] <copy> <store>
                           put the copy in <copy> (made by `store-io copy <store>
                           <copy>`) in <store>'s place, in one rename, only if
@@ -72,6 +80,13 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         },
+        ["check", copy_dir, source] if !is_flag(copy_dir) && !is_flag(source) => {
+            match check(copy_dir, source) {
+                // Not a complete copy: exit status 3.
+                Ok(false) => return ExitCode::from(3),
+                other => other.map(drop),
+            }
+        }
         ["swap", rest @ ..] => match rest {
             [copy_dir, store] if !is_flag(copy_dir) && !is_flag(store) => {
                 swap(copy_dir, store, false)
@@ -253,6 +268,29 @@ fn copy(from: &str, to: &str, flags: CopyFlags) -> Result<bool, store_io::Error>
         && r.superseded.is_empty()))
 }
 
+/// Checks; `Ok(true)` for a complete copy.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn check(copy_dir: &str, source: &str) -> Result<bool, store_io::Error> {
+    let c = store_io::check_copy(copy_dir, source, store_io::CheckOptions::default())?;
+    let complete = c.is_complete();
+    out!(
+        "{}: {} regions, {} bytes compared",
+        if complete { "complete" } else { "NOT complete" },
+        c.regions,
+        c.bytes
+    );
+    for p in &c.problems {
+        out!("  {p}");
+    }
+    if c.more_problems > 0 {
+        out!("  and {} more", c.more_problems);
+    }
+    for l in &c.limits {
+        out!("  not shown: {l}");
+    }
+    Ok(complete)
+}
+
 /// Swaps; lists the copy's losses when there are any.
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn swap(copy_dir: &str, store: &str, accept_losses: bool) -> Result<(), store_io::Error> {
@@ -284,6 +322,11 @@ fn swap(copy_dir: &str, store: &str, accept_losses: bool) -> Result<(), store_io
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn swap(_copy_dir: &str, _store: &str, _accept_losses: bool) -> Result<(), store_io::Error> {
     probe("")
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn check(_copy_dir: &str, _source: &str) -> Result<bool, store_io::Error> {
+    probe("").map(|()| false)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]

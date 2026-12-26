@@ -690,7 +690,7 @@ pub(crate) struct Inner<P: Platform> {
     pub(crate) flusher: std::sync::OnceLock<Option<crate::flusher::Flusher<P>>>,
     pub(crate) platform: P,
     /// The store directory, held open for directory syncs.
-    pub(crate) _dir: P::Dir,
+    pub(crate) dir: P::Dir,
     pub(crate) file: P::File,
     /// Flush slots 1.. (D-124): a handle each, opened on the container
     /// beside `file` (slot 0's). Empty with one slot.

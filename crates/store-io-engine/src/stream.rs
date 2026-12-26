@@ -610,7 +610,7 @@ where
 
     /// A stream over `parts` paced by `pace`; `open`: its queue and buffers
     /// taken even with no part (an export's, added later).
-    fn stream_of(
+    pub(crate) fn stream_of(
         &self,
         parts: Vec<(Arc<LiveRegion>, Range<u64>, usize)>,
         opts: StreamOptions,

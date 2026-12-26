@@ -33,7 +33,7 @@ GUIDE = [
     ("let opts = StoreOptions::default().with_numa(", ""),
     ("const DEPTH: usize = 32;", "store: Store, pages: PageRegion, dirty_pages: Vec<Page>"),
     ("let report = store_io::copy_store(", ""),
-    ("fn same_contents(", ""),
+    ("let check = store_io::check_copy(", ""),
     ("let opts = CopyOptions::default().with_share(", ""),
     ("for u in store.unavailable_regions() {", "store: Store"),
     ("let stale = store.report()", "store: Store"),

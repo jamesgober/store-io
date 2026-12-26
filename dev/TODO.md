@@ -15,7 +15,7 @@ A local test box is approved (2026-10-20), not yet bought: a bare-metal Linux ma
 
 ## API additions
 
-- [ ] **A call that says "this target is a complete copy of that source"** (0.8 at the earliest: 0.7 adds no features): read-only on both stores, the regions compared byte for byte, shadow pages included, and the target's name made durable, so that a caller may remove the source on its word. Until then the code in `docs/GUIDE.md`, section 14, does it. `swap_into` checks only that neither store was opened for writing since the copy.
+- [x] **A call that says "this target is a complete copy of that source"** (0.8): `check_copy` and `store-io check`: read-only on both stores, every region compared byte for byte, shadow regions included, and the copy's name made durable; what it cannot show is listed beside its answer (`docs/GUIDE.md`, section 14).
 
 ## Later opt-ins (need approval when designed)
 

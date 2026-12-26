@@ -11,6 +11,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- Engine, facade and CLI: **`check_copy`** (`store-io check <copy>
+  <source>`) says whether a copy is complete: both stores opened
+  read-only and compared, every region's attributes and every byte, then
+  the copy's name made durable. `CopyCheck` lists why a copy is not
+  complete (`problems`, the first 256, the rest counted) and what the
+  comparison could not show (`limits`). Neither store changes, so a copy
+  that was checked can still be swapped in. It replaces the comparison
+  code of the guide's section 14.
+- Engine: a copy or an import leaves an empty file, `store.sio.unproved`
+  (`COPY_UNPROVED`), beside the store from before its rename into place
+  until the directory sync after it succeeded. After a
+  `DurabilityUnknown` there, `check_copy` never calls that copy complete.
+  A copy or import that succeeds removes it, at the cost of one more
+  directory sync.
+
 ## [0.7.0] - 2026-12-26
 
 ### Changed

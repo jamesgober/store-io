@@ -134,16 +134,17 @@ pub mod evidence {
     };
     pub use store_io_core::identity::{DeviceId, DeviceIdentity, DeviceNode};
 }
+pub use store_io_engine::{
+    Attribute, CONTAINER, COPY_LOCK, COPY_UNPROVED, COPYING, CheckLimit, CheckOptions, CommitHold,
+    CopyCheck, CopyLosses, CopyOptions, CopyProblem, CopyReport, DamagedSlot, DomainStats, Doubt,
+    DurableReceipt, Healed, MAX_SET_STORES, MetadataReport, Outstanding, Packed, QosReport,
+    RegionEntry, RegionKind, RegionOptions, RegionPos, Repair, SWAP_LOCK, ScanItem, ScanOptions,
+    ScanSummary, SetStats, ShadowCause, ShadowCommit, ShadowLoss, ShadowOptions, ShadowRollback,
+    ShareBlocks, Side, SlotDamage, SpaceReport, StoreOptions, StoreReport, SwapOptions, SwapReport,
+    TagSpace, Unavailable, UnavailableRegion, UnshareReport, VerifiedUpTo, WriteTicket,
+};
 /// Directory mode's options and a failed batch's report ([`Directory`]).
 pub use store_io_engine::{BatchError, DirectoryOptions};
-pub use store_io_engine::{
-    CONTAINER, COPY_LOCK, COPYING, CommitHold, CopyLosses, CopyOptions, CopyReport, DamagedSlot,
-    DomainStats, DurableReceipt, Healed, MAX_SET_STORES, MetadataReport, Outstanding, Packed,
-    QosReport, RegionEntry, RegionKind, RegionOptions, RegionPos, Repair, SWAP_LOCK, ScanItem,
-    ScanOptions, ScanSummary, SetStats, ShadowCause, ShadowCommit, ShadowLoss, ShadowOptions,
-    ShadowRollback, ShareBlocks, SlotDamage, SpaceReport, StoreOptions, StoreReport, SwapOptions,
-    SwapReport, TagSpace, Unavailable, UnavailableRegion, UnshareReport, VerifiedUpTo, WriteTicket,
-};
 /// A read stream's items and options ([`ReadStream`]).
 pub use store_io_engine::{Chunk, StreamOptions};
 /// Export through a caller's sink (`Store::export`, `Store::export_with`):
@@ -202,8 +203,8 @@ mod native;
 pub use native::{
     AppendBatch, AppendRegion, CombiningRegion, Directory, FileSink, FileSource, PageBatch,
     PageRegion, ReadStream, Reservation, ShadowRegion, ShadowSnapshot, ShadowTransaction, Slot,
-    Store, StoreSet, StoreSink, StreamRange, Submitter, copy_store, file_sink, file_source, import,
-    probe, store_sink, swap_into,
+    Store, StoreSet, StoreSink, StreamRange, Submitter, check_copy, copy_store, file_sink,
+    file_source, import, probe, store_sink, swap_into,
 };
 
 /// What [`probe`] found out about a directory's device.

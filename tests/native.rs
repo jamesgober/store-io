@@ -1296,13 +1296,14 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
     e.remove("m").unwrap();
 }
 
-// The comparison of `docs/GUIDE.md` section 14 (`same_contents`).
+// Two stores compared through the public reads (`same_contents`).
 include!("include/same_contents.rs");
 
-/// The guide prints the comparison the tests run, here and in the engine's
-/// tests of damaged sources. (A packaged crate has neither file.)
+/// This comparison is written with the public reads alone, apart from
+/// `check_copy`, so each is a check of the other; the engine's tests of
+/// damaged sources have the same one. (A packaged crate has neither file.)
 #[test]
-fn test_the_guide_prints_the_comparison_tested_here() {
+fn test_both_comparisons_are_one() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     if !root.join("crates").exists() {
         return;
@@ -1313,7 +1314,6 @@ fn test_the_guide_prints_the_comparison_tested_here() {
             .replace('\r', "")
     };
     let code = text("tests/include/same_contents.rs");
-    assert!(text("docs/GUIDE.md").contains(&code));
     assert!(text("crates/store-io-engine/tests/include/same_contents.rs") == code);
 }
 
@@ -1342,8 +1342,7 @@ fn every_kind(dir: &Path, opts: &StoreOptions) -> Store {
     s
 }
 
-/// The guide's way to a source's removal: the copy opened for writing and
-/// compared with the source; a copy that differs in one slot, one page (the
+/// The comparison through the public reads: a copy that differs in one slot, one page (the
 /// region's last), a shadow region's page, root or log position, or by a
 /// region more is told.
 #[test]
@@ -1466,6 +1465,30 @@ fn test_a_foreign_container_never_looks_like_a_finished_copy() {
     std::fs::remove_file(&target).unwrap();
     assert!(!to.join("store.sio.source").exists(), "no stamp left");
     run().unwrap();
+    let check = || {
+        let o = store_io::CheckOptions::default().with_store(opts.clone());
+        store_io::check_copy(&to, &from, o).unwrap()
+    };
+    let c = check();
+    assert!(c.is_complete(), "{:?}", c.problems);
+    assert_eq!(c.regions, 4);
     let copy = Store::open_with(&to, opts.clone()).unwrap();
     assert!(same_contents(&Store::open_readonly(&from).unwrap(), &copy).unwrap());
+    // One page of the copy changed: told, with the byte, and the check says
+    // that somebody used the copy.
+    let pages = copy.page_region("pages").unwrap();
+    let block = vec![1; pages.block_size() as usize];
+    pages
+        .write_durable(pages.pos(128 << 10).unwrap(), &block)
+        .unwrap();
+    drop((pages, copy));
+    let c = check();
+    assert_eq!(
+        c.problems
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        [format!("pages: differs from byte {}", 128 << 10)]
+    );
+    assert!(c.limits.contains(&store_io::CheckLimit::OpenedSince));
 }

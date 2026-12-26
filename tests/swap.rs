@@ -86,6 +86,17 @@ fn test_the_native_backend_swaps_a_copy_under_a_reader() {
     store(&src, &opts, 0x11);
     let report = copy(&src, &dst, &opts);
     let reader = Store::open_readonly_with(&src, opts.clone()).unwrap();
+    // Checked first: a yes that leaves the copy one the swap takes.
+    let c = store_io::check_copy(
+        &dst,
+        &src,
+        store_io::CheckOptions::default().with_store(opts.clone()),
+    )
+    .unwrap();
+    assert!(c.is_complete(), "{:?}", c.problems);
+    assert_eq!((c.regions, c.more_problems), (2, 0));
+    assert!(!c.limits.contains(&store_io::CheckLimit::NoStamp));
+    assert!(!c.limits.contains(&store_io::CheckLimit::OpenedSince));
     let r = swap_into(
         &dst,
         &src,
@@ -110,6 +121,7 @@ fn test_the_native_backend_swaps_a_copy_under_a_reader() {
     drop((s, reader));
     assert!(!dst.join(store_io::CONTAINER).exists());
     assert!(!dst.join("store.sio.source").exists());
+    assert!(!dst.join(store_io::COPY_UNPROVED).exists());
     let s = Store::open_readonly_with(&src, opts).unwrap();
     assert_eq!(page(&s), 0x22);
 }

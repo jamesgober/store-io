@@ -72,6 +72,12 @@ pub const COPYING: &str = "store.sio.copying";
 /// the first copy and kept: removing a lock file races its next user).
 pub const COPY_LOCK: &str = "store.sio.copy-lock";
 
+/// The file beside a store a copy or an import is putting in place, there
+/// from before the rename until the directory sync after it succeeded: a
+/// store with it beside it was never proved to keep its name
+/// ([`CopyProblem::Unproved`](crate::CopyProblem::Unproved)). Empty.
+pub const COPY_UNPROVED: &str = "store.sio.unproved";
+
 /// How [`copy_store`] builds its target.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
@@ -263,12 +269,12 @@ pub(crate) struct CopyAttrs {
 }
 
 /// A region's header facts, from a plan's header pass.
-struct HeaderFacts {
-    fill: FillPattern,
-    fill_key: [u8; 16],
-    capped: bool,
-    object: Option<Vec<u8>>,
-    shadow: Option<ShadowFacts>,
+pub(crate) struct HeaderFacts {
+    pub(crate) fill: FillPattern,
+    pub(crate) fill_key: [u8; 16],
+    pub(crate) capped: bool,
+    pub(crate) object: Option<Vec<u8>>,
+    pub(crate) shadow: Option<ShadowFacts>,
 }
 
 /// A shadow region's root used, as a copy recreates it (`docs/FORMAT.md`
@@ -650,11 +656,10 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// `AlreadyExists` never says a copy is in place: a container file of any
 /// kind gives it, another store's or one another process is deleting
 /// (Windows) included. Do not delete that file; copy into another, empty
-/// directory. After an `Ok`, open the target with [`Store::open`] (which
-/// makes its name durable; a read-only open does not), compare the two,
-/// and only then remove the source: `docs/GUIDE.md`, section 14. (To swap
-/// the copy into the source's place instead, leave it closed: a copy
-/// opened for writing is refused.)
+/// directory. After an `Ok`, ask [`check_copy`](crate::check_copy), and
+/// only then remove the source: `docs/GUIDE.md`, section 14. (To swap the
+/// copy into the source's place instead, never open it for writing: such a
+/// copy is refused.)
 pub fn copy_store<P: Platform + Clone>(
     platform: P,
     from: &Path,
@@ -972,7 +977,7 @@ where
     /// is too (or lost), may hold another region's bytes (D-130): each
     /// such page's newest commit may be given up, one releasing `r`, the
     /// other handing its space to a region it created.
-    fn at_risk(meta: &Meta, r: &LiveRegion) -> bool {
+    pub(crate) fn at_risk(meta: &Meta, r: &LiveRegion) -> bool {
         let Some(v2) = meta.v2.as_deref() else {
             return false;
         };
@@ -993,7 +998,7 @@ where
     /// (and swaps the region list's entry only after), so a header read
     /// with the gate still live is the listed generation's, and one a retire
     /// may have changed fails `StaleGeneration`, before it is decoded.
-    fn header_facts(&self, r: &LiveRegion) -> Result<HeaderFacts, Error> {
+    pub(crate) fn header_facts(&self, r: &LiveRegion) -> Result<HeaderFacts, Error> {
         if r.kind == RegionKind::Shadow {
             return Self::shadow_facts(r);
         }
@@ -1079,7 +1084,7 @@ where
     }
 
     /// Region `r`'s tag, from the held metadata's table entry.
-    fn tag_of(meta: &Meta, r: &LiveRegion) -> Result<u32, Error> {
+    pub(crate) fn tag_of(meta: &Meta, r: &LiveRegion) -> Result<u32, Error> {
         match meta.v2.as_deref() {
             Some(v2) => {
                 let id = r.id.get();
@@ -1102,6 +1107,17 @@ where
         }
     }
 
+    /// The region generation a copy gives `r`: its own. (A format-1 slot's
+    /// header-pair generation counts its commits; a slot is never recycled,
+    /// so its region generation is 1.)
+    pub(crate) fn copied_generation(&self, r: &LiveRegion) -> u64 {
+        if self.inner.layout.format != FORMAT_2 && r.kind == RegionKind::Slot {
+            1
+        } else {
+            r.generation.get()
+        }
+    }
+
     /// What a copy keeps of region `r` (either format): `h` from the header
     /// pass, the rest from the held metadata; `regions` is every region of
     /// the store (a full copy's overlap test).
@@ -1112,14 +1128,7 @@ where
         regions: &[std::sync::Arc<LiveRegion>],
         h: HeaderFacts,
     ) -> Result<Facts, Error> {
-        let format_2 = self.inner.layout.format == FORMAT_2;
-        // A format-1 slot's header-pair generation counts its commits; a
-        // slot is never recycled, so its region generation is 1.
-        let generation = if !format_2 && r.kind == RegionKind::Slot {
-            1
-        } else {
-            r.generation.get()
-        };
+        let generation = self.copied_generation(r);
         let tag = Self::tag_of(meta, r)?;
         // A slot's object is whole as committed: never copied "in full";
         // nor a shadow region, whose data area is its capacity and copied

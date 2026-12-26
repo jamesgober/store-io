@@ -231,3 +231,74 @@ fn test_swap_puts_a_copy_in_place_and_refuses_a_changed_source() {
         assert_eq!(out.status.code(), Some(2), "{bad:?}");
     }
 }
+
+/// `check` says yes for a copy (exit status 0), no with the reason for one
+/// that differs (3) and with what it could not show either way, that it
+/// could not finish (1) with a writer in the source or no store, and its
+/// usage for wrong arguments (2).
+#[test]
+fn test_check_compares_a_copy_with_its_source() {
+    let t = TempDir::new("check");
+    let probe = store_io::probe(t.path()).unwrap();
+    let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
+    let opts = StoreOptions::default().with_trust(Trust::default().with_override_refusal(refused));
+    let (old, new) = (t.path().join("old"), t.path().join("new"));
+    {
+        let s = Store::create(&old, opts.clone()).unwrap();
+        s.provision_slot("manifest")
+            .unwrap()
+            .commit(b"the manifest")
+            .unwrap();
+        s.provision_page_region("pages", 64 << 10).unwrap();
+    }
+    let o = store_io::CopyOptions::default().with_store(opts.clone());
+    store_io::copy_store(&old, &new, o).unwrap();
+    let (old_s, new_s) = (old.to_str().unwrap(), new.to_str().unwrap());
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_store-io"))
+            .args(args)
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+    let (code, stdout, stderr) = run(&["check", new_s, old_s]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.starts_with("complete: 2 regions, 65536 bytes compared"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("source stamp"), "{stdout}");
+    // Its stamp gone: still complete, and said.
+    std::fs::remove_file(new.join("store.sio.source")).unwrap();
+    let (code, stdout, stderr) = run(&["check", new_s, old_s]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("  not shown: no source stamp"), "{stdout}");
+    // Changed.
+    {
+        let s = Store::open_with(&new, opts.clone()).unwrap();
+        s.slot("manifest").unwrap().commit(b"another").unwrap();
+    }
+    let (code, stdout, stderr) = run(&["check", new_s, old_s]);
+    assert_eq!(code, Some(3), "{stdout}{stderr}");
+    assert!(stdout.starts_with("NOT complete: 2 regions"), "{stdout}");
+    assert!(
+        stdout.contains("\n  manifest: another object\n"),
+        "{stdout}"
+    );
+    // Not finished.
+    let writer = Store::open_with(&old, opts).unwrap();
+    let (code, _, stderr) = run(&["check", new_s, old_s]);
+    assert_eq!(code, Some(1), "{stderr}");
+    drop(writer);
+    let none = t.path().join("none");
+    let (code, _, stderr) = run(&["check", none.to_str().unwrap(), old_s]);
+    assert_eq!(code, Some(1), "{stderr}");
+    for bad in [
+        vec!["check", new_s],
+        vec!["check", new_s, old_s, old_s],
+        vec!["check", "--bogus", old_s],
+    ] {
+        assert_eq!(run(&bad).0, Some(2), "{bad:?}");
+    }
+}

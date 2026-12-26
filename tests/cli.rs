@@ -295,6 +295,24 @@ fn test_check_compares_a_copy_with_its_source() {
         .unwrap();
     drop(child.stdout.take());
     assert_eq!(child.wait().unwrap().code(), Some(3), "a closed pipe");
+    // Its output on a full disk: the reasons and limits were not told.
+    #[cfg(target_os = "linux")]
+    {
+        let full = || std::fs::File::options().write(true).open("/dev/full");
+        let ended = Command::new(env!("CARGO_BIN_EXE_store-io"))
+            .args(["check", new_s, old_s])
+            .stdout(full().unwrap())
+            .stderr(full().unwrap())
+            .status()
+            .unwrap();
+        assert_eq!(ended.code(), Some(1), "a full disk");
+    }
+    // The wrong way round, told by the stamp of a copy.
+    let third = t.path().join("third");
+    let o = store_io::CopyOptions::default().with_store(opts.clone());
+    store_io::copy_store(&old, &third, o).unwrap();
+    let (code, _, stderr) = run(&["check", old_s, third.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "{stderr}");
     // Not finished.
     let writer = Store::open_with(&old, opts).unwrap();
     let (code, _, stderr) = run(&["check", new_s, old_s]);

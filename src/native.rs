@@ -1293,7 +1293,7 @@ pub fn copy_store(
 /// source. As [`store_io_engine::check_copy`]: `NotFound`; `Locked` while a
 /// writer holds either store, or a copy, import, swap or check runs in the
 /// copy's directory; `NotWritten(InvalidOptions)` for one store given
-/// twice; `Corruption` for a store that does not open or bytes its device
+/// twice, or a copy and its source the wrong way round; `Corruption` for a store that does not open or bytes its device
 /// cannot read; `NotWritten(SourceChanged)` if either was renamed away
 /// meanwhile; `Io`; `Unsupported { what: DirectoryFlush }`;
 /// `DurabilityUnknown` if the copy's directory could not be synced (copy

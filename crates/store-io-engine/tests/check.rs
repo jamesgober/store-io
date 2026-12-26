@@ -357,18 +357,86 @@ fn test_a_region_in_several_runs_is_compared_with_one_run() {
     }
 }
 
-/// A file copied by other means has its original's volume id: said, since
-/// one store reached by two paths looks the same.
+/// A file copied by other means has its original's volume id: never a yes,
+/// since one store reached by two paths looks the same.
 #[test]
-fn test_one_volume_id_in_both_is_a_limit() {
+fn test_one_volume_id_in_both_is_a_problem() {
     let p = copied(9027);
     let from = file(&p, FROM, CONTAINER).unwrap();
     for (i, b) in from.chunks(CHUNK).enumerate() {
         put(&p, (i * CHUNK) as u64, b);
     }
+    assert_eq!(problems(&p), [CopyProblem::SameVolume]);
+}
+
+/// The two given the wrong way round: refused by the copy's stamp, and
+/// without one (an import) the copy's mark is told, though it lies beside
+/// what is called the source.
+#[test]
+fn test_the_two_given_the_wrong_way_round() {
+    let p = sim(9028);
+    drop(source_of(&p, 2));
+    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 4));
+    copy(&p).unwrap_err();
+    p.with_world(|w| w.faults_mut().fail_dir_sync = None);
+    let swapped = || {
+        let o = CheckOptions::default().with_store(opts());
+        check_copy(p.clone(), Path::new(FROM), Path::new(DIR), o)
+    };
+    let e = swapped().unwrap_err();
+    assert!(
+        matches!(
+            e,
+            Error::NotWritten {
+                cause: NotWrittenCause::InvalidOptions,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    unlink(&p, DIR, stamp::FILE_NAME);
+    let c = swapped().unwrap();
+    assert!(
+        c.limits.contains(&CheckLimit::SourceUnproved),
+        "{:?}",
+        c.limits
+    );
+}
+
+/// Pages larger than a stream's pieces: their checksums carried from piece
+/// to piece, and a whole region proved by the one read of its bytes, never
+/// by a second one page by page.
+#[test]
+fn test_large_shadow_pages_are_checked_in_one_read() {
+    let p = sim(9029);
+    let big = 4usize << 20;
+    let o = opts().with_max_io(big);
+    let s = Store::create(p.clone(), Path::new(FROM), o).unwrap();
+    let o = store_io_engine::ShadowOptions::new(2).with_page_size(big as u32);
+    let tree = s.provision_shadow_region_with("big", o).unwrap();
+    let mut t = tree.begin().unwrap();
+    let page: Vec<u8> = (0..big).map(|i| (i % 251) as u8).collect();
+    t.write(1, &page).unwrap();
+    t.commit(b"r").unwrap();
+    let small = s.provision_shadow_region("small", 2000).unwrap();
+    let mut t = small.begin().unwrap();
+    for i in 0..2000u32 {
+        t.write(i, &[i as u8; B as usize]).unwrap();
+    }
+    t.commit(b"r").unwrap();
+    drop((tree, small, s));
+    copy(&p).unwrap();
+    let before = p.with_world(|w| w.reads());
     let c = check(&p).unwrap();
+    let reads = p.with_world(|w| w.reads()) - before;
     assert!(c.is_complete(), "{:?}", c.problems);
-    assert!(c.limits.contains(&CheckLimit::SameVolume), "{:?}", c.limits);
+    assert!(reads < 2000, "{reads} reads: page by page");
+    // In both, in the page's last piece.
+    let at = |dir| find_in(&p, dir, &page[..B as usize], BASE as usize) + big - 9;
+    let (a, b) = (at(DIR), at(FROM));
+    flip(&p, a);
+    flip_in(&p, FROM, b);
+    assert_eq!(said(&p), ["big: page 1 differs, or fails its checksum"]);
 }
 
 /// Regions that differ by what their records say, two stores made by hand:
@@ -705,9 +773,14 @@ fn test_a_copy_whose_name_was_never_proved_is_a_problem() {
     let o = CopyOptions::default().with_store(opts());
     copy_store(p.clone(), from, to, o).unwrap();
     assert!(!has(&p, "/second", COPY_UNPROVED));
-    // A swap takes the copy's name away, and the mark that doubts it.
+    // A swap takes the copy's name away, and the mark that doubts it, and
+    // writes the source's name anew, whose mark goes too.
+    let d = p.open_dir(from, false).unwrap();
+    p.create_file(&d, &FileName::new(COPY_UNPROVED).unwrap())
+        .unwrap();
     swap_into(p.clone(), Path::new(DIR), from, SwapOptions::default()).unwrap();
     assert!(!has(&p, DIR, COPY_UNPROVED));
+    assert!(!has(&p, FROM, COPY_UNPROVED));
     // The next copy takes a mark left over.
     let d = p.open_dir(Path::new(DIR), false).unwrap();
     p.create_file(&d, &FileName::new(COPY_UNPROVED).unwrap())

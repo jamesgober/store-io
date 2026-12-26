@@ -3370,7 +3370,8 @@ M = [
  (CHECK_SRC, '        let header = if rolled_back {', '        let header = if false && rolled_back {', CHECKT),
  (CHECK_SRC, '            at: c.offset() + self.used as u64,', '            at: c.offset(),', CHECKT),
  (TARGET_SRC, '                let mark = platform.unlink(&self.dir, &mark).is_ok();', '                let mark = false && platform.unlink(&self.dir, &mark).is_ok();', COPYT),
- (SWAP_SRC, '    let _none = p.unlink(cdir, &name(COPY_UNPROVED)?);', '    let _none = name(COPY_UNPROVED)?;', CHECKT),
+ (SWAP_SRC, '    let _none = p.unlink(cdir, &mark);\n', '', CHECKT),
+ (SWAP_SRC, '    let _none = p.unlink(sdir, &mark);\n', '', CHECKT),
  (CHECK_SRC, '    if check.is_complete() {\n        // The mark', '    if false && check.is_complete() {\n        // The mark', CHECKT),
  (CHECK_SRC, '    if check.is_complete() {\n        // The mark', '    if check.is_complete() || true {\n        // The mark', CHECKT),
  (CHECK_SRC, '        mark_unproved(p, dir)?;\n        if let Err(raw)', '        if let Err(raw)', CHECKT),
@@ -3379,7 +3380,7 @@ M = [
  (CHECK_SRC, '    if src.volume() == dst.volume() {', '    if false && src.volume() == dst.volume() {', CHECKT),
  (CHECK_SRC, '            if s.is_none() && pair[0].r.kind == RegionKind::Shadow {', '            if false && s.is_none() && pair[0].r.kind == RegionKind::Shadow {', CHECKT),
  (CHECK_SRC, '            if sum.as_ref().is_some_and(|s| s.named != s.read) {', '            if sum.as_ref().is_some_and(|s| s.named != s.read && false) {', CHECKT),
- (CHECK_SRC, '            self.shadow(copy, source, pairs.get(i).ok_or_else(corrupt)?)?;\n        }\n        Ok(())', '            let _ = pairs.get(i).ok_or_else(corrupt)?;\n        }\n        Ok(())', CHECKT),
+ (CHECK_SRC, '            let _pages = self.shadow(copy, source, pairs.get(i).ok_or_else(corrupt)?)?;', '            let _pages = pairs.get(i).ok_or_else(corrupt)?;', CHECKT),
  (TARGET_SRC, '    match platform.unlink(dir, &mark) {\n        Ok(()) => {}\n        Err(raw) if is_not_found(raw) => {}\n        Err(raw) => return Err(io(Op::Unlink, raw)),\n    }\n    platform\n', '    platform\n', CHECKT),
  (TARGET_SRC, '        mark_unproved(platform, &self.dir)?;\n        platform\n            .sync_dir(&self.dir)\n            .map_err(|raw| io(Op::SyncDir, raw))?;\n', '        mark_unproved(platform, &self.dir)?;\n', CHECKT),
  (TARGET_SRC, '        mark_unproved(platform, &self.dir)?;\n        platform\n', '        platform\n', CHECKT),
@@ -3387,6 +3388,10 @@ M = [
  (TARGET_SRC, '        let _synced = platform.sync_dir(dir);\n    }\n    Ok(())', '    }\n    Ok(())', CHECKT),
  (SHADOW_REGION, '            f(*dir);\n', '            let _ = &mut f;\n', CHECKT),
  (SHADOW_REGION, '                    .filter(Entry::written)\n                    .for_each(&mut f);', '                    .filter(Entry::written)\n                    .skip(1)\n                    .for_each(&mut f);', CHECKT),
+ (CHECK_SRC, '        s.copy_volume == *src.volume().as_bytes() && s', '        false && s.copy_volume == *src.volume().as_bytes() && s', CHECKT),
+ (CHECK_SRC, '    if identity_at(p, &src.inner.dir, &name(COPY_UNPROVED)?)?.is_some() {', '    if false && identity_at(p, &src.inner.dir, &name(COPY_UNPROVED)?)?.is_some() {', CHECKT),
+ (CHECK_SRC, '                let before = if at % self.page == 0 { 0 } else { self.crc };', '                let before = if at % self.page == 0 { 0 } else { 0 & self.crc };', CHECKT),
+ (CHECK_SRC, 'Self::part(physical as u32, self.crc)', 'Self::part(physical as u32, !self.crc)', CHECKT),
 ]
 
 def kill_stuck_tests():

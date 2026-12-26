@@ -256,8 +256,11 @@ fn finish<P: Platform>(
     // thing, that the copy's name in its own directory is durable, and the
     // rename has just given that name up. The store's bytes were flushed
     // before it ever had the name, and its new name is durable by the sync
-    // above. Left behind, the next copy here takes the mark over.
-    let _none = p.unlink(cdir, &name(COPY_UNPROVED)?);
+    // above. One beside the old store doubted a name now written anew. Left
+    // behind, either is taken over by the next copy there.
+    let mark = name(COPY_UNPROVED)?;
+    let _none = p.unlink(cdir, &mark);
+    let _none = p.unlink(sdir, &mark);
     p.unlink(cdir, stamp_name)
         .map_err(|raw| io(Op::Unlink, raw))?;
     p.sync_dir(cdir).map_err(|raw| io(Op::SyncDir, raw))

@@ -68,8 +68,8 @@ pub(crate) fn mark_unproved<P: Platform>(platform: &P, dir: &P::Dir) -> Result<(
 }
 
 /// Removes the mark once the name it doubts is durable, best effort: one
-/// that stays, or that a power cut brings back, only has a good copy made
-/// again.
+/// that stays (another program holds it open, on Windows), or that a power
+/// cut brings back, only has a good copy made again.
 ///
 /// # Errors
 ///

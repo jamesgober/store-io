@@ -307,7 +307,7 @@ fn guide_19() -> Tried {
             // An import, say: check what it may have left out.
             CheckLimit::NoStamp => false,
             // Look at it yourself: format 1, a copy somebody opened for
-            // writing, one volume id in both, and whatever a later release adds.
+            // writing, and whatever a later release adds.
             _ => false,
         };
     }

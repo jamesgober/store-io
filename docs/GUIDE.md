@@ -483,7 +483,7 @@ for limit in &check.limits {
         // An import, say: check what it may have left out.
         CheckLimit::NoStamp => false,
         // Look at it yourself: format 1, a copy somebody opened for
-        // writing, one volume id in both, and whatever a later release adds.
+        // writing, and whatever a later release adds.
         _ => false,
     };
 }
@@ -494,15 +494,16 @@ if check.is_complete() && decided {
 
 - **What it does.** Both stores are opened read-only and compared: every region's name, kind, generation, size, tag, cap, fill pattern and key, every byte of its data, a slot's object, and a shadow region's root, log position and pages, each page in use held to its checksum. If nothing differs, the copy's directory is synced, so that a power cut cannot take the copy's name back. No byte of either store changes, so the copy can still be swapped in afterwards (next).
 - **What it holds.** No writer can open either store while it runs, and no other copy, import or swap can work in the copy's directory (`Locked`). The locks end with the call. The copy's directory must be writable: the lock file lies there.
-- **What it costs.** Every data byte is read once from each store, in the background class: commits on the same devices go first. A shadow region that differs, or holds a damaged page, is then read again page by page, unpaced.
-- **An error is not an answer.** The check did not finish (a store in use, bytes a device cannot read). Keep the source. After `DurabilityUnknown` that copy is never proved: copy again into another directory. The same goes for a copy whose check was killed or cut off in its very last step: the next check says `Unproved`.
+- **What it costs.** Every data byte is read once from each store, in the background class: commits on the same devices go first. A shadow region that differs, or holds a damaged page, is then read again page by page, unpaced; the pages of its tree are read once more in any case.
+- **An error is not an answer.** The check did not finish (a store in use, bytes a device cannot read). Keep the source. After `DurabilityUnknown` that copy is never proved: copy again into another directory. The same goes for a copy whose check was killed in its very last step: the next check says `Unproved`.
 - **`store-io check`** exits with 0 for a complete copy, 3 for one that is not (each reason on a line), and 1 if it could not finish. It lists the limits either way, **also with exit status 0**: read them before you remove anything, and never chain the removal to the command (`check ... && rm`).
 
 The problems, and what to do:
 
 | `CopyProblem` | Meaning, and what to do |
 |---|---|
-| `Unproved` | The copy's call failed or was stopped after it put the copy in place, before its name was proved durable (or a check was, in its last step). A mark, `store.sio.unproved`, says so. Copy again into another, empty directory, whatever the copy holds. A power cut just after a good copy can bring the mark back: that copy is made again for nothing, and no bad one is ever taken for good. Only 0.8 and later leave the mark: a copy an older release made, whose call returned `DurabilityUnknown`, has none, and must be made again although the check may say yes. |
+| `Unproved` | The copy's call failed or was stopped after it put the copy in place, before its name was proved durable (or a check was, in its last step). A mark, `store.sio.unproved`, says so. Copy again into another, empty directory, whatever the copy holds. A power cut just after a good copy can bring the mark back, and another program holding the file open can keep it there: that copy is made again for nothing, and no bad one is ever taken for good. Only 0.8 and later leave the mark: a copy an older release made, whose call returned `DurabilityUnknown`, has none, and must be made again although the check may say yes. |
+| `SameVolume` | Both stores have one volume id, which a copy or an import never has: one store reached by two paths (two mounts of one file system), which is no copy, or a plain copy of its file, which the check cannot tell from it. Make a copy with `copy_store`. |
 | `Lossy` | The copy left something out when it was made (`accept_stale_pages`), by its stamp. Never remove the source on this check. |
 | `NotWhole { why: NotClosed }` | The store was not closed cleanly, its process killed or the power cut: a slot's newer version whose header no longer reads then looks like a write the crash cut short, and is not reported until the store was opened for writing and closed. First, if its `report().metadata.damaged_slots` is not empty, compare its regions' names and sizes with your own records: a provision, growth or release may have been lost, and the next open for writing repairs a page listed as `InFlight` and reports it for the last time. Then open the store for writing, close it, and check again; the copy need not be made again. |
 | `NotWhole { why: LostHeaderWrites }` | A header write cut short and never acknowledged, or a slot commit, recycle or growth that was lost, or an older version that was damaged, with nothing lost: check the regions in `report().metadata.lost_header_writes` against your own records. |
@@ -510,7 +511,7 @@ The problems, and what to do:
 | `Shadow` | The shadow region differs there, or the page fails its checksum in either store: the source's own damage, copied, is told too. Read the page in the source: a source that cannot serve it has lost it already. |
 | `Missing`, `Attributes`, `Bytes`, `Object` | The stores differ there. Right for an import whose append region was exported from its writer's handle, or after `resume_at`: it is restored without the bytes past its durable length, so compare its records up to that length. |
 
-The limits, none of them a sign that anything is wrong:
+The limits. None is a difference between the stores; each is something nobody has shown:
 
 | `CheckLimit` | What was not shown |
 |---|---|
@@ -518,7 +519,7 @@ The limits, none of them a sign that anything is wrong:
 | `SharedBlocks`, `SharingUnknown` | The copy shares blocks with another file, or whether it does could not be read: both stores may have read the same blocks, and a device that loses them loses them for both. |
 | `NoStamp`, `StampDamaged` | No source stamp that reads: an import, or a copy made before 0.6.3. What it left out is not known. |
 | `OpenedSince` | The copy was opened for writing since it was made: somebody used it. Without a stamp, also a plain file copy of a store that was reopened after its creation. |
-| `SameVolume` | Both stores have one volume id, which a copy or an import never has: a plain file copy, or one store reached by two paths (two mounts of one file system). Make sure it is not the second before you remove anything. |
+| `SourceUnproved` | The source carries the mark `store.sio.unproved`: it is itself a copy whose name was never proved, or the two were given the wrong way round. (With the copy's stamp there, the wrong way round is refused, `NotWritten(InvalidOptions)`.) |
 
 **What a yes cannot tell.** That the source itself is right: the check finds what differs, and what each store reports as damaged. Both can hold the same older or wrong bytes, and compare the same, when:
 

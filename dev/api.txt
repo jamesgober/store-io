@@ -1542,9 +1542,9 @@ store_io::CertId.0: u64
 store_io::CheckLimit::Format1 { side: store_io::CopySide }  (can grow)
 store_io::CheckLimit::NoStamp
 store_io::CheckLimit::OpenedSince
-store_io::CheckLimit::SameVolume
 store_io::CheckLimit::SharedBlocks
 store_io::CheckLimit::SharingUnknown
+store_io::CheckLimit::SourceUnproved
 store_io::CheckLimit::StampDamaged
 store_io::CheckOptions.store: store_io::StoreOptions
 store_io::ClassDecision.class: store_io::DurabilityClass
@@ -1587,6 +1587,7 @@ store_io::CopyProblem::Missing { side: store_io::CopySide, name: alloc::string::
 store_io::CopyProblem::NotCompared { name: alloc::string::String }  (can grow)
 store_io::CopyProblem::NotWhole { side: store_io::CopySide, why: store_io::CopyDoubt }  (can grow)
 store_io::CopyProblem::Object { name: alloc::string::String }  (can grow)
+store_io::CopyProblem::SameVolume
 store_io::CopyProblem::Shadow { name: alloc::string::String, page: core::option::Option<u32> }  (can grow)
 store_io::CopyProblem::Unproved
 store_io::CopyReport.bytes: u64

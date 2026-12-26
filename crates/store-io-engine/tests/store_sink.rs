@@ -1007,6 +1007,7 @@ fn test_a_power_cut_at_any_step_leaves_no_store_or_the_whole_one() {
         };
         p.with_world(|w| {
             w.set_step_probe(None);
+            marked_unless_durable(w, cut);
             w.crash(&mode);
         });
         match Store::open(p.clone(), Path::new(TO), opts()) {
@@ -1025,6 +1026,18 @@ fn test_a_power_cut_at_any_step_leaves_no_store_or_the_whole_one() {
             }
         }
     });
+}
+
+/// While the store under its new name in `TO` is not durable there, the
+/// mark that says so is ([`store_io_engine::COPY_UNPROVED`]).
+fn marked_unless_durable(w: &store_io_sim::World, cut: u64) {
+    let to = std::path::PathBuf::from(TO);
+    let names = [store_io_engine::CONTAINER, store_io_engine::COPY_UNPROVED];
+    let seen = names.map(|n| w.file_id(&to, n).is_some());
+    let durable = names.map(|n| w.media_of(&to, n).is_some());
+    if seen[0] && !durable[0] {
+        assert!(seen[1] && durable[1], "cut {cut}: {seen:?} {durable:?}");
+    }
 }
 
 /// Runs `f` for every cut in `0..=all`, each exactly once, spread over up

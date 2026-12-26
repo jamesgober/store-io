@@ -163,6 +163,12 @@ pub enum CopyProblem {
     /// release whose call returned `DurabilityUnknown` has none, and is to
     /// be made again whatever the check says.
     Unproved,
+    /// Both stores have the same volume id, which a copy made by
+    /// [`copy_store`](crate::copy_store) or an import never has: one store
+    /// reached by two paths (two mounts of one file system), which is no
+    /// copy at all, or a plain copy of its file, which this check cannot
+    /// tell from it.
+    SameVolume,
     /// The copy left something out when it was made, by its stamp.
     #[non_exhaustive]
     Lossy {
@@ -233,6 +239,10 @@ impl core::fmt::Display for CopyProblem {
                 f,
                 "the copy's name was never proved durable: copy again into another, empty directory"
             ),
+            Self::SameVolume => write!(
+                f,
+                "both stores have one volume id: one store reached by two paths, or a plain copy of its file"
+            ),
             Self::Lossy { losses: l } => write!(
                 f,
                 "the copy left something out when it was made: {} table entries, {} lost and {} stale table pages, {} regions copied in full, {} possibly superseded, {} shadow rollbacks",
@@ -263,7 +273,7 @@ impl core::fmt::Display for CopyProblem {
 }
 
 /// Something the check could not show ([`CopyCheck::limits`]), whatever its
-/// answer: not a sign that anything is wrong.
+/// answer: no difference found, but nothing proved either.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CheckLimit {
@@ -292,11 +302,10 @@ pub enum CheckLimit {
     /// It cannot be swapped in. Without a stamp, also a plain file copy of a
     /// store that was itself opened again after it was created.
     OpenedSince,
-    /// Both stores have the same volume id, which a copy made by
-    /// [`copy_store`](crate::copy_store) or an import never has: a plain
-    /// file copy, or one store reached by two paths (two mounts of one file
-    /// system), which is no copy at all.
-    SameVolume,
+    /// The source carries the mark of a store whose name was never proved
+    /// durable ([`COPY_UNPROVED`]): it is itself such a copy, or the two
+    /// were given the wrong way round.
+    SourceUnproved,
 }
 
 impl core::fmt::Display for CheckLimit {
@@ -325,9 +334,9 @@ impl core::fmt::Display for CheckLimit {
                 f,
                 "the copy was opened for writing since it was made: it cannot be swapped in"
             ),
-            Self::SameVolume => write!(
+            Self::SourceUnproved => write!(
                 f,
-                "both stores have one volume id: a plain file copy, or one store reached by two paths, which is no copy"
+                "the source's own name was never proved durable: are the two given the wrong way round?"
             ),
         }
     }
@@ -347,7 +356,8 @@ pub struct CopyCheck {
     pub limits: Vec<CheckLimit>,
     /// Regions both stores have (slots included).
     pub regions: usize,
-    /// Data bytes compared, each read from both stores.
+    /// Data bytes compared, each read from both stores. (Of a shadow region
+    /// compared by its pages alone, the pages'.)
     pub bytes: u64,
 }
 
@@ -404,7 +414,10 @@ impl CopyCheck {
 ///
 /// `NotFound` if either directory holds no store; `Locked` while a writer
 /// holds either, or another copy, import, swap or check runs in the copy's
-/// directory; `NotWritten(InvalidOptions)` if the two are one container;
+/// directory; `NotWritten(InvalidOptions)` if the two are one container, or
+/// the source's stamp says that it is the copy and the other its source (the
+/// two were given the wrong way round); `NotWritten(PoolExhausted)` without
+/// memory for a shadow region's page map;
 /// `Corruption` for a store that does not open, or bytes its device cannot
 /// read (`MediaError`); `NotWritten(SourceChanged)` if either container was
 /// renamed away meanwhile; `Io`, also where the copy's directory cannot be
@@ -412,7 +425,8 @@ impl CopyCheck {
 /// a directory cannot be synced; `DurabilityUnknown` if the copy's directory
 /// could not be: that copy is never proved after it (the next check says
 /// [`CopyProblem::Unproved`]), so copy again into another directory. A check
-/// killed or cut off during that last sync leaves the copy `Unproved` too.
+/// whose process is killed during that last sync leaves the copy `Unproved`
+/// too, and so may a power cut there.
 pub fn check_copy<P: Platform + Clone>(
     platform: P,
     copy: &Path,
@@ -433,6 +447,13 @@ where
     if src_id == dst_id {
         return Err(refused(NotWrittenCause::InvalidOptions));
     }
+    // The wrong way round: the copy's own trouble would be looked for beside
+    // its source.
+    if read_stamp(p, &src.inner.dir, &name(stamp::FILE_NAME)?).is_ok_and(|s| {
+        s.copy_volume == *src.volume().as_bytes() && s.source_volume == *dst.volume().as_bytes()
+    }) {
+        return Err(refused(NotWrittenCause::InvalidOptions));
+    }
     // After the container's own lock: a copy that renamed it into place
     // holds this one until its name is proved, so it is `Locked`, never
     // taken for one that failed there.
@@ -450,7 +471,10 @@ where
         check.found(CopyProblem::Unproved);
     }
     if src.volume() == dst.volume() {
-        check.limits.push(CheckLimit::SameVolume);
+        check.found(CopyProblem::SameVolume);
+    }
+    if identity_at(p, &src.inner.dir, &name(COPY_UNPROVED)?)?.is_some() {
+        check.limits.push(CheckLimit::SourceUnproved);
     }
     check.stamp(p, &dst)?;
     check.whole(CopySide::Copy, &dst);
@@ -628,9 +652,7 @@ impl CopyCheck {
             }
         }
         for pair in &walk {
-            let len = pair[0].r.map.len();
-            self.shadow(copy, source, pair)?;
-            self.bytes += len;
+            self.bytes += self.shadow(copy, source, pair)?;
         }
         self.streams(copy, source, &stream)
     }
@@ -787,19 +809,21 @@ impl CopyCheck {
         }
         again.sort_unstable();
         for i in again {
-            self.shadow(copy, source, pairs.get(i).ok_or_else(corrupt)?)?;
+            // Its bytes were counted as they were streamed.
+            let _pages = self.shadow(copy, source, pairs.get(i).ok_or_else(corrupt)?)?;
         }
         Ok(())
     }
 
     /// A shadow region's root and pages, through a snapshot of each store's:
     /// the first difference, a page that fails its checksum included.
+    /// Returns the bytes of the pages compared.
     fn shadow<P: Platform>(
         &mut self,
         copy: &Store<P>,
         source: &Store<P>,
         pair: &Pair,
-    ) -> Result<(), Error>
+    ) -> Result<u64, Error>
     where
         P::Queue: Send,
     {
@@ -810,11 +834,13 @@ impl CopyCheck {
         };
         if x.root() != y.root() || x.log_position() != y.log_position() {
             self.found(differs(None));
-            return Ok(());
+            return Ok(0);
         }
         let g = geometry_of(&pair[0])?;
         let (mut p, mut q) = (vec![0; g.page_size()], vec![0; g.page_size()]);
+        let mut compared = 0;
         for page in 0..g.pages() {
+            compared += g.page_size() as u64;
             let checked = |r: Result<(), Error>| match r {
                 Ok(()) => Ok(true),
                 Err(Error::Corruption {
@@ -828,7 +854,11 @@ impl CopyCheck {
                 break;
             }
         }
-        Ok(())
+        drop((x, y));
+        for seen in pair {
+            forget_tree(seen);
+        }
+        Ok(compared)
     }
 }
 
@@ -836,6 +866,17 @@ fn geometry_of(seen: &Seen) -> Result<Geometry, Error> {
     Ok(crate::shadow_state::of(&seen.r)
         .ok_or_else(corrupt)?
         .geometry)
+}
+
+/// Lets go of the tree pages the region keeps, up to 4 MiB: the store stays
+/// open to the check's end, with any number of regions.
+fn forget_tree(seen: &Seen) {
+    if let Some(s) = crate::shadow_state::of(&seen.r) {
+        s.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
 }
 
 /// The root used of `s`'s shadow region `seen`, held for reading.
@@ -871,7 +912,7 @@ impl PageSums {
     /// One page's part of a sum (splitmix64's last steps).
     fn part(physical: u32, crc: u32) -> u64 {
         let mut z =
-            (u64::from(physical) << 32 | u64::from(crc)).wrapping_add(0x9E37_79B9_7F4A_7C15);
+            ((u64::from(physical) << 32) | u64::from(crc)).wrapping_add(0x9E37_79B9_7F4A_7C15);
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
@@ -894,7 +935,7 @@ impl PageSums {
             let reached = self
                 .reached
                 .get((physical / 64) as usize)
-                .is_some_and(|w| w >> (physical % 64) & 1 == 1);
+                .is_some_and(|w| (w >> (physical % 64)) & 1 == 1);
             if reached {
                 let before = if at % self.page == 0 { 0 } else { self.crc };
                 self.crc = crc32c_append(before, now);
@@ -932,7 +973,9 @@ where
         read: 0,
         crc: 0,
     };
-    match snapshot(s, seen)?.each_named(|e| sums.name(e)) {
+    let walked = snapshot(s, seen)?.each_named(|e| sums.name(e));
+    forget_tree(seen);
+    match walked {
         Ok(()) => Ok(Some(sums)),
         Err(Error::Corruption {
             kind: CorruptionKind::Metadata,

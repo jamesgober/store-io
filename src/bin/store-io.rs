@@ -44,6 +44,15 @@ const USAGE: &str = "usage:
                           stopped; --accept-losses swaps in a copy that left
                           something out";
 
+/// `eprintln!` that ignores a standard error that cannot be written: the
+/// exit status still says how the command ended, where a panic would not.
+macro_rules! err {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _unwritten = writeln!(std::io::stderr().lock(), $($t)*);
+    }};
+}
+
 /// `println!` that does not panic when stdout is gone: a closed pipe
 /// (output piped into `head`) is ignored and the command goes on, so that
 /// its exit status is still its answer (a check that says no never ends
@@ -53,7 +62,7 @@ macro_rules! out {
         use std::io::Write as _;
         if let Err(e) = writeln!(std::io::stdout().lock(), $($t)*) {
             if e.kind() != std::io::ErrorKind::BrokenPipe {
-                eprintln!("store-io: writing the output failed: {e}");
+                err!("store-io: writing the output failed: {e}");
                 std::process::exit(1);
             }
         }
@@ -77,7 +86,7 @@ fn main() -> ExitCode {
                 other => other.map(drop),
             },
             None => {
-                eprintln!("{USAGE}");
+                err!("{USAGE}");
                 return ExitCode::from(2);
             }
         },
@@ -96,7 +105,7 @@ fn main() -> ExitCode {
                 swap(copy_dir, store, true)
             }
             _ => {
-                eprintln!("{USAGE}");
+                err!("{USAGE}");
                 return ExitCode::from(2);
             }
         },
@@ -105,23 +114,21 @@ fn main() -> ExitCode {
             Ok(())
         }
         _ => {
-            eprintln!("{USAGE}");
+            err!("{USAGE}");
             return ExitCode::from(2);
         }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("store-io: {e}");
+            err!("store-io: {e}");
             if args.first().is_some_and(|a| a == "copy")
                 && matches!(
                     e,
                     store_io::Error::UnsafeDevice { .. } | store_io::Error::Unverified { .. }
                 )
             {
-                eprintln!(
-                    "store-io: the target's device is refused; --override-refusal copies anyway"
-                );
+                err!("store-io: the target's device is refused; --override-refusal copies anyway");
             }
             if matches!(
                 e,
@@ -130,7 +137,7 @@ fn main() -> ExitCode {
                     ..
                 }
             ) {
-                eprintln!("store-io: --accept-losses swaps it in anyway");
+                err!("store-io: --accept-losses swaps it in anyway");
             }
             ExitCode::FAILURE
         }

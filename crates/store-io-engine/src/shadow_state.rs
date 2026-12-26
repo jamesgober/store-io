@@ -239,6 +239,11 @@ impl TreeCache {
         self.lines.push((key, bytes, tick));
     }
 
+    /// Lets go of every line.
+    pub(crate) fn clear(&mut self) {
+        self.lines.clear();
+    }
+
     /// Whether it keeps any page at all (pages over [`CACHE_BYTES`] are
     /// never kept).
     pub(crate) fn keeps(&self) -> bool {

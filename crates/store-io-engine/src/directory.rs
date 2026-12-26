@@ -995,7 +995,9 @@ impl<P: Platform> Directory<P> {
     /// remove first, the name holding the new file. Two removes of one name
     /// racing through two handles end with the name gone, each `Ok` or
     /// `NotFound`; on Windows both can be `Ok` (each opened the file before
-    /// the other deleted it).
+    /// the other deleted it), and on macOS too (seen on APFS). So an `Ok`
+    /// says the name is gone, not that this call alone removed it: do not
+    /// use a remove to choose one of several callers.
     pub fn remove(&self, name: &str) -> Result<(), Error> {
         self.writable()?;
         let target = object_name(name)?;

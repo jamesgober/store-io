@@ -81,6 +81,9 @@
   names the deletion, which was `DurabilityUnknown`. A real refusal (a
   read-only file opened for writing, a directory opened as a file) stays
   `ERROR_ACCESS_DENIED`.
+- Docs: `Directory::remove` says that **two removes of one name racing can
+  both be `Ok`** on Windows and macOS (seen on CI's APFS): the name is
+  gone, but an `Ok` does not say which call removed it.
 - Docs: after a `copy_store` or an `import` that ended
   `DurabilityUnknown`, **open the store to know it is in place**. The
   docs said an `AlreadyExists` from a second call proves it; a container

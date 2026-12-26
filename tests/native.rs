@@ -945,8 +945,10 @@ fn test_a_cached_read_racing_a_remove_returns_the_file_whole_or_not_found() {
 /// poisoned, as a refusal there would leave it. On Windows a remove can
 /// meet the name delete-pending or its file deleted by the other, both
 /// gone; and two whose opens both land before either deletes both succeed.
+/// On macOS both can succeed too (seen on CI's APFS, 2026-12-26): its
+/// `unlink(2)` does not promise one winner.
 #[test]
-fn test_two_removes_racing_remove_once_and_find_the_name_gone() {
+fn test_two_removes_racing_both_find_the_name_gone() {
     let t = TempDir::new("dirrace-remove2");
     let (opts, _) = options_for(t.path());
     let d = Directory::open_with(t.path(), true, opts.trust).unwrap();
@@ -972,7 +974,7 @@ fn test_two_removes_racing_remove_once_and_find_the_name_gone() {
             );
         }
         assert!(
-            removed == 1 || (cfg!(windows) && removed == 2),
+            removed == 1 || (cfg!(any(windows, target_os = "macos")) && removed == 2),
             "round {round}: {mine:?} {theirs:?}"
         );
         assert!(matches!(d.read("m"), Err(Error::NotFound { .. })));

@@ -3259,9 +3259,9 @@ M = [
  ('crates/store-io-win/src/dir.rs', '            Err(e) if deleted_meanwhile(e) => Ok(()),', '            Err(e) if deleted_meanwhile(e) && false => Ok(()),', WIN_LIB),
  ('crates/store-io-core/src/errno.rs', '        OsErrorSource::Win32 => raw.code == 303,', '        OsErrorSource::Win32 => raw.code == 5,', ERRNO_T),
  ('crates/store-io-core/src/errno.rs', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0056,', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0022,', ERRNO_T),
- ('crates/store-io-engine/src/directory.rs', '            Err(raw) if store_io_core::errno::is_delete_pending(raw) => {\n                let _cleanup', '            Err(raw) if store_io_core::errno::is_delete_pending(raw) && false => {\n                let _cleanup', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '            Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                let _cleanup', '            Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                let _cleanup', DIRB),
  ('crates/store-io-engine/src/directory.rs', '                let _cleanup = self.platform.unlink(&self.dir, &temp);\n                return Err(not_written(\n                    NotWrittenCause::NameBusy,', '                return Err(not_written(\n                    NotWrittenCause::NameBusy,', DIRB),
- ('crates/store-io-engine/src/directory.rs', '                Err(raw) if store_io_core::errno::is_delete_pending(raw) => {\n                    let _absent_or_removed', '                Err(raw) if store_io_core::errno::is_delete_pending(raw) && false => {\n                    let _absent_or_removed', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '                Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                    let _absent_or_removed', '                Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                    let _absent_or_removed', DIRB),
  ('crates/store-io-engine/src/directory.rs', '                    let _absent_or_removed = self.platform.unlink(&self.dir, temp);\n                    busy = true;', '                    busy = true;', DIRB),
  ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::partly_applied(', '            Err(_) if busy && renamed > 0 && false => sync().and(Err(Error::partly_applied(', DIRB),
  ('crates/store-io-engine/src/directory.rs', '                renamed,\n                NotWrittenCause::NameBusy,', '                renamed + 1,\n                NotWrittenCause::NameBusy,', DIRB),
@@ -3316,6 +3316,20 @@ M = [
     ("crates/store-io-core/src/decide.rs", "        matches!(self, Self::Allowed | Self::Overridden)", "        !matches!(self, Self::RefusedUnsafe)", CORE_LIB7),
     ("crates/store-io-engine/src/store.rs", "        o if o.proceeds() => Ok(()),", "        o if !o.proceeds() => Ok(()),", DIR_ENGINE_T),
     ("crates/store-io-core/src/observe.rs", "        &self.buckets\n", "        &self.buckets[1..]\n", OBSERVE),
+ ('crates/store-io-core/src/errno.rs', '            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 1 | 22),', '            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 22),', ERRNO_T),
+ ('crates/store-io-core/src/errno.rs', '            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 1 | 22),', '            OsErrorSource::Errno | OsErrorSource::Sim => matches!(raw.code, 1),', ERRNO_T),
+ ('crates/store-io-core/src/errno.rs', '            OsErrorSource::Win32 => raw.code == 32,', '            OsErrorSource::Win32 => raw.code == 5,', ERRNO_T),
+ ('crates/store-io-core/src/errno.rs', '            OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0043,', '            OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0022,', ERRNO_T),
+ # A queue's handles belong to the file, and a held name is busy.
+ ('crates/store-io-win/src/queue.rs', '                    e.held = None;\n', '', ["-p", "store-io-win", "--test", "ntfs"]),
+ ('crates/store-io-win/src/queue.rs', '                    e.held = Some(own);\n', '                    e.held = Some(own).filter(|_| false);\n', ["-p", "store-io-win", "--test", "ntfs"]),
+ ('crates/store-io-win/src/queue.rs', '            file.forget(&self.own);', '            file.forget(&Weak::new());', WIN_LIB),
+ ('crates/store-io-win/src/queue.rs', '            .or_else(|| self.own.upgrade())', '            .or_else(|| self.own.upgrade().filter(|_| false))', ["-p", "store-io-win", "--test", "ntfs"]),
+ ('crates/store-io-win/src/queue.rs', '        self.held.is_none() && self.own.strong_count() == 0', '        self.held.is_none() && false', ["-p", "store-io-win", "--test", "ntfs"]),
+ ('crates/store-io-win/src/file.rs', '                .position(|q| core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));', '                .position(|q| !core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));', WIN_LIB),
+ ('crates/store-io-engine/src/directory.rs', '            Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                return Err(not_written(', '            Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                return Err(not_written(', ["-p", "store-io", "--features", "engine", "--test", "native", "test_a_file_held_without"]),
+ ('crates/store-io-engine/src/swap.rs', '        Some(Err(raw)) if is_name_busy(raw) =>', '        Some(Err(raw)) if is_name_busy(raw) && false =>', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
+ ('crates/store-io-engine/src/file_source.rs', '            InfoError::Version => Error::unsupported(Capability::FormatVersion),', '            InfoError::Version if false => Error::unsupported(Capability::FormatVersion),', ["-p", "store-io-engine", "--test", "import"]),
 ]
 
 def kill_stuck_tests():
@@ -3366,7 +3380,7 @@ def platform_of(f, pkgs):
         return "linux"
     if f.startswith("crates/store-io-posix/src/mac/"):
         return "darwin"
-    if f.startswith("crates/store-io-win/"):
+    if f.startswith("crates/store-io-win/") or "test_a_file_held_without" in pkgs:
         return "win32"
     # The POSIX backend's sources compile only there, whichever package's
     # tests an entry runs (a native suite of the root crate, say).

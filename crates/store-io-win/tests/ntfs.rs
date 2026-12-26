@@ -620,6 +620,85 @@ fn test_two_queues_share_one_file() {
     assert_eq!(a.open_files(), 2);
 }
 
+/// A queue keeps no file open that its opener let go: other programs may
+/// open it without sharing writes, a removed one's name and blocks go, and
+/// the queue's place serves the next file. A write still in the kernel, or
+/// with its flush to come, finishes first.
+#[test]
+fn test_a_queue_lets_a_closed_file_go() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fx = fixture("letgo");
+    let mut q = fx.p.queue(QueueConfig::default()).unwrap();
+    let mut other = fx.p.queue(QueueConfig::default()).unwrap();
+    let alone = |n: &str| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(fx.path.join(n))
+    };
+    // More files than a queue knows at once.
+    for i in 0..70 {
+        let n = format!("f{i}.sio");
+        let f = fx.p.create_file(&fx.dir, &name(&n)).unwrap();
+        fx.p.allocate(&f, BLOCK as u64).unwrap();
+        for q in [&mut q, &mut other] {
+            assert_eq!(write_block(q, &f, &fx.pool, 0, 1, i % 2 == 0), Ok(BLOCK));
+            assert_eq!(q.open_files(), 1, "{n}");
+        }
+        assert!(alone(&n).is_err(), "{n}: open here for writing");
+        drop(f);
+        assert_eq!((q.open_files(), other.open_files()), (0, 0), "{n}");
+        drop(alone(&n).unwrap());
+    }
+    // Closed with writes in the kernel: overwrites, which NTFS leaves
+    // pending (a write past the valid data length may finish inside its
+    // submit).
+    let mut pending = 0;
+    for i in 0..200u64 {
+        let f = fx.p.create_file(&fx.dir, &name("w.sio")).unwrap();
+        fx.p.allocate(&f, 4 * BLOCK as u64).unwrap();
+        for at in 0..4 {
+            let at = at * BLOCK as u64;
+            assert_eq!(
+                write_block(&mut other, &f, &fx.pool, at, 0xEE, false),
+                Ok(BLOCK)
+            );
+        }
+        for at in 0..4 {
+            let mut buf = fx.pool.take(BLOCK).unwrap();
+            buf.as_mut_slice().fill(i as u8);
+            let op = IoOp::Write {
+                file: &f,
+                offset: at * BLOCK as u64,
+                buf,
+                dsync: at % 2 == 1,
+            };
+            q.submit(op, at).unwrap();
+        }
+        drop(f);
+        pending += usize::from(q.kernel_pending() > 0);
+        let mut out = CompletionBuf::with_capacity(4);
+        while q.in_flight() > 0 {
+            q.wait(1, &mut out).unwrap();
+            for c in out.drain() {
+                assert_eq!(c.result, Ok(BLOCK));
+            }
+        }
+        assert_eq!(q.open_files(), 0);
+        let seen = std::fs::read(fx.path.join("w.sio")).unwrap();
+        assert!(seen[..4 * BLOCK].iter().all(|b| *b == i as u8));
+        fx.p.unlink(&fx.dir, &name("w.sio")).unwrap();
+    }
+    assert!(pending > 0, "no file was closed with a write in the kernel");
+    // The queue gone first: the file keeps none of its handles.
+    let f = fx.p.create_file(&fx.dir, &name("q.sio")).unwrap();
+    fx.p.allocate(&f, BLOCK as u64).unwrap();
+    assert_eq!(write_block(&mut q, &f, &fx.pool, 0, 1, false), Ok(BLOCK));
+    drop(q);
+    assert_eq!(write_block(&mut other, &f, &fx.pool, 0, 2, true), Ok(BLOCK));
+    assert_eq!(other.open_files(), 1);
+}
+
 #[test]
 fn test_misaligned_write_fails_as_a_completion_not_a_rejection() {
     let fx = fixture("misaligned");

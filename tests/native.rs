@@ -1256,13 +1256,20 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
         start.wait();
         let replaced = d.replace("m", &new);
         let removed = remover.join().unwrap();
+        // A scanner may have the file open without sharing deletes.
+        let held = |r: &Result<(), Error>| {
+            let busy = NotWrittenCause::NameBusy;
+            cfg!(windows) && matches!(r, Err(Error::NotWritten { cause, .. }) if *cause == busy)
+        };
         assert!(
-            matches!(removed, Ok(()) | Err(Error::NotFound { .. })),
+            matches!(removed, Ok(()) | Err(Error::NotFound { .. })) || held(&removed),
             "round {round}: the remove {removed:?}"
         );
         let after = d.read("m");
         match (&replaced, &after) {
             (Ok(()), Ok(b)) if *b == new => after_remove += 1,
+            // Neither took effect: the old file.
+            (Err(_), Ok(b)) if held(&replaced) && held(&removed) && *b == old => busy += 1,
             (Ok(()), Err(Error::NotFound { .. })) => first += 1,
             (Ok(()), _) => panic!("round {round}: after a replace, {after:?}"),
             (
@@ -1294,6 +1301,50 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
     d.replace("m", b"d").unwrap();
     e.replace("m", b"e").unwrap();
     e.remove("m").unwrap();
+}
+
+/// A file another program has open without sharing deletes (a backup or a
+/// scanner): a replace, a batch and a remove are refused, changing nothing,
+/// and the handle works on, once it is closed too.
+#[cfg(windows)]
+#[test]
+fn test_a_file_held_without_delete_sharing_is_busy_not_unknown() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use store_io_core::error::NotWrittenCause::NameBusy;
+    let t = TempDir::new("dirheld");
+    let (opts, _) = options_for(t.path());
+    let d = Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
+    d.replace("m", b"old").unwrap();
+    // FILE_SHARE_READ, then with FILE_SHARE_WRITE.
+    for share in [1, 3] {
+        let holder = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share)
+            .open(t.path().join("m"))
+            .unwrap();
+        for r in [d.replace("m", b"new"), d.remove("m")] {
+            assert!(
+                matches!(
+                    r,
+                    Err(Error::NotWritten {
+                        cause: NameBusy,
+                        ..
+                    })
+                ),
+                "{r:?}"
+            );
+        }
+        let e = d
+            .replace_batch(&[("a", b"1"), ("m", b"2"), ("z", b"3")])
+            .unwrap_err();
+        assert_eq!(e.error, Error::partly_applied(1, NameBusy));
+        assert_eq!(std::fs::read(t.path().join("m")).unwrap(), b"old");
+        assert!(!t.path().join("m.sio-tmp").exists() && !t.path().join("z").exists());
+        drop(holder);
+    }
+    d.replace("m", b"new").unwrap();
+    assert_eq!(d.read("m").unwrap(), b"new");
+    d.remove("m").unwrap();
 }
 
 // The comparison of `docs/GUIDE.md` section 14 (`same_contents`).

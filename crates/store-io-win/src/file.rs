@@ -9,8 +9,8 @@
 //! returns has finished.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use store_io_platform::{FileMode, RawResult};
 use windows_sys::Win32::Foundation::{ERROR_CANT_ACCESS_FILE, GENERIC_READ, GENERIC_WRITE};
@@ -37,6 +37,22 @@ pub enum FlushMode {
 /// This is the crate's only global: an id source, never behaviour.
 static NEXT_FILE_ID: AtomicU64 = AtomicU64::new(1);
 
+/// What a queue does a file's I/O through: a handle of the queue's own (a
+/// file object belongs to one completion port), and the file's flush
+/// handle. The file owns it ([`FileInner::queues`]); a queue holds it only
+/// while an operation of its own is under way, until its completion is
+/// reaped. So no queue keeps a file open for longer than that once its
+/// opener let go. On cache lines of its own: every operation counts a
+/// reference here, and the queues of one file are used by many threads.
+#[derive(Debug)]
+#[repr(align(128))]
+pub(crate) struct QueueFile {
+    pub(crate) handle: Handle,
+    /// The file's synchronous flush handle (never the overlapped one above:
+    /// see the module docs); writable files only.
+    pub(crate) flush: Option<Arc<Handle>>,
+}
+
 #[derive(Debug)]
 pub(crate) struct FileInner {
     pub(crate) handle: Handle,
@@ -46,6 +62,30 @@ pub(crate) struct FileInner {
     pub(crate) writable: bool,
     pub(crate) flush_mode: FlushMode,
     pub(crate) path: PathBuf,
+    /// One for each queue that used the file and still knows it.
+    queues: Mutex<Vec<Arc<QueueFile>>>,
+}
+
+impl FileInner {
+    /// The queues' handles open now.
+    #[cfg(test)]
+    pub(crate) fn queues(&self) -> usize {
+        self.queues.lock().map_or(0, |q| q.len())
+    }
+
+    /// Lets go of what a queue used the file through: the queue is done
+    /// with it.
+    pub(crate) fn forget(&self, queue: &Weak<QueueFile>) {
+        let gone = {
+            let mut all = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+            let at = all
+                .iter()
+                .position(|q| core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));
+            at.map(|i| all.swap_remove(i))
+        };
+        // Closed outside the lock.
+        drop(gone);
+    }
 }
 
 /// An open data file (closed when the last handle to it, including a held
@@ -97,6 +137,7 @@ impl WinFile {
                 writable: mode == FileMode::ReadWrite,
                 flush_mode,
                 path: path.to_path_buf(),
+                queues: Mutex::new(Vec::new()),
             }),
         })
     }
@@ -141,6 +182,21 @@ impl WinFile {
             self.inner.flush_mode,
             &mut sys::FlushStatus::new(),
         )
+    }
+
+    /// Keeps `handle` as a queue's own, closed with the file.
+    pub(crate) fn keep(&self, handle: Handle) -> Weak<QueueFile> {
+        let kept = Arc::new(QueueFile {
+            handle,
+            flush: self.inner.flush.clone(),
+        });
+        let queue = Arc::downgrade(&kept);
+        self.inner
+            .queues
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(kept);
+        queue
     }
 
     /// The synchronous flush handle (`None` for read-only files).

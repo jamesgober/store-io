@@ -9,7 +9,8 @@
 //! in full. Each data file must be exactly its region's stream length, and
 //! each 1 MiB span of it is checked against its CRC-32C before any of its
 //! bytes is handed out. A short, missing or undecodable `regions.info`, or
-//! any mismatch, is `Corruption(Metadata)`: the directory is not
+//! any mismatch, is `Corruption(Metadata)` (a whole record of a newer
+//! version, `Unsupported(FormatVersion)`): the directory is not
 //! restorable, and the import renames nothing.
 //!
 //! **Reads.** Direct, through one staging buffer, each one admitted by the
@@ -24,10 +25,10 @@ use std::rc::Rc;
 
 use store_io_buf::{BufPool, PoolConfig};
 use store_io_core::errno::is_not_found;
-use store_io_core::error::{ByteRange, CorruptionKind, Error, ErrorContext, Named, Op};
+use store_io_core::error::{ByteRange, Capability, CorruptionKind, Error, ErrorContext, Named, Op};
 use store_io_format::crc32c::{crc32c, crc32c_append};
 use store_io_format::exportinfo::{
-    self, HEADER_LEN, InfoHeader, MAX_LEN, RECORD_LEN, RegionRecord, SPAN,
+    self, HEADER_LEN, InfoError, InfoHeader, MAX_LEN, RECORD_LEN, RegionRecord, SPAN,
 };
 use store_io_platform::{FileMode, FileName, IoOp, Platform, QueueConfig};
 
@@ -421,7 +422,11 @@ impl<P: Platform> FileSource<P> {
         }
         self.want_crc = crc;
         // The header and lists, every count bounded before it is read.
-        let h = InfoHeader::decode(self.info_bytes(0, HEADER_LEN)?).map_err(|_| bad(None))?;
+        let h = InfoHeader::decode(self.info_bytes(0, HEADER_LEN)?).map_err(|e| match e {
+            // Whole by its CRC, so not damaged: a newer store-io wrote it.
+            InfoError::Version => Error::unsupported(Capability::FormatVersion),
+            _ => bad(None),
+        })?;
         let counts = [
             h.region_count,
             h.omitted_count,

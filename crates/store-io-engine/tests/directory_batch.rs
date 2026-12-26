@@ -862,11 +862,14 @@ fn test_a_replace_meeting_a_busy_name_is_refused_and_cleaned_up() {
             w.set_fail_rename(Some((next, raw)));
         });
     };
-    fail_next(BUSY);
-    let e = d.replace("m", b"new").unwrap_err();
-    assert_eq!(not_written(&e), Some(NotWrittenCause::NameBusy), "{e:?}");
-    assert_eq!(visible(&p, "m").unwrap(), b"old");
-    assert_eq!(visible(&p, "m.sio-tmp"), None);
+    // Being removed; then open elsewhere without sharing deletes.
+    for code in [BUSY.code, 32] {
+        fail_next(OsError { code, ..BUSY });
+        let e = d.replace("m", b"new").unwrap_err();
+        assert_eq!(not_written(&e), Some(NotWrittenCause::NameBusy), "{e:?}");
+        assert_eq!(visible(&p, "m").unwrap(), b"old");
+        assert_eq!(visible(&p, "m.sio-tmp"), None);
+    }
     d.replace("m", b"new").unwrap();
     assert_eq!(d.read("m").unwrap(), b"new");
     fail_next(OsError {

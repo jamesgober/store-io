@@ -11,8 +11,11 @@
 //! handle with its own port. Any number of queues may therefore submit to
 //! the same file, and each reaps exactly its own completions. The per-file
 //! handle is created on a file's first use by a queue (a setup event, not a
-//! per-operation cost) and kept until the queue drops or the table is full
-//! and the entry is idle.
+//! per-operation cost) and belongs to the file (`crate::file::QueueFile`):
+//! it closes with the file, at the latest when the completion of the queue's
+//! last operation on it is reaped, or when the queue drops or needs the entry for another
+//! file. A handle kept longer would hold a replaced or removed file's blocks
+//! and refuse openers that do not share writes.
 //!
 //! ## Synchronous completion
 //!
@@ -40,8 +43,8 @@
 //! for every completion packet before any buffer or handle is released.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use store_io_platform::{
     Completion, CompletionBuf, IoBuf, IoOp, Queue, QueueConfig, RawResult, Rejected, Wake,
@@ -52,10 +55,10 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED};
 
-use crate::file::{self, FlushMode, WinFile};
+use crate::file::{self, FileInner, FlushMode, QueueFile, WinFile};
 use crate::sys::{self, Entries, Handle, Issued, Overlapped, Packet};
 
-/// Per-queue file handles kept at once.
+/// Files a queue knows at once.
 const FILES_PER_QUEUE: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,14 +88,48 @@ struct Slot {
 #[derive(Debug)]
 struct FileEntry {
     id: u64,
-    handle: Handle,
-    /// The file's synchronous flush handle (never this queue's overlapped
-    /// one: see `crate::file`).
-    flush: Option<Arc<Handle>>,
+    file: Weak<FileInner>,
+    /// This queue's handles to the file, alive while the file is open...
+    own: Weak<QueueFile>,
+    /// ...and held here while operations are in the kernel.
+    held: Option<Arc<QueueFile>>,
     flush_mode: FlushMode,
     /// The flush's reusable status block (no allocation per flush).
     flush_status: sys::FlushStatus,
     in_flight: u32,
+}
+
+impl FileEntry {
+    /// The handles, if the file is open or an operation holds them.
+    fn own(&self) -> RawResult<Arc<QueueFile>> {
+        self.held
+            .clone()
+            .or_else(|| self.own.upgrade())
+            .ok_or(sys::win32(ERROR_INVALID_PARAMETER))
+    }
+
+    /// Whether its handles are closed, so that the entry serves nothing.
+    fn is_closed(&self) -> bool {
+        self.held.is_none() && self.own.strong_count() == 0
+    }
+
+    /// The file's data flush.
+    fn flush(&mut self) -> RawResult<()> {
+        let own = self.own()?;
+        file::flush_data(
+            own.flush.as_deref(),
+            self.flush_mode,
+            &mut self.flush_status,
+        )
+    }
+}
+
+impl Drop for FileEntry {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.upgrade() {
+            file.forget(&self.own);
+        }
+    }
 }
 
 /// The queue's completion port, shared with its wakers so that a wake can
@@ -162,7 +199,8 @@ impl WinQueue {
     /// Files this queue currently holds its own handle to.
     #[must_use]
     pub fn open_files(&self) -> usize {
-        self.files.iter().flatten().count()
+        let open = |e: &&FileEntry| !e.is_closed();
+        self.files.iter().flatten().filter(open).count()
     }
 
     /// Index of this queue's handle for `file`, opening it on first use.
@@ -174,7 +212,8 @@ impl WinQueue {
         {
             return Ok(i);
         }
-        let slot = match self.files.iter().position(Option::is_none) {
+        let unused = |e: &Option<FileEntry>| e.as_ref().is_none_or(FileEntry::is_closed);
+        let slot = match self.files.iter().position(unused) {
             Some(i) => i,
             None if self.files.len() < FILES_PER_QUEUE => {
                 self.files.push(None);
@@ -204,8 +243,9 @@ impl WinQueue {
         sys::associate(&handle, &self.port.handle, 0)?;
         self.files[slot] = Some(FileEntry {
             id: file.id(),
-            handle,
-            flush: file.flush_handle().cloned(),
+            file: Arc::downgrade(&file.inner),
+            own: file.keep(handle),
+            held: None,
             flush_mode: file.flush_mode(),
             flush_status: sys::FlushStatus::new(),
             in_flight: 0,
@@ -243,13 +283,14 @@ impl WinQueue {
         Ok(idx as usize)
     }
 
-    /// Records the outcome of an issue call.
-    fn settle(&mut self, idx: usize, outcome: Issued) {
+    /// Records the outcome of an issue call through `own`.
+    fn settle(&mut self, idx: usize, own: Arc<QueueFile>, outcome: Issued) {
         match outcome {
             Issued::Pending => {
                 self.kernel_pending += 1;
                 if let Some(Some(e)) = self.files.get_mut(self.slots[idx].entry) {
                     e.in_flight += 1;
+                    e.held = Some(own);
                 }
             }
             Issued::Done(n) => self.finish(idx, Ok(n)),
@@ -263,10 +304,7 @@ impl WinQueue {
         let result = match (self.slots[idx].kind, result) {
             (Kind::Write { dsync: true }, Ok(n)) if !self.draining => {
                 match self.entry_mut(self.slots[idx].entry) {
-                    Some(e) => {
-                        file::flush_data(e.flush.as_deref(), e.flush_mode, &mut e.flush_status)
-                            .map(|()| n)
-                    }
+                    Some(e) => e.flush().map(|()| n),
                     None => Err(sys::win32(ERROR_INVALID_PARAMETER)),
                 }
             }
@@ -306,16 +344,20 @@ impl WinQueue {
             let result = if status >= 0 {
                 Ok(bytes as usize)
             } else {
-                match self.entry(entry) {
-                    Some(e) => sys::completed_result(&e.handle, &slot.ov),
+                match self.entry(entry).and_then(|e| e.held.as_ref()) {
+                    Some(own) => sys::completed_result(&own.handle, &slot.ov),
                     None => Err(sys::nt(status)),
                 }
             };
             self.kernel_pending = self.kernel_pending.saturating_sub(1);
+            // A durable write's flush still needs the handles.
+            self.finish(idx, result);
             if let Some(Some(e)) = self.files.get_mut(entry) {
                 e.in_flight = e.in_flight.saturating_sub(1);
+                if e.in_flight == 0 {
+                    e.held = None;
+                }
             }
-            self.finish(idx, result);
         }
     }
 
@@ -405,7 +447,8 @@ impl Queue for WinQueue {
                 };
                 let idx = self.take_slot(tag, Kind::Write { dsync }, Some(buf), entry, offset)?;
                 let slot = &self.slots[idx];
-                let (Some(Some(e)), Some(b)) = (self.files.get(entry), slot.buf.as_ref()) else {
+                let own = self.entry(entry).and_then(|e| e.own().ok());
+                let (Some(own), Some(b)) = (own, slot.buf.as_ref()) else {
                     self.free.push(idx as u32);
                     return Err(Self::reject(
                         self.slots[idx].buf.take(),
@@ -415,8 +458,8 @@ impl Queue for WinQueue {
                 // SAFETY: the buffer lives in the slot and the record in the
                 // boxed slot table; neither moves or is released until the
                 // operation completes (`settle` / `process`); `len == buf.len()`.
-                let outcome = unsafe { sys::write_file(&e.handle, b.as_ptr(), len, &slot.ov) };
-                self.settle(idx, outcome);
+                let outcome = unsafe { sys::write_file(&own.handle, b.as_ptr(), len, &slot.ov) };
+                self.settle(idx, own, outcome);
                 Ok(())
             }
             IoOp::Read { file, offset, buf } => {
@@ -433,16 +476,17 @@ impl Queue for WinQueue {
                     }
                 };
                 let idx = self.take_slot(tag, Kind::Read, Some(buf), entry, offset)?;
+                let own = self.entry(entry).and_then(|e| e.own().ok());
                 let slot = &mut self.slots[idx];
-                let (Some(Some(e)), Some(b)) = (self.files.get(entry), slot.buf.as_mut()) else {
+                let (Some(own), Some(b)) = (own, slot.buf.as_mut()) else {
                     let buf = slot.buf.take();
                     self.free.push(idx as u32);
                     return Err(Self::reject(buf, ERROR_INVALID_PARAMETER));
                 };
                 // SAFETY: as for the write; only the kernel touches the buffer
                 // until the completion is observed.
-                let outcome = unsafe { sys::read_file(&e.handle, b.as_mut_ptr(), len, &slot.ov) };
-                self.settle(idx, outcome);
+                let outcome = unsafe { sys::read_file(&own.handle, b.as_mut_ptr(), len, &slot.ov) };
+                self.settle(idx, own, outcome);
                 Ok(())
             }
             IoOp::FlushData { file } => {
@@ -460,10 +504,7 @@ impl Queue for WinQueue {
                 };
                 let idx = self.take_slot(tag, Kind::Flush, None, entry, 0)?;
                 let result = match self.entry_mut(entry) {
-                    Some(e) => {
-                        file::flush_data(e.flush.as_deref(), e.flush_mode, &mut e.flush_status)
-                            .map(|()| 0)
-                    }
+                    Some(e) => e.flush().map(|()| 0),
                     None => Err(sys::win32(ERROR_INVALID_PARAMETER)),
                 };
                 self.finish(idx, result);
@@ -526,8 +567,8 @@ impl Drop for WinQueue {
         }
         self.draining = true;
         for e in self.files.iter().flatten() {
-            if e.in_flight > 0 {
-                sys::cancel_io(&e.handle);
+            if let Some(own) = &e.held {
+                sys::cancel_io(&own.handle);
             }
         }
         while self.kernel_pending > 0 {
@@ -571,5 +612,32 @@ mod tests {
         assert_eq!(q.wait(1, &mut out).unwrap(), 0);
         t.join().unwrap();
         q.kernel_pending = 0;
+    }
+
+    /// A file loses a queue's handle when the queue drops, or needs the
+    /// place for another file; other queues' stay.
+    #[test]
+    fn test_a_file_loses_the_handles_of_a_queue_done_with_it() {
+        let base = std::env::temp_dir().join(format!("sio-win-queues-{}", std::process::id()));
+        let _gone = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let open = |n: usize| {
+            let path = base.join(format!("f{n}"));
+            WinFile::open(&path, store_io_platform::FileMode::ReadWrite, true).unwrap()
+        };
+        let mut a = WinQueue::new(QueueConfig::default()).unwrap();
+        let mut b = WinQueue::new(QueueConfig::default()).unwrap();
+        let files: Vec<WinFile> = (0..=FILES_PER_QUEUE).map(open).collect();
+        for f in &files {
+            let _at = a.entry_for(f).unwrap();
+        }
+        let _at = b.entry_for(&files[1]).unwrap();
+        let held = |i: usize| files[i].inner.queues();
+        assert_eq!((held(0), held(1), held(FILES_PER_QUEUE)), (0, 2, 1));
+        assert_eq!(a.open_files(), FILES_PER_QUEUE);
+        drop(a);
+        assert_eq!((held(0), held(1), held(FILES_PER_QUEUE)), (0, 1, 0));
+        drop((b, files));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

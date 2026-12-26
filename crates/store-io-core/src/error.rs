@@ -243,15 +243,17 @@ pub enum NotWrittenCause {
     /// lost): it refuses transactions until the rollback is accepted
     /// (`docs/FORMAT.md` section 22). Nothing was written.
     RollbackPending,
-    /// A replace's target name is being deleted by another handle or
-    /// process, so the rename over it failed and changed nothing: the
-    /// target is untouched (the replace's temporary file, its own scratch,
+    /// Windows: another handle or process holds the name a replace or a
+    /// remove was to change, so the change failed and changed nothing: the
+    /// target is untouched (a replace's temporary file, its own scratch,
     /// was written and is removed again), and the handle is not poisoned.
-    /// Windows keeps a removed file's name until the remover's handle
+    /// Either a program has the file open without sharing deletes (some
+    /// backup and scanning tools), or the file is being deleted: Windows
+    /// keeps a removed file's name until the remover's handle
     /// closes; on a volume without POSIX delete semantics (FAT, some
     /// network shares) until the file's last handle closes, which may be
     /// another `Directory` handle's cached reader of the name (its
-    /// `forget(name)` releases it). Replace again once the name is free. A
+    /// `forget(name)` releases it). Call again once the name is free. A
     /// variant of its own: nothing was refused (`InvalidName`, `NotReady`)
     /// and I/O was issued (not `Interrupted`); the name was busy.
     NameBusy,
@@ -294,7 +296,7 @@ impl fmt::Display for NotWrittenCause {
                 "the shadow region reports a rollback: accept it before committing"
             }
             Self::NameBusy => {
-                "the target name is being deleted by another handle: the target was not replaced"
+                "another handle or program holds the name (it is being deleted, or is open without sharing deletes): the target was not changed"
             }
             Self::SwapPending => {
                 "the directory holds a copy's source stamp and no store: finish the swap out of it, or remove store.sio.source"
@@ -498,7 +500,7 @@ pub enum Error {
     /// and are durable, then the next was refused for `cause` before it
     /// changed anything, and no later one was tried. This call poisoned
     /// nothing. Today only `Directory::replace_batch` returns it, when a
-    /// rename meets a name another handle is removing (`NameBusy`, Windows)
+    /// rename meets a name another handle holds (`NameBusy`, Windows)
     /// after `done` renames, which it flushes first.
     ///
     /// Not `NotWritten`: `done` targets changed, so the batch is not

@@ -188,7 +188,7 @@ No new features. The documentation brought up to date, the code cleaned and poli
 Exit criteria:
 - [ ] Every document matches the code it describes.
 - [ ] Every performance gate green on CI and the dev box, with the margins published.
-- [ ] Fuzz campaigns run on every decoder.
+- [x] Fuzz campaigns run on every decoder. (14 targets, 2 h each on Linux, about 16.5 billion runs, 2026-12-26: no crash, hang or memory limit reached.)
 
 ---
 

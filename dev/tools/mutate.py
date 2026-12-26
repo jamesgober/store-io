@@ -3284,6 +3284,16 @@ M = [
     ("crates/store-io-posix/src/probe/identity.rs", '                id.complete = false;\n                all = false;', '                id.complete = false;', LINUX_ID),
     ("crates/store-io-posix/src/probe/identity.rs", '                id.complete = false;\n                all = false;', '                all = false;', LINUX_ID),
     ("crates/store-io-posix/src/probe/identity.rs", '            all &= backing_device(leaf)', '            all |= backing_device(leaf)', LINUX_ID),
+ # D-211: an export's writes gathered on NTFS and ReFS while quiet.
+ (FILE_SINK_SRC, '        self.gathers = matches!(ev.fs.kind, FsKind::Ntfs | FsKind::Refs);', '        self.gathers = matches!(ev.fs.kind, FsKind::Ntfs);', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '        self.gathers = matches!(ev.fs.kind, FsKind::Ntfs | FsKind::Refs);', '        self.gathers = matches!(ev.fs.kind, FsKind::Ntfs | FsKind::Refs | FsKind::Ext4);', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '                    .max(self.base)\n                    .min(self.piece)', '                    .max(self.piece)\n                    .min(self.piece)', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '                    .max(self.base)\n                    .min(self.piece)', '                    .max(self.base)', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '        if len > self.base {\n', '        if len > self.base && false {\n', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '            && self.next_len() == self.base\n', '', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '                self.limit = self.next_len();', '                self.limit = self.base;', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '                self.stage_cut = span_cut(self.at, self.limit);', '                self.stage_cut = span_cut(self.at, self.base);', FILE_SINK_LIB),
+ (FILE_SINK_SRC, '        // What is staged first (whole blocks: no padding written).\n        self.drain_stage(false)?;', '        // What is staged first (whole blocks: no padding written).', FILE_SINK_LIB),
 ]
 
 def kill_stuck_tests():

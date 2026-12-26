@@ -150,6 +150,18 @@ The advice was wrong, not the code: no copy or import changes its source.
   of the extent map; an open that finds sharing reads the map once, not
   twice.
 
+- Engine: **an export to `FileSink` on NTFS and ReFS writes up to 1 MiB
+  at once while the device group does not pace** (no commit is active, or
+  pacing is off), not 256 KiB. NTFS performs a new file's writes one at a
+  time, so fewer, larger writes are usually faster: on the development
+  PC's NTFS drive the medians of four comparisons, 256 MiB in 34 regions,
+  were 1.7 to 2.5 times the old ones (150 MB/s against 88 in G21's own
+  measurement, 40 exports each). That drive's rate moves several-fold
+  within minutes, and in one of G21's four runs the old code was the
+  faster. G21's 80% of fio is still far off on Windows. ReFS
+  is taken to behave the same and was not measured. Beside paced
+  commits, and on every other file system, nothing changes.
+
 ### Removed
 
 - Core: **`Error::Fenced`**, which nothing ever returned: ownership is

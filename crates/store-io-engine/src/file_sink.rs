@@ -32,8 +32,8 @@
 //! I/O, and the stream can spare it (counting every chunk it has lent, the
 //! sink's and its caller's, it keeps one to deliver); anything else (a
 //! slot's object, say, or a chunk the stream cannot spare) is staged in
-//! pieces of the call's piece. A chunk written from goes back to its
-//! stream when its write completes; one whose write's queue is lost (a
+//! pieces of the call's piece, or gathered into larger ones (below). A
+//! chunk written from goes back to its stream when its write completes; one whose write's queue is lost (a
 //! failed wait) stays with that queue, and the stream counts it no longer
 //! lent (it has one buffer fewer) when the sink drops its record (at the
 //! sink's drop). A sink the export stopped for its own reasons holds such
@@ -54,6 +54,19 @@
 //! media error, say) is not told, and holds its writes in flight, at most
 //! [`DEPTH`], until its next call or its drop: drop it once the export
 //! returns.
+//!
+//! **Gathered writes** (D-211). NTFS performs a write past a file's valid
+//! data length one at a time, inside its submit, and every write of a
+//! fresh data file is one: eight in flight are eight in turn, each paying
+//! the call and the device's latency. (ReFS is taken to do the same: not
+//! measured.) There the sink gathers chunks in its stage, while the group
+//! does not pace, into writes of as much as the call could then have in
+//! flight, at most a span (`Pace::lone_piece`, the rule `copy_store`'s
+//! fill follows), at the price of the copy. A gathered write goes out with
+//! none of the sink's others in flight, whatever the file system does.
+//! While the group paces, every write is the call's piece, as elsewhere.
+//! The length is chosen as a stage starts, so one gathered write at most
+//! may follow commits that resume.
 //!
 //! **Syncs, in batches** (D-190). A region's writes are all completed
 //! before its last is padded and its file cut to its length; its file is
@@ -98,6 +111,7 @@ use std::sync::Arc;
 
 use store_io_buf::{BufPool, IoBuf, PoolConfig};
 use store_io_core::error::{Error, ErrorContext, Named, NotWrittenCause, Op, OsError, ReserveTag};
+use store_io_core::evidence::FsKind;
 use store_io_format::crc32c::{crc32c, crc32c_append, crc32c_combine};
 use store_io_format::exportinfo::{self, InfoHeader, RegionRecord, SPAN};
 use store_io_format::meta::{RegionKind, RegionName};
@@ -557,7 +571,9 @@ pub struct FileSinkOptions {
     /// Its pacing on the target's device group: the background fields
     /// ([`StoreOptions::background_io`], pacing and the rest), as a store
     /// on that device would take them. The sink writes at most 1 MiB at
-    /// once whatever `background_io` asks (D-180).
+    /// once whatever `background_io` asks (D-180). On NTFS and ReFS, while
+    /// the group does not pace, it gathers its pieces into single writes
+    /// of up to 1 MiB (D-211).
     pub store: StoreOptions,
     /// How many regions' files are synced together (D-190): the files of
     /// the regions ended since the last sync are flushed, then the
@@ -666,6 +682,12 @@ pub struct FileSink<P: Platform> {
     /// The write block and the staging buffer's size (a multiple of it).
     block: u64,
     piece: usize,
+    /// The call's piece in whole write blocks: the write's length unless it
+    /// is gathered (D-211), and whether the target's file system calls for
+    /// that; and the length at which the stage being filled is written.
+    base: usize,
+    gathers: bool,
+    limit: usize,
     /// The target's direct-I/O memory alignment, and the chunks the
     /// export's stream lends at once (its header's `lend`).
     align: usize,
@@ -741,6 +763,9 @@ impl<P: Platform> FileSink<P> {
             pool: None,
             block: 0,
             piece: 0,
+            base: 0,
+            gathers: false,
+            limit: 0,
             align: 4096,
             lend: 0,
             direct_writes: 0,
@@ -826,6 +851,10 @@ impl<P: Platform> FileSink<P> {
             return Err(refusal());
         };
         self.failure_of(&w)?;
+        if len > self.base {
+            // A gathered write goes out alone (D-211).
+            self.settle_writes()?;
+        }
         // A row of the lane free (writes from chunks share them).
         self.make_room(&w)?;
         // Admitted first (a refusal keeps the staging buffer).
@@ -914,10 +943,25 @@ impl<P: Platform> FileSink<P> {
         self.failure_of(w)
     }
 
+    /// The length of the next write if its bytes allow: the call's piece, or
+    /// on a target that calls for gathered writes (D-211) as many of its
+    /// pieces as it may have in flight now, at most the stage.
+    fn next_len(&self) -> usize {
+        match &self.pace {
+            Some(p) if self.gathers => {
+                let block = self.block as usize;
+                (p.lone_piece(self.piece) / block * block)
+                    .max(self.base)
+                    .min(self.piece)
+            }
+            _ => self.base,
+        }
+    }
+
     /// Whether `c` may be written from its own buffer (see the module's
-    /// "Writes"): the stage empty or ending on a block, its bytes from its
-    /// buffer's start, whole blocks, at most the call's piece, and its
-    /// buffer aligned for the target. Whether the stream can spare it is
+    /// "Writes"): no gathered write due, the stage empty or ending on a
+    /// block, its bytes from its buffer's start, whole blocks, at most the
+    /// call's piece, and its buffer aligned for the target. Whether the stream can spare it is
     /// [`Self::accept`]'s to check, after collecting what has completed.
     fn direct_ok(&self, c: &Chunk) -> bool {
         let bytes = c.bytes();
@@ -927,8 +971,9 @@ impl<P: Platform> FileSink<P> {
             && c.starts_its_buffer()
             && n > 0
             && n % block == 0
-            && n <= self.piece
+            && n <= self.base
             && (bytes.as_ptr() as usize) % self.align == 0
+            && self.next_len() == self.base
     }
 
     /// Writes `chunk` from its own buffer, or stages its bytes: staged too
@@ -1062,9 +1107,11 @@ impl<P: Platform> FileSink<P> {
         /// a core's L1 and L2 between the two.
         const SLICE: usize = 32 << 10;
         while !bytes.is_empty() {
-            if self.fill == 0 && !info_file {
-                // A new stage: where the span it starts in ends.
-                self.stage_cut = span_cut(self.at, self.piece);
+            if self.fill == 0 {
+                // A new stage: its length, and where the span it starts in
+                // ends.
+                self.limit = self.next_len();
+                self.stage_cut = span_cut(self.at, self.limit);
             }
             let Some(b) = self.stage.as_mut() else {
                 return Err(not_written(
@@ -1072,7 +1119,7 @@ impl<P: Platform> FileSink<P> {
                     ErrorContext::default(),
                 ));
             };
-            let n = bytes.len().min(self.piece - self.fill).min(SLICE);
+            let n = bytes.len().min(self.limit - self.fill).min(SLICE);
             let src = &bytes[..n];
             if !info_file {
                 let (h, t) = src.split_at(self.stage_cut.saturating_sub(self.fill).min(n));
@@ -1082,8 +1129,8 @@ impl<P: Platform> FileSink<P> {
             b.as_mut_capacity()[self.fill..self.fill + n].copy_from_slice(src);
             self.fill += n;
             bytes = &bytes[n..];
-            if self.fill == self.piece {
-                self.write_stage(self.piece, self.piece, info_file)?;
+            if self.fill == self.limit {
+                self.write_stage(self.limit, self.limit, info_file)?;
                 self.fill = 0;
             }
         }
@@ -1157,7 +1204,15 @@ impl<P: Platform> FileSink<P> {
         let piece = self.pace.as_ref().map_or(UNPACED_PIECE, Pace::piece);
         // At most a span (D-180), so a write crosses at most one span's
         // end (a block is at most 64 KiB, so it still fits).
-        self.piece = (piece as u64).max(self.block).next_power_of_two().min(SPAN) as usize;
+        self.base = (piece as u64).max(self.block).next_power_of_two().min(SPAN) as usize;
+        // Writes past the valid data length are performed one at a time
+        // there, whatever is in flight (D-211).
+        self.gathers = matches!(ev.fs.kind, FsKind::Ntfs | FsKind::Refs);
+        self.piece = if self.gathers {
+            SPAN as usize
+        } else {
+            self.base
+        };
         let align = [
             4096,
             ev.fs.dio_mem_align as usize,
@@ -1169,17 +1224,19 @@ impl<P: Platform> FileSink<P> {
         .next_power_of_two();
         self.align = align;
         self.lend = header.lend;
+        // Gathered, one stage is written while the next fills (D-211).
+        let stages = if self.gathers { 2 } else { DEPTH };
         let pool = BufPool::new(&PoolConfig::uniform(
             align.min(self.piece),
             self.piece,
             self.piece,
-            DEPTH as u32,
+            stages as u32,
         ))
         .map_err(|_| not_written(NotWrittenCause::PoolExhausted, ErrorContext::default()))?;
         // One buffer to fill and the others for the writes in flight: the
         // lane never holds more than it has rows.
-        let mut free = Vec::with_capacity(DEPTH);
-        for _ in 0..DEPTH {
+        let mut free = Vec::with_capacity(stages);
+        for _ in 0..stages {
             free.push(pool.take(self.piece).map_err(|_| {
                 not_written(NotWrittenCause::PoolExhausted, ErrorContext::default())
             })?);
@@ -1553,6 +1610,8 @@ mod tests {
     use std::sync::Arc;
 
     use store_io_format::meta::FillPattern;
+    use store_io_platform::FileMode;
+    use store_io_sim::world::TraceEvent;
     use store_io_sim::{SimConfig, SimPlatform};
 
     use super::*;
@@ -1679,6 +1738,215 @@ mod tests {
         // The append region's 8 chunks of 128 KiB and its last block, the
         // slot's object staged, the page region's 4 chunks.
         assert_eq!(direct, 13);
+    }
+
+    /// `/out`'s file system said to be `kind` from now on.
+    fn on_fs(p: &SimPlatform, kind: FsKind) {
+        let dir = p.open_dir(Path::new("/db"), false).unwrap();
+        let name = FileName::new(crate::CONTAINER).unwrap();
+        let f = p.open_file(&dir, &name, FileMode::ReadOnly).unwrap();
+        let mut ev = p.probe(&dir, &f).unwrap();
+        ev.fs.kind = kind;
+        p.with_world(|w| w.set_evidence(Some(ev)));
+    }
+
+    /// The writes to region `i`'s data file, as (offset, length).
+    fn data_writes(p: &SimPlatform, i: u32) -> Vec<(u64, u64)> {
+        p.with_world(|w| {
+            let f = w
+                .file_id(&std::path::PathBuf::from("/out"), &data_name(i))
+                .unwrap();
+            w.trace()
+                .iter()
+                .filter_map(|e| match e {
+                    TraceEvent::Write {
+                        file, offset, len, ..
+                    } if *file == f => Some((*offset, *len)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    /// Where a file system performs a fresh file's writes one at a time,
+    /// an export beside quiet commits gathers its chunks into writes of a
+    /// span, every byte where it belongs and each region's end written at
+    /// once (D-211); on another it writes each chunk as it comes.
+    #[test]
+    fn test_a_quiet_export_gathers_its_writes_on_ntfs_and_refs() {
+        let regions = [
+            ((2 << 20) + (3 << 17), Kind::Page),
+            (1000, Kind::Slot),
+            ((1 << 20) + 5000, Kind::Append),
+        ];
+        const S: u64 = 1 << 20;
+        for (i, kind) in [FsKind::Ntfs, FsKind::Refs, FsKind::Ext4]
+            .into_iter()
+            .enumerate()
+        {
+            let (p, s, datas) = zero_copy_store(910 + i as u64, &regions);
+            on_fs(&p, kind);
+            p.with_world(|w| w.advance_clock_ns(6_000_000_000));
+            let (report, direct) = export_checked(&p, &s, &datas, None);
+            assert!(report.complete);
+            let w: Vec<_> = (0..3).map(|i| data_writes(&p, i)).collect();
+            if kind == FsKind::Ext4 {
+                assert_eq!(direct, 19 + 9, "every whole chunk from its buffer");
+                assert!(w[0].iter().all(|&(_, n)| n == 1 << 17), "{w:?}");
+            } else {
+                assert_eq!(direct, 0, "{kind:?}");
+                assert_eq!(w[0], [(0, S), (S, S), (2 * S, 3 << 17)], "{kind:?}");
+                assert_eq!(w[1], [(0, 4096)]);
+                assert_eq!(w[2], [(0, S), (S, 8192)]);
+            }
+        }
+    }
+
+    /// Gathered writes go out one at a time even where the file system
+    /// would take several (reaps held here, so none completes by itself).
+    #[test]
+    fn test_a_gathered_write_goes_out_alone() {
+        let (p, s, log, stream) = by_hand(916);
+        on_fs(&p, FsKind::Ntfs);
+        p.with_world(|w| w.advance_clock_ns(6_000_000_000));
+        let data: Vec<u8> = (0..4u32 << 20).map(|j| (j >> 11) as u8).collect();
+        let mut sink = begun_by_hand(&p, stream.lend(), data.len() as u64);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (out, q) = (Arc::clone(&seen), s.clone());
+        p.with_world(|w| {
+            w.hold_reaps(64);
+            w.set_submit_probe(Some(Arc::new(move || {
+                out.lock().unwrap().push(q.qos().in_flight);
+            })));
+        });
+        for (i, part) in data.chunks(1 << 18).enumerate() {
+            let c = stream
+                .lend_bytes(log.state(), (i << 18) as u64, part)
+                .unwrap();
+            sink.data(c).unwrap();
+        }
+        p.with_world(|w| w.set_submit_probe(None));
+        sink.end_region().unwrap();
+        sink.finish().unwrap();
+        assert_eq!(*seen.lock().unwrap(), [1; 4]);
+        assert!(out_file(&p) == data);
+        let (got, want) = spans_and_file(&p);
+        assert_eq!(got.len(), 4);
+        assert_eq!(got, want);
+    }
+
+    /// Commits that end while a region is exported: its first writes are
+    /// the call's pieces, the gathered ones after them start in the middle
+    /// of a span and cross its end, and every span matches the file.
+    #[test]
+    fn test_gathering_that_starts_mid_span_keeps_every_span() {
+        let (p, _s, log, stream) = by_hand(917);
+        on_fs(&p, FsKind::Ntfs);
+        let data: Vec<u8> = (0..(3u32 << 20) + 5000)
+            .map(|j| (j % 241) as u8 ^ (j >> 13) as u8)
+            .collect();
+        let mut sink = begun_by_hand(&p, stream.lend(), data.len() as u64);
+        for (i, part) in data.chunks(1 << 18).enumerate() {
+            if i == 1 {
+                p.with_world(|w| w.advance_clock_ns(6_000_000_000));
+            }
+            let c = stream
+                .lend_bytes(log.state(), (i << 18) as u64, part)
+                .unwrap();
+            sink.data(c).unwrap();
+        }
+        sink.end_region().unwrap();
+        sink.finish().unwrap();
+        const P: u64 = 1 << 18;
+        const S: u64 = 1 << 20;
+        assert_eq!(
+            data_writes(&p, 0),
+            [(0, P), (P, S), (P + S, S), (P + 2 * S, S - P + 8192)]
+        );
+        assert!(out_file(&p) == data);
+        let (got, want) = spans_and_file(&p);
+        assert_eq!(got.len(), 4);
+        assert_eq!(got, want);
+    }
+
+    /// Beside active commits the same export's writes are the call's
+    /// pieces, none gathered.
+    #[test]
+    fn test_a_paced_export_gathers_nothing_on_ntfs() {
+        let (p, s, datas) = zero_copy_store(913, &[(2 << 20, Kind::Page)]);
+        on_fs(&p, FsKind::Ntfs);
+        let (report, direct) = export_checked(&p, &s, &datas, None);
+        assert!(report.complete);
+        assert_eq!(direct, 16);
+        assert!(data_writes(&p, 0).iter().all(|&(_, n)| n == 1 << 17));
+    }
+
+    /// A gathered write holds no more than the call could have in flight:
+    /// with `background_unpaced` 3, three pieces.
+    #[test]
+    fn test_a_gathered_write_is_at_most_the_call_s_unpaced_pieces() {
+        let p = SimPlatform::new(SimConfig::volatile(914));
+        let o = StoreOptions::default().with_background_unpaced(3);
+        let s = Store::create(p.clone(), Path::new("/db"), o.clone()).unwrap();
+        let data = vec![0x5a_u8; 2 << 20];
+        let r = s.provision_page_region("p0", 2 << 20).unwrap();
+        let _d = r.write_durable(r.pos(0).unwrap(), &data).unwrap();
+        drop(p.open_dir(Path::new("/out"), true).unwrap());
+        on_fs(&p, FsKind::Ntfs);
+        p.with_world(|w| w.advance_clock_ns(6_000_000_000));
+        let mut sink = FileSink::create(
+            p.clone(),
+            Path::new("/out"),
+            FileSinkOptions::default().with_store(o),
+        )
+        .unwrap();
+        assert!(s.export(&mut sink).unwrap().complete);
+        let three = 3 * (256_u64 << 10);
+        assert_eq!(
+            data_writes(&p, 0),
+            [
+                (0, three),
+                (three, three),
+                (2 * three, (2 << 20) - 2 * three)
+            ]
+        );
+    }
+
+    /// Commits that resume while a gathered write fills: it is written as
+    /// it stands before the next chunk goes out from its own buffer, in
+    /// order.
+    #[test]
+    fn test_commits_resuming_end_the_gathering() {
+        let (p, s, log, stream) = by_hand(915);
+        on_fs(&p, FsKind::Ntfs);
+        p.with_world(|w| w.advance_clock_ns(6_000_000_000));
+        let data: Vec<u8> = (0..3 << 18)
+            .map(|j: u32| (j >> 12) as u8 ^ j as u8)
+            .collect();
+        let mut sink = begun_by_hand(&p, stream.lend(), data.len() as u64);
+        for (i, part) in data.chunks(1 << 18).enumerate() {
+            if i == 1 {
+                let t = log.append(&[7; 4096]).unwrap();
+                let _d = log.sync_through(&t).unwrap();
+            }
+            let c = stream
+                .lend_bytes(log.state(), (i << 18) as u64, part)
+                .unwrap();
+            sink.data(c).unwrap();
+        }
+        assert_eq!(sink.direct_writes(), 2);
+        sink.end_region().unwrap();
+        sink.finish().unwrap();
+        const P: u64 = 1 << 18;
+        assert_eq!(data_writes(&p, 0), [(0, P), (P, P), (2 * P, P)]);
+        let got = p
+            .with_world(|w| {
+                w.media_of(&std::path::PathBuf::from("/out"), &data_name(0))
+                    .map(<[u8]>::to_vec)
+            })
+            .unwrap();
+        assert!(got == data);
+        drop((sink, s));
     }
 
     /// A stream lending one chunk at a time is staged whole (no write may
@@ -1991,7 +2259,21 @@ mod tests {
     /// the file.
     #[test]
     fn test_a_sink_asked_for_larger_pieces_writes_at_most_a_span() {
+        for (kind, quiet) in [
+            (FsKind::Sim, false),
+            (FsKind::Ntfs, false),
+            (FsKind::Ntfs, true),
+        ] {
+            larger_pieces(kind, quiet);
+        }
+    }
+
+    fn larger_pieces(kind: FsKind, quiet: bool) {
         let (p, _s, log, stream) = by_hand(954);
+        on_fs(&p, kind);
+        if quiet {
+            p.with_world(|w| w.advance_clock_ns(6_000_000_000));
+        }
         let mut o = FileSinkOptions::default();
         o.store.max_io = 8 << 20;
         o.store.background_io = 4 << 20;

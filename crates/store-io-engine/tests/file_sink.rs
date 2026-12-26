@@ -8,13 +8,14 @@
 use std::path::{Path, PathBuf};
 
 use store_io_core::error::{Error, NotWrittenCause, Op, ReserveTag};
+use store_io_core::evidence::FsKind;
 use store_io_engine::{
-    Chunk, ExportError, ExportHeader, ExportOptions, ExportReport, ExportSink, FileSink,
+    CONTAINER, Chunk, ExportError, ExportHeader, ExportOptions, ExportReport, ExportSink, FileSink,
     FileSinkOptions, REGIONS_INFO, RegionInfo, RegionOptions, SinkError, Store, StoreOptions,
 };
 use store_io_format::crc32c::crc32c;
 use store_io_format::exportinfo::{self, SPAN};
-use store_io_platform::{Owner, Platform};
+use store_io_platform::{FileMode, FileName, Owner, Platform};
 use store_io_sim::{SimConfig, SimPlatform};
 
 const DIR: &str = "/db";
@@ -1585,12 +1586,33 @@ fn test_spans_are_the_same_whoever_takes_the_crc() {
     assert!(infos[0] == infos[1], "the same record either way");
 }
 
+/// The store's file system said to be NTFS from now on.
+fn on_ntfs(p: &SimPlatform) {
+    let dir = p.open_dir(Path::new(DIR), false).unwrap();
+    let name = FileName::new(CONTAINER).unwrap();
+    let f = p.open_file(&dir, &name, FileMode::ReadOnly).unwrap();
+    let mut ev = p.probe(&dir, &f).unwrap();
+    ev.fs.kind = FsKind::Ntfs;
+    p.with_world(|w| w.set_evidence(Some(ev)));
+}
+
 /// Random shapes (D-180): region lengths that are and are not whole blocks
 /// or spans, the source's pieces and the sink's (up to 4 MiB asked, capped
 /// at a span), completions in any order, reaps held so writes stay in
 /// flight together, digests on or off: every span matches its file.
 #[test]
 fn test_spans_match_the_files_over_random_shapes() {
+    random_shapes(false);
+}
+
+/// The same shapes on NTFS with commits quiet, the sink's writes gathered
+/// (D-211).
+#[test]
+fn test_spans_match_the_files_over_random_shapes_gathered() {
+    random_shapes(true);
+}
+
+fn random_shapes(gathered: bool) {
     let mut x: u64 = 0x5EED_D179;
     let mut next = move |n: u64| {
         x ^= x << 13;
@@ -1620,6 +1642,10 @@ fn test_spans_match_the_files_over_random_shapes() {
             .commit(&stamped(seed + 2, 1 + next(3000) as usize))
             .unwrap();
         out_dir(&p);
+        if gathered {
+            on_ntfs(&p);
+            p.with_world(|w| w.advance_clock_ns(6_000_000_000));
+        }
         p.with_world(|w| {
             w.set_digests(next(4) != 0);
             w.hold_reaps(next(64));

@@ -374,12 +374,15 @@ On Linux, CI replays a workload on a real ext4 and XFS through a `dm-log-writes`
 
 `dev/tools/mutate.py` holds a list of deliberate defects in the integrity code (each flush, barrier, poison, directory sync, generation bump, and each rule of the open's judgement), each paired with the tests that must catch it. A guard held in layers (an early refusal backed by a later one before any I/O, so removing either alone changes nothing) has a joint entry that removes every layer at once; a check no outside path can reach (behind a store-wide refusal that has its own entry), an invariant, or an exactness rule that loses nothing when broken is listed in the file with why it has no entry. The Mutation workflow runs the whole list (in eight shards) on every push to `main` or `dev` that touches the crates, and a defect that survives, or one that no longer applies, fails it.
 
+### Fuzzing
+
+Every decoder of bytes read from a disk or a file has a fuzz target (`fuzz/fuzz_targets/`, 14 of them). CI runs each for 60 s on every push. For 0.7 each also ran for 2 hours on Linux, about 16.5 billion runs in all, with no crash, hang or memory limit reached.
+
 ### Planned
 
 These are on the [roadmap](../dev/ROADMAP.md) and the [later list](../dev/TODO.md):
 
 - **Power-cut certification** (0.9, before the 1.0 API and format freeze): a rig that cuts the test machine's power while a second machine logs acknowledgements (a whole-machine cut leaves the drive the power supply's hold-up time, often 10-20 ms, which can hide a drive that acknowledges flushes it has not done; cutting the drive's own power is the stronger test, and is the follow-up); at least 500 cycles per device class and 3,000 per certified model and firmware, with the rig logs published with the release. Until then, no store-io receipt has been checked against a real power cut.
-- **Fuzz campaigns** (0.7): long runs on every decoder. Until then CI runs each fuzz target briefly on every push.
 
 Source: [`crates/store-io-sim/`](../crates/store-io-sim/), [`crates/store-io-engine/tests/`](../crates/store-io-engine/tests/), [`crates/store-io-format/src/slot.rs`](../crates/store-io-format/src/slot.rs) (tests), [`crates/store-io-engine/src/domain/mod.rs`](../crates/store-io-engine/src/domain/mod.rs), [`crates/store-io-engine/src/frontier.rs`](../crates/store-io-engine/src/frontier.rs), [`crates/store-io-engine/src/gate.rs`](../crates/store-io-engine/src/gate.rs), [`crates/store-io-buf/src/queue.rs`](../crates/store-io-buf/src/queue.rs), [`crates/store-io-buf/src/stack.rs`](../crates/store-io-buf/src/stack.rs), [`crates/store-io-engine/src/receipt.rs`](../crates/store-io-engine/src/receipt.rs) (compile-fail tests), [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), [`tests/crash.rs`](../tests/crash.rs), [`dev/tools/mutate.py`](../dev/tools/mutate.py), [`.github/workflows/mutation.yml`](../.github/workflows/mutation.yml), [`dev/ROADMAP.md`](../dev/ROADMAP.md), [`dev/TODO.md`](../dev/TODO.md)
 

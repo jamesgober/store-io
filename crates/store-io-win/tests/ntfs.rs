@@ -655,7 +655,9 @@ fn test_a_queue_lets_a_closed_file_go() {
     // submit).
     let mut pending = 0;
     for i in 0..200u64 {
-        let f = fx.p.create_file(&fx.dir, &name("w.sio")).unwrap();
+        // A name of its own: a scanner may hold the last round's file.
+        let w = format!("w{i}.sio");
+        let f = fx.p.create_file(&fx.dir, &name(&w)).unwrap();
         fx.p.allocate(&f, 4 * BLOCK as u64).unwrap();
         for at in 0..4 {
             let at = at * BLOCK as u64;
@@ -685,9 +687,9 @@ fn test_a_queue_lets_a_closed_file_go() {
             }
         }
         assert_eq!(q.open_files(), 0);
-        let seen = std::fs::read(fx.path.join("w.sio")).unwrap();
+        let seen = std::fs::read(fx.path.join(&w)).unwrap();
         assert!(seen[..4 * BLOCK].iter().all(|b| *b == i as u8));
-        fx.p.unlink(&fx.dir, &name("w.sio")).unwrap();
+        let _cleanup = fx.p.unlink(&fx.dir, &name(&w));
     }
     assert!(pending > 0, "no file was closed with a write in the kernel");
     // The queue gone first: the file keeps none of its handles.

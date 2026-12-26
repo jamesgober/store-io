@@ -114,8 +114,8 @@ impl SwapOptions {
 /// `NotWritten(LossyCopy)` for losses not accepted; `Unsupported {
 /// Platform }` if the two directories are on different file systems or
 /// the platform cannot rename across them (nothing moved);
-/// `NotWritten(NameBusy)` while another program has the source open without
-/// sharing deletes (Windows; nothing moved: run it again); `Io` for a
+/// `NotWritten(NameBusy)` while another program has the source or the copy
+/// open without sharing deletes (Windows; nothing moved: run it again); `Io` for a
 /// failure before the rename (nothing moved), or while removing the
 /// copy's name or the stamp after it (the swap is made: run it again to
 /// finish); `DurabilityUnknown` if the rename or a directory sync after
@@ -194,7 +194,8 @@ pub fn swap_into<P: Platform>(
     }
 
     // The copy, locked exclusively, as it was closed.
-    let (copy, _copy_held) = locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;
+    let (copy, _copy_held) =
+        locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;
     let c = read_volume(p, &cdir, &copy)?;
     let as_closed = View {
         volume: stamp.copy_volume,
@@ -212,7 +213,8 @@ pub fn swap_into<P: Platform>(
     }
 
     // The source, locked shared: the file its name holds now, the stamp's.
-    let (source, _source_held) = locked_container(p, &sdir, &container, FileMode::ReadOnly, true)?;
+    let (source, _source_held) =
+        locked_container(p, &sdir, &container, FileMode::ReadOnly, true).map_err(held)?;
     let sid = p.file_identity(&source).map_err(|raw| io(Op::Open, raw))?;
     // The file it locked is the one its name holds (nothing renamed over it
     // before the lock), and the stamp's.
@@ -254,6 +256,17 @@ pub fn swap_into<P: Platform>(
     }
     finish(p, &sdir, &cdir, &stamp_name)?;
     Ok(report(false))
+}
+
+/// An open refused because another program holds the file (Windows), before
+/// anything moved: busy, as the rename's own refusal is.
+fn held(e: Error) -> Error {
+    match e {
+        Error::Io {
+            op: Op::Open, raw, ..
+        } if is_name_busy(raw) => refused(NotWrittenCause::NameBusy),
+        e => e,
+    }
 }
 
 /// After the rename: the source's directory synced (the new store's name

@@ -1281,8 +1281,8 @@ pub fn copy_store(
 /// directory given twice;
 /// `NotWritten(NoStamp)`, `NotWritten(LossyCopy)`; `Unsupported` for two
 /// file systems; `NotWritten(NameBusy)` while another program has the
-/// source open without sharing deletes (Windows; nothing moved, run it
-/// again); `DurabilityUnknown` if the rename or a directory sync
+/// source or the copy open without sharing deletes (Windows; nothing
+/// moved, run it again); `DurabilityUnknown` if the rename or a directory sync
 /// after it failed (run it again).
 pub fn swap_into(
     copy_dir: impl AsRef<Path>,

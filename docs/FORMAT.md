@@ -1770,7 +1770,7 @@ A record that passes has exactly one encoding: decoding and encoding it again gi
 - `2B` plus each region's data, summed as for `total`, never passes `total`;
 - the target can hold the block size.
 
-**Other versions.** Every version keeps the magic and the version where they are and ends with the CRC-32C of all the bytes before it, so a reader can tell a whole record of a newer version from a damaged one. `FileSource` answers the first with `Unsupported(FormatVersion)` (from 0.7.1; before, `Corruption(Metadata)`).
+**Other versions.** Every version keeps the magic and the version where they are and ends with the CRC-32C of all the bytes before it, so a reader can tell a whole record of a newer version from a damaged one. (A record outside the lengths this version reads, under 68 bytes or over 1 GiB, is `Corruption(Metadata)` whatever its version.) `FileSource` answers the first with `Unsupported(FormatVersion)` (from 0.7.1; before, `Corruption(Metadata)`).
 
 A restore checks the counts, and the target's free space against `total`, before it creates anything. It then builds the store under a temporary name, and what fails later (the target's block size, a region's record, a span's CRC) leaves no store under the target's own name.
 

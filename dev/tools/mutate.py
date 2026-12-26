@@ -2785,14 +2785,14 @@ M = [
  (SWAP_SRC, '            finish(p, &sdir, &cdir, &stamp_name)?;\n            return Ok(report(true));\n        }\n        (Some(c)', '            finish(p, &sdir, &cdir, &stamp_name)?;\n            return Ok(report(false));\n        }\n        (Some(c)', SWAPT),
  (SWAP_SRC, '            p.unlink(&cdir, &container)\n                .map_err(|raw| io(Op::Unlink, raw))?;\n', '            let _ = &container;\n', SWAPT),
  (SWAP_SRC, '        (Some(c), Some(s)) if c == s => {', '        (Some(c), Some(s)) if c == s && false => {', SWAPT),
- (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;', 'locked_container(p, &cdir, &container, FileMode::ReadWrite, true)?;', SWAPT),
- (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;', 'locked_container(p, &cdir, &container, FileMode::ReadOnly, false)?;', SWAPT),
+ (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, &cdir, &container, FileMode::ReadWrite, true).map_err(held)?;', SWAPT),
+ (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, &cdir, &container, FileMode::ReadOnly, false).map_err(held)?;', SWAPT),
  (SWAP_SRC, '        generation: stamp.copy_generation,', '        generation: stamp.copy_generation + 1,', SWAPT),
  (SWAP_SRC, '        owner_generation: stamp.copy_owner_generation,', '        owner_generation: stamp.copy_owner_generation + 1,', SWAPT),
  (SWAP_SRC, '        clean: true,', '        clean: false,', SWAPT),
  (SWAP_SRC, '            generation: stamp.copy_other_generation,', '            generation: stamp.copy_other_generation + 1,', SWAPT),
  (SWAP_SRC, '    if c != as_closed {', '    if false && c != as_closed {', SWAPT),
- (SWAP_SRC, 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true)?;', 'locked_container(p, &sdir, &container, FileMode::ReadOnly, false)?;', SWAPT),
+ (SWAP_SRC, 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true).map_err(held)?;', 'locked_container(p, &sdir, &container, FileMode::ReadOnly, false).map_err(held)?;', SWAPT),
  (SWAP_SRC, '    if identity_at(p, &sdir, &container)? != Some(sid) || sid != stamped {', '    if sid != stamped {', SWAPT),
  (SWAP_SRC, '    if identity_at(p, &sdir, &container)? != Some(sid) || sid != stamped {', '    if identity_at(p, &sdir, &container)? != Some(sid) || (sid != stamped && false) {', SWAPT),
  (SWAP_SRC, '        volume: stamp.source_file_volume,', '        volume: stamp.source_file_volume ^ 1,', SWAPT),
@@ -3330,6 +3330,9 @@ M = [
  ('crates/store-io-engine/src/directory.rs', '            Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                return Err(not_written(', '            Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                return Err(not_written(', ["-p", "store-io", "--features", "engine", "--test", "native", "test_a_file_held_without"]),
  ('crates/store-io-engine/src/swap.rs', '        Some(Err(raw)) if is_name_busy(raw) =>', '        Some(Err(raw)) if is_name_busy(raw) && false =>', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
  ('crates/store-io-engine/src/file_source.rs', '            InfoError::Version => Error::unsupported(Capability::FormatVersion),', '            InfoError::Version if false => Error::unsupported(Capability::FormatVersion),', ["-p", "store-io-engine", "--test", "import"]),
+ ('crates/store-io-engine/src/swap.rs', '        } if is_name_busy(raw) => refused(NotWrittenCause::NameBusy),', '        } if is_name_busy(raw) && false => refused(NotWrittenCause::NameBusy),', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
+ (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
+ (SWAP_SRC, 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true).map_err(held)?;', 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true)?;', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
 ]
 
 def kill_stuck_tests():

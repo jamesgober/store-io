@@ -612,7 +612,7 @@ impl fmt::Display for Error {
                 what: Capability::FormatVersion,
             } => write!(
                 f,
-                "unsupported: FormatVersion (a newer on-disk format, or a format-1 store \
+                "unsupported: FormatVersion (a store or an export of a newer format, or a format-1 store \
                  opened for writing: format 1 is read-only; copy it to format 2 with \
                  copy_store or `store-io copy`)"
             ),

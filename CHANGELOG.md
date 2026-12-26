@@ -23,8 +23,9 @@
   files, `PartlyApplied`): nothing was changed, the temporary files are
   removed (best effort) and the handle stays usable. Call again after a
   moment; store-io does not retry by itself. `swap_into` had the same
-  fault without a handle to poison, and answers the same: nothing moved,
-  run it again. In every version from 0.3.0 (`swap_into` from 0.6.3).
+  fault without a handle to poison, and answers the same for the old store
+  or the copy so held: nothing moved, run it again. In every version from
+  0.3.0 (`swap_into` from 0.6.3).
 - Windows: a queue kept its own handle to up to 64 of the files it used
   until the queue closed. A `Directory` so held replaced and removed
   versions of its files, with their disk space, and refused other programs

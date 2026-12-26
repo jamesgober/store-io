@@ -185,9 +185,11 @@ Exit criteria:
 
 No new features. The documentation brought up to date, the code cleaned and polished, performance tuned, and everything tested hard. From 0.7 the library is meant to be stable apart from what 0.8 and 0.9 add.
 
+**0.7.0 released 2026-12-26** (`docs/release/v0.7.0.md`): the API settled for 1.0. Options, reports and enums can grow, `docs/API.md` section 20 says what the promise will cover, and `dev/api.txt` lists it, checked in CI.
+
 Exit criteria:
-- [ ] Every document matches the code it describes.
-- [ ] Every performance gate green on CI and the dev box, with the margins published.
+- [x] Every document matches the code it describes. (Each of the five read against the code; every example in the guide and the README compiled by the tests.)
+- [ ] Every performance gate green on CI and the dev box, with the margins published. (CI: green. The dev box, Windows on NTFS: G21, an export to `FileSink`, fails at about 8% of fio's lower side against 80%, because NTFS performs a new file's writes one at a time; 0.8 is to write several files at once. G13b, N appends and one flush against fsys, passed in one run and failed in two: its points are timed one after another and that drive's speed moves several-fold; in 30 alternated rounds a point store-io writes at about the raw rate (`dev/TODO.md`). Open until then.)
 - [x] Fuzz campaigns run on every decoder. (14 targets, 2 h each on Linux, about 16.5 billion runs, 2026-12-26: no crash, hang or memory limit reached.)
 
 ---

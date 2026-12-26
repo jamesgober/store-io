@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
 ### Changed
 
 - Engine and facade: **`StoreOptions` is `#[non_exhaustive]`**, so a
@@ -3702,7 +3704,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.6.8...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/jamesgober/store-io/compare/v0.6.8...v0.7.0
 [0.6.8]: https://github.com/jamesgober/store-io/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/jamesgober/store-io/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/jamesgober/store-io/compare/v0.6.5...v0.6.6

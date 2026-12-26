@@ -2603,7 +2603,7 @@ M = [
  ('crates/store-io-engine/src/unshare.rs', '                if self.shared_in(at, n) != Tri::No {\n                    let _held', '                if true {\n                    let _held', UNSHARE_RACE_T),
  ('crates/store-io-engine/src/unshare.rs', '                p.lone_piece(usize::try_from(most).unwrap_or(usize::MAX)) as u64', '                p.lone_piece(usize::try_from(most).unwrap_or(usize::MAX)).min(p.piece()) as u64', SHARED_T),
  ('crates/store-io-engine/src/unshare.rs', '        let most = (self.chunk() as u64).min(1 << 20).max(block);', '        let most = (self.chunk() as u64).min(1 << 30).max(block);', SHARED_T),
- ('crates/store-io-engine/src/unshare.rs', '                        None => return Err(unsupported),', '                        None => return Err(Error::Unsupported { what: Capability::Clone }),', SHARED_T),
+ ('crates/store-io-engine/src/unshare.rs', '                        None => return Err(unsupported),', '                        None => return Err(Error::unsupported(Capability::Clone)),', SHARED_T),
  ('crates/store-io-engine/src/unshare.rs', '                        Some(Err(raw)) if is_clone_unsupported(raw) => return Err(unsupported),', '                        Some(Err(raw)) if is_clone_unsupported(raw) && false => return Err(unsupported),', SHARED_T),
  ('crates/store-io-engine/src/unshare.rs', '                            return Err(space_err(Op::Allocate, raw, 0));', '                            return Err(space_err(Op::Release, raw, 0));', SHARED_T),
  ('crates/store-io-engine/src/unshare.rs', '                            *tried = true;\n                            return Err(space_err', '                            return Err(space_err', SHARED_T),

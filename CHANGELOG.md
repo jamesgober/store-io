@@ -100,7 +100,8 @@
   reported** in `MetadataReport::lost_header_writes`, after a crash too,
   unless it was the pair's second version, which cannot be told from one
   never written. The older version was served and nothing said so, in 0.5
-  and 0.6.
+  and 0.6. An erased older copy is listed too, as the blank cannot show
+  its age.
 
 ### Removed
 

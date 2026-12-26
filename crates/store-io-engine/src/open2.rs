@@ -499,7 +499,7 @@ pub(crate) fn check_regions<Q: Queue>(
                 // Every pair starts in slot A at generation 1 and alternates:
                 // no history leaves the other slot blank, but for slot B
                 // before its first write (as for the metadata pairs, spec
-                // section 9). An erased copy may have held the newest version.
+                // §7). An erased copy may have held the newest version.
                 let erased = status == store_io_format::slot::SlotStatus::Blank
                     && !(other == 1 && info.generation == 1);
                 if newer || damaged || erased {

@@ -170,12 +170,14 @@ Mirror writes, dependent writes, multi-device barriers, flush-sharing certificat
 
 **0.6.7 released 2026-12-26** (`docs/release/v0.6.7.md`): NUMA placement of a store's pool and flush thread on its device's node, asked for with `HostOptions`, never failing an open, and a `Registrar` told of every arena the store maps.
 
-The 0.6.x releases, in order: the export's speed, with G21 gated at 80% (0.6.1); range clone and unshare (0.6.2); copy-and-swap (0.6.3); write-combining append regions (0.6.4); shadow paging (0.6.5); many-file mode (0.6.6); NUMA and the registration hook (0.6.7); flush-sharing conformance per file system, then the exit gate.
+**0.6.8 released 2026-12-26** (`docs/release/v0.6.8.md`): files being deleted on Windows: a replace over such a name is refused cleanly and can be retried, where it poisoned the handle; flush sharing measured per file system on CI (ext4, XFS); the 0.6 docs completed.
+
+The 0.6.x releases, in order: the export's speed, with G21 gated at 80% (0.6.1); range clone and unshare (0.6.2); copy-and-swap (0.6.3); write-combining append regions (0.6.4); shadow paging (0.6.5); many-file mode (0.6.6); NUMA and the registration hook (0.6.7); flush-sharing conformance per file system, and the exit gate (0.6.8).
 
 Exit criteria:
-- [ ] At least 90% of summed per-device fio on the devices available.
-- [ ] Commit-class p99 at most 2x idle p99 under background load.
-- [ ] Flush-sharing conformance per filesystem and kernel.
+- [x] At least 90% of summed per-device fio on the devices available (G17, CI's multi-device job).
+- [x] Commit-class p99 at most 2x idle p99 under background load (G19, CI's calibrated device).
+- [x] Flush-sharing conformance per filesystem and kernel (`docs/PLATFORMS.md`: ext4 and XFS on CI's kernel; the others are listed there as not measured).
 
 ---
 

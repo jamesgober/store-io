@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-26
+
 **Do not delete a source store because a copy or an import returned
 `AlreadyExists`.** The docs of `copy_store` (0.5.0 to 0.6.7) and of
 `import` (0.6.0 to 0.6.7) said that after `DurabilityUnknown` you could
@@ -3479,7 +3481,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.6.7...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.6.8...HEAD
+[0.6.8]: https://github.com/jamesgober/store-io/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/jamesgober/store-io/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/jamesgober/store-io/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/jamesgober/store-io/compare/v0.6.4...v0.6.5

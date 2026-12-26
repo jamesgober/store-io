@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [0.6.7] - 2026-12-26
+
 ### Added
 
 - Engine and facade: **NUMA placement** (V12, PLANNING R5.11) and a
@@ -3369,7 +3371,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.6.6...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.6.7...HEAD
+[0.6.7]: https://github.com/jamesgober/store-io/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/jamesgober/store-io/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/jamesgober/store-io/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/jamesgober/store-io/compare/v0.6.3...v0.6.4

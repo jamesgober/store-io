@@ -168,7 +168,9 @@ Mirror writes, dependent writes, multi-device barriers, flush-sharing certificat
 
 **0.6.6 released 2026-12-26** (`docs/release/v0.6.6.md`): many-file directory mode: `Directory::replace_batch` replaces many files with one directory flush, each whole after a crash, and `read` keeps up to `open_budget` files open.
 
-The 0.6.x releases, in order: the export's speed, with G21 gated at 80% (0.6.1); range clone and unshare (0.6.2); copy-and-swap (0.6.3); write-combining append regions (0.6.4); shadow paging (0.6.5); many-file mode (0.6.6); NUMA and the registration hook; flush-sharing conformance per file system, then the exit gate.
+**0.6.7 released 2026-12-26** (`docs/release/v0.6.7.md`): NUMA placement of a store's pool and flush thread on its device's node, asked for with `HostOptions`, never failing an open, and a `Registrar` told of every arena the store maps.
+
+The 0.6.x releases, in order: the export's speed, with G21 gated at 80% (0.6.1); range clone and unshare (0.6.2); copy-and-swap (0.6.3); write-combining append regions (0.6.4); shadow paging (0.6.5); many-file mode (0.6.6); NUMA and the registration hook (0.6.7); flush-sharing conformance per file system, then the exit gate.
 
 Exit criteria:
 - [ ] At least 90% of summed per-device fio on the devices available.

@@ -23,11 +23,11 @@ fn same_contents(a: &Store, b: &Store) -> Result<bool, Error> {
         shadow.sort();
         (r, shadow)
     };
-    // Closed cleanly, and nothing damaged, lost or given up. The lists
+    // Closed cleanly (format 1 does not say), and nothing damaged, lost or given up. The lists
     // above leave out only what the open could not use: each check counts.
     let whole = |s: &Store| {
         let table = &s.report().metadata;
-        table.clean_close
+        (table.clean_close || s.report().format == 1)
             && !s.frozen()
             && s.unavailable_regions().is_empty()
             && s.unavailable_shadow_regions().is_empty()

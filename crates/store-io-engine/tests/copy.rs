@@ -29,6 +29,19 @@ use store_io_platform::{FileMode, FileName, Platform};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
 const B: u64 = 4096;
+/// The comparison `docs/GUIDE.md` section 14 gives for a source's removal.
+mod guide {
+    use store_io_core::error::Error;
+    use store_io_format::meta::RegionKind;
+    use store_io_sim::SimPlatform;
+    type Store = store_io_engine::Store<SimPlatform>;
+    include!("include/same_contents.rs");
+
+    pub(super) fn same(a: &Store, b: &Store) -> bool {
+        same_contents(a, b).unwrap()
+    }
+}
+
 /// The source's directory in the copying tests (the target is `DIR`, which
 /// the audit reads); the target's in the refusals (whose crafted sources
 /// are in `DIR`).
@@ -151,7 +164,8 @@ fn same(p: &SimPlatform, src: &Store<SimPlatform>) -> Store<SimPlatform> {
 
 /// A format-1 store copied: format 2, everything kept (zero-size regions
 /// too), keyed fills still keyed (slots too), a slot's region generation 1
-/// however often it was committed, the source never written.
+/// however often it was committed, the source never written; the guide's
+/// comparison, which wants a clean close format 1 does not record, passes.
 #[test]
 fn test_a_format_1_store_is_copied_whole() {
     let p = SimPlatform::new(SimConfig::volatile(1001));
@@ -176,6 +190,7 @@ fn test_a_format_1_store_is_copied_whole() {
     assert_eq!(src.page_region("old").unwrap().generation().get(), 2);
     assert_eq!(src.page_region("empty pages").unwrap().len(), 0);
     let dst = same(&p, &src);
+    assert!(guide::same(&src, &dst), "by the guide's comparison");
     assert!(dst.report().metadata.clean_close, "closed cleanly");
     assert_eq!(dst.page_region("empty pages").unwrap().len(), 0);
     assert_eq!(dst.append_region("empty log").unwrap().len(), 0);
@@ -230,6 +245,7 @@ fn test_a_format_2_store_is_copied_whole() {
     assert_eq!((report.regions, report.source_format), (8, 2));
     let src = Store::open_readonly(p.clone(), Path::new(OTHER), src_opts(2)).unwrap();
     let dst = same(&p, &src);
+    assert!(guide::same(&src, &dst), "by the guide's comparison");
     let c = dst.page_region("capped").unwrap();
     assert_eq!((c.len(), c.capacity()), (16 * B, 64 * B), "the cap kept");
     let e = c.grow(65 * B).unwrap_err();

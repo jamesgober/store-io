@@ -153,10 +153,15 @@ fn sourced(call: &CallState, e: SinkError) -> Error {
 /// and for building the store and its rename: `DurabilityUnknown` if the
 /// rename failed (the store may or may not be in place) or the directory
 /// sync after it did (the store is in place, visible under the target
-/// name, its entry perhaps not yet durable). `complete` is false: open the
-/// store to know it is there, as an `AlreadyExists` from another import
-/// does not say so (a container file of any kind gives it, one another
-/// process is deleting on Windows included).
+/// name, its entry perhaps not yet durable). `complete` is false, and
+/// nothing found there later proves the store durable: keep what it was
+/// made from and import again into another, empty directory.
+///
+/// `AlreadyExists` never says an import is in place: a container file of
+/// any kind gives it, another store's or one another process is deleting
+/// (Windows) included. Do not delete that file; import into another, empty
+/// directory. `docs/GUIDE.md`, section 14, says how to check a store
+/// before removing what it was made from.
 pub fn import<P: Platform + Clone>(
     platform: P,
     dir: &Path,

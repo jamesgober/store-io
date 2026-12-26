@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use store_io::{
-    Directory, DurabilityClass, Error, ReceiptLabel, ScanItem, Store, StoreOptions, Trust,
+    CopyOptions, Directory, DurabilityClass, Error, ReceiptLabel, RegionKind, ScanItem, Store,
+    StoreOptions, Trust,
 };
 
 struct TempDir(PathBuf);
@@ -1065,4 +1066,169 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
     d.replace("m", b"d").unwrap();
     e.replace("m", b"e").unwrap();
     e.remove("m").unwrap();
+}
+
+// The comparison of `docs/GUIDE.md` section 14 (`same_contents`).
+include!("include/same_contents.rs");
+
+/// The guide prints the comparison the tests run, here and in the engine's
+/// tests of damaged sources. (A packaged crate has neither file.)
+#[test]
+fn test_the_guide_prints_the_comparison_tested_here() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if !root.join("crates").exists() {
+        return;
+    }
+    let text = |p: &str| {
+        std::fs::read_to_string(root.join(p))
+            .unwrap()
+            .replace('\r', "")
+    };
+    let code = text("tests/include/same_contents.rs");
+    assert!(text("docs/GUIDE.md").contains(&code));
+    assert!(text("crates/store-io-engine/tests/include/same_contents.rs") == code);
+}
+
+/// A store in `dir` with a region of each kind.
+fn every_kind(dir: &Path, opts: &StoreOptions) -> Store {
+    let s = Store::create(dir, opts.clone()).unwrap();
+    let log = s.provision_append_region("log", 3 << 19).unwrap();
+    log.append_durable(&vec![7; log.block_size() as usize])
+        .unwrap();
+    let pages = s.provision_page_region("pages", 256 << 10).unwrap();
+    let block = vec![9; pages.block_size() as usize];
+    pages
+        .write_durable(pages.pos(64 << 10).unwrap(), &block)
+        .unwrap();
+    s.provision_slot("manifest").unwrap().commit(b"v1").unwrap();
+    s.provision_shadow_region("tree", 64).unwrap();
+    s
+}
+
+/// The guide's way to a source's removal: the copy opened for writing and
+/// compared with the source; a copy that differs in one slot, one page (the
+/// region's last) or by a region more is told.
+#[test]
+fn test_a_copy_is_compared_with_its_source_before_the_source_goes() {
+    let t = TempDir::new("copy-check");
+    let (from, to) = (t.path().join("from"), t.path().join("to"));
+    std::fs::create_dir(&from).unwrap();
+    let (opts, _) = options_for(&from);
+    drop(every_kind(&from, &opts));
+    let copy_opts = CopyOptions {
+        store: opts.clone(),
+        ..CopyOptions::default()
+    };
+    store_io::copy_store(&from, &to, copy_opts).unwrap();
+    let source = Store::open_readonly(&from).unwrap();
+    let copy = Store::open_with(&to, opts).unwrap();
+    assert!(same_contents(&source, &copy).unwrap());
+    let slot = copy.slot("manifest").unwrap();
+    slot.commit(b"v2").unwrap();
+    assert!(!same_contents(&source, &copy).unwrap(), "a slot");
+    slot.commit(b"v1").unwrap();
+    assert!(same_contents(&source, &copy).unwrap());
+    let pages = copy.page_region("pages").unwrap();
+    let mut kept = vec![0; pages.block_size() as usize];
+    let last = pages.pos(pages.len() - kept.len() as u64).unwrap();
+    pages.read(last, &mut kept).unwrap();
+    pages.write_durable(last, &vec![1; kept.len()]).unwrap();
+    assert!(!same_contents(&source, &copy).unwrap(), "a page");
+    pages.write_durable(last, &kept).unwrap();
+    assert!(same_contents(&source, &copy).unwrap());
+    copy.provision_page_region("more", 64 << 10).unwrap();
+    assert!(!same_contents(&source, &copy).unwrap(), "a region");
+}
+
+/// A target holding a file of another's named `store.sio`, on Windows one
+/// still being deleted too, never makes a copy look finished: the copy is
+/// refused, the file as it was, what the target then opens as is no copy of
+/// the source, and the source is whole. Once the name is free a copy runs.
+#[test]
+fn test_a_foreign_container_never_looks_like_a_finished_copy() {
+    let t = TempDir::new("copy-foreign");
+    let (from, to) = (t.path().join("from"), t.path().join("to"));
+    std::fs::create_dir(&from).unwrap();
+    std::fs::create_dir(&to).unwrap();
+    let (opts, _) = options_for(&from);
+    drop(every_kind(&from, &opts));
+    let run = || {
+        store_io::copy_store(
+            &from,
+            &to,
+            CopyOptions {
+                store: opts.clone(),
+                ..CopyOptions::default()
+            },
+        )
+    };
+    let target = to.join(store_io::CONTAINER);
+    let source_whole = || {
+        let s = Store::open_readonly(&from).unwrap();
+        assert!(same_contents(&s, &s).unwrap());
+        assert_eq!(s.regions().len(), 3);
+    };
+    for bytes in [Vec::new(), vec![0u8; 1 << 16], b"not a store".repeat(9000)] {
+        std::fs::write(&target, &bytes).unwrap();
+        let e = run().unwrap_err();
+        assert!(matches!(e, Error::AlreadyExists { .. }), "{e:?}");
+        assert!(std::fs::read(&target).unwrap() == bytes, "the file kept");
+        assert!(Store::open_with(&to, opts.clone()).is_err(), "no store");
+        std::fs::remove_file(&target).unwrap();
+        source_whole();
+    }
+    // Another store: it opens, and the comparison tells it apart.
+    drop(Store::create(&to, opts.clone()).unwrap());
+    let e = run().unwrap_err();
+    assert!(matches!(e, Error::AlreadyExists { .. }), "{e:?}");
+    let other = Store::open_with(&to, opts.clone()).unwrap();
+    assert!(!same_contents(&Store::open_readonly(&from).unwrap(), &other).unwrap());
+    drop(other);
+    #[cfg(windows)]
+    {
+        // Marked for deletion the legacy way: the name stays, refused to
+        // every open, until the handle closes.
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_DISPOSITION_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FileDispositionInfo, SetFileInformationByHandle,
+        };
+        let held = std::fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&target)
+            .unwrap();
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the handle is open for the call, and `info` is the record
+        // of the class passed, with its size.
+        let marked = unsafe {
+            SetFileInformationByHandle(
+                held.as_raw_handle(),
+                FileDispositionInfo,
+                (&raw const info).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        assert_ne!(marked, 0, "{}", std::io::Error::last_os_error());
+        let e = run().unwrap_err();
+        assert!(matches!(e, Error::AlreadyExists { .. }), "{e:?}");
+        let e = Store::open_with(&to, opts.clone()).unwrap_err();
+        assert!(matches!(e, Error::NotFound { .. }), "{e:?}");
+        source_whole();
+        drop(held);
+        // Gone with its last handle, which may be a virus scanner's.
+        let since = std::time::Instant::now();
+        while std::fs::symlink_metadata(&target).is_ok() || std::fs::write(&target, b"").is_err() {
+            assert!(since.elapsed().as_secs() < 30, "still being deleted");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::fs::remove_file(&target).unwrap();
+    }
+    #[cfg(not(windows))]
+    std::fs::remove_file(&target).unwrap();
+    assert!(!to.join("store.sio.source").exists(), "no stamp left");
+    run().unwrap();
+    let copy = Store::open_with(&to, opts.clone()).unwrap();
+    assert!(same_contents(&Store::open_readonly(&from).unwrap(), &copy).unwrap());
 }

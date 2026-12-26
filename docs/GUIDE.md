@@ -292,13 +292,13 @@ Every error carries the operation, the region and byte range where known, and th
 |---|---|---|
 | `NotWritten { cause }` | Refused before any target changed: before reaching the device, or after writing only the library's own scratch files (a `Directory` change's temporary files), removed again. | Fix the cause (alignment, bounds, size, name, read-only, `NotPositioned`, a busy name) and retry: the retry is safe. |
 | `PartlyApplied { done, cause }` | A batch stopped partway: the first `done` changes made and durable, the next refused for `cause` before it changed anything, no later one tried; this call poisoned nothing. Today only `Directory::replace_batch` at a name another handle is removing (Windows). | Retry the items from `done` on. |
-| `DurabilityUnknown` | A write or flush failed after submission; the bytes may or may not be durable. The device's barrier domain is now poisoned. From `Store::open` (`op` `FlushAll`, `Probe` or `SyncDir`): a dead owner's writes, or the container's name, could not be made durable, and no store was opened. | Stop writing. Drop the store, reopen, and recover with a scan. After a failed open: fix the device and open again; the store's own state is checked at the next open. |
+| `DurabilityUnknown` | A write or flush failed after submission; the bytes may or may not be durable. The device's barrier domain is now poisoned. From `Store::open` (`op` `FlushAll`, `Probe` or `SyncDir`): a dead owner's writes, or the container's name, could not be made durable, and no store was opened. From a copy or an import: the new store may or may not be in place. | Stop writing. Drop the store, reopen, and recover with a scan. After a failed open: fix the device and open again; the store's own state is checked at the next open. After a copy or an import: keep the source and copy again into another, empty directory ([section 14](#14-stores-made-before-05)). |
 | `Poisoned` | An earlier failure poisoned the domain; nothing will be written. Reads still work. | Same as above. |
 | `NoSpace { tag }` | A reservation or provisioning ran out of space or quota. Nothing was written or poisoned. | Free space, raise the cap, or release regions. |
 | `Corruption` | store-io's own metadata or the media is damaged. A region lookup returns it, naming the region, when the region exists but open could not use it (`store.unavailable_regions()` says why). | Recover from a replica or backup; scan what remains. Never treat it as "no data yet". |
 | `UnsafeDevice`, `Unverified` | The device was refused at open. | Use another device, or attest or override (section 8). |
 | `Locked` | Another handle (in this or another process) holds the store, or another handle or process is replacing in the directory. | Wait for it and retry, or stop it. |
-| `NotFound`, `AlreadyExists` | A store, region or slot lookup. `NotFound` means the name does not exist in the store at all. | Create, or open. |
+| `NotFound`, `AlreadyExists` | A store, region or slot lookup. `NotFound` means the name does not exist in the store at all. | Create, or open. From a copy or an import, `AlreadyExists` never means the target is a copy of the source: do not delete either, copy into another directory ([section 14](#14-stores-made-before-05)). |
 | `Unsupported` | The platform cannot do this; or (`FormatVersion`) the store is of a newer format, or of format 1 (made before 0.5) and opened for writing. | See the platform notes; for a format-1 store, section 14. |
 | `Io` | A setup or metadata call failed; durable data is unaffected. | Check the raw code. |
 
@@ -455,7 +455,123 @@ println!("{} regions, {} bytes", report.regions, report.bytes);
 - **Append positions** are not stored on disk in either format: after the copy, as after any open, position each append region with `resume_at` from your own records.
 - **Trust.** The new store is created like any other: `CopyOptions::store` holds its options (`trust` among them; `store-io copy --override-refusal` for a device store-io refuses).
 
-Then open the new store, and keep the old one until you have checked it.
+**Before you remove the old store.** Never remove a source because a copy or an import returned `AlreadyExists`. Any file named `store.sio` in the target gives that error: another store's, a broken one, or on Windows one still being deleted. (The docs of 0.5.0 to 0.6.7 said it means the copy is there. It does not.) What to do depends on what the copy returned:
+
+| The copy or import returned | What to do |
+|---|---|
+| `Ok`, or nothing because the process died | Check the target as below, then remove the source. A target with no store in it (`NotFound`): run the copy again. |
+| `DurabilityUnknown`, or may have | Keep the source, fix the device, and copy again into another, empty directory. The first target proves nothing, whatever it holds: after a failed flush a later one can succeed with nothing left to write (section 9). |
+| `AlreadyExists` | Do not delete that file: it may be a store in use. Copy into another, empty directory. |
+| Any other error | There is no copy. Keep the source. |
+
+The check, with every writer of the source stopped:
+
+1. **Open the target for writing**: `Store::open`, or `Store::open_with` and the options the copy was given (a device store-io refuses needs its override again). Not `open_readonly`: only an open for writing flushes the directory, so that a power cut cannot take the copy's name back. If the open fails, keep the source; if it fails with `DurabilityUnknown`, copy again into another directory.
+2. **Compare it with the source**, as below. If the copy's report lists a loss (`report.losses()` is not all zeros), never remove the source on this check.
+3. **Close both, and only then remove the source.**
+
+```rust
+use store_io::{Error, RegionKind, Store};
+
+/// Whether both stores are whole and hold the same regions with the same
+/// bytes.
+fn same_contents(a: &Store, b: &Store) -> Result<bool, Error> {
+    // Both stores' bytes, 1 MiB at a time: `read` fills one piece of each.
+    fn same_bytes(
+        len: u64,
+        read: impl Fn(u64, &mut [u8], &mut [u8]) -> Result<bool, Error>,
+    ) -> Result<bool, Error> {
+        let (mut x, mut y) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+        let mut at = 0;
+        while at < len {
+            let n = (len - at).min(1 << 20) as usize;
+            if !read(at, &mut x[..n], &mut y[..n])? || x[..n] != y[..n] {
+                return Ok(false);
+            }
+            at += n as u64;
+        }
+        Ok(true)
+    }
+    let regions = |s: &Store| {
+        let (mut r, mut shadow) = (s.regions(), s.shadow_regions());
+        r.sort_by(|x, y| x.0.cmp(&y.0));
+        shadow.sort();
+        (r, shadow)
+    };
+    // Nothing damaged, lost or given up: such a region is in neither list.
+    let whole = |s: &Store| {
+        let table = &s.report().metadata;
+        !s.frozen()
+            && s.unavailable_regions().is_empty()
+            && s.unavailable_shadow_regions().is_empty()
+            && table.invalid_entries.is_empty()
+            && table.lost_header_writes.is_empty()
+            && table.superseded.is_empty()
+            && table.shadow_rollbacks.is_empty()
+    };
+    if !whole(a) || !whole(b) || regions(a) != regions(b) {
+        return Ok(false);
+    }
+    for (name, kind) in a.regions() {
+        let same = match kind {
+            RegionKind::Append => {
+                let (x, y) = (a.append_region(&name)?, b.append_region(&name)?);
+                x.generation() == y.generation()
+                    && x.len() == y.len()
+                    && same_bytes(x.len(), |at, p, q| Ok(x.read(at, p)? == y.read(at, q)?))?
+            }
+            RegionKind::Page => {
+                let (x, y) = (a.page_region(&name)?, b.page_region(&name)?);
+                x.generation() == y.generation()
+                    && x.len() == y.len()
+                    && same_bytes(x.len(), |at, p, q| {
+                        Ok(x.read(x.pos(at)?, p)? == y.read(y.pos(at)?, q)?)
+                    })?
+            }
+            RegionKind::Slot => a.slot(&name)?.read() == b.slot(&name)?.read(),
+        };
+        if !same {
+            return Ok(false);
+        }
+    }
+    for name in a.shadow_regions() {
+        let (x, y) = (a.shadow_region(&name)?, b.shadow_region(&name)?);
+        if x.generation() != y.generation()
+            || x.pages() != y.pages()
+            || x.page_size() != y.page_size()
+        {
+            return Ok(false);
+        }
+        let (mut p, mut q) = (vec![0; x.page_size()], vec![0; y.page_size()]);
+        let (pages, x, y) = (x.pages(), x.snapshot()?, y.snapshot()?);
+        if x.root() != y.root() || x.log_position() != y.log_position() {
+            return Ok(false);
+        }
+        for page in 0..pages {
+            x.read(page, &mut p)?;
+            y.read(page, &mut q)?;
+            if p != q {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+let copy = Store::open("data/orders-2")?; // its name is durable now
+let source = Store::open_readonly("data/orders")?;
+let same = same_contents(&source, &copy)?;
+drop((source, copy));
+if same {
+    // Only here may data/orders be removed.
+}
+```
+
+- **What it compares:** every region's name, kind, generation, size and bytes, a slot's object, and a shadow region's pages, root and log position. Either store with a stale or lost table page, a region or table entry that cannot be used, a region another may have written over, a header copy that may have held a newer version (`lost_header_writes`), or a shadow rollback is never the same.
+- **What it leaves out:** tags, caps, fill patterns and keys, and shadow regions' version numbers. **A format-1 store** does not report when it serves an older copy of its table or of a slot because the newer one is damaged: the copy then holds the older version too, and the two compare the same. Check what matters in it against your own records. For a copy that shares blocks it says nothing about the device: both stores read the same blocks.
+- **`false` for a source that crashed** can be a header write cut short and never acknowledged, or a slot commit, recycle or growth that was lost: check the regions `report().metadata.lost_header_writes` names against your own records.
+- **`false` for an import** can be right: an append region exported from its writer's handle, or after `resume_at`, is restored without the bytes past its durable length. Compare its records up to that length.
+- **Do not open a copy for writing that you mean to swap in**: the swap (next) then refuses it. It reads the copy's stamp instead, and refuses if either store was opened for writing since the copy.
 
 **Swapping the copy in.** To put the copy where the old store was, in one rename, run `store-io swap data/orders-2 data/orders` (or `store_io::swap_into("data/orders-2", "data/orders", Some(&report), false)`):
 

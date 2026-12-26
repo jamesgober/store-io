@@ -117,3 +117,44 @@ fn test_a_torn_newest_slot_payload_after_a_crash_is_reported() {
     assert_eq!(read.as_deref(), Some(V1));
     assert_eq!(lost, vec![0]);
 }
+
+/// The comparison `docs/GUIDE.md` section 14 gives for a source's removal.
+mod guide {
+    use store_io_core::error::Error;
+    use store_io_format::meta::RegionKind;
+    use store_io_sim::SimPlatform;
+    type Store = store_io_engine::Store<SimPlatform>;
+    include!("include/same_contents.rs");
+
+    pub(super) fn same(a: &Store, b: &Store) -> bool {
+        same_contents(a, b).unwrap()
+    }
+}
+
+/// A source serving a slot's older value because the newer copy is damaged
+/// copies to a store with the same older value: the guide's comparison
+/// says they differ, so the source, which still holds the damaged newer
+/// copy, is kept. Undamaged, the same copy compares the same.
+#[test]
+fn test_the_guide_s_comparison_refuses_a_source_serving_an_older_slot() {
+    use std::path::Path;
+    use store_io_engine::{CopyOptions, Store, copy_store};
+    for damaged in [false, true] {
+        let p = two_commits(u64::from(damaged) + 1621, true);
+        if damaged {
+            damage_header(&p, copy_holding(&p, V2));
+        }
+        let to = Path::new("/copy");
+        let o = CopyOptions {
+            store: opts(),
+            ..CopyOptions::default()
+        };
+        copy_store(p.clone(), Path::new(DIR), to, o).unwrap();
+        let src = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
+        let dst = Store::open(p.clone(), to, opts()).unwrap();
+        let value = src.slot("manifest").unwrap().read();
+        assert_eq!(value.as_deref(), Some(if damaged { V1 } else { V2 }));
+        assert_eq!(dst.slot("manifest").unwrap().read(), value);
+        assert_eq!(guide::same(&src, &dst), !damaged);
+    }
+}

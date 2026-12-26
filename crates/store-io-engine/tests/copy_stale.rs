@@ -28,6 +28,19 @@ use store_io_format::meta::{RegionKind, RegionState};
 use store_io_format::stamp::{self, Losses};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
+/// The comparison `docs/GUIDE.md` section 14 gives for a source's removal.
+mod guide {
+    use store_io_core::error::Error;
+    use store_io_format::meta::RegionKind;
+    use store_io_sim::SimPlatform;
+    type Store = store_io_engine::Store<SimPlatform>;
+    include!("include/same_contents.rs");
+
+    pub(super) fn same(a: &Store, b: &Store) -> bool {
+        same_contents(a, b).unwrap()
+    }
+}
+
 const B: u64 = 4096;
 const BASE: u64 = 2 * B + 2 * PAGES as u64 * TABLE;
 const CAP: u64 = 16 * B;
@@ -233,6 +246,35 @@ fn test_lost_pages_and_unusable_entries_are_reported() {
     assert!(s.page_region("lost").is_err() && s.page_region("broken").is_err());
     drop(s);
     audit_in(&p, OTHER);
+}
+
+/// The guide's comparison never calls a lossy copy the same: a source with
+/// a lost page and its copy list the same regions with the same bytes, and
+/// so do they with an entry of a newer release's kind. The copy against
+/// itself, whole, is the same.
+#[test]
+fn test_the_guide_s_comparison_refuses_a_source_with_losses() {
+    for lost in [true, false] {
+        let p = fresh(1605);
+        let mut other = region(0, RegionKind::Page, "other", BASE, CAP);
+        if !lost {
+            other.kind_raw = Some(9);
+        }
+        write_regions(&p, 0, &[other]);
+        let good = region(0, RegionKind::Page, "good", BASE + 2 * B + CAP, CAP);
+        write_regions(&p, 1, &[good]);
+        if lost {
+            lose_page(&p, 0);
+        }
+        let r = copy(&p, true).unwrap();
+        assert_ne!(r.losses(), Losses::default(), "{r:?}");
+        let src = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
+        let dst = target(&p);
+        assert_eq!(src.regions(), dst.regions());
+        assert!(page_bytes(&src, "good") == page_bytes(&dst, "good"));
+        assert!(!guide::same(&src, &dst), "lost page: {lost}");
+        assert!(guide::same(&dst, &dst));
+    }
 }
 
 /// A possibly superseded region (an unavailable entry's newer extents over

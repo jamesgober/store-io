@@ -11,6 +11,26 @@
 
 ## [Unreleased]
 
+**Do not delete a source store because a copy or an import returned
+`AlreadyExists`.** The docs of `copy_store` (0.5.0 to 0.6.7) and of
+`import` (0.6.0 to 0.6.7) said that after `DurabilityUnknown` you could
+run the call again, and that `AlreadyExists` then means the store is in
+place. That is wrong: any file named `store.sio` in the target gives that
+error, another store's or a broken one included, and on Windows one still
+being deleted. What to do instead:
+
+- After `AlreadyExists` or `DurabilityUnknown`: keep the source, delete
+  nothing, and copy again into another, empty directory.
+- Before removing any source: open the copy with `Store::open` (which also
+  makes its name durable; `open_readonly` does not), compare it with the
+  source, and only then remove the source. `docs/GUIDE.md`, section 14,
+  has the code.
+- If you already removed a source on that advice: open the target now and
+  check its regions against your own records or a backup. If it is not
+  your store, stop writing to the disk the source was on.
+
+The advice was wrong, not the code: no copy or import changes its source.
+
 ### Added
 
 - CI: **flush sharing per stack** (PLANNING R5.14, exit criterion 3),
@@ -84,10 +104,6 @@
 - Docs: `Directory::remove` says that **two removes of one name racing can
   both be `Ok`** on Windows and macOS (seen on CI's APFS): the name is
   gone, but an `Ok` does not say which call removed it.
-- Docs: after a `copy_store` or an `import` that ended
-  `DurabilityUnknown`, **open the store to know it is in place**. The
-  docs said an `AlreadyExists` from a second call proves it; a container
-  file of any kind gives that error, one still being deleted included.
 - Engine: **a `Directory` replace racing a remove of its name on Windows
   is refused, not unknown**: its rename over the delete-pending name
   changed nothing, so it fails `NotWritten(NameBusy)` with its temporary

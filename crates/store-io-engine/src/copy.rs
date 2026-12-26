@@ -136,8 +136,8 @@ pub struct CopyReport {
     /// known to be the region's acknowledged data (unless it is also listed
     /// in [`Self::superseded`]).
     pub verified_up_to: Vec<(String, u64)>,
-    /// With `accept_stale_pages`: the regions copied that may hold another
-    /// region's bytes, by name: possibly superseded (spec §9 step 4:
+    /// The regions copied that may hold another region's bytes, by name
+    /// (most only with `accept_stale_pages`): possibly superseded (spec §9 step 4:
     /// another region's newer footprint may cover them), or of a stale or
     /// possibly accepted page while another page is stale or lost (D-130:
     /// a given-up commit may have released one, and another given-up
@@ -590,9 +590,19 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// copy lock's file is created;
 /// `DurabilityUnknown` if the rename or the directory flush after it
 /// failed: the copy, whole, may or may not be in place under the target
-/// name. Open it there to know: an `AlreadyExists` from another copy does
-/// not say so, as a container file of any kind gives it, one another
-/// process is deleting (Windows) included. Keep the source until then.
+/// name, and nothing found there later proves it durable. Keep the source
+/// and copy again into another, empty directory.
+///
+/// # Before the source is removed
+///
+/// `AlreadyExists` never says a copy is in place: a container file of any
+/// kind gives it, another store's or one another process is deleting
+/// (Windows) included. Do not delete that file; copy into another, empty
+/// directory. After an `Ok`, open the target with [`Store::open`] (which
+/// makes its name durable; a read-only open does not), compare the two,
+/// and only then remove the source: `docs/GUIDE.md`, section 14. (To swap
+/// the copy into the source's place instead, leave it closed: a copy
+/// opened for writing is refused.)
 pub fn copy_store<P: Platform + Clone>(
     platform: P,
     from: &Path,

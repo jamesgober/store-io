@@ -13,6 +13,10 @@ A local test box is approved (2026-10-20), not yet bought: a bare-metal Linux ma
 - [ ] **Power-cut rig** (the test box, a smart plug cutting its power, the workstation logging acknowledgements over the network and checking them after each reboot). Unlocks: proof that acknowledged writes survive real power loss, 500 / 3,000-cycle certification, and certifying (or ruling out) the fast write-through path on Windows (Windows on a second partition of the test box's boot drive).
 - [ ] **Mac measurements** (the maintainer's MacBook, when offered; an external Thunderbolt NVMe if possible). Unlocks: macOS flush costs per model, beyond the CI runners.
 
+## API additions
+
+- [ ] **A call that says "this target is a complete copy of that source"** (0.8 at the earliest: 0.7 adds no features): read-only on both stores, the regions compared byte for byte, shadow pages included, and the target's name made durable, so that a caller may remove the source on its word. Until then the code in `docs/GUIDE.md`, section 14, does it. `swap_into` checks only that neither store was opened for writing since the copy.
+
 ## Later opt-ins (need approval when designed)
 
 - [ ] **Evidence attestation for unprivileged stores** (1.x, D-120): a one-time privileged `store-io probe --attest` records the device evidence (SMART capacitor health, identify data) in a root-owned file; an unprivileged store verifies it at open (device identity, age limit) and may then be classed power-safe. Unlocks: the power-safe fast path without the database holding disk privileges.

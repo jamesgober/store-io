@@ -340,7 +340,7 @@ fn io(op: Op, raw: OsError) -> Error {
 /// moves to format 2, and the way to compact a format-2 one. The source is
 /// opened read-only and never written; the copy is built under a temporary
 /// name and renamed into place only when whole and durable, so after a
-/// crash `to` holds nothing or the whole copy (run the copy again).
+/// crash `to` holds nothing (run the copy again) or the whole copy.
 ///
 /// ```no_run
 /// use store_io::CopyOptions;
@@ -362,6 +362,17 @@ fn io(op: Op, raw: OsError) -> Error {
 /// target's device refused: see `StoreOptions::trust`), `NoSpace`, `Io`;
 /// `DurabilityUnknown` if the final rename or directory flush failed (the
 /// copy may or may not be in place).
+///
+/// # Before you remove the source
+///
+/// `AlreadyExists` never means the copy is there: any file named
+/// `store.sio` in `to` gives it. Do not delete that file. After it, and
+/// after `DurabilityUnknown`, keep the source and copy again into another,
+/// empty directory. After an `Ok`, open the target with [`Store::open`]
+/// (which makes its name durable; a read-only open does not), compare the
+/// two, and only then remove the source. The
+/// [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md#14-stores-made-before-05),
+/// section 14, has the comparison.
 pub fn copy_store(
     from: impl AsRef<Path>,
     to: impl AsRef<Path>,
@@ -489,8 +500,8 @@ pub fn file_source(dir: impl AsRef<Path>, opts: FileSourceOptions) -> Result<Fil
 
 /// Imports an export into a new store in `to`, whose directory must hold
 /// no store: built under a temporary name and renamed into place only when
-/// whole and durable, so after a crash `to` holds nothing or the whole
-/// store (import again).
+/// whole and durable, so after a crash `to` holds nothing (import again) or
+/// the whole store.
 ///
 /// ```no_run
 /// let mut source = store_io::file_source("backup/orders", Default::default())?;
@@ -503,6 +514,11 @@ pub fn file_source(dir: impl AsRef<Path>, opts: FileSourceOptions) -> Result<Fil
 /// # Errors
 ///
 /// As [`store_io_engine::import`] (boxed, with how far it got).
+/// `AlreadyExists` never means the import is there: any file named
+/// `store.sio` in `to` gives it. Do not delete that file. After it, and
+/// after `DurabilityUnknown`, keep what the import was made from and import
+/// again into another, empty directory. [`copy_store`] says how to check a
+/// store before its source is removed.
 pub fn import(
     source: &mut dyn ImportSource,
     to: impl AsRef<Path>,
@@ -531,7 +547,9 @@ pub fn import(
 ///
 /// As [`store_io_engine::StoreSink::create`]: `AlreadyExists` if a store
 /// is in `to`, `Locked` while another copy, import or sink into it runs,
-/// `Io`.
+/// `Io`. After an export into it that ended `AlreadyExists` or
+/// `DurabilityUnknown`, as for [`copy_store`]: the store is not proved to
+/// be there; export again into another, empty directory.
 pub fn store_sink(to: impl AsRef<Path>, opts: StoreSinkOptions) -> Result<StoreSink, Error> {
     store_io_engine::StoreSink::create(platform(opts.store.linux_tier)?, path_of(&to), opts)
 }

@@ -1,0 +1,84 @@
+/// Whether both stores are whole and hold the same regions with the same
+/// bytes.
+fn same_contents(a: &Store, b: &Store) -> Result<bool, Error> {
+    // Both stores' bytes, 1 MiB at a time: `read` fills one piece of each.
+    fn same_bytes(
+        len: u64,
+        read: impl Fn(u64, &mut [u8], &mut [u8]) -> Result<bool, Error>,
+    ) -> Result<bool, Error> {
+        let (mut x, mut y) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+        let mut at = 0;
+        while at < len {
+            let n = (len - at).min(1 << 20) as usize;
+            if !read(at, &mut x[..n], &mut y[..n])? || x[..n] != y[..n] {
+                return Ok(false);
+            }
+            at += n as u64;
+        }
+        Ok(true)
+    }
+    let regions = |s: &Store| {
+        let (mut r, mut shadow) = (s.regions(), s.shadow_regions());
+        r.sort_by(|x, y| x.0.cmp(&y.0));
+        shadow.sort();
+        (r, shadow)
+    };
+    // Nothing damaged, lost or given up: such a region is in neither list.
+    let whole = |s: &Store| {
+        let table = &s.report().metadata;
+        !s.frozen()
+            && s.unavailable_regions().is_empty()
+            && s.unavailable_shadow_regions().is_empty()
+            && table.invalid_entries.is_empty()
+            && table.lost_header_writes.is_empty()
+            && table.superseded.is_empty()
+            && table.shadow_rollbacks.is_empty()
+    };
+    if !whole(a) || !whole(b) || regions(a) != regions(b) {
+        return Ok(false);
+    }
+    for (name, kind) in a.regions() {
+        let same = match kind {
+            RegionKind::Append => {
+                let (x, y) = (a.append_region(&name)?, b.append_region(&name)?);
+                x.generation() == y.generation()
+                    && x.len() == y.len()
+                    && same_bytes(x.len(), |at, p, q| Ok(x.read(at, p)? == y.read(at, q)?))?
+            }
+            RegionKind::Page => {
+                let (x, y) = (a.page_region(&name)?, b.page_region(&name)?);
+                x.generation() == y.generation()
+                    && x.len() == y.len()
+                    && same_bytes(x.len(), |at, p, q| {
+                        Ok(x.read(x.pos(at)?, p)? == y.read(y.pos(at)?, q)?)
+                    })?
+            }
+            RegionKind::Slot => a.slot(&name)?.read() == b.slot(&name)?.read(),
+        };
+        if !same {
+            return Ok(false);
+        }
+    }
+    for name in a.shadow_regions() {
+        let (x, y) = (a.shadow_region(&name)?, b.shadow_region(&name)?);
+        if x.generation() != y.generation()
+            || x.pages() != y.pages()
+            || x.page_size() != y.page_size()
+        {
+            return Ok(false);
+        }
+        let (mut p, mut q) = (vec![0; x.page_size()], vec![0; y.page_size()]);
+        let (pages, x, y) = (x.pages(), x.snapshot()?, y.snapshot()?);
+        if x.root() != y.root() || x.log_position() != y.log_position() {
+            return Ok(false);
+        }
+        for page in 0..pages {
+            x.read(page, &mut p)?;
+            y.read(page, &mut q)?;
+            if p != q {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}

@@ -67,6 +67,8 @@ pub struct Ctx {
     pub g19_ref_mbps: Option<f64>,
     /// What `g19` runs (`--g19-part`).
     pub g19_part: crate::cli::G19Part,
+    /// `fresh-files` at a small size, no figures (`--dry`).
+    pub dry: bool,
     seq: AtomicU64,
 }
 
@@ -102,6 +104,7 @@ impl Ctx {
             g19_dir: None,
             g19_ref_mbps: None,
             g19_part: crate::cli::G19Part::All,
+            dry: false,
             seq: AtomicU64::new(0),
         }
     }

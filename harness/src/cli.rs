@@ -51,6 +51,8 @@ OPTIONS:
                      fio's MB/s at the paced shape alone on that device (256
                      KiB, one in flight; the device script's); else G19
                      measures its own writer at that shape
+    --dry            `fresh-files`: every shape once at 1 MiB, its files
+                     checked, about 20 MiB written; no figures
 ";
 
 /// A workload command.
@@ -166,6 +168,8 @@ pub struct Args {
     pub g19_ref_mbps: Option<f64>,
     /// What `g19` runs.
     pub g19_part: G19Part,
+    /// `fresh-files` only tried out, at a small size (`--dry`).
+    pub dry: bool,
 }
 
 fn default_dir() -> PathBuf {
@@ -196,6 +200,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         g19_dir: None,
         g19_ref_mbps: None,
         g19_part: G19Part::All,
+        dry: false,
     };
     while let Some(flag) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("`{flag}` needs a value"));
@@ -241,6 +246,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 }
             }
             "--g19-dir" => a.g19_dir = Some(PathBuf::from(value()?)),
+            "--dry" => a.dry = true,
             "--g19-part" => {
                 let v = value()?;
                 a.g19_part = match v.as_str() {
@@ -267,6 +273,9 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if a.command == Command::FreshFiles && !cfg!(windows) {
         return Err("`fresh-files` measures NTFS: Windows only".to_owned());
+    }
+    if a.dry && a.command != Command::FreshFiles {
+        return Err("--dry is `fresh-files`' alone".to_owned());
     }
     if a.command == Command::G19 && a.g19_dir.is_none() {
         return Err("`g19` needs --g19-dir (a directory on G19's device)".to_owned());

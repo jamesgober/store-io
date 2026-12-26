@@ -243,6 +243,7 @@ fn run_in(args: &Args, base: &Path, started: Instant) -> Result<(), String> {
     ctx.g19_dir.clone_from(&args.g19_dir);
     ctx.g19_ref_mbps = args.g19_ref_mbps;
     ctx.g19_part = args.g19_part;
+    ctx.dry = args.dry;
     let header = Header {
         device: device.clone(),
         backend: sio::BACKEND.to_owned(),
@@ -296,7 +297,11 @@ fn run_in(args: &Args, base: &Path, started: Instant) -> Result<(), String> {
     });
 
     eprintln!("diagnostics ...");
-    let diags = diag::run(&ctx);
+    let diags = if args.dry {
+        Vec::new()
+    } else {
+        diag::run(&ctx)
+    };
     if let Some(h) = partial
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

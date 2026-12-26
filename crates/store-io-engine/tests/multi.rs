@@ -1025,11 +1025,13 @@ fn test_distinct_is_read_afresh() {
         !set.distinct(0, 1),
         "incomplete identities are not distinct"
     );
-    let identity = |d: u32| store_io_core::identity::DeviceIdentity {
-        devices: vec![store_io_core::identity::DeviceId::node(
-            store_io_core::identity::DeviceNode::Sim { device: d },
-        )],
-        complete: true,
+    let identity = |d: u32| {
+        store_io_core::identity::DeviceIdentity::new(
+            vec![store_io_core::identity::DeviceId::node(
+                store_io_core::identity::DeviceNode::Sim { device: d },
+            )],
+            true,
+        )
     };
     let with = |d: usize, id| {
         let mut ev = a.report().evidence.clone();
@@ -1611,12 +1613,12 @@ fn test_a_poison_ends_the_yields_but_not_the_wait_for_the_others() {
 /// node }`), the evidence otherwise `s`'s.
 fn identify(p: &SimPlatform, s: &Store<SimPlatform>, d: usize, node: u32) {
     let mut ev = s.report().evidence.clone();
-    ev.device.identity = store_io_core::identity::DeviceIdentity {
-        devices: vec![store_io_core::identity::DeviceId::node(
+    ev.device.identity = store_io_core::identity::DeviceIdentity::new(
+        vec![store_io_core::identity::DeviceId::node(
             store_io_core::identity::DeviceNode::Sim { device: node },
         )],
-        complete: true,
-    };
+        true,
+    );
     p.with_world(|w| w.set_device_evidence(d, Some(ev)));
 }
 
@@ -1812,10 +1814,7 @@ fn test_a_ditto_across_two_paths_to_one_lun_is_refused() {
             let mut id = DeviceId::node(DeviceNode::Linux { major: 8, minor });
             id.add_name(wwid[d]);
             let mut ev = a.report().evidence.clone();
-            ev.device.identity = DeviceIdentity {
-                devices: vec![id],
-                complete: true,
-            };
+            ev.device.identity = DeviceIdentity::new(vec![id], true);
             p.with_world(|w| w.set_device_evidence(d, Some(ev)));
         }
     };

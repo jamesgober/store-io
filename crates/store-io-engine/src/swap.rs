@@ -49,6 +49,34 @@ pub struct SwapReport {
     pub resumed: bool,
 }
 
+/// What [`swap_into`] asks of the copy.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SwapOptions {
+    /// The report of the copy meant: any other copy found in its directory
+    /// is `NotWritten(SourceChanged)`. `None`: whichever copy is there.
+    pub expect: Option<CopyReport>,
+    /// Swap in a copy that left something out (else
+    /// `NotWritten(LossyCopy)`).
+    pub accept_losses: bool,
+}
+
+impl SwapOptions {
+    /// Sets [`Self::expect`].
+    #[must_use]
+    pub fn with_expect(mut self, report: CopyReport) -> Self {
+        self.expect = Some(report);
+        self
+    }
+
+    /// Sets [`Self::accept_losses`].
+    #[must_use]
+    pub fn with_accept_losses(mut self, accept: bool) -> Self {
+        self.accept_losses = accept;
+        self
+    }
+}
+
 /// Puts the copy in `copy_dir` (made by [`copy_store`](crate::copy_store)
 /// from the store in `source_dir`) in the source's place: the copy's
 /// container renamed over the source's, both directories synced (the
@@ -64,10 +92,11 @@ pub struct SwapReport {
 /// a source whose other volume slot is damaged, which could hide a writer
 /// (`docs/FORMAT.md` Part IV: open it for writing once, remove the copy
 /// and its stamp, and copy again).
-/// `expect`, the copy's report where the caller has it, must be that of the
-/// copy in `copy_dir`: its stamp is compared whole, so another copy's
-/// report, of the same source too, is refused. A copy with losses is swapped in only with
-/// `accept_losses`; they are returned either way.
+/// [`SwapOptions::expect`], the copy's report where the caller has it, must
+/// be that of the copy in `copy_dir`: its stamp is compared whole, so
+/// another copy's report, of the same source too, is refused. A copy with
+/// losses is swapped in only with [`SwapOptions::accept_losses`]; they are
+/// returned either way.
 ///
 /// Run again after a crash or a failure, it finishes or refuses: a rename
 /// already made is recognised and completed (`SwapReport::resumed`).
@@ -94,9 +123,12 @@ pub fn swap_into<P: Platform>(
     platform: P,
     copy_dir: &Path,
     source_dir: &Path,
-    expect: Option<&CopyReport>,
-    accept_losses: bool,
+    opts: SwapOptions,
 ) -> Result<SwapReport, Error> {
+    let SwapOptions {
+        expect,
+        accept_losses,
+    } = opts;
     let p = &platform;
     let cdir = p
         .open_dir(copy_dir, false)
@@ -208,14 +240,10 @@ pub fn swap_into<P: Platform>(
     match p.rename_across(&cdir, &container, &sdir, &container, &copy) {
         Some(Ok(())) => {}
         None => {
-            return Err(Error::Unsupported {
-                what: Capability::Platform,
-            });
+            return Err(Error::unsupported(Capability::Platform));
         }
         Some(Err(raw)) if is_cross_device(raw) => {
-            return Err(Error::Unsupported {
-                what: Capability::Platform,
-            });
+            return Err(Error::unsupported(Capability::Platform));
         }
         Some(Err(raw)) => return Err(unknown(Op::Rename, raw)),
     }

@@ -228,7 +228,9 @@ fn test_every_crash_of_each_kind_of_provisioning() {
                     s.provision_slot("r");
                 }
                 3 => {
-                    let o = RegionOptions::default().size(4 * B).max_size(8 * B);
+                    let o = RegionOptions::default()
+                        .with_size(4 * B)
+                        .with_max_size(8 * B);
                     s.provision_page_region_with("r", o);
                 }
                 _ => {
@@ -659,7 +661,7 @@ fn test_every_crash_of_a_slot_commit() {
     seen.expect(&["new", "old"], "new");
 }
 
-/// `repair_unavailable` (spec §12: the page written without the entry):
+/// `release_unavailable` (spec §12: the page written without the entry):
 /// still unavailable, or gone with its name free; the other region kept.
 #[test]
 fn test_every_crash_of_a_repair() {
@@ -677,7 +679,7 @@ fn test_every_crash_of_a_repair() {
         },
         |s| {
             let id = s.unavailable_regions()[0].id;
-            s.repair_unavailable(id);
+            s.release_unavailable(id);
         },
         |p, case| {
             let s = open(p);
@@ -880,7 +882,7 @@ fn test_every_crash_of_a_repair_of_a_cut_short_region() {
         },
         |s| {
             let id = s.unavailable_regions()[0].id;
-            s.repair_unavailable(id);
+            s.release_unavailable(id);
         },
         |p, case| {
             let s = open(p);

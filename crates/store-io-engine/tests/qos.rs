@@ -41,10 +41,10 @@ fn two_devices(seed: u64, second: DeviceKind) -> SimPlatform {
         .clone();
     for d in 0..2 {
         let mut e = ev.clone();
-        e.device.identity = DeviceIdentity {
-            devices: vec![DeviceId::node(DeviceNode::Sim { device: d as u32 })],
-            complete: true,
-        };
+        e.device.identity = DeviceIdentity::new(
+            vec![DeviceId::node(DeviceNode::Sim { device: d as u32 })],
+            true,
+        );
         e.fs.device = Some((p.identity_scope() << 16) | d as u64);
         p.with_world(|w| w.set_device_evidence(d, Some(e)));
     }
@@ -318,6 +318,7 @@ fn is_paced(r: &Result<store_io_engine::RegionPos, Rejected>) -> bool {
                 ..
             },
             buf: Some(_),
+            ..
         })
     )
 }
@@ -825,6 +826,7 @@ fn test_a_background_submitter_s_reads_are_paced_and_split() {
                     ..
                 },
                 buf: Some(_),
+                ..
             })
         ),
         "{refused:?}"
@@ -1366,7 +1368,7 @@ fn test_a_read_class_scan_reads_unpaced_while_commits_are_active() {
     let from = p.with_world(|w| w.trace().len());
     let seen = sample_in_flight(&p, &s);
     let (mut back, mut most) = (vec![0u8; 4 << 20], 0usize);
-    let read = ScanOptions::default().class(IoClass::Read);
+    let read = ScanOptions::default().with_class(IoClass::Read);
     let sum = log
         .scan_with(0, read, |item| {
             if let ScanItem::Data { offset, bytes } = item {
@@ -1408,7 +1410,7 @@ fn test_a_page_region_s_scan_reads_as_its_class_says() {
         let from = p.with_world(|w| w.trace().len());
         let mut back = vec![0u8; 4 << 20];
         let sum = pages
-            .scan_with(0, ScanOptions::default().class(class), |item| {
+            .scan_with(0, ScanOptions::default().with_class(class), |item| {
                 if let ScanItem::Data { offset, bytes } = item {
                     back[offset as usize..offset as usize + bytes.len()].copy_from_slice(bytes);
                 }
@@ -1434,7 +1436,7 @@ fn test_a_commit_class_scan_is_refused_before_any_io() {
     let p = two_devices(86, DeviceKind::VolatileCache);
     let (_s, log) = scan_source(&p);
     let from = p.with_world(|w| w.trace().len());
-    let commit = ScanOptions::default().class(IoClass::Commit);
+    let commit = ScanOptions::default().with_class(IoClass::Commit);
     let mut visited = 0;
     let err = log
         .scan_with(0, commit, |_| {

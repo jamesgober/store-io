@@ -1,5 +1,5 @@
 //! Repairs of a format-2 store (v0.5 E6): the live state they change (C1),
-//! `repair_unavailable` (C2), `accept_page_rollback` (C3).
+//! `release_unavailable` (C2), `accept_page_rollback` (C3).
 
 #![allow(
     clippy::unwrap_used,
@@ -122,7 +122,7 @@ fn test_a_region_without_a_header_is_repaired() {
     let s = open(&p);
     let id = id_of(&s, "broken");
     let released = s.space().released;
-    s.repair_unavailable(id).unwrap();
+    s.release_unavailable(id).unwrap();
     assert!(s.unavailable_regions().is_empty());
     assert_eq!(
         s.space().released,
@@ -130,7 +130,7 @@ fn test_a_region_without_a_header_is_repaired() {
         "its span is free"
     );
     match &s.repairs()[..] {
-        [Repair::EntryReleased { region }] => assert_eq!(region.name, "broken"),
+        [Repair::EntryReleased { region, .. }] => assert_eq!(region.name, "broken"),
         other => panic!("{other:?}"),
     }
     assert!(matches!(
@@ -161,7 +161,7 @@ fn test_an_overlap_loser_repaired_frees_only_what_no_one_uses() {
     write_regions(&p, 0, &[old, new]);
     let s = open(&p);
     let (released, held) = (s.space().released, s.space().regions);
-    s.repair_unavailable(id_of(&s, "old")).unwrap();
+    s.release_unavailable(id_of(&s, "old")).unwrap();
     // Only its own header blocks: the bytes the winner uses inside its
     // span stay allocated, so no placement can hand them out.
     assert_eq!(
@@ -196,7 +196,7 @@ fn test_an_entry_superseding_a_live_region_is_kept_while_it_lives() {
     assert_eq!(s.report().metadata.superseded.len(), 1);
     let id = id_of(&s, "gone");
     let writes = p.with_world(|w| w.writes());
-    let e = s.repair_unavailable(id).unwrap_err();
+    let e = s.release_unavailable(id).unwrap_err();
     assert!(
         matches!(e, Error::NotWritten { cause: NotWrittenCause::Overlap, ctx } if ctx.region == Some(RegionId::from_raw(0))),
         "{e:?}"
@@ -244,7 +244,7 @@ fn test_a_truncated_region_repaired_lets_the_container_grow() {
         matches!(big(&s), Err(Error::Corruption { .. })),
         "growth refused while it exists"
     );
-    s.repair_unavailable(id_of(&s, "b")).unwrap();
+    s.release_unavailable(id_of(&s, "b")).unwrap();
     big(&s).unwrap();
     drop(s);
     audit(&p);
@@ -272,12 +272,12 @@ fn test_a_truncated_region_repaired_lets_the_container_grow() {
     }
     let s = open(&p);
     assert_eq!(s.unavailable_regions().len(), 2);
-    s.repair_unavailable(id_of(&s, "y")).unwrap();
+    s.release_unavailable(id_of(&s, "y")).unwrap();
     assert!(
         matches!(big(&s), Err(Error::Corruption { .. })),
         "x still names space past the end"
     );
-    s.repair_unavailable(id_of(&s, "x")).unwrap();
+    s.release_unavailable(id_of(&s, "x")).unwrap();
     big(&s).unwrap();
     drop(s);
     let s = open(&p);
@@ -305,7 +305,7 @@ fn test_growth_stays_refused_while_any_entry_names_space_past_the_end() {
     let s = open(&p);
     let big = |s: &Store<SimPlatform>| s.provision_page_region("c", 1 << 20).map(drop);
     assert!(matches!(big(&s), Err(Error::Corruption { .. })));
-    s.repair_unavailable(id_of(&s, "x")).unwrap();
+    s.release_unavailable(id_of(&s, "x")).unwrap();
     assert!(
         matches!(big(&s), Err(Error::Corruption { .. })),
         "the unknown entry still names space past the end"
@@ -313,7 +313,7 @@ fn test_growth_stays_refused_while_any_entry_names_space_past_the_end() {
     let &[(page, seq)] = &s.report().metadata.invalid_entries[..] else {
         panic!("{:?}", s.report().metadata.invalid_entries);
     };
-    s.repair_unavailable(RegionId::from_raw((u64::from(page) << 32) | u64::from(seq)))
+    s.release_unavailable(RegionId::from_raw((u64::from(page) << 32) | u64::from(seq)))
         .unwrap();
     big(&s).unwrap();
     drop(s);
@@ -337,8 +337,10 @@ fn test_an_unknown_kind_entry_is_repaired_when_named() {
         "its name reserved"
     );
     let id = RegionId::from_raw((u64::from(page) << 32) | u64::from(seq));
-    s.repair_unavailable(id).unwrap();
-    assert_eq!(s.repairs(), [Repair::InvalidEntryReleased { page, seq }]);
+    s.release_unavailable(id).unwrap();
+    assert!(
+        matches!(s.repairs()[..], [Repair::InvalidEntryReleased { page: x, seq: y, .. }] if (x, y) == (page, seq))
+    );
     s.provision_page_region("newer", B).unwrap();
     drop(s);
     let s = open(&p);
@@ -361,7 +363,7 @@ fn test_repairs_are_refused_where_they_cannot_be_trusted() {
     let s = Store::open_readonly(p.clone(), std::path::Path::new(DIR), opts()).unwrap();
     let id = id_of(&s, "broken");
     let w = writes(&p);
-    let e = s.repair_unavailable(id).unwrap_err();
+    let e = s.release_unavailable(id).unwrap_err();
     assert!(
         matches!(
             e,
@@ -379,7 +381,7 @@ fn test_repairs_are_refused_where_they_cannot_be_trusted() {
     let w = writes(&p);
     let good = RegionId::from_raw(1);
     for id in [good, RegionId::from_raw(77)] {
-        let e = s.repair_unavailable(id).unwrap_err();
+        let e = s.release_unavailable(id).unwrap_err();
         assert!(matches!(e, Error::NotFound { .. }), "{e:?}");
     }
     assert_eq!(writes(&p), w);
@@ -390,7 +392,7 @@ fn test_repairs_are_refused_where_they_cannot_be_trusted() {
     let s = open(&p);
     assert!(s.frozen());
     let w = writes(&p);
-    let e = s.repair_unavailable(id).unwrap_err();
+    let e = s.release_unavailable(id).unwrap_err();
     assert!(
         matches!(
             e,
@@ -413,12 +415,13 @@ fn test_repairs_are_refused_where_they_cannot_be_trusted() {
         opts().with_container_format(store_io_format::slot::FORMAT_1),
     )
     .unwrap();
-    let e = s.repair_unavailable(RegionId::from_raw(0)).unwrap_err();
+    let e = s.release_unavailable(RegionId::from_raw(0)).unwrap_err();
     assert!(
         matches!(
             e,
             Error::Unsupported {
-                what: Capability::FormatVersion
+                what: Capability::FormatVersion,
+                ..
             }
         ),
         "{e:?}"
@@ -451,7 +454,7 @@ fn test_a_failed_repair_leaves_the_entry_or_its_absence() {
                 w.faults_mut().fail_submit = Some((w.write_submits() + 1, 5));
             }
         });
-        let e = s.repair_unavailable(id).unwrap_err();
+        let e = s.release_unavailable(id).unwrap_err();
         p.with_world(|w| {
             w.faults_mut().fail_flush = None;
             w.faults_mut().fail_submit = None;
@@ -466,7 +469,7 @@ fn test_a_failed_repair_leaves_the_entry_or_its_absence() {
             usize::from(matches!(crash, CrashMode::LoseAll))
         } else {
             assert!(s.poisoned().is_none(), "{e:?}");
-            s.repair_unavailable(id).unwrap();
+            s.release_unavailable(id).unwrap();
             0
         };
         std::mem::forget(s);
@@ -522,14 +525,14 @@ fn test_a_page_with_an_entry_past_its_write_is_never_rewritten_around_it() {
     let s = open(&p);
     assert_eq!(s.report().metadata.superseded.len(), 1, "l superseded by x");
     let writes = p.with_world(|w| w.writes());
-    let e = s.repair_unavailable(id_of(&s, "y")).unwrap_err();
+    let e = s.release_unavailable(id_of(&s, "y")).unwrap_err();
     assert!(is_frozen(&e), "{e:?}");
     let e = s.page_region("w").unwrap().release().unwrap_err();
     assert!(is_frozen(&e), "{e:?}");
     // A growth is refused before its fill (the writes below count none).
     let e = s.page_region("w").unwrap().grow(2 * CAP).unwrap_err();
     assert!(is_frozen(&e), "{e:?}");
-    let e = s.repair_unavailable(id_of(&s, "x")).unwrap_err();
+    let e = s.release_unavailable(id_of(&s, "x")).unwrap_err();
     assert!(is_overlap(&e, 1 << 32), "{e:?}");
     // A provisioning goes to another page.
     s.provision_page_region("n", B).unwrap();
@@ -572,9 +575,9 @@ fn test_overlap_losers_are_repaired_only_from_the_bottom_of_a_chain() {
     write_regions(&p, 0, &[a, b]);
     let s = open(&p);
     assert_eq!(s.unavailable_regions().len(), 2);
-    let e = s.repair_unavailable(id_of(&s, "a")).unwrap_err();
+    let e = s.release_unavailable(id_of(&s, "a")).unwrap_err();
     assert!(is_overlap(&e, 1), "{e:?}");
-    let e = s.repair_unavailable(id_of(&s, "b")).unwrap_err();
+    let e = s.release_unavailable(id_of(&s, "b")).unwrap_err();
     assert!(is_overlap(&e, 0), "{e:?}");
     drop(s);
     // A chain: A (1) under B (2) under C (3), C over B's header blocks
@@ -604,13 +607,13 @@ fn test_overlap_losers_are_repaired_only_from_the_bottom_of_a_chain() {
         v
     };
     assert_eq!(names(&s), ["a", "b"]);
-    let e = s.repair_unavailable(id_of(&s, "b")).unwrap_err();
+    let e = s.release_unavailable(id_of(&s, "b")).unwrap_err();
     assert!(is_overlap(&e, 0), "b is a's evidence: {e:?}");
     // C, live, is B's: not released while B is there.
     let e = s.append_region("c").unwrap().release().unwrap_err();
     assert!(is_overlap(&e, 1), "{e:?}");
-    s.repair_unavailable(id_of(&s, "a")).unwrap();
-    s.repair_unavailable(id_of(&s, "b")).unwrap();
+    s.release_unavailable(id_of(&s, "a")).unwrap();
+    s.release_unavailable(id_of(&s, "b")).unwrap();
     drop(s);
     let s = open(&p);
     assert!(s.unavailable_regions().is_empty());
@@ -641,8 +644,8 @@ fn test_a_tie_another_region_also_beats_is_repaired() {
     write_regions(&p, 0, &[a, b, c]);
     let s = open(&p);
     assert_eq!(s.unavailable_regions().len(), 2);
-    s.repair_unavailable(id_of(&s, "a")).unwrap();
-    s.repair_unavailable(id_of(&s, "b")).unwrap();
+    s.release_unavailable(id_of(&s, "a")).unwrap();
+    s.release_unavailable(id_of(&s, "b")).unwrap();
     drop(s);
     let s = open(&p);
     assert!(s.unavailable_regions().is_empty());
@@ -662,7 +665,7 @@ fn test_a_name_winner_is_released_only_after_the_loser_is_repaired() {
     assert_eq!(s.unavailable_regions().len(), 1);
     let e = s.page_region("same").unwrap().release().unwrap_err();
     assert!(is_overlap(&e, 0), "{e:?}");
-    s.repair_unavailable(RegionId::from_raw(0)).unwrap();
+    s.release_unavailable(RegionId::from_raw(0)).unwrap();
     s.page_region("same").unwrap().release().unwrap();
     drop(s);
     let s = open(&p);
@@ -690,7 +693,7 @@ fn test_an_overlap_winner_is_released_only_after_the_loser_is_repaired() {
     drop(s);
     let s = open(&p);
     assert_eq!(s.unavailable_regions().len(), 1);
-    s.repair_unavailable(id_of(&s, "old")).unwrap();
+    s.release_unavailable(id_of(&s, "old")).unwrap();
     s.append_region("new").unwrap().release().unwrap();
     drop(s);
     let s = open(&p);
@@ -733,7 +736,7 @@ fn test_a_name_loser_still_beaten_by_another_is_repaired() {
     write_regions(&p, 0, &[low, mid, top]);
     let s = open(&p);
     assert_eq!(s.unavailable_regions().len(), 2);
-    s.repair_unavailable(RegionId::from_raw(1)).unwrap();
+    s.release_unavailable(RegionId::from_raw(1)).unwrap();
     drop(s);
     let s = open(&p);
     assert_eq!(s.unavailable_regions().len(), 1, "the lowest still demoted");
@@ -777,7 +780,7 @@ fn test_what_a_header_may_have_written_does_not_depend_on_the_file_length() {
     put(&p, h_ext + CAP - B, &vec![0u8; B as usize]);
     let s = open(&p);
     assert_eq!(s.report().metadata.superseded, [RegionId::from_raw(1)]);
-    let e = s.repair_unavailable(id_of(&s, "x")).unwrap_err();
+    let e = s.release_unavailable(id_of(&s, "x")).unwrap_err();
     assert!(is_overlap(&e, 1), "x is l's only superseder: {e:?}");
 }
 
@@ -800,7 +803,7 @@ fn test_a_live_regions_header_blocks_count_in_the_judgement() {
     write_regions(&p, 0, &[l, d, x]);
     let s = open(&p);
     assert_eq!(s.unavailable_regions().len(), 2);
-    s.repair_unavailable(id_of(&s, "x")).unwrap();
+    s.release_unavailable(id_of(&s, "x")).unwrap();
     assert_eq!(s.unavailable_regions().len(), 1, "d still demoted");
 }
 
@@ -860,10 +863,10 @@ fn test_an_unavailable_newer_entry_keeps_its_name_from_an_older_region() {
     let s = open(&p);
     assert_eq!(s.unavailable_regions().len(), 2);
     assert!(matches!(s.page_region("n"), Err(Error::Corruption { .. })));
-    let e = s.repair_unavailable(RegionId::from_raw(1)).unwrap_err();
+    let e = s.release_unavailable(RegionId::from_raw(1)).unwrap_err();
     assert!(is_overlap(&e, 0), "{e:?}");
-    s.repair_unavailable(RegionId::from_raw(0)).unwrap();
-    s.repair_unavailable(RegionId::from_raw(1)).unwrap();
+    s.release_unavailable(RegionId::from_raw(0)).unwrap();
+    s.release_unavailable(RegionId::from_raw(1)).unwrap();
     drop(s);
     let s = open(&p);
     assert!(s.unavailable_regions().is_empty());
@@ -909,8 +912,8 @@ fn test_a_cut_off_newer_entry_keeps_its_name_from_an_older_region() {
     let s = open(&p);
     assert_eq!(s.unavailable_regions().len(), 3);
     assert!(matches!(s.page_region("n"), Err(Error::Corruption { .. })));
-    s.repair_unavailable(id_of(&s, "x")).unwrap();
-    let e = s.repair_unavailable(RegionId::from_raw(2)).unwrap_err();
+    s.release_unavailable(id_of(&s, "x")).unwrap();
+    let e = s.release_unavailable(RegionId::from_raw(2)).unwrap_err();
     assert!(is_overlap(&e, 1), "{e:?}");
 }
 
@@ -934,8 +937,8 @@ fn test_an_invalid_newer_entry_keeps_its_name_from_an_older_region() {
     let s = open(&p);
     assert_eq!(s.unavailable_regions().len(), 3);
     assert!(matches!(s.page_region("n"), Err(Error::Corruption { .. })));
-    s.repair_unavailable(id_of(&s, "x")).unwrap();
-    let e = s.repair_unavailable(RegionId::from_raw(2)).unwrap_err();
+    s.release_unavailable(id_of(&s, "x")).unwrap();
+    let e = s.release_unavailable(RegionId::from_raw(2)).unwrap_err();
     assert!(is_overlap(&e, 1), "{e:?}");
 }
 
@@ -954,7 +957,7 @@ fn test_an_unrelated_repair_keeps_a_name_demotion_by_an_unavailable_entry() {
     write_regions(&p, 0, &[old, new, x]);
     let s = open(&p);
     assert_eq!(s.unavailable_regions().len(), 3);
-    s.repair_unavailable(id_of(&s, "x")).unwrap();
+    s.release_unavailable(id_of(&s, "x")).unwrap();
 }
 
 /// The judgement counts what an entry with no header may have written (its
@@ -973,7 +976,7 @@ fn test_an_unrelated_repair_keeps_a_supersession_by_a_span() {
     write_regions(&p, 0, &[l, s_, x]);
     let s = open(&p);
     assert_eq!(s.report().metadata.superseded, [RegionId::from_raw(0)]);
-    s.repair_unavailable(id_of(&s, "x")).unwrap();
+    s.release_unavailable(id_of(&s, "x")).unwrap();
 }
 
 /// A store whose page 0 holds region "a" (16 KiB, a page written) and
@@ -1010,7 +1013,10 @@ fn test_a_stale_page_is_accepted() {
     s.accept_page_rollback(&[0]).unwrap();
     assert_eq!(max_meta_seq(&p), m + 1, "the next meta_seq");
     assert!(!s.frozen());
-    assert_eq!(s.repairs(), [Repair::PageAccepted { page: 0 }]);
+    assert!(matches!(
+        s.repairs()[..],
+        [Repair::PageAccepted { page: 0, .. }]
+    ));
     a.write_durable(a.pos(0).unwrap(), &[4; B as usize])
         .unwrap();
     s.provision_page_region("b", 4 * B).unwrap();
@@ -1139,7 +1145,10 @@ fn test_accepts_are_refused_where_nothing_can_be_kept() {
     // Page 1 accepted alone (named twice: accepted once): page 0 Lost, the
     // store stays frozen.
     s.accept_page_rollback(&[1, 1]).unwrap();
-    assert_eq!(s.repairs(), [Repair::PageAccepted { page: 1 }]);
+    assert!(matches!(
+        s.repairs()[..],
+        [Repair::PageAccepted { page: 1, .. }]
+    ));
     assert!(s.frozen());
     drop(s);
     // Read-only.
@@ -1178,7 +1187,8 @@ fn test_accepts_are_refused_where_nothing_can_be_kept() {
         matches!(
             e,
             Error::Unsupported {
-                what: Capability::FormatVersion
+                what: Capability::FormatVersion,
+                ..
             }
         ),
         "{e:?}"
@@ -1621,7 +1631,7 @@ fn test_a_region_cut_short_over_another_supersedes_nothing() {
     m.write_durable(m.pos(0).unwrap(), &[9; B as usize])
         .unwrap();
     format2_util::audit::audit_space(&p, &s);
-    s.repair_unavailable(id_of(&s, "low")).unwrap();
+    s.release_unavailable(id_of(&s, "low")).unwrap();
     format2_util::audit::audit_space(&p, &s);
     big(&s).unwrap();
     format2_util::audit::audit_space(&p, &s);

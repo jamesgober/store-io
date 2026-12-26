@@ -10,13 +10,13 @@ use store_io_buf::{BufPool, PoolConfig};
 use store_io_core::error::{CorruptionKind, Error, Named, NotWrittenCause, ReserveTag};
 use store_io_engine::{
     Chunk, ExportHeader, ExportSink, FileSink, FileSinkOptions, FileSource, FileSourceOptions,
-    FillPattern, ImportOptions, ImportReport, ImportSource, REGIONS_INFO, RegionInfo,
-    RegionOptions, SinkError, Store, StoreOptions, import,
+    ImportOptions, ImportReport, ImportSource, REGIONS_INFO, RegionInfo, RegionOptions, SinkError,
+    Store, StoreOptions, import,
 };
 use store_io_format::crc32c::crc32c;
 use store_io_format::exportinfo::{self, InfoHeader, RegionRecord};
 use store_io_format::fill::fill_keyed_v1;
-use store_io_format::meta::RegionName;
+use store_io_format::meta::{FillPattern, RegionName};
 use store_io_platform::{CompletionBuf, FileMode, FileName, IoOp, Platform, Queue, QueueConfig};
 use store_io_sim::{CrashMode, DeviceKind, SimConfig, SimPlatform};
 
@@ -72,7 +72,9 @@ fn every_kind(p: &SimPlatform) -> Store<SimPlatform> {
     let capped = s
         .provision_page_region_with(
             "capped",
-            RegionOptions::default().size(4 * B).max_size(16 * B),
+            RegionOptions::default()
+                .with_size(4 * B)
+                .with_max_size(16 * B),
         )
         .unwrap();
     let _d = capped
@@ -161,7 +163,13 @@ fn import_files(p: &SimPlatform) -> Result<ImportReport, Box<store_io_engine::Im
 fn none_restored(p: &SimPlatform) {
     let e = Store::open(p.clone(), Path::new(TO), opts()).unwrap_err();
     assert!(
-        matches!(e, Error::NotFound { what: Named::Store }),
+        matches!(
+            e,
+            Error::NotFound {
+                what: Named::Store,
+                ..
+            }
+        ),
         "a store under the target name: {e:?}"
     );
 }
@@ -192,8 +200,9 @@ fn restored_matches(p: &SimPlatform, want: &Keep) {
                 // data area's start (never shifted to `d`'s word).
                 let mut area = vec![0u8; wi.data_size as usize];
                 match wi.fill {
-                    FillPattern::KeyedV1 => fill_keyed_v1(&wi.fill_key, 0, &mut area),
                     FillPattern::Zeros => {}
+                    FillPattern::KeyedV1 => fill_keyed_v1(&wi.fill_key, 0, &mut area),
+                    other => panic!("no such pattern: {other:?}"),
                 }
                 assert!(
                     gb[d as usize..] == area[d as usize..],
@@ -368,7 +377,7 @@ enum Wrong {
 struct Framed {
     head: ExportHeader,
     header: Vec<u8>,
-    regions: Vec<([u8; 128], Vec<u8>)>,
+    regions: Vec<(Vec<u8>, Vec<u8>)>,
     wrong: Wrong,
     next: usize,
     at: usize,
@@ -404,7 +413,7 @@ impl Framed {
         } else {
             h.to_bytes().unwrap()
         };
-        let mut regions: Vec<([u8; 128], Vec<u8>)> = k
+        let mut regions: Vec<(Vec<u8>, Vec<u8>)> = k
             .regions
             .iter()
             .map(|(i, b)| (i.to_bytes().unwrap(), b.clone()))

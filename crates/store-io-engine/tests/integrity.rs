@@ -171,7 +171,8 @@ fn test_a_region_skipped_at_open_keeps_its_name() {
     assert!(matches!(
         s.provision_append_region("wal", 1 << 20),
         Err(Error::AlreadyExists {
-            what: Named::Region
+            what: Named::Region,
+            ..
         })
     ));
     drop(s);

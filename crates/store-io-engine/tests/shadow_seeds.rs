@@ -42,7 +42,7 @@ fn store(seed: u64, pages: u32, page_size: u32, writes: &[&[u32]]) -> Vec<u8> {
     let p = SimPlatform::new(SimConfig::volatile(seed));
     let s = create(&p);
     let r = s
-        .provision_shadow_region_with("sh", ShadowOptions::new(pages).page_size(page_size))
+        .provision_shadow_region_with("sh", ShadowOptions::new(pages).with_page_size(page_size))
         .unwrap();
     for (i, w) in writes.iter().enumerate() {
         let mut t = r.begin().unwrap();

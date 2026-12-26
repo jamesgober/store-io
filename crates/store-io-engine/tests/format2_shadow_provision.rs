@@ -161,7 +161,7 @@ fn test_provision_then_read() {
 #[test]
 fn test_provision_then_reopen() {
     let (p, s) = created(1302);
-    s.provision_shadow_region_with("sh", ShadowOptions::new(300).reserve(400))
+    s.provision_shadow_region_with("sh", ShadowOptions::new(300).with_reserve(400))
         .unwrap();
     let live = shadow_probe(&s, "sh").unwrap();
     assert!(live.used_b && !live.rollback && !live.read_only && !live.foreign);
@@ -190,14 +190,16 @@ fn test_options_at_each_bound() {
     let (p, s) = created(1303);
     let before = media(&p);
     let refused = |opts: ShadowOptions| {
-        let e = s.provision_shadow_region_with("sh", opts).unwrap_err();
+        let e = s
+            .provision_shadow_region_with("sh", opts.clone())
+            .unwrap_err();
         cause(&e).unwrap_or_else(|| panic!("{opts:?}: {e:?}"))
     };
     use NotWrittenCause::{InvalidOptions, TooLarge};
     assert_eq!(refused(ShadowOptions::new(0)), InvalidOptions, "no pages");
     for size in [3000, 2048, 4097, 1 << 25] {
         assert_eq!(
-            refused(ShadowOptions::new(4).page_size(size)),
+            refused(ShadowOptions::new(4).with_page_size(size)),
             InvalidOptions,
             "page size {size}"
         );
@@ -205,13 +207,13 @@ fn test_options_at_each_bound() {
     // N past u32.
     assert_eq!(refused(ShadowOptions::new(u32::MAX)), TooLarge);
     assert_eq!(
-        refused(ShadowOptions::new(4).reserve(u32::MAX)),
+        refused(ShadowOptions::new(4).with_reserve(u32::MAX)),
         TooLarge,
         "N past u32 by the reserve"
     );
     // N fits u32, but the data area passes section 10's bound in blocks.
     assert_eq!(
-        refused(ShadowOptions::new(720_000_000).page_size(8192)),
+        refused(ShadowOptions::new(720_000_000).with_page_size(8192)),
         TooLarge
     );
     // More directory pages than a 4 KiB root holds (241).
@@ -220,12 +222,12 @@ fn test_options_at_each_bound() {
     assert!(shadows(&s).is_empty());
     // The least reserve: N is the format's least, 2 (4 + 2) + 3.
     let r = s
-        .provision_shadow_region_with("least", ShadowOptions::new(4).reserve(0))
+        .provision_shadow_region_with("least", ShadowOptions::new(4).with_reserve(0))
         .unwrap();
     assert_eq!(r.physical(), 15);
     // A larger page: E = (8192 - 32) / 16 = 510 entries, N = 3 (4 + 2).
     let r = s
-        .provision_shadow_region_with("big", ShadowOptions::new(4).page_size(8192))
+        .provision_shadow_region_with("big", ShadowOptions::new(4).with_page_size(8192))
         .unwrap();
     assert_eq!((r.page_size(), r.physical()), (8192, 18));
     let mut out = vec![1u8; 8192];
@@ -242,11 +244,11 @@ fn test_a_page_past_the_largest_write_is_refused() {
     let p = SimPlatform::new(SimConfig::volatile(1309));
     let s = Store::create(p.clone(), Path::new(DIR), opts().with_max_io(128 << 10)).unwrap();
     let e = s
-        .provision_shadow_region_with("sh", ShadowOptions::new(4).page_size(256 << 10))
+        .provision_shadow_region_with("sh", ShadowOptions::new(4).with_page_size(256 << 10))
         .unwrap_err();
     assert_eq!(cause(&e), Some(NotWrittenCause::InvalidOptions), "{e:?}");
     let r = s
-        .provision_shadow_region_with("sh", ShadowOptions::new(4).page_size(128 << 10))
+        .provision_shadow_region_with("sh", ShadowOptions::new(4).with_page_size(128 << 10))
         .unwrap();
     assert_eq!(r.page_size(), 128 << 10);
     let mut out = vec![1u8; 128 << 10];

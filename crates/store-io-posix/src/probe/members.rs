@@ -108,7 +108,7 @@ impl Member {
         d.os_flush_supported = match cache_mode {
             OsCacheMode::WriteBack => Tri::Yes,
             OsCacheMode::WriteThrough => Tri::No,
-            OsCacheMode::Unknown => Tri::Unknown,
+            _ => Tri::Unknown,
         };
         d.backup_failed = nv.backup_failed;
         d.fua_supported = leaf.fua;
@@ -149,12 +149,13 @@ fn standing(d: &DeviceFacts) -> u8 {
     }
 }
 
-/// A bus the decision refuses outranks one it does not.
+/// A bus the decision refuses outranks one it does not; one not known here
+/// stands with the refused.
 fn bus_standing(b: Bus) -> u8 {
     match b {
         Bus::Ram => 0,
-        Bus::Usb | Bus::Virtual | Bus::Remote => 1,
-        _ => 2,
+        Bus::Nvme | Bus::Sata | Bus::Scsi | Bus::Unknown => 2,
+        _ => 1,
     }
 }
 
@@ -342,6 +343,7 @@ mod tests {
             DurabilityClass::Unverified => 1,
             DurabilityClass::FlushRequired => 2,
             DurabilityClass::PowerSafe => 3,
+            other => panic!("no rank for {other}"),
         }
     }
 

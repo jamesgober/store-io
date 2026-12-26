@@ -36,7 +36,10 @@ pub(super) fn submitter_round_trip<P: Platform + Clone>(c: &Ctx<'_, P>) -> Check
 where
     P::Queue: Send,
 {
-    let s = done(Store::create(c.p.clone(), &c.path, opts(c.trust)), "create")?;
+    let s = done(
+        Store::create(c.p.clone(), &c.path, opts(c.trust.clone())),
+        "create",
+    )?;
     let wal = done(s.provision_append_region("wal", 4 << 20), "provision wal")?;
     let pages = done(s.provision_page_region("pages", 1 << 20), "provision pages")?;
     // Whole blocks of the store (the device may require more than 4 KiB).
@@ -152,7 +155,10 @@ where
     drop(sub);
     drop((wal, pages, s));
     // Everything reads back through the blocking API after a reopen.
-    let s = done(Store::open(c.p.clone(), &c.path, opts(c.trust)), "reopen")?;
+    let s = done(
+        Store::open(c.p.clone(), &c.path, opts(c.trust.clone())),
+        "reopen",
+    )?;
     let wal = done(s.append_region("wal"), "wal lookup")?;
     for (tag, offset) in appended {
         let mut back = vec![0; blk];

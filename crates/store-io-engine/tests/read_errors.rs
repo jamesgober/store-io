@@ -162,7 +162,7 @@ fn test_a_media_error_names_the_exact_sector_below_the_store_block() {
                     assert!(bytes == &data[at..at + bytes.len()], "wrong bytes at {at}");
                     delivered += bytes.len() as u64;
                 }
-                ScanItem::Unreadable { start, end } => unreadable.push((start, end)),
+                ScanItem::Unreadable { start, end, .. } => unreadable.push((start, end)),
             }
             ControlFlow::Continue(())
         })
@@ -224,7 +224,7 @@ fn test_a_device_refusing_small_reads_never_aborts_the_bisection() {
         let mut bad = Vec::new();
         let summary = pages
             .scan(0, |item| {
-                if let ScanItem::Unreadable { start, end } = item {
+                if let ScanItem::Unreadable { start, end, .. } = item {
                     bad.push((start, end));
                 }
                 ControlFlow::Continue(())

@@ -34,7 +34,7 @@ use store_io_core::decide::Trust;
 use store_io_core::errno::{is_already_exists, is_clone_unsupported, is_not_found};
 use store_io_core::error::{Error, OsError, OsErrorSource};
 use store_io_core::evidence::Tri;
-use store_io_engine::{CONTAINER, Directory, ScanItem, Store, StoreOptions};
+use store_io_engine::{CONTAINER, Directory, DirectoryOptions, ScanItem, Store, StoreOptions};
 use store_io_platform::{
     Completion, CompletionBuf, FileMode, FileName, IoOp, Owner, Platform, Queue, QueueConfig,
     RawResult, ReleaseHow,
@@ -322,7 +322,7 @@ where
                         p: self.platform,
                         path,
                         pool,
-                        trust: self.trust,
+                        trust: self.trust.clone(),
                         owner: self.owner,
                         parallel: self.parallel,
                     })
@@ -1226,7 +1226,10 @@ fn store_round_trip<P: Platform + Clone>(c: &Ctx<'_, P>) -> Check
 where
     P::Queue: Send,
 {
-    let s = done(Store::create(c.p.clone(), &c.path, opts(c.trust)), "create")?;
+    let s = done(
+        Store::create(c.p.clone(), &c.path, opts(c.trust.clone())),
+        "create",
+    )?;
     let wal = done(s.provision_append_region("wal", 4 << 20), "provision wal")?;
     let big = pattern(10, 600_000);
     let (pos, receipt) = done(wal.append_durable(&big), "append")?;
@@ -1250,7 +1253,10 @@ where
     let slot = done(s.provision_slot("manifest"), "provision slot")?;
     let _c = done(slot.commit(b"v1"), "slot commit")?;
     drop((batch, wal, pages, slot, s));
-    let s = done(Store::open(c.p.clone(), &c.path, opts(c.trust)), "reopen")?;
+    let s = done(
+        Store::open(c.p.clone(), &c.path, opts(c.trust.clone())),
+        "reopen",
+    )?;
     let wal = done(s.append_region("wal"), "wal lookup")?;
     let mut back = vec![0; big.len()];
     let _n = done(wal.read(pos.offset(), &mut back), "read")?;
@@ -1305,13 +1311,16 @@ fn read_only_open_changes_nothing<P: Platform + Clone>(c: &Ctx<'_, P>) -> Check
 where
     P::Queue: Send,
 {
-    let s = done(Store::create(c.p.clone(), &c.path, opts(c.trust)), "create")?;
+    let s = done(
+        Store::create(c.p.clone(), &c.path, opts(c.trust.clone())),
+        "create",
+    )?;
     let wal = done(s.provision_append_region("wal", 1 << 20), "provision")?;
     let _r = done(wal.append_durable(&pattern(12, 70_000)), "append")?;
     drop((wal, s));
     let before = container_bytes(c)?;
     let ro = done(
-        Store::open_readonly(c.p.clone(), &c.path, opts(c.trust)),
+        Store::open_readonly(c.p.clone(), &c.path, opts(c.trust.clone())),
         "open_readonly",
     )?;
     let wal = done(ro.append_region("wal"), "lookup")?;
@@ -1337,21 +1346,33 @@ fn second_open_is_locked<P: Platform + Clone>(c: &Ctx<'_, P>) -> Check
 where
     P::Queue: Send,
 {
-    let s = done(Store::create(c.p.clone(), &c.path, opts(c.trust)), "create")?;
-    match Store::open(c.p.clone(), &c.path, opts(c.trust)) {
+    let s = done(
+        Store::create(c.p.clone(), &c.path, opts(c.trust.clone())),
+        "create",
+    )?;
+    match Store::open(c.p.clone(), &c.path, opts(c.trust.clone())) {
         Ok(_) => return Err("a second writable open succeeded".into()),
         Err(e) => check!(matches!(e, Error::Locked), "second open: {e}"),
     }
     drop(s);
     done(
-        Store::open(c.p.clone(), &c.path, opts(c.trust)),
+        Store::open(c.p.clone(), &c.path, opts(c.trust.clone())),
         "open after close",
     )
     .map(|_| ())
 }
 
 fn directory_replace<P: Platform + Clone>(c: &Ctx<'_, P>) -> Check {
-    let d = done(Directory::open(c.p.clone(), &c.path, true, c.trust), "open")?;
+    let d = done(
+        Directory::open(
+            c.p.clone(),
+            &c.path,
+            &DirectoryOptions::default()
+                .with_create(true)
+                .with_trust(c.trust.clone()),
+        ),
+        "open",
+    )?;
     for (i, len) in [0usize, 1, 4095, 4096, 70_000].into_iter().enumerate() {
         let bytes = pattern(i as u8, len);
         done(d.replace("CURRENT", &bytes), "replace")?;

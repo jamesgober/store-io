@@ -185,7 +185,8 @@ fn test_a_shared_copy_on_this_file_system() {
             matches!(
                 e,
                 Error::Unsupported {
-                    what: Capability::Clone
+                    what: Capability::Clone,
+                    ..
                 }
             ),
             "{fs}: {e:?}"

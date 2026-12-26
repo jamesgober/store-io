@@ -456,7 +456,7 @@ where
                 QueueConfig::default()
                     .with_depth(DEPTH as u32)
                     .with_parallel(true)
-                    .with_pool_threads(self.opts.store.t3_pool_threads)
+                    .with_pool_threads(self.opts.store.submit_pool_threads)
                     .with_owner(crate::submitter::bulk_owner(ev)),
             )
             .map_err(|raw| io(Op::Queue, raw))?;
@@ -698,7 +698,7 @@ where
         let index = (self.at + self.fill as u64).saturating_sub(2 * self.block);
         let (fill, key) = self.pattern;
         if let Some(b) = self.stage.as_mut() {
-            crate::provision::pattern_at(
+            store_io_format::fill::fill_at(
                 fill,
                 &key,
                 index,
@@ -1249,7 +1249,7 @@ mod tests {
         for from in 0..64u64 {
             for len in [0usize, 1, 5, 7, 8, 9, 63, 100] {
                 let mut out = vec![0u8; len];
-                crate::provision::pattern_at(FillPattern::KeyedV1, &key, from, &mut out);
+                store_io_format::fill::fill_at(FillPattern::KeyedV1, &key, from, &mut out);
                 assert_eq!(
                     out[..],
                     whole[from as usize..from as usize + len],
@@ -1258,7 +1258,7 @@ mod tests {
             }
         }
         let mut z = vec![1u8; 9];
-        crate::provision::pattern_at(FillPattern::Zeros, &key, 3, &mut z);
+        store_io_format::fill::fill_at(FillPattern::Zeros, &key, 3, &mut z);
         assert!(z.iter().all(|&b| b == 0));
     }
 

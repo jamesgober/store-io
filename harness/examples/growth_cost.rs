@@ -147,7 +147,12 @@ mod cost {
         );
         let t = Instant::now();
         let c = s
-            .provision_page_region_with("cap", RegionOptions::default().size(block).max_size(size))
+            .provision_page_region_with(
+                "cap",
+                RegionOptions::default()
+                    .with_size(block)
+                    .with_max_size(size),
+            )
             .unwrap();
         let capped = t.elapsed().as_secs_f64();
         println!("provision capped at {} MiB: {capped:.3} s", size >> 20);

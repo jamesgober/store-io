@@ -11,16 +11,20 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use store_io_core::decide::Trust;
 use store_io_core::error::{Error, NotWrittenCause};
-use store_io_engine::Directory;
+use store_io_engine::{Directory, DirectoryOptions};
 use store_io_sim::{CrashMode, FaultPlan, SimConfig, SimPlatform};
 
 const DIR: &str = "/conf";
 const LONG: Duration = Duration::from_secs(10);
 
 fn open(p: &SimPlatform) -> Directory<SimPlatform> {
-    Directory::open(p.clone(), Path::new(DIR), true, Trust::default()).unwrap()
+    Directory::open(
+        p.clone(),
+        Path::new(DIR),
+        &DirectoryOptions::default().with_create(true),
+    )
+    .unwrap()
 }
 
 /// A change lock that fails for another reason than a holder (ENOLCK) is
@@ -82,7 +86,7 @@ fn test_a_second_handle_cannot_change_the_directory_meanwhile() {
     // Once A is done, B changes freely.
     b.replace("n", b"b").unwrap();
     p.with_world(|w| w.crash(&CrashMode::LoseAll));
-    let d = Directory::open(p.clone(), Path::new(DIR), false, Trust::default()).unwrap();
+    let d = Directory::open(p.clone(), Path::new(DIR), &DirectoryOptions::default()).unwrap();
     assert!(d.read("m").unwrap() == new_a);
     assert_eq!(d.read("n").unwrap(), b"b");
 }

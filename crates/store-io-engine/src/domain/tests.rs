@@ -652,12 +652,12 @@ fn test_only_a_commit_class_barrier_marks_activity() {
     let qos = r.join(
         0,
         &crate::qos::Placement::Keyed {
-            identity: store_io_core::identity::DeviceIdentity {
-                devices: vec![store_io_core::identity::DeviceId::node(
+            identity: store_io_core::identity::DeviceIdentity::new(
+                vec![store_io_core::identity::DeviceId::node(
                     store_io_core::identity::DeviceNode::Sim { device: 1 },
                 )],
-                complete: true,
-            },
+                true,
+            ),
             members: Vec::new(),
             fs_device: None,
         },
@@ -690,12 +690,12 @@ fn tuning_domain(autotune: bool) -> (Arc<Domain>, Arc<crate::qos::Qos>, Arc<Atom
     let qos = r.join(
         0,
         &crate::qos::Placement::Keyed {
-            identity: store_io_core::identity::DeviceIdentity {
-                devices: vec![store_io_core::identity::DeviceId::node(
+            identity: store_io_core::identity::DeviceIdentity::new(
+                vec![store_io_core::identity::DeviceId::node(
                     store_io_core::identity::DeviceNode::Sim { device: 1 },
                 )],
-                complete: true,
-            },
+                true,
+            ),
             members: Vec::new(),
             fs_device: None,
         },

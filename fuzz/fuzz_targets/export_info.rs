@@ -59,7 +59,7 @@ fn check(data: &[u8]) {
         if let Ok(r) = RegionInfo::from_bytes(&bytes, block) {
             assert_eq!(
                 r.to_bytes().ok(),
-                Some(bytes),
+                Some(bytes.to_vec()),
                 "an accepted region re-encodes"
             );
         }

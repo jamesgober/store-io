@@ -150,8 +150,8 @@ fn info(path: &str) -> Result<(), store_io::Error> {
     out!("{}", store.report());
     out!();
     out!("regions:");
-    for (name, kind) in store.regions() {
-        out!("  {name:<24} {kind:?}");
+    for r in store.regions() {
+        out!("  {:<24} {:?}", r.name, r.kind);
     }
     let s = store.space();
     out!();
@@ -237,7 +237,8 @@ fn copy(from: &str, to: &str, flags: CopyFlags) -> Result<bool, store_io::Error>
             "  stale: table page {page} (its newest commit given up: a region it created is missing, one it released is back)"
         );
     }
-    for (name, size) in &r.verified_up_to {
+    for v in &r.verified_up_to {
+        let (name, size) = (&v.name, v.len);
         out!(
             "  copied in full: {name} (its stale page recorded {size} bytes: only those are known to be its data)"
         );
@@ -255,7 +256,8 @@ fn copy(from: &str, to: &str, flags: CopyFlags) -> Result<bool, store_io::Error>
 /// Swaps; lists the copy's losses when there are any.
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn swap(copy_dir: &str, store: &str, accept_losses: bool) -> Result<(), store_io::Error> {
-    let r = store_io::swap_into(copy_dir, store, None, accept_losses)?;
+    let opts = store_io::SwapOptions::default().with_accept_losses(accept_losses);
+    let r = store_io::swap_into(copy_dir, store, opts)?;
     out!(
         "swapped: {store} holds the copy now (its own volume id){}",
         if r.resumed {

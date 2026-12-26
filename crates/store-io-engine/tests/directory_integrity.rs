@@ -10,9 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
-use store_io_core::decide::Trust;
 use store_io_core::error::{Capability, Error};
-use store_io_engine::Directory;
+use store_io_engine::{Directory, DirectoryOptions};
 use store_io_sim::{FaultPlan, SimConfig, SimPlatform};
 
 const DIR: &str = "/conf";
@@ -30,21 +29,30 @@ fn test_replace_is_refused_before_any_write_when_directories_cannot_be_flushed()
     let p = SimPlatform::new(cfg);
     // The directory exists already (creating it needs a parent flush).
     p.with_world(|w| w.faults_mut().dir_sync_unsupported = false);
-    drop(Directory::open(p.clone(), Path::new(DIR), true, Trust::default()).unwrap());
+    drop(
+        Directory::open(
+            p.clone(),
+            Path::new(DIR),
+            &DirectoryOptions::default().with_create(true),
+        )
+        .unwrap(),
+    );
     p.with_world(|w| w.faults_mut().dir_sync_unsupported = true);
 
-    let d = Directory::open(p.clone(), Path::new(DIR), false, Trust::default()).unwrap();
+    let d = Directory::open(p.clone(), Path::new(DIR), &DirectoryOptions::default()).unwrap();
     let writes = p.with_world(|w| w.writes());
     assert!(matches!(
         d.replace("CURRENT", b"MANIFEST-000001"),
         Err(Error::Unsupported {
-            what: Capability::DirectoryFlush
+            what: Capability::DirectoryFlush,
+            ..
         })
     ));
     assert!(matches!(
         d.remove("CURRENT"),
         Err(Error::Unsupported {
-            what: Capability::DirectoryFlush
+            what: Capability::DirectoryFlush,
+            ..
         })
     ));
     assert_eq!(p.with_world(|w| w.writes()), writes, "a write was issued");
@@ -60,7 +68,12 @@ fn test_replace_is_refused_before_any_write_when_directories_cannot_be_flushed()
 #[test]
 fn test_a_failed_set_len_after_the_writes_poisons_and_keeps_the_target() {
     let p = SimPlatform::new(SimConfig::volatile(81));
-    let d = Directory::open(p.clone(), Path::new(DIR), true, Trust::default()).unwrap();
+    let d = Directory::open(
+        p.clone(),
+        Path::new(DIR),
+        &DirectoryOptions::default().with_create(true),
+    )
+    .unwrap();
     d.replace("CURRENT", b"old").unwrap();
     // The next set_len is the one the replace below makes after its writes.
     p.with_world(|w| w.faults_mut().fail_set_len = Some(2));

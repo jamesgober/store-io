@@ -7,9 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
-use store_io_core::decide::Trust;
 use store_io_core::error::Error;
-use store_io_engine::{CONTAINER, Directory, Store, StoreOptions};
+use store_io_engine::{CONTAINER, Directory, DirectoryOptions, Store, StoreOptions};
 use store_io_platform::{CompletionBuf, FileMode, FileName, IoOp, Platform, Queue, QueueConfig};
 use store_io_sim::{SimConfig, SimPlatform};
 
@@ -125,8 +124,15 @@ const DIR: &str = "/conf";
 
 fn directory(seed: u64) -> (SimPlatform, Directory<SimPlatform>) {
     let p = SimPlatform::new(waited(seed));
-    drop(Directory::open(p.clone(), Path::new(DIR), true, Trust::default()).unwrap());
-    let d = Directory::open(p.clone(), Path::new(DIR), false, Trust::default()).unwrap();
+    drop(
+        Directory::open(
+            p.clone(),
+            Path::new(DIR),
+            &DirectoryOptions::default().with_create(true),
+        )
+        .unwrap(),
+    );
+    let d = Directory::open(p.clone(), Path::new(DIR), &DirectoryOptions::default()).unwrap();
     (p, d)
 }
 
@@ -416,7 +422,7 @@ fn test_a_read_only_open_with_a_failed_wait_fails_io() {
             match r {
                 Err(Error::Io { raw, .. }) if fired => assert_eq!(raw.code, EIO),
                 Ok(s) if !fired => {
-                    let mut names: Vec<String> = s.regions().into_iter().map(|(n, _)| n).collect();
+                    let mut names: Vec<String> = s.regions().into_iter().map(|r| r.name).collect();
                     names.sort();
                     assert_eq!(names, ["r0", "r1", "r2"], "format {format}");
                     clean = true;

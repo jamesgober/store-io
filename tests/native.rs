@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use store_io::{
-    CopyOptions, Directory, DurabilityClass, Error, ReceiptLabel, RegionKind, ScanItem,
-    ShadowRegion, ShadowSnapshot, Store, StoreOptions, Trust,
+    CopyOptions, Directory, DirectoryOptions, DurabilityClass, Error, ReceiptLabel, RegionKind,
+    ScanItem, ShadowRegion, ShadowSnapshot, Store, StoreOptions, Trust,
 };
 
 struct TempDir(PathBuf);
@@ -63,6 +63,96 @@ fn options_for(dir: &Path) -> (StoreOptions, bool) {
     let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
     let opts = StoreOptions::default().with_trust(Trust::default().with_override_refusal(refused));
     (opts, refused)
+}
+
+/// A directory's options with the trust the store's have.
+fn dir_opts(opts: &StoreOptions) -> DirectoryOptions {
+    DirectoryOptions::default().with_trust(opts.trust.clone())
+}
+
+/// The plain open makes nothing; the options' `create` does.
+#[test]
+fn test_directory_open_makes_no_directory() {
+    let t = TempDir::new("diropen");
+    let at = t.path().join("absent");
+    assert!(matches!(Directory::open(&at), Err(Error::NotFound { .. })));
+    assert!(!at.exists());
+    drop(Directory::open_with(&at, DirectoryOptions::default().with_create(true)).unwrap());
+    assert!(at.is_dir() && Directory::open(&at).is_ok());
+}
+
+/// What `docs/API.md`, section 20, promises of the traits a caller
+/// implements: used as trait objects, by one that is not `Send` and borrows.
+#[test]
+fn test_a_sink_and_a_source_may_borrow_and_stay_on_their_thread() {
+    use store_io::{Chunk, ExportHeader, ExportSink, ImportSource, RegionInfo, SinkError};
+    struct Borrows<'a>(&'a std::cell::Cell<u32>);
+    impl ExportSink for Borrows<'_> {
+        fn begin(&mut self, _: &ExportHeader) -> Result<(), SinkError> {
+            self.0.set(self.0.get() + 1);
+            Ok(())
+        }
+        fn region(&mut self, _: &RegionInfo) -> Result<(), SinkError> {
+            Ok(())
+        }
+        fn data(&mut self, _: Chunk) -> Result<(), SinkError> {
+            Ok(())
+        }
+        fn end_region(&mut self) -> Result<(), SinkError> {
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<(), SinkError> {
+            Ok(())
+        }
+    }
+    impl ImportSource for Borrows<'_> {
+        fn header(&mut self) -> Result<ExportHeader, SinkError> {
+            self.0.set(self.0.get() + 1);
+            Err(SinkError::Other(7))
+        }
+        fn next_region(&mut self) -> Result<Option<RegionInfo>, SinkError> {
+            Ok(None)
+        }
+        fn read(&mut self, _: &mut [u8]) -> Result<usize, SinkError> {
+            Ok(0)
+        }
+    }
+    let t = TempDir::new("traits");
+    let (opts, _) = options_for(t.path());
+    let s = Store::create(t.path().join("s"), opts.clone()).unwrap();
+    let calls = std::cell::Cell::new(0);
+    let mut own = Borrows(&calls);
+    let sink: &mut dyn ExportSink = &mut own;
+    assert!(s.export(sink).unwrap().complete);
+    let to = t.path().join("restored");
+    std::fs::create_dir(&to).unwrap();
+    let source: &mut dyn ImportSource = &mut own;
+    let e = store_io::import(
+        source,
+        &to,
+        store_io::ImportOptions::default().with_store(opts),
+    )
+    .unwrap_err();
+    assert_eq!(e.source, Some(SinkError::Other(7)));
+    assert_eq!(calls.get(), 2);
+}
+
+/// A set gives back the stores it was made of, as the facade's own type.
+#[test]
+fn test_a_store_set_holds_stores() {
+    let t = TempDir::new("setstores");
+    let (opts, _) = options_for(t.path());
+    let make = |n: &str| Store::create(t.path().join(n), opts.clone()).unwrap();
+    let (a, b) = (make("a"), make("b"));
+    let want = [a.report().volume, b.report().volume];
+    let set = store_io::StoreSet::new([a, b]).unwrap();
+    let volume = |s: &Store| s.report().volume;
+    assert_eq!(set.iter().map(volume).collect::<Vec<_>>(), want);
+    assert_eq!([volume(&set[0]), volume(&set[1])], want);
+    assert_eq!(set.len(), 2);
+    for (s, v) in (&set).into_iter().zip(want) {
+        assert_eq!(volume(s), v);
+    }
 }
 
 #[test]
@@ -157,7 +247,8 @@ fn test_store_round_trip_on_the_real_file_system() {
 fn test_directory_replace_on_the_real_file_system() {
     let t = TempDir::new("dir");
     let (opts, _) = options_for(t.path());
-    let dir = Directory::open_with(t.path().join("meta"), true, opts.trust).unwrap();
+    let dir =
+        Directory::open_with(t.path().join("meta"), dir_opts(&opts).with_create(true)).unwrap();
     for (i, len) in [0usize, 15, 4096, 10_000].into_iter().enumerate() {
         let data: Vec<u8> = (0..len).map(|j| (i + j) as u8).collect();
         dir.replace("CURRENT", &data).unwrap();
@@ -315,7 +406,7 @@ fn test_parallel_page_batches_and_large_reads_round_trip() {
     let (opts, _) = options_for(t.path());
     // A store opened through the simple API has a platform, and so a pool,
     // of its own: its size is this store's choice.
-    let opts = opts.with_t3_pool_threads(3);
+    let opts = opts.with_submit_pool_threads(3);
     let store = Store::create(t.path().join("pages"), opts).unwrap();
     let pages = store.provision_page_region("pages", 16 << 20).unwrap();
     let bs = pages.block_size() as usize;
@@ -773,7 +864,7 @@ fn test_a_directory_replace_takes_the_lock_on_the_real_file_system() {
     use store_io_platform::{FileMode, FileName, Platform};
     let t = TempDir::new("dirlock");
     let (opts, _) = options_for(t.path());
-    let d = Directory::open_with(t.path(), true, opts.trust).unwrap();
+    let d = Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
     d.replace("m", b"old").unwrap();
     let p = store_io::NativePlatform::new();
     let dir = p.open_dir(t.path(), false).unwrap();
@@ -800,10 +891,9 @@ fn test_a_directory_replace_takes_the_lock_on_the_real_file_system() {
 fn test_a_directory_s_largest_object_is_set_through_the_facade() {
     let t = TempDir::new("dirmax");
     let (opts, _) = options_for(t.path());
-    assert_eq!(Directory::DEFAULT_MAX_OBJECT, 16 << 20);
-    let d = Directory::open_with(t.path(), true, opts.trust)
-        .unwrap()
-        .with_max_object(4096);
+    assert_eq!(DirectoryOptions::DEFAULT_MAX_OBJECT, 16 << 20);
+    let dopts = dir_opts(&opts).with_create(true).with_max_object(4096);
+    let d = Directory::open_with(t.path(), dopts).unwrap();
     assert_eq!(d.max_object(), 4096);
     d.replace("m", &[1u8; 4096]).unwrap();
     let r = d.replace("m", &[2u8; 4097]);
@@ -827,8 +917,8 @@ fn test_a_directory_s_largest_object_is_set_through_the_facade() {
 fn test_a_directory_batch_and_cached_reads_on_the_real_file_system() {
     let t = TempDir::new("dirbatch");
     let (opts, _) = options_for(t.path());
-    let dopts = store_io::DirectoryOptions::new().with_open_budget(1);
-    let d = Directory::open_with_options(t.path(), true, opts.trust, &dopts).unwrap();
+    let dopts = dir_opts(&opts).with_create(true).with_open_budget(1);
+    let d = Directory::open_with(t.path(), dopts).unwrap();
     d.replace("a", b"old a").unwrap();
     assert_eq!(d.read("a").unwrap(), b"old a");
     let big = vec![7u8; (1 << 20) + 3];
@@ -857,7 +947,7 @@ fn test_a_directory_batch_and_cached_reads_on_the_real_file_system() {
     assert!(matches!(d.read("x"), Err(Error::NotFound { .. })));
     // A handle of another reopen: the file changed under it is seen after
     // `forget`.
-    let other = Directory::open_with(t.path(), false, opts.trust).unwrap();
+    let other = Directory::open_with(t.path(), dir_opts(&opts)).unwrap();
     other.replace("c", b"from another handle").unwrap();
     d.forget("c");
     assert_eq!(d.read("c").unwrap(), b"from another handle");
@@ -874,7 +964,9 @@ fn test_a_directory_batch_and_cached_reads_on_the_real_file_system() {
 fn cached_read_racing(tag: &str, remove: bool) {
     let t = TempDir::new(tag);
     let (opts, _) = options_for(t.path());
-    let d = std::sync::Arc::new(Directory::open_with(t.path(), true, opts.trust).unwrap());
+    let d = std::sync::Arc::new(
+        Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap(),
+    );
     let len = 12 << 20;
     for round in 0..8u8 {
         let (old, new) = (vec![2 * round + 1; len], vec![2 * round + 2; len]);
@@ -938,8 +1030,8 @@ fn test_a_cached_read_racing_a_remove_returns_the_file_whole_or_not_found() {
 fn test_two_removes_racing_both_find_the_name_gone() {
     let t = TempDir::new("dirrace-remove2");
     let (opts, _) = options_for(t.path());
-    let d = Directory::open_with(t.path(), true, opts.trust).unwrap();
-    let e = std::sync::Arc::new(Directory::open_with(t.path(), false, opts.trust).unwrap());
+    let d = Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
+    let e = std::sync::Arc::new(Directory::open_with(t.path(), dir_opts(&opts)).unwrap());
     for round in 0..64u32 {
         d.replace("m", &round.to_le_bytes()).unwrap();
         let start = std::sync::Arc::new(std::sync::Barrier::new(2));
@@ -987,8 +1079,10 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
     use store_io_core::error::NotWrittenCause;
     let t = TempDir::new("dirrace-replace-remove");
     let (opts, _) = options_for(t.path());
-    let d = std::sync::Arc::new(Directory::open_with(t.path(), true, opts.trust).unwrap());
-    let e = std::sync::Arc::new(Directory::open_with(t.path(), false, opts.trust).unwrap());
+    let d = std::sync::Arc::new(
+        Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap(),
+    );
+    let e = std::sync::Arc::new(Directory::open_with(t.path(), dir_opts(&opts)).unwrap());
     let old = vec![1u8; 4096];
     let timed = std::time::Instant::now();
     d.replace("m", &old).unwrap();

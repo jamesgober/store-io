@@ -14,13 +14,19 @@ use std::path::Path;
 
 use store_io_core::decide::Trust;
 use store_io_core::error::{Error, Op};
-use store_io_engine::Directory;
+use store_io_core::evidence::Bus;
+use store_io_engine::{Directory, DirectoryOptions, Store, StoreOptions};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
 const DIR: &str = "/conf";
 
 fn open(p: &SimPlatform) -> Directory<SimPlatform> {
-    Directory::open(p.clone(), Path::new(DIR), true, Trust::default()).unwrap()
+    Directory::open(
+        p.clone(),
+        Path::new(DIR),
+        &DirectoryOptions::default().with_create(true),
+    )
+    .unwrap()
 }
 
 fn bytes(seed: u8, len: usize) -> Vec<u8> {
@@ -43,6 +49,37 @@ fn test_replace_and_read_back_exact_bytes_of_any_length() {
     }
     assert!(d.class().is_some(), "probed with the first file");
     assert!(matches!(d.read("missing"), Err(Error::NotFound { .. })));
+}
+
+/// An absent directory is made only when the options say so.
+#[test]
+fn test_an_absent_directory_is_made_only_when_asked_for() {
+    let p = SimPlatform::new(SimConfig::volatile(63));
+    let plain = || Directory::open(p.clone(), Path::new(DIR), &DirectoryOptions::default());
+    for _ in 0..2 {
+        assert!(matches!(plain(), Err(Error::NotFound { .. })));
+    }
+    drop(open(&p));
+    assert!(plain().is_ok());
+}
+
+/// The options' trust decides: a device that loses its data is refused, and
+/// taken with the override.
+#[test]
+fn test_the_options_trust_decides_what_the_directory_takes() {
+    let p = SimPlatform::new(SimConfig::volatile(64));
+    let s = Store::create(p, Path::new("/s"), StoreOptions::default()).unwrap();
+    let mut ev = s.report().evidence.clone();
+    ev.device.bus = Bus::Ram;
+    let p = SimPlatform::new(SimConfig {
+        evidence: Some(ev),
+        ..SimConfig::volatile(65)
+    });
+    assert!(open(&p).replace("a", b"1").is_err());
+    let opts = DirectoryOptions::default().with_trust(Trust::default().with_override_refusal(true));
+    let d = Directory::open(p.clone(), Path::new(DIR), &opts).unwrap();
+    d.replace("a", b"1").unwrap();
+    assert_eq!(d.read("a").unwrap(), b"1");
 }
 
 #[test]
@@ -192,12 +229,12 @@ fn test_objects_past_the_handle_s_largest_are_refused() {
     use store_io_core::error::NotWrittenCause;
     use store_io_platform::{FileMode, FileName, Platform};
     let p = SimPlatform::new(SimConfig::volatile(62));
-    let d = open(&p).with_max_object(1 << 20);
+    let opts = DirectoryOptions::default()
+        .with_create(true)
+        .with_max_object(1 << 20);
+    let d = Directory::open(p.clone(), Path::new(DIR), &opts).unwrap();
     assert_eq!(d.max_object(), 1 << 20);
-    assert_eq!(
-        open(&p).max_object(),
-        Directory::<SimPlatform>::DEFAULT_MAX_OBJECT
-    );
+    assert_eq!(open(&p).max_object(), DirectoryOptions::DEFAULT_MAX_OBJECT);
     let old = bytes(1, 4096);
     d.replace("manifest", &old).unwrap();
     // Exactly the limit is written and read back.

@@ -49,7 +49,7 @@ where
     ///
     /// [`Error::AlreadyExists`], [`Error::NoSpace`], or a platform error.
     pub fn provision_append_region(&self, name: &str, size: u64) -> Result<AppendRegion<P>, Error> {
-        self.provision_append_region_with(name, RegionOptions::default().size(size))
+        self.provision_append_region_with(name, RegionOptions::default().with_size(size))
     }
 
     /// Provisions a new append region as `opts` say (its size, and in
@@ -80,7 +80,7 @@ where
     /// # use store_io_engine::{RegionOptions, Store, StoreOptions};
     /// # use store_io_sim::{SimConfig, SimPlatform};
     /// let opts = StoreOptions::default()
-    ///     .with_region_defaults(RegionOptions::default().size(1 << 20));
+    ///     .with_region_defaults(RegionOptions::default().with_size(1 << 20));
     /// let store = Store::create(SimPlatform::new(SimConfig::volatile(1)), Path::new("/db"), opts)?;
     /// let log = store.provision_append_region_default("log")?;
     /// assert_eq!(log.len(), 1 << 20);
@@ -109,10 +109,14 @@ where
     /// The store's region defaults; refused when it has none (before any
     /// I/O, and before the store's own refusals: read-only, poisoned).
     pub(crate) fn region_defaults(&self) -> Result<RegionOptions, Error> {
-        self.inner.opts.region_defaults.ok_or(Error::NotWritten {
-            cause: NotWrittenCause::InvalidOptions,
-            ctx: store_io_core::error::ErrorContext::default(),
-        })
+        self.inner
+            .opts
+            .region_defaults
+            .clone()
+            .ok_or(Error::NotWritten {
+                cause: NotWrittenCause::InvalidOptions,
+                ctx: store_io_core::error::ErrorContext::default(),
+            })
     }
 
     /// Looks up an existing page region.
@@ -134,7 +138,7 @@ where
     ///
     /// [`Error::AlreadyExists`], [`Error::NoSpace`], or a platform error.
     pub fn provision_page_region(&self, name: &str, size: u64) -> Result<PageRegion<P>, Error> {
-        self.provision_page_region_with(name, RegionOptions::default().size(size))
+        self.provision_page_region_with(name, RegionOptions::default().with_size(size))
     }
 
     /// Provisions a new page region as `opts` say (its size, and in

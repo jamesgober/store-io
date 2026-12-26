@@ -52,7 +52,7 @@ fn collect(
                 data.extend_from_slice(bytes);
                 at += bytes.len() as u64;
             }
-            ScanItem::Unreadable { start, end } => {
+            ScanItem::Unreadable { start, end, .. } => {
                 assert_eq!(start, at, "unreadable range out of order");
                 assert!(end > start);
                 assert!(
@@ -317,7 +317,7 @@ fn one_lane() -> StoreOptions {
 fn test_a_caller_s_scan_leaves_buffers_for_commits_in_either_class() {
     for (seed, so) in [
         (42, ScanOptions::default()),
-        (43, ScanOptions::default().class(IoClass::Read)),
+        (43, ScanOptions::default().with_class(IoClass::Read)),
     ] {
         within(move || {
             let p = SimPlatform::new(SimConfig::volatile(seed));
@@ -333,7 +333,7 @@ fn test_a_caller_s_scan_leaves_buffers_for_commits_in_either_class() {
             let mut appended = 0u32;
             let (got, bad, sum) = collect(
                 |v| {
-                    wal.scan_with(0, so, |item| {
+                    wal.scan_with(0, so.clone(), |item| {
                         log.append_durable(&one).unwrap();
                         appended += 1;
                         v(item)
@@ -364,7 +364,7 @@ fn test_a_visitor_may_call_the_store_on_one_lane() {
 /// As above, every scan of class `Read` (unpaced, on the same lanes).
 #[test]
 fn test_a_visitor_may_call_the_store_on_one_lane_read_class() {
-    visitor_on_one_lane(ScanOptions::default().class(IoClass::Read));
+    visitor_on_one_lane(ScanOptions::default().with_class(IoClass::Read));
 }
 
 fn visitor_on_one_lane(so: ScanOptions) {
@@ -391,7 +391,7 @@ fn visitor_on_one_lane(so: ScanOptions) {
         let (got, bad, _) = collect(
             |v| {
                 small
-                    .scan_with(0, so, |item| {
+                    .scan_with(0, so.clone(), |item| {
                         call_the_store();
                         v(item)
                     })
@@ -403,11 +403,11 @@ fn visitor_on_one_lane(so: ScanOptions) {
         assert!(got == one);
         // Nested: the outer scan holds the only parallel lane.
         let mut inner = None;
-        wal.scan_with(0, so, |_| {
+        wal.scan_with(0, so.clone(), |_| {
             if inner.is_none() {
                 inner = Some(collect(
                     |v| {
-                        wal.scan_with(0, so, |item| {
+                        wal.scan_with(0, so.clone(), |item| {
                             call_the_store();
                             v(item)
                         })
@@ -438,7 +438,7 @@ fn test_a_bisection_on_one_lane_delivers_after_putting_the_lane_back() {
 /// As above, the scan of class `Read`.
 #[test]
 fn test_a_bisection_on_one_lane_delivers_after_putting_the_lane_back_read_class() {
-    bisection_on_one_lane(ScanOptions::default().class(IoClass::Read));
+    bisection_on_one_lane(ScanOptions::default().with_class(IoClass::Read));
 }
 
 fn bisection_on_one_lane(so: ScanOptions) {
@@ -461,7 +461,7 @@ fn bisection_on_one_lane(so: ScanOptions) {
         let (got, bad, sum) = collect(
             |v| {
                 small
-                    .scan_with(0, so, |item| {
+                    .scan_with(0, so.clone(), |item| {
                         let mut back = [0u8; 4096];
                         assert_eq!(small.read(bad1.1, &mut back).unwrap(), back.len());
                         v(item)

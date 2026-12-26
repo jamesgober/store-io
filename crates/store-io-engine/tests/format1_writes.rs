@@ -101,7 +101,8 @@ fn test_a_ready_region_s_name_cannot_be_provisioned_again() {
             matches!(
                 r,
                 Err(Error::AlreadyExists {
-                    what: Named::Region
+                    what: Named::Region,
+                    ..
                 })
             ),
             "{r:?}"

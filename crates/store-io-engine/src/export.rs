@@ -45,7 +45,7 @@ use std::sync::atomic::Ordering;
 
 use store_io_core::error::{Error, ErrorContext, NotWrittenCause, Op, OsError};
 use store_io_core::id::RegionId;
-use store_io_format::exportinfo::{self, InfoHeader, RECORD_LEN, RegionRecord};
+use store_io_format::exportinfo::{self, InfoHeader, RegionRecord};
 use store_io_format::meta::{FillPattern, RegionKind, RegionName};
 use store_io_format::meta2::max_object;
 use store_io_platform::Platform;
@@ -117,7 +117,7 @@ pub struct VolumeFacts {
     pub stale_pages: Vec<u32>,
     /// Each region exported in full, with the data size its entry records
     /// (the bytes past it are its capacity's, as read).
-    pub verified_up_to: Vec<(String, u64)>,
+    pub verified_up_to: Vec<crate::report::VerifiedUpTo>,
     /// Regions possibly superseded (another region's newer footprint may
     /// cover their bytes).
     pub superseded: Vec<String>,
@@ -298,20 +298,20 @@ impl RegionInfo {
         }
     }
 
-    /// Its bytes in format `exportinfo`'s region record ([`RECORD_LEN`],
-    /// versioned with the record), for a caller's own framing; the block
-    /// size travels in the header ([`ExportHeader::to_bytes`]).
+    /// Its bytes in format `exportinfo`'s region record (of a length that
+    /// follows the record's version: store it with them), for a caller's own
+    /// framing; the block size travels in the header ([`ExportHeader::to_bytes`]).
     ///
     /// # Errors
     ///
     /// `NotWritten(InvalidOptions)` if its fields cannot be a record (a
     /// name not a region name, an object length past `u32`, fields that
     /// disagree with its kind).
-    pub fn to_bytes(&self) -> Result<[u8; RECORD_LEN], Error> {
+    pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
         let bad = || not_written(NotWrittenCause::InvalidOptions, ErrorContext::default());
         let rec = self.to_record().ok_or_else(bad)?;
         rec.check().map_err(|_| bad())?;
-        Ok(rec.encode())
+        Ok(rec.encode().to_vec())
     }
 
     /// A region from bytes [`Self::to_bytes`] wrote, in a stream of blocks
@@ -355,8 +355,8 @@ impl ExportHeader {
         let mut stale = self.facts.stale_pages.clone();
         stale.sort_unstable();
         let mut verified = Vec::with_capacity(self.facts.verified_up_to.len());
-        for (name, len) in &self.facts.verified_up_to {
-            verified.push((RegionName::new(name).map_err(|_| bad())?, *len));
+        for v in &self.facts.verified_up_to {
+            verified.push((RegionName::new(&v.name).map_err(|_| bad())?, v.len));
         }
         verified.sort_by_key(|(n, _)| n.as_padded());
         let h = InfoHeader {
@@ -413,7 +413,10 @@ impl ExportHeader {
                 stale_pages: info.stale_pages().collect(),
                 verified_up_to: info
                     .verified()
-                    .map(|(n, len)| (n.as_str().to_owned(), len))
+                    .map(|(n, len)| crate::report::VerifiedUpTo {
+                        name: n.as_str().to_owned(),
+                        len,
+                    })
                     .collect(),
                 superseded: Vec::new(),
             },
@@ -429,6 +432,10 @@ impl ExportHeader {
 /// source (its framing carried by [`ExportHeader::to_bytes`] and
 /// [`RegionInfo::to_bytes`]) or a [`FileSource`](crate::FileSource).
 /// Everything it yields is untrusted: the import checks it.
+///
+/// An import makes every call from the thread that called it, one at a
+/// time, so a source need be neither `Send` nor `Sync`, and may borrow. A
+/// method added later has a default.
 pub trait ImportSource {
     /// The export's header (first, once).
     ///
@@ -482,7 +489,7 @@ pub struct ExportReport {
 
 /// A sink's refusal, without payload: an I/O error, a refusal, or the
 /// caller's own code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SinkError {
     /// An I/O error, as the operating system reported it.
@@ -535,6 +542,10 @@ impl std::error::Error for ExportError {
 /// Where an export pushes a store: its header, then each region's info,
 /// its bytes in order and its end, then the finish. Pacing is invisible to
 /// it: the export's reads are paced by its own call.
+///
+/// An export makes every call from the thread that called it, one at a
+/// time, so a sink need be neither `Send` nor `Sync`, and may borrow. A
+/// method added later has a default.
 pub trait ExportSink {
     /// Before the first region.
     ///

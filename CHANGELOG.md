@@ -42,9 +42,7 @@
   ..Trust::default() }` becomes
   `Trust::default().with_override_refusal(true)`; a backend starts from
   `Evidence::unknown(platform)` or `RangeState::default()` and assigns
-  what it knows. `DeviceIdentity` and `DeviceId` stay open on purpose:
-  they decide whether two stores share a device, so a new field must be
-  answered by every backend.
+  what it knows.
 - Core and engine: **what an open finds of shared blocks is part of the
   evidence** (`FsFacts::shared`), and `decide` reads it there. In 0.6,
   `decide` on a store's reported evidence ignored it and could answer
@@ -57,16 +55,22 @@
   list one that open could not use. `UnavailableRegion` has `Display`.
   Nothing on disk changes. An import refuses a region said to be of the
   kind (no export holds one yet). Migration: a `match` on `RegionKind`
-  needs a wildcard arm, and code that acts on every region `regions()`
-  returns must expect shadow regions among them.
+  needs a wildcard arm, and code that acts on every region `regions()` or
+  `unavailable_regions()` returns must expect shadow regions among them.
+- Engine and facade: **`Store::repair_unavailable` is
+  `release_unavailable`**: it gives a region up, it repairs none. The new
+  name also stops a loop written for 0.6 from compiling unread: `for u in
+  store.unavailable_regions() { store.repair_unavailable(u.id)?; }` left
+  shadow regions alone, and in 0.7 would give those up too. Migration:
+  rename the call, and in such a loop decide by `u.kind` and `u.name`.
 - Core and format: **what may gain a member is `#[non_exhaustive]`**:
   `ErrorContext`, `FirstCause`, `CopyLosses`, `OsErrorSource`, `Named`,
   `PlatformKind`, `Bus`, `FsKind`, `StackLayer`, `Hypervisor`,
   `observe::Stage` and `observe::Counter`; the platform layer's `IoPath`
   and the engine's `Outstanding` too. `ErrorContext::new`,
   `FirstCause::new` and `IoPath::new` build one. Migration: a `match` on one of the enums
-  needs a wildcard arm, a pattern on one of the structs `..`. What stays
-  open on purpose, and why, is listed in `docs/API.md` section 20.
+  needs a wildcard arm, a pattern on one of the structs `..`. What
+  cannot grow, and why, is listed in `docs/API.md` section 20.
 - Core: **`Reason::MountUnread`** says that the mount options or the
   file's flags could not be read; 0.6.6 gave `FsUnqualified` for it. The
   class is the same (`Unverified`). `Reason` and `Missing` are
@@ -78,7 +82,84 @@
   is `CopyReport::shared_bytes`. A report also holds the stamp of the
   copy it reports, so `swap_into`'s `expect` accepts only that copy's
   report; in 0.6 it compared the loss counts alone, and every whole copy
-  of any store passed. Nothing on disk changes.
+  of any store passed. Nothing on disk changes. So two copies' reports are
+  no longer equal (`==`), however alike: compare their fields.
+- Engine and facade: **every options type is built the same way**:
+  `RegionOptions`, `ShadowOptions`, `ScanOptions` and `StreamOptions` have
+  `with_*` builders, and getters of the plain names. Migration:
+  `.size(n)`, `.max_size(n)`, `.pages(n)`, `.page_size(n)`,
+  `.reserve(n)`, `.depth(n)`, `.lend(n)` and `.class(c)` become
+  `.with_size(n)` and so on; `size_bytes()`, `max_size_bytes()`,
+  `pages_count()`, `page_size_bytes()` and `reserve_pages()` become
+  `size()`, `max_size()`, `pages()`, `page_size()` and `reserve()`.
+- Engine and facade: **`Directory` opens by one set of options**:
+  `DirectoryOptions` has `create`, `trust` and `max_object` beside
+  `open_budget`. Migration: `Directory::open(path, true)` becomes
+  `Directory::open_with(path,
+  DirectoryOptions::default().with_create(true))`, `open(path, false)`
+  becomes `open(path)`, `open_with(path, create, trust)` and
+  `open_with_options(path, create, trust, &opts)` become
+  `open_with(path, opts)` with `.with_create(create).with_trust(trust)`;
+  `dir.with_max_object(n)` becomes the option of that name,
+  `Directory::DEFAULT_MAX_OBJECT` is `DirectoryOptions`'s, and
+  `DirectoryOptions::new()` is `default()`. The engine crate's one call is
+  `Directory::open(platform, path, &opts)`.
+- Engine and facade: **`swap_into` takes `SwapOptions`** for its last two
+  arguments. Migration: `swap_into(copy, store, Some(&report), false)`
+  becomes `swap_into(copy, store,
+  SwapOptions::default().with_expect(report))`, `None` leaves `expect`
+  out, and `true` becomes `.with_accept_losses(true)`.
+- Engine and facade: **`Store::regions` returns `RegionEntry`** (`name`,
+  `kind`), not a pair, so that it can say more later. Migration: `for
+  (name, kind) in store.regions()` becomes `for r in store.regions()`
+  with `r.name` and `r.kind`.
+- Engine and facade: **`StoreOptions::t3_pool_threads` is
+  `submit_pool_threads`**, the name `Store::submit_pool_threads` has.
+  Migration: rename the field and `with_t3_pool_threads`.
+- Engine and facade: **`Chunk::range` is `range_index`** (it returns an index), and
+  **`RegionInfo::to_bytes` returns a `Vec<u8>`**, not an array of the
+  record's length today. Migration: rename the call; borrow the vector
+  where the array was borrowed, and store its length with it (a later
+  record may be longer).
+- Core and facade: **a histogram's buckets are read by
+  `Histogram::buckets()`**, a slice, and `store_io::observe` exports what
+  reads a snapshot: `Counter`, `Histogram`, `SAMPLE`, `Snapshot`, `Stage`,
+  `bucket_upper_ns` and `enabled`. Migration: `h.buckets` becomes
+  `h.buckets()`, `BUCKETS` its length; `bucket_of` and `Observer` are the
+  core crate's.
+- Core, format and facade: **the enums that say what a store promises can
+  grow**: `DurabilityClass`, `ReceiptLabel` and `DurableOpen` are
+  `#[non_exhaustive]`, and each has a question whose answer stays right for
+  a case your version does not know: `class.at_least(floor)`,
+  `label.is_backed()`, `durable_open.proceeds()`. So are `FillPattern`, `OsCacheMode`, `Privilege`, `DeviceId`,
+  `DeviceIdentity` (built by `DeviceIdentity::new`), `submit::Rejected`
+  and the `Unreadable` variant of `ScanItem`. Migration: ask the question
+  instead of matching, or add a wildcard arm that does what the weakest
+  case's does; end the two patterns with `..`. For `FillPattern`, match
+  the patterns you can write and refuse any other: filled as another one,
+  a region would hold the wrong bytes.
+- Core, engine and facade: **the fields of `Error::UnsafeDevice`,
+  `Unverified`, `Unsupported`, `NotFound`, `AlreadyExists` and
+  `PartlyApplied`, and of every `Repair`, can grow**. Migration: end a
+  pattern on one with `..`; build the errors with `Error::unsupported(what)`
+  and its like (a `Repair` is only the store's to build).
+- Core, engine and facade: **options and `SinkError` are `Clone`, no
+  longer `Copy`**: `RegionOptions`, `ShadowOptions`, `ScanOptions`,
+  `StreamOptions`, `SubmitterConfig` and `Trust`, as `StoreOptions`
+  already was, so that an option can later hold more than a number.
+  Migration: `.clone()` where one is used twice.
+- Engine and facade: **`verified_up_to` holds `VerifiedUpTo`** (`name`,
+  `len`) in `CopyReport` and `VolumeFacts`, not a pair. Migration: `for
+  (name, len) in &r.verified_up_to` becomes `for v in &r.verified_up_to`
+  with `v.name` and `v.len`.
+- Facade: **a `StoreSet` holds `Store`s**: `set[i]` and `set.iter()` give
+  `store_io::Store`, in 0.6 the engine crate's. Migration: none, unless
+  you made the set from the engine's stores: wrap each with `Store::from`.
+- Facade: **every type in a signature has a name in `store-io`**:
+  `store_io::evidence` has what an `Evidence` is made of, the root
+  `MetadataReport`, `DamagedSlot`, `SlotDamage` and `Healed`; and a
+  submitter's `Waker` has `wake()` itself, so `submit::Wake` is gone.
+  Migration: delete `use store_io::submit::Wake`.
 - Platform: **`RangeState` carries `shared_bytes`**, from the one reading
   of the extent map; an open that finds sharing reads the map once, not
   twice.

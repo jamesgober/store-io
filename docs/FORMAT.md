@@ -688,7 +688,7 @@ After an unclean stop: (a) a single newest copy damaged in its header (`BadHeade
 | Unconfirmed (**stale**) | served **read-only**: no data write, growth, recycle, slot commit or release | never written, except by `accept_page_rollback` |
 | Lost | unknown: none served | never written |
 
-Any Unconfirmed or Lost page **freezes allocation**: provisioning, growth (within or beyond capacity), release and `repair_unavailable` are refused (`NotWritten(Frozen)`) until no page is Unconfirmed or Lost.
+Any Unconfirmed or Lost page **freezes allocation**: provisioning, growth (within or beyond capacity), release and `release_unavailable` are refused (`NotWritten(Frozen)`) until no page is Unconfirmed or Lost.
 
 **Possibly accepted pages.** While any page is Unconfirmed or Lost, a Confirmed page whose two slots are both Valid with the same payload (the trace an accepted rollback, or a heal, leaves until the page's next write), or whose non-winning slot is neither Valid nor Blank (the trace may have decayed), has its regions served read-only too: its newest commit may have been given up by `accept_page_rollback`, and a region that commit released may have had its space given to a region in another stale page's lost commit.
 
@@ -715,7 +715,7 @@ The rules, each judged for every usable region against every other at once (a re
 
 A region demoted by rules 1 or 2 keeps its whole span allocated, and supersedes nothing.
 
-**Keeping the verdicts stable.** Removing an entry (a release, or `repair_unavailable`) could lift a verdict at the next open. Before removing one, store-io judges rules 1&ndash;3 again over what would remain, and refuses the removal (`NotWritten(Overlap)`, naming the region) if a region it demoted would be served, or one it made possibly superseded would not be. A page holding an entry whose `footprint_seq` is above the page copy's own `meta_seq` is never rewritten keeping that entry (a later `meta_seq` would change how the next open counts it): provisioning skips that page, growth and release of its regions are refused, the open does not heal it, and the only write it takes is one removing that entry.
+**Keeping the verdicts stable.** Removing an entry (a release, or `release_unavailable`) could lift a verdict at the next open. Before removing one, store-io judges rules 1&ndash;3 again over what would remain, and refuses the removal (`NotWritten(Overlap)`, naming the region) if a region it demoted would be served, or one it made possibly superseded would not be. A page holding an entry whose `footprint_seq` is above the page copy's own `meta_seq` is never rewritten keeping that entry (a later `meta_seq` would change how the next open counts it): provisioning skips that page, growth and release of its regions are refused, the open does not heal it, and the only write it takes is one removing that entry.
 
 A shadow region (section 22) has no pair-rule winner: what it may have written is its two header blocks and the extent of each slot whose header decodes as one of kind 4, and when neither does, its whole span.
 
@@ -900,7 +900,7 @@ Stop admitting operations on the region and wait for every one in flight; then, 
 
 The header goes second so that, should the page's commit ever be rolled back (its newest copy found damaged and the rollback accepted), the region is then unavailable (`HeaderReleased`), not served over space another region may have used. A header write refused before it was submitted leaves the data in place and the release committed; the residual (a rolled-back release whose Released header was never written) is stated in section 13.
 
-### `repair_unavailable`
+### `release_unavailable`
 
 Not while allocation is frozen. Under the metadata lock: refuse if removing the entry would lift a verdict (section 15); write the page without the entry (**commit**); free space is the complement again: the entry's span is never added back, and other regions' bytes inside it stay allocated. The region's bytes are not touched. A crash leaves the entry or its absence.
 
@@ -928,18 +928,18 @@ Apart from the failures of sections 2, 7 and 16 (no volume record found, a newer
 
 | Found | Effect | Way out |
 |---|---|---|
-| An unavailable region (section 13, 15) | not served; name and span reserved | `repair_unavailable(id)`: the entry is removed, its name freed, its space free where no other footprint lies. Refused while frozen, and when the removal would lift a verdict (repair a demoted region first). An entry of a kind this version does not know is repaired by its id `page << 32 \| seq`. |
+| An unavailable region (section 13, 15) | not served; name and span reserved | `release_unavailable(id)`: the entry is removed, its name freed, its space free where no other footprint lies. Refused while frozen, and when the removal would lift a verdict (repair a demoted region first). An entry of a kind this version does not know is repaired by its id `page << 32 \| seq`. |
 | An Unconfirmed (stale) page | its regions read-only; allocation frozen | `accept_page_rollback(pages)`: the page's winner becomes its content, giving up whatever its lost commits held (a region a lost commit created is missing; one it released is back). Or `copy_store` with `accept_stale_pages`. |
 | A Lost page | its regions unknown; allocation frozen | `copy_store` with `accept_stale_pages` only (accept refuses a Lost page). |
 | The volume record Unconfirmed while a page had a candidate | the store opens read-only | `copy_store` with `accept_stale_pages` (a volume record that is not Confirmed demotes every page candidate, so that page is always stale). |
 | A possibly superseded region | read-only | `copy_store` with `accept_stale_pages` (the copy marks it). |
-| An entry past its page's own write, or entries no repair can remove (a tie; one superseding a live region; two past their page's write on one page) | its page never rewritten keeping it | `repair_unavailable(id)` when it is the only such entry on its page and supersedes nothing; otherwise `copy_store` with `accept_stale_pages`. |
-| A region cut short | unavailable; growth of the file refused | `repair_unavailable(id)`. |
+| An entry past its page's own write, or entries no repair can remove (a tie; one superseding a live region; two past their page's write on one page) | its page never rewritten keeping it | `release_unavailable(id)` when it is the only such entry on its page and supersedes nothing; otherwise `copy_store` with `accept_stale_pages`. |
+| A region cut short | unavailable; growth of the file refused | `release_unavailable(id)`. |
 | A shadow rollback (section 22) | the region refuses commits (a release is allowed); reads serve the root used | `accept_rollback` on the region: both slots are rewritten with the root used, stamped at least `S.version + 2`, giving up the lost commit. A region with a rollback and an unknown `ro_compat_flags` bit in either slot is read-only and cannot be accepted, released or copied here: open it with the release that wrote the bit. `copy_store` refuses a shadow region with a rollback reported, with or without `accept_stale_pages`: accept it first. |
 
 **What `copy_store` copies.** A slot object larger than a format-2 slot takes is refused before anything is created, with or without `accept_stale_pages`. Without it, so is a source with an unavailable region, an entry it cannot read, or a stale or lost page. With it: every usable region, by its recorded `data_size`; a usable region of an Unconfirmed page **in full**, `[0, capacity)`, plus the extra extent its header lists when that overlaps nothing any other bytes may belong to (the metadata, every other footprint and extra extent, every reserved span and what each unavailable entry may have written), never while a page is Lost, with its recorded `data_size` reported as the part known to be its data; unavailable regions and unreadable entries left out and reported; lost and stale pages reported; and every region that may hold another region's bytes (possibly superseded, or of a stale or possibly accepted page while another page is stale, lost or possibly accepted) copied and reported, since the copy's regions are writable.
 
-Source: [`crates/store-io-engine/src/repair.rs`](../crates/store-io-engine/src/repair.rs) (`repair_unavailable`, `accept_page_rollback`), [`crates/store-io-engine/src/copy.rs`](../crates/store-io-engine/src/copy.rs) (`CopyOptions`, `CopyReport`)
+Source: [`crates/store-io-engine/src/repair.rs`](../crates/store-io-engine/src/repair.rs) (`release_unavailable`, `accept_page_rollback`), [`crates/store-io-engine/src/copy.rs`](../crates/store-io-engine/src/copy.rs) (`CopyOptions`, `CopyReport`)
 
 ---
 
@@ -1135,7 +1135,7 @@ Provisioning is section 19's, with the whole data area filled with the region's 
 
 ### Older readers
 
-A reader that knows kinds 1 to 3 only (store-io 0.5 to 0.6.4) finds kind 4 failing entry check 2 (section 8): the region is unavailable, listed by place, its name and span reserved. `repair_unavailable` by its id removes its entry, giving up its contents, as for any kind such a reader does not know.
+A reader that knows kinds 1 to 3 only (store-io 0.5 to 0.6.4) finds kind 4 failing entry check 2 (section 8): the region is unavailable, listed by place, its name and span reserved. `repair_unavailable` (0.7's `release_unavailable`) by its id removes its entry, giving up its contents, as for any kind such a reader does not know.
 
 ### What shadow regions do not check
 

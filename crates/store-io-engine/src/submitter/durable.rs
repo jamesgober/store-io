@@ -202,7 +202,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    use store_io_platform::Wake;
     use store_io_sim::{SimConfig, SimPlatform};
 
     use crate::completion::Done;

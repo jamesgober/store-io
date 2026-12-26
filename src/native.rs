@@ -9,7 +9,8 @@ use store_io_platform::{FileName, LinuxTier, Platform};
 
 use crate::{
     CopyOptions, CopyReport, FileSinkOptions, FileSourceOptions, ImportError, ImportOptions,
-    ImportReport, ImportSource, NativePlatform, Probe, StoreOptions, StoreSinkOptions, SwapReport,
+    ImportReport, ImportSource, NativePlatform, Probe, StoreOptions, StoreSinkOptions, SwapOptions,
+    SwapReport,
 };
 
 /// The native platform on the kernel interface `tier` asks for (D-082;
@@ -58,10 +59,6 @@ pub type Reservation = store_io_engine::Reservation<NativePlatform>;
 /// Many reads and writes in flight from one thread, without blocking (see
 /// [`store_io_engine::Submitter`]); from [`Store::submitter`](store_io_engine::Store::submitter).
 pub type Submitter = store_io_engine::Submitter<NativePlatform>;
-/// Stores on several devices, made durable together (see
-/// [`store_io_engine::StoreSet`]); built from [`Store`]s.
-pub type StoreSet = store_io_engine::StoreSet<NativePlatform>;
-
 /// A region's bytes in order as owned chunks (`read_stream` on a region).
 pub type ReadStream = store_io_engine::ReadStream<NativePlatform>;
 
@@ -155,7 +152,9 @@ impl Store {
             .map(Self)
     }
 
-    /// The engine store underneath.
+    /// The engine store underneath, for code written on the
+    /// [`engine`](crate::engine) crate. That crate is outside the SemVer
+    /// promise (`docs/API.md`, section 20), and so is what this returns.
     #[must_use]
     pub fn engine(&self) -> &store_io_engine::Store<NativePlatform> {
         &self.0
@@ -182,13 +181,83 @@ impl From<Store> for store_io_engine::Store<NativePlatform> {
     }
 }
 
+/// Stores on several devices, made durable together. Every method of
+/// [`store_io_engine::StoreSet`] is available through `Deref`: `barrier`,
+/// `barrier_each`, `append_after`, `write_after`, `ditto`, `distinct`,
+/// `stats`.
+///
+/// ```no_run
+/// use store_io::{Store, StoreSet};
+///
+/// let set = StoreSet::new([Store::open("data/a")?, Store::open("index/b")?])?;
+/// for store in &set {
+///     println!("{}", store.report());
+/// }
+/// # Ok::<(), store_io::Error>(())
+/// ```
+#[derive(Debug)]
+pub struct StoreSet {
+    set: store_io_engine::StoreSet<NativePlatform>,
+    /// The same handles as the set's, in its order, as [`Store`]s.
+    stores: Vec<Store>,
+}
+
+impl StoreSet {
+    /// A set of writable stores (each a handle the caller keeps too). Stores
+    /// on one device are allowed, and flushed separately.
+    ///
+    /// # Errors
+    ///
+    /// `NotWritten`: `InvalidOptions` for more than
+    /// [`MAX_SET_STORES`](crate::MAX_SET_STORES) stores; `ReadOnly` for a
+    /// read-only store; `Overlap` for the same open store twice, or two
+    /// stores with one volume id (a container copied by another tool: a
+    /// receipt could not name which).
+    pub fn new(stores: impl IntoIterator<Item = Store>) -> Result<Self, Error> {
+        let stores: Vec<Store> = stores.into_iter().collect();
+        let set = store_io_engine::StoreSet::new(stores.iter().cloned())?;
+        Ok(Self { set, stores })
+    }
+
+    /// The stores, in set order.
+    pub fn iter(&self) -> core::slice::Iter<'_, Store> {
+        self.stores.iter()
+    }
+}
+
+impl Deref for StoreSet {
+    type Target = store_io_engine::StoreSet<NativePlatform>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.set
+    }
+}
+
+impl core::ops::Index<usize> for StoreSet {
+    type Output = Store;
+
+    fn index(&self, i: usize) -> &Store {
+        &self.stores[i]
+    }
+}
+
+impl<'a> IntoIterator for &'a StoreSet {
+    type Item = &'a Store;
+    type IntoIter = core::slice::Iter<'a, Store>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.stores.iter()
+    }
+}
+
 /// A directory of small files, each replaced atomically and durably (see
 /// [`store_io_engine::Directory`]).
 ///
 /// ```no_run
-/// use store_io::Directory;
+/// use store_io::{Directory, DirectoryOptions};
 ///
-/// let dir = Directory::open("data/meta", true)?;
+/// let opts = DirectoryOptions::default().with_create(true);
+/// let dir = Directory::open_with("data/meta", opts)?;
 /// dir.replace("CURRENT", b"MANIFEST-000042")?;
 /// assert_eq!(dir.read("CURRENT")?, b"MANIFEST-000042");
 /// # Ok::<(), store_io::Error>(())
@@ -197,60 +266,25 @@ impl From<Store> for store_io_engine::Store<NativePlatform> {
 pub struct Directory(store_io_engine::Directory<NativePlatform>);
 
 impl Directory {
-    /// Opens `path` (creating it if `create`), with default trust.
+    /// Opens the existing directory `path` with the default options.
     ///
     /// # Errors
     ///
     /// `NotFound`, `Io`.
-    pub fn open(path: impl AsRef<Path>, create: bool) -> Result<Self, Error> {
-        Self::open_with(path, create, Trust::default())
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        Self::open_with(path, crate::DirectoryOptions::default())
     }
 
-    /// Opens `path` with explicit trust inputs.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::open`].
-    pub fn open_with(path: impl AsRef<Path>, create: bool, trust: Trust) -> Result<Self, Error> {
-        store_io_engine::Directory::open(platform(LinuxTier::Auto)?, path_of(&path), create, trust)
-            .map(Self)
-    }
-
-    /// Opens `path` with explicit trust inputs and options (see
-    /// [`store_io_engine::Directory::open_with_options`]).
+    /// Opens `path` as `opts` say: created if absent, with other trust
+    /// inputs, open budget or largest object.
     ///
     /// # Errors
     ///
     /// As [`Self::open`]; `NotWritten(InvalidOptions)` for an open budget
     /// of 0.
-    pub fn open_with_options(
-        path: impl AsRef<Path>,
-        create: bool,
-        trust: Trust,
-        opts: &crate::DirectoryOptions,
-    ) -> Result<Self, Error> {
-        store_io_engine::Directory::open_with_options(
-            platform(LinuxTier::Auto)?,
-            path_of(&path),
-            create,
-            trust,
-            opts,
-        )
-        .map(Self)
-    }
-
-    /// The largest object a handle writes or reads by default (see
-    /// [`Self::with_max_object`]): 16 MiB.
-    pub const DEFAULT_MAX_OBJECT: u64 =
-        store_io_engine::Directory::<NativePlatform>::DEFAULT_MAX_OBJECT;
-
-    /// The handle with `max` as its largest object, written or read (see
-    /// [`store_io_engine::Directory::with_max_object`]): a larger `replace`
-    /// is refused before anything is written, and a larger file by `read`
-    /// before anything is allocated.
-    #[must_use]
-    pub fn with_max_object(self, max: u64) -> Self {
-        Self(self.0.with_max_object(max))
+    pub fn open_with(path: impl AsRef<Path>, opts: crate::DirectoryOptions) -> Result<Self, Error> {
+        store_io_engine::Directory::open(platform(LinuxTier::Auto)?, path_of(&path), &opts)
+            .map(Self)
     }
 }
 
@@ -349,9 +383,9 @@ pub fn copy_store(
 /// `source_dir`, in the source's place, in one rename, only if neither
 /// store changed since the copy was made (copy-and-swap, PLANNING R5.7).
 /// The store under the source's name then has the copy's volume id.
-/// `expect` (the copy's report, where the caller has it) must be this
-/// copy's; a copy with losses is swapped in only with
-/// `accept_losses`. Run again after a crash or a failure, it finishes or
+/// [`SwapOptions::expect`] (the copy's report, where the caller has it)
+/// must be this copy's; a copy with losses is swapped in only with
+/// [`SwapOptions::accept_losses`]. Run again after a crash or a failure, it finishes or
 /// refuses. See the [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md).
 ///
 /// # Errors
@@ -367,15 +401,13 @@ pub fn copy_store(
 pub fn swap_into(
     copy_dir: impl AsRef<Path>,
     source_dir: impl AsRef<Path>,
-    expect: Option<&CopyReport>,
-    accept_losses: bool,
+    opts: SwapOptions,
 ) -> Result<SwapReport, Error> {
     store_io_engine::swap_into(
         platform(StoreOptions::default().linux_tier)?,
         path_of(&copy_dir),
         path_of(&source_dir),
-        expect,
-        accept_losses,
+        opts,
     )
 }
 
@@ -484,7 +516,7 @@ pub fn probe(dir: impl AsRef<Path>) -> Result<Probe, Error> {
     let p = NativePlatform::new();
     let d = p.open_dir(path_of(&dir), false).map_err(|raw| {
         if store_io_core::errno::is_not_found(raw) {
-            Error::NotFound { what: Named::Store }
+            Error::not_found(Named::Store)
         } else {
             io(Op::Open, raw)
         }

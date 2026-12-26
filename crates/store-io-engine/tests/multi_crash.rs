@@ -171,12 +171,12 @@ fn test_a_pointer_across_devices_never_outlives_its_data() {
 fn identify(p: &SimPlatform, s: &Store<SimPlatform>) {
     for d in 0..2u32 {
         let mut ev = s.report().evidence.clone();
-        ev.device.identity = store_io_core::identity::DeviceIdentity {
-            devices: vec![store_io_core::identity::DeviceId::node(
+        ev.device.identity = store_io_core::identity::DeviceIdentity::new(
+            vec![store_io_core::identity::DeviceId::node(
                 store_io_core::identity::DeviceNode::Sim { device: d },
             )],
-            complete: true,
-        };
+            true,
+        );
         p.with_world(|w| w.set_device_evidence(d as usize, Some(ev)));
     }
 }

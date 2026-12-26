@@ -278,7 +278,9 @@ fn every_kind_with(seed: u64, o: StoreOptions) -> (SimPlatform, Store<SimPlatfor
     let capped = s
         .provision_page_region_with(
             "capped",
-            RegionOptions::default().size(4 * B).max_size(16 * B),
+            RegionOptions::default()
+                .with_size(4 * B)
+                .with_max_size(16 * B),
         )
         .unwrap();
     let _d = capped

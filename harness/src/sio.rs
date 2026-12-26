@@ -116,6 +116,7 @@ pub fn probe(dir: &Path, tier: store_io_platform::LinuxTier) -> Result<Setup, St
             DurableOpen::Overridden => "Overridden (Trust::override_refusal)".to_owned(),
             DurableOpen::RefusedUnsafe => "RefusedUnsafe".to_owned(),
             DurableOpen::RefusedUnverified => "RefusedUnverified".to_owned(),
+            other => format!("{other:?}"),
         },
         device_model: r.evidence.device.model.clone(),
         fs_kind: format!("{:?}", r.evidence.fs.kind),

@@ -102,7 +102,7 @@ fn names_of(rs: &[Region]) -> Vec<String> {
 }
 
 fn names(s: &Store<SimPlatform>) -> Vec<String> {
-    let mut n: Vec<String> = s.regions().into_iter().map(|(n, _)| n).collect();
+    let mut n: Vec<String> = s.regions().into_iter().map(|r| r.name).collect();
     n.sort();
     n
 }

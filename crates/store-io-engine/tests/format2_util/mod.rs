@@ -53,8 +53,8 @@ pub(crate) fn open(p: &SimPlatform) -> Store<SimPlatform> {
 pub(crate) fn shadows(s: &Store<SimPlatform>) -> Vec<String> {
     let of_kind = s.regions().into_iter();
     of_kind
-        .filter(|(_, k)| *k == RegionKind::Shadow)
-        .map(|(n, _)| n)
+        .filter(|r| r.kind == RegionKind::Shadow)
+        .map(|r| r.name)
         .collect()
 }
 

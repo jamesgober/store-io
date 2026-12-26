@@ -88,7 +88,7 @@ impl<P: Platform> TargetDir<P> {
         let final_name = name(CONTAINER)?;
         let temp = name(COPYING)?;
         let holds_store = || match platform.open_file(&dir, &final_name, FileMode::ReadOnly) {
-            Ok(_) => Err(Error::AlreadyExists { what: Named::Store }),
+            Ok(_) => Err(Error::already_exists(Named::Store)),
             Err(raw) if is_not_found(raw) => Ok(()),
             Err(raw) => Err(io(Op::Open, raw)),
         };
@@ -242,7 +242,7 @@ impl<P: Platform> TargetDir<P> {
                 if stamp || temp {
                     let _synced = platform.sync_dir(&self.dir);
                 }
-                return Err(Error::AlreadyExists { what: Named::Store });
+                return Err(Error::already_exists(Named::Store));
             }
             Err(raw) => {
                 return Err(Error::DurabilityUnknown {

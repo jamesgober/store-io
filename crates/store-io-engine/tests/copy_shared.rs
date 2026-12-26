@@ -76,7 +76,9 @@ fn source(p: &SimPlatform, format: u16) -> Store<SimPlatform> {
         let capped = s
             .provision_page_region_with(
                 "capped",
-                RegionOptions::default().size(8 * B).max_size(64 * B),
+                RegionOptions::default()
+                    .with_size(8 * B)
+                    .with_max_size(64 * B),
             )
             .unwrap();
         capped.grow(16 * B).unwrap();
@@ -131,10 +133,10 @@ fn same(p: &SimPlatform) -> Store<SimPlatform> {
     let dst = Store::open_readonly(p.clone(), Path::new(TO), opts(2)).unwrap();
     let mut want = src.regions();
     let mut got = dst.regions();
-    want.sort_by(|a, b| a.0.cmp(&b.0));
-    got.sort_by(|a, b| a.0.cmp(&b.0));
+    want.sort_by(|a, b| a.name.cmp(&b.name));
+    got.sort_by(|a, b| a.name.cmp(&b.name));
     assert_eq!(got, want, "the same regions");
-    for (name, kind) in &want {
+    for (name, kind) in want.iter().map(|r| (&r.name, &r.kind)) {
         assert!(data(&src, name, *kind) == data(&dst, name, *kind), "{name}");
     }
     dst
@@ -350,7 +352,8 @@ fn test_without_block_sharing_every_byte_is_written() {
         matches!(
             e,
             Error::Unsupported {
-                what: Capability::Clone
+                what: Capability::Clone,
+                ..
             }
         ),
         "{e:?}"
@@ -441,7 +444,8 @@ fn test_another_volume_or_an_unknown_or_larger_clone_block_is_not_shared() {
             matches!(
                 e,
                 Error::Unsupported {
-                    what: Capability::Clone
+                    what: Capability::Clone,
+                    ..
                 }
             ),
             "{what}: {e:?}"
@@ -492,7 +496,8 @@ fn test_a_clone_that_finds_no_sharing_or_fails() {
             matches!(
                 e,
                 Error::Unsupported {
-                    what: Capability::Clone
+                    what: Capability::Clone,
+                    ..
                 }
             ),
             "{code}: {e:?}"
@@ -511,7 +516,8 @@ fn test_a_clone_that_finds_no_sharing_or_fails() {
             matches!(
                 e,
                 Error::Unsupported {
-                    what: Capability::Clone
+                    what: Capability::Clone,
+                    ..
                 }
             )
         }),
@@ -611,7 +617,8 @@ fn test_a_long_run_is_cloned_in_pieces() {
         matches!(
             e,
             Error::Unsupported {
-                what: Capability::Clone
+                what: Capability::Clone,
+                ..
             }
         ),
         "{e:?}"

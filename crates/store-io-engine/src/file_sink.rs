@@ -741,7 +741,7 @@ impl<P: Platform> FileSink<P> {
     pub fn create(platform: P, dir: &Path, opts: FileSinkOptions) -> Result<Self, Error> {
         let d = platform.open_dir(dir, false).map_err(|raw| {
             if store_io_core::errno::is_not_found(raw) {
-                Error::NotFound { what: Named::Store }
+                Error::not_found(Named::Store)
             } else {
                 io(Op::Open, raw)
             }
@@ -1255,7 +1255,7 @@ impl<P: Platform> FileSink<P> {
                 QueueConfig::default()
                     .with_depth(DEPTH as u32)
                     .with_parallel(true)
-                    .with_pool_threads(self.opts.store.t3_pool_threads)
+                    .with_pool_threads(self.opts.store.submit_pool_threads)
                     .with_owner(crate::submitter::bulk_owner(&ev)),
             )
             .map_err(|raw| io(Op::Queue, raw))?;
@@ -1380,8 +1380,8 @@ impl<P: Platform> FileSink<P> {
         let facts = &header.facts;
         let omitted: Vec<u64> = facts.omitted.iter().map(|id| id.get()).collect();
         let mut verified = Vec::with_capacity(facts.verified_up_to.len());
-        for (name, len) in &facts.verified_up_to {
-            verified.push((RegionName::new(name).map_err(|_| refusal())?, *len));
+        for v in &facts.verified_up_to {
+            verified.push((RegionName::new(&v.name).map_err(|_| refusal())?, v.len));
         }
         verified.sort_by_key(|(n, _)| n.as_padded());
         let mut omitted_sorted = omitted;

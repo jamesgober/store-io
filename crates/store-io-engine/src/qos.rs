@@ -1419,10 +1419,7 @@ mod tests {
     }
 
     fn disk(n: u32) -> DeviceIdentity {
-        DeviceIdentity {
-            devices: vec![DeviceId::node(DeviceNode::Sim { device: n })],
-            complete: true,
-        }
+        DeviceIdentity::new(vec![DeviceId::node(DeviceNode::Sim { device: n })], true)
     }
 
     fn on(n: u32) -> Placement {
@@ -1458,10 +1455,7 @@ mod tests {
         let mut d = DeviceId::node(DeviceNode::Sim { device: n });
         d.add_name(serial);
         Placement::Keyed {
-            identity: DeviceIdentity {
-                devices: vec![d],
-                complete: true,
-            },
+            identity: DeviceIdentity::new(vec![d], true),
             members: Vec::new(),
             fs_device: None,
         }
@@ -1497,13 +1491,13 @@ mod tests {
         assert!(!Qos::same_group(&m, &m), "a memory store is in no group");
         // A store meeting both groups merges them: one record for all.
         let both = Placement::Keyed {
-            identity: DeviceIdentity {
-                devices: vec![
+            identity: DeviceIdentity::new(
+                vec![
                     DeviceId::node(DeviceNode::Sim { device: 1 }),
                     DeviceId::node(DeviceNode::Sim { device: 2 }),
                 ],
-                complete: true,
-            },
+                true,
+            ),
             members: Vec::new(),
             fs_device: None,
         };
@@ -1516,13 +1510,13 @@ mod tests {
         let (r, _t, c) = fixture();
         let (a, b) = (join(r, &on(1), &c), join(r, &on(2), &c));
         let both = Placement::Keyed {
-            identity: DeviceIdentity {
-                devices: vec![
+            identity: DeviceIdentity::new(
+                vec![
                     DeviceId::node(DeviceNode::Sim { device: 1 }),
                     DeviceId::node(DeviceNode::Sim { device: 2 }),
                 ],
-                complete: true,
-            },
+                true,
+            ),
             members: Vec::new(),
             fs_device: None,
         };
@@ -2191,13 +2185,13 @@ mod tests {
         };
         let b = r.join(0, &on(2), small, c());
         let both = Placement::Keyed {
-            identity: DeviceIdentity {
-                devices: vec![
+            identity: DeviceIdentity::new(
+                vec![
                     DeviceId::node(DeviceNode::Sim { device: 1 }),
                     DeviceId::node(DeviceNode::Sim { device: 2 }),
                 ],
-                complete: true,
-            },
+                true,
+            ),
             members: Vec::new(),
             fs_device: None,
         };
@@ -2445,10 +2439,10 @@ mod loom_tests {
         let q = r.join(
             0,
             &Placement::Keyed {
-                identity: DeviceIdentity {
-                    devices: vec![DeviceId::node(DeviceNode::Sim { device: 1 })],
-                    complete: true,
-                },
+                identity: DeviceIdentity::new(
+                    vec![DeviceId::node(DeviceNode::Sim { device: 1 })],
+                    true,
+                ),
                 members: Vec::new(),
                 fs_device: None,
             },
@@ -2591,10 +2585,7 @@ mod loom_tests {
 
     fn placed(device: u32) -> Placement {
         Placement::Keyed {
-            identity: DeviceIdentity {
-                devices: vec![DeviceId::node(DeviceNode::Sim { device })],
-                complete: true,
-            },
+            identity: DeviceIdentity::new(vec![DeviceId::node(DeviceNode::Sim { device })], true),
             members: Vec::new(),
             fs_device: None,
         }
@@ -2611,13 +2602,13 @@ mod loom_tests {
             let i = Issuer::new(&a);
             let t = loom::thread::spawn(move || drop(i.admit(c())));
             let both = Placement::Keyed {
-                identity: DeviceIdentity {
-                    devices: vec![
+                identity: DeviceIdentity::new(
+                    vec![
                         DeviceId::node(DeviceNode::Sim { device: 1 }),
                         DeviceId::node(DeviceNode::Sim { device: 2 }),
                     ],
-                    complete: true,
-                },
+                    true,
+                ),
                 members: Vec::new(),
                 fs_device: None,
             };

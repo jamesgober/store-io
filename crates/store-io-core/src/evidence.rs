@@ -63,6 +63,7 @@ pub enum Bus {
 
 /// What the operating system believes about the device write cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum OsCacheMode {
     /// The OS issues flushes (Linux `write back`; Windows cache enabled).
     WriteBack,
@@ -329,6 +330,7 @@ pub enum Hypervisor {
 
 /// How much the probing process was allowed to see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Privilege {
     /// Could read device identify and SMART data.
     Full,

@@ -142,7 +142,7 @@ fn race(r: PageRegion<SimPlatform>, len: u64, release: bool) -> First {
     let r2 = r.clone();
     let streamer = thread::spawn(move || {
         lock().streamer = Some(thread::current().id());
-        let read = StreamOptions::default().class(IoClass::Read);
+        let read = StreamOptions::default().with_class(IoClass::Read);
         let mut stream = r2.read_stream_with(0..len, read).unwrap();
         match stream.next() {
             Some(Ok(_)) => First::Chunk,
@@ -227,7 +227,9 @@ fn test_a_retire_between_calls_submits_no_read() {
     let (p, s) = store(5);
     let len = 32 * CHUNK as u64;
     let r = page_region(&s, len);
-    let read = StreamOptions::default().class(IoClass::Read).depth(2);
+    let read = StreamOptions::default()
+        .with_class(IoClass::Read)
+        .with_depth(2);
     let mut stream = r.read_stream_with(0..len, read).unwrap();
     // Its first reads not completed by the reap after their submit (as a
     // real device's), so it keeps its depth and its next call submits

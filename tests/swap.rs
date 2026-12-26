@@ -10,7 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use store_io::{CopyOptions, Error, NotWrittenCause, Store, StoreOptions, Trust};
+use store_io::{
+    CopyOptions, Error, NotWrittenCause, Store, StoreOptions, SwapOptions, Trust, swap_into,
+};
 
 struct TempDir(PathBuf);
 
@@ -84,7 +86,12 @@ fn test_the_native_backend_swaps_a_copy_under_a_reader() {
     store(&src, &opts, 0x11);
     let report = copy(&src, &dst, &opts);
     let reader = Store::open_readonly_with(&src, opts.clone()).unwrap();
-    let r = store_io::swap_into(&dst, &src, Some(&report), false).unwrap();
+    let r = swap_into(
+        &dst,
+        &src,
+        SwapOptions::default().with_expect(report.clone()),
+    )
+    .unwrap();
     assert!(r.losses.is_empty());
     assert!(!r.resumed);
     assert_eq!(page(&reader), 0x11, "the reader's old store");
@@ -119,10 +126,10 @@ fn test_the_native_backend_refuses_a_held_or_changed_source() {
     store(&src, &opts, 0x33);
     copy(&src, &dst, &opts);
     let w = Store::open_with(&src, opts.clone()).unwrap();
-    let e = store_io::swap_into(&dst, &src, None, false).unwrap_err();
+    let e = swap_into(&dst, &src, SwapOptions::default()).unwrap_err();
     assert!(matches!(e, Error::Locked), "{e:?}");
     drop(w);
-    let e = store_io::swap_into(&dst, &src, None, false).unwrap_err();
+    let e = swap_into(&dst, &src, SwapOptions::default()).unwrap_err();
     assert!(
         matches!(
             e,
@@ -137,7 +144,7 @@ fn test_the_native_backend_refuses_a_held_or_changed_source() {
     assert!(dst.join("store.sio.source").exists());
     // The copy's directory under two spellings: refused, the copy kept.
     let other_spelling = dst.join("..").join("dst");
-    let e = store_io::swap_into(&dst, &other_spelling, None, false).unwrap_err();
+    let e = swap_into(&dst, &other_spelling, SwapOptions::default()).unwrap_err();
     assert!(
         matches!(
             e,

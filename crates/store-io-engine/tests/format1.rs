@@ -70,7 +70,8 @@ fn test_a_format_1_store_opens_read_only_and_copies_to_a_writable_one() {
         matches!(
             e,
             Error::Unsupported {
-                what: Capability::FormatVersion
+                what: Capability::FormatVersion,
+                ..
             }
         ),
         "{e:?}"

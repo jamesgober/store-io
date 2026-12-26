@@ -32,7 +32,7 @@ use crate::class::{CertId, DurabilityClass, Missing, MissingSet, Reason, ReasonS
 use crate::evidence::{Bus, Evidence, FsKind, OsCacheMode, PlatformKind, StackLayer, Tri};
 
 /// Caller-supplied trust inputs. Every field is an explicit, reported choice.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Trust {
     /// A certificate for this exact device model, firmware, capacity and LBA
@@ -69,7 +69,11 @@ impl Trust {
 }
 
 /// Whether a durable open may proceed.
+///
+/// A later release may add an answer. Ask [`Self::proceeds`] rather than
+/// match; in a `match`, let the wildcard arm refuse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DurableOpen {
     /// Allowed on the class's own evidence, certificate or attestation.
     Allowed,
@@ -79,6 +83,16 @@ pub enum DurableOpen {
     RefusedUnsafe,
     /// Refused: the evidence is incomplete.
     RefusedUnverified,
+}
+
+impl DurableOpen {
+    /// Whether a durable open goes ahead, on the class's own standing or by
+    /// the caller's override.
+    #[inline]
+    #[must_use]
+    pub const fn proceeds(self) -> bool {
+        matches!(self, Self::Allowed | Self::Overridden)
+    }
 }
 
 /// The outcome of [`decide`].
@@ -435,6 +449,13 @@ mod tests {
     use super::*;
     use crate::class::Missing;
     use crate::evidence::{Hypervisor, SharedExtents};
+
+    #[test]
+    fn test_only_an_allowed_or_overridden_open_proceeds() {
+        assert!(DurableOpen::Allowed.proceeds() && DurableOpen::Overridden.proceeds());
+        assert!(!DurableOpen::RefusedUnsafe.proceeds());
+        assert!(!DurableOpen::RefusedUnverified.proceeds());
+    }
 
     #[test]
     fn test_trust_builders_set_their_fields() {
@@ -807,7 +828,7 @@ mod tests {
     fn test_sharing_not_asked_or_none_changes_nothing() {
         let cert = Trust::default().with_certificate(CertId(4));
         for ev in [consumer_linux(), plp_linux()] {
-            for t in [Trust::default(), cert] {
+            for t in [Trust::default(), cert.clone()] {
                 let d = decide(&ev, &t);
                 for s in [SharedExtents::NotAsked, SharedExtents::No] {
                     assert_eq!(decide_shared(&ev, &t, s), d);
@@ -883,7 +904,7 @@ mod tests {
         ] {
             let mut ev = plp_linux();
             edit(&mut ev);
-            for t in [Trust::default(), cert] {
+            for t in [Trust::default(), cert.clone()] {
                 let d = decide(&ev, &t);
                 let s = decide_shared(&ev, &t, SharedExtents::Yes);
                 assert_eq!((s.class, s.label), (d.class, d.label));
@@ -903,7 +924,7 @@ mod tests {
                         ev.device.cache_present = cache;
                         ev.device.backup_failed = backup;
                         ev.device.os_cache_mode = mode;
-                        for t in [Trust::default(), cert] {
+                        for t in [Trust::default(), cert.clone()] {
                             let d = decide(&ev, &t);
                             for s in SHARING {
                                 let x = decide_shared(&ev, &t, s);

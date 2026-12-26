@@ -394,6 +394,11 @@ pub enum ReserveTag {
 }
 
 /// Every error store-io returns.
+///
+/// A later release may add an error, or a fact to one: end a pattern on a
+/// variant with `..`, and let a wildcard arm do what
+/// [`Self::DurabilityUnknown`]'s does (what was written may or may not be
+/// there).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -443,12 +448,14 @@ pub enum Error {
     },
     /// The device or stack is known to drop or fake durability. Use another
     /// device, or override explicitly (every receipt is then labelled).
+    #[non_exhaustive]
     UnsafeDevice {
         /// Why.
         reasons: ReasonSet,
     },
     /// The evidence is incomplete; durability cannot be confirmed. Attest the
     /// device or override explicitly.
+    #[non_exhaustive]
     Unverified {
         /// What could not be read.
         missing: MissingSet,
@@ -456,6 +463,7 @@ pub enum Error {
         reasons: ReasonSet,
     },
     /// The platform, filesystem or device does not support the operation.
+    #[non_exhaustive]
     Unsupported {
         /// The missing capability.
         what: Capability,
@@ -465,11 +473,13 @@ pub enum Error {
     /// or a directory another handle or process is replacing in.
     Locked,
     /// The named store, region or slot does not exist.
+    #[non_exhaustive]
     NotFound {
         /// What was looked up.
         what: Named,
     },
     /// The named store, region or slot already exists.
+    #[non_exhaustive]
     AlreadyExists {
         /// What was created.
         what: Named,
@@ -495,6 +505,7 @@ pub enum Error {
     /// untouched and a retry of all of it is not the same request (retry
     /// the items from `done` on). Not `DurabilityUnknown`: the state of
     /// every target is known, and the handle stays usable.
+    #[non_exhaustive]
     PartlyApplied {
         /// How many of the batch's first changes were made, durably.
         done: usize,
@@ -502,6 +513,46 @@ pub enum Error {
         /// made).
         cause: NotWrittenCause,
     },
+}
+
+/// Builds the variants whose fields a later release may add to.
+impl Error {
+    /// [`Self::UnsafeDevice`], for `reasons`.
+    #[must_use]
+    pub const fn unsafe_device(reasons: ReasonSet) -> Self {
+        Self::UnsafeDevice { reasons }
+    }
+
+    /// [`Self::Unverified`], for what is `missing` and for `reasons`.
+    #[must_use]
+    pub const fn unverified(missing: MissingSet, reasons: ReasonSet) -> Self {
+        Self::Unverified { missing, reasons }
+    }
+
+    /// [`Self::Unsupported`]: `what` is not there.
+    #[must_use]
+    pub const fn unsupported(what: Capability) -> Self {
+        Self::Unsupported { what }
+    }
+
+    /// [`Self::NotFound`]: no such `what`.
+    #[must_use]
+    pub const fn not_found(what: Named) -> Self {
+        Self::NotFound { what }
+    }
+
+    /// [`Self::AlreadyExists`]: `what` is there.
+    #[must_use]
+    pub const fn already_exists(what: Named) -> Self {
+        Self::AlreadyExists { what }
+    }
+
+    /// [`Self::PartlyApplied`]: `done` changes made, the next refused for
+    /// `cause`.
+    #[must_use]
+    pub const fn partly_applied(done: usize, cause: NotWrittenCause) -> Self {
+        Self::PartlyApplied { done, cause }
+    }
 }
 
 impl fmt::Display for Error {

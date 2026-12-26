@@ -188,7 +188,7 @@ where
         let qcfg = QueueConfig::default()
             .with_depth(depth)
             .with_parallel(true)
-            .with_pool_threads(self.inner.opts.t3_pool_threads)
+            .with_pool_threads(self.inner.opts.submit_pool_threads)
             .with_owner(owner);
         let inner = &*self.inner;
         // The file outlives the queue: a registering backend keeps its own

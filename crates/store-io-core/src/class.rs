@@ -55,7 +55,12 @@ impl fmt::Display for IoClass {
 ///
 /// Decided per device from evidence the device and operating system report
 /// (never from operating-system cache toggles, vendor tables or timing).
+///
+/// A later release may add a class. Ask [`Self::at_least`] rather than match:
+/// it places every class, a new one too. In a `match`, let the wildcard arm
+/// do what [`Self::Unsafe`]'s does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DurabilityClass {
     /// The device reports no volatile write cache (or an exact-model
     /// certificate says so) and its health is known to be good: a completed
@@ -73,6 +78,32 @@ pub enum DurabilityClass {
 }
 
 impl DurabilityClass {
+    /// Whether this class promises at least what `floor` does. From the
+    /// strongest: `PowerSafe`, `FlushRequired`, `Unverified`, `Unsafe`.
+    ///
+    /// ```
+    /// use store_io_core::class::DurabilityClass::{FlushRequired, PowerSafe, Unverified};
+    ///
+    /// assert!(PowerSafe.at_least(FlushRequired));
+    /// assert!(!Unverified.at_least(FlushRequired));
+    /// ```
+    #[inline]
+    #[must_use]
+    pub const fn at_least(self, floor: Self) -> bool {
+        self.rank() >= floor.rank()
+    }
+
+    /// Its place among the classes, the strongest highest. A new class goes
+    /// where what it promises puts it.
+    const fn rank(self) -> u8 {
+        match self {
+            Self::Unsafe => 0,
+            Self::Unverified => 1,
+            Self::FlushRequired => 2,
+            Self::PowerSafe => 3,
+        }
+    }
+
     /// Whether a durable open is allowed without attestation or override.
     #[inline]
     #[must_use]
@@ -196,7 +227,12 @@ pub type MissingSet = BitSet<Missing>;
 pub struct CertId(pub u64);
 
 /// Why the holder of a receipt may trust it.
+///
+/// A later release may add a label. Ask [`Self::is_backed`] rather than
+/// match; in a `match`, let the wildcard arm do what [`Self::Overridden`]'s
+/// does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReceiptLabel {
     /// The class comes from the device's own evidence.
     Evidence,
@@ -208,6 +244,17 @@ pub enum ReceiptLabel {
     /// the receipt proves only that store-io issued the most conservative
     /// primitive available.
     Overridden(ReasonSet),
+}
+
+impl ReceiptLabel {
+    /// Whether something checked stands behind the receipt: the device's
+    /// own evidence or a certificate. False for an operator's word
+    /// (`Attested`) and for an overridden refusal.
+    #[inline]
+    #[must_use]
+    pub const fn is_backed(self) -> bool {
+        matches!(self, Self::Evidence | Self::Certified(_))
+    }
 }
 
 impl fmt::Display for ReceiptLabel {
@@ -233,6 +280,23 @@ impl fmt::Display for ReceiptLabel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every class against every floor, and what backs a label.
+    #[test]
+    fn test_the_questions_on_classes_and_labels() {
+        use DurabilityClass::{FlushRequired, PowerSafe, Unsafe, Unverified};
+        let all = [Unsafe, Unverified, FlushRequired, PowerSafe];
+        for (i, a) in all.into_iter().enumerate() {
+            for (j, b) in all.into_iter().enumerate() {
+                assert_eq!(a.at_least(b), i >= j, "{a} at least {b}");
+            }
+            assert_eq!(a.allows_durable(), a.at_least(FlushRequired), "{a}");
+        }
+        assert!(ReceiptLabel::Evidence.is_backed());
+        assert!(ReceiptLabel::Certified(CertId(1)).is_backed());
+        assert!(!ReceiptLabel::Attested(CertId(1)).is_backed());
+        assert!(!ReceiptLabel::Overridden(ReasonSet::new()).is_backed());
+    }
 
     #[test]
     fn test_io_class_defaults_to_commit_and_names_itself() {

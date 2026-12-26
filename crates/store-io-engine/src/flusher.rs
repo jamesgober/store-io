@@ -176,6 +176,14 @@ impl<W> SubmitterWaker<W> {
     }
 }
 
+impl<W: Wake> SubmitterWaker<W> {
+    /// Ends the submitter's current `wait`, or its next one if none is in
+    /// progress. Cheap, never blocks, from any thread.
+    pub fn wake(&self) {
+        self.0.wake();
+    }
+}
+
 impl<W> Clone for SubmitterWaker<W> {
     fn clone(&self) -> Self {
         Self(Arc::clone(&self.0))

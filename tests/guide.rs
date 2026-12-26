@@ -30,6 +30,9 @@ struct Page {
     pos: RegionPos,
     bytes: Vec<u8>,
 }
+fn end_of_my_records(_wal: &AppendRegion) -> Result<u64, Error> {
+    Ok(0)
+}
 fn record(_tag: u64, _receipt: Option<DurableReceipt>) {}
 fn ship(_offset: u64, _bytes: &[u8]) {}
 const TENANT_42: u32 = 42;
@@ -120,9 +123,10 @@ fn guide_6(store: Store, encoded: Vec<u8>) -> Tried {
 #[rustfmt::skip]
 fn guide_7() -> Tried {
     // guide 7
-    use store_io::Directory;
+    use store_io::{Directory, DirectoryOptions};
 
-    let meta = Directory::open("data/meta", true)?;
+    let opts = DirectoryOptions::default().with_create(true); // made if absent
+    let meta = Directory::open_with("data/meta", opts)?;
     meta.replace("CURRENT", b"MANIFEST-000042")?;
     let current = meta.read("CURRENT")?;
     // end
@@ -163,7 +167,7 @@ fn guide_10(store: Store, mut my_log: MyLog) -> Tried {
                 Parsed::End => ControlFlow::Break(()),
             }
         }
-        ScanItem::Unreadable { start, end } => {
+        ScanItem::Unreadable { start, end, .. } => {
             my_log.note_hole(start, end);           // your policy: stop, or skip
             ControlFlow::Continue(())
         }
@@ -325,7 +329,8 @@ fn guide_19() -> Tried {
             Ok(x.root() == y.root() && x.log_position() == y.log_position())
         }
         let regions = |s: &Store| {
-            let mut r = s.regions();
+            let r = s.regions().into_iter().map(|r| (r.name, r.kind));
+            let mut r: Vec<(String, RegionKind)> = r.collect();
             r.sort_by(|x, y| x.0.cmp(&y.0));
             r
         };
@@ -345,7 +350,7 @@ fn guide_19() -> Tried {
         if !whole(a) || !whole(b) || regions(a) != regions(b) {
             return Ok(false);
         }
-        for (name, kind) in a.regions() {
+        for (name, kind) in regions(a) {
             let same = match kind {
                 RegionKind::Append => {
                     let (x, y) = (a.append_region(&name)?, b.append_region(&name)?);
@@ -406,9 +411,12 @@ fn guide_20() -> Tried {
 fn guide_21(store: Store) -> Tried {
     // guide 21
     for u in store.unavailable_regions() {
-        // You decided its data is gone. `NotWritten(Overlap)` names the
-        // region to repair before this one.
-        store.repair_unavailable(u.id)?;
+        println!("{u}"); // its name, id, kind and why; shadow regions too
+        // Only one whose data you decided is gone. `NotWritten(Overlap)` names
+        // the region to release before this one.
+        if u.name == "scratch" {
+            store.release_unavailable(u.id)?;
+        }
     }
     // end
     Ok(())
@@ -540,7 +548,7 @@ fn readme_1() -> Tried {
     // readme 1
     use store_io::{Store, StoreOptions};
 
-    // First run: create (the device is probed; unsafe devices are refused).
+    // The first run creates the store (the device is probed; unsafe devices are refused).
     let store = Store::create("data/orders", StoreOptions::default())?;
     let wal = store.provision_append_region("wal", 256 << 20)?;
 
@@ -553,6 +561,19 @@ fn readme_1() -> Tried {
     batch.append(b"order 1002")?;
     batch.append(b"order 1003")?;
     let (start, receipt) = batch.commit()?;
+    // end
+    Ok(())
+}
+
+#[rustfmt::skip]
+fn readme_2() -> Tried {
+    // readme 2
+    use store_io::Store;
+
+    let store = Store::open("data/orders")?;
+    let wal = store.append_region("wal")?;
+    let end = end_of_my_records(&wal)?; // reads them back with wal.scan(..): the guide, section 7
+    wal.resume_at(end)?; // before the first append
     // end
     Ok(())
 }

@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use store_io_core::decide::Trust;
 use store_io_core::error::{Error, NotWrittenCause, Op, OsError, OsErrorSource};
 use store_io_engine::{Directory, DirectoryOptions};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
@@ -24,12 +23,26 @@ use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 const DIR: &str = "/conf";
 
 fn open(p: &SimPlatform) -> Directory<SimPlatform> {
-    Directory::open(p.clone(), Path::new(DIR), true, Trust::default()).unwrap()
+    Directory::open(
+        p.clone(),
+        Path::new(DIR),
+        &DirectoryOptions::default().with_create(true),
+    )
+    .unwrap()
+}
+
+fn open_max(p: &SimPlatform, max: u64) -> Directory<SimPlatform> {
+    let opts = DirectoryOptions::default()
+        .with_create(true)
+        .with_max_object(max);
+    Directory::open(p.clone(), Path::new(DIR), &opts).unwrap()
 }
 
 fn open_budget(p: &SimPlatform, n: usize) -> Directory<SimPlatform> {
-    let opts = DirectoryOptions::new().with_open_budget(n);
-    Directory::open_with_options(p.clone(), Path::new(DIR), true, Trust::default(), &opts).unwrap()
+    let opts = DirectoryOptions::default()
+        .with_create(true)
+        .with_open_budget(n);
+    Directory::open(p.clone(), Path::new(DIR), &opts).unwrap()
 }
 
 fn bytes(seed: u8, len: usize) -> Vec<u8> {
@@ -89,7 +102,7 @@ fn test_a_batch_replaces_every_file() {
 #[test]
 fn test_a_bad_batch_is_refused_before_anything_is_written() {
     let p = SimPlatform::new(SimConfig::volatile(1102));
-    let d = open(&p).with_max_object(100);
+    let d = open_max(&p, 100);
     d.replace("a", b"keep").unwrap();
     let writes = p.with_world(|w| w.writes());
     let refused = |items: &[(&str, &[u8])]| d.replace_batch(items).unwrap_err();
@@ -117,9 +130,10 @@ fn test_a_bad_batch_is_refused_before_anything_is_written() {
 #[test]
 fn test_a_zero_open_budget_is_refused() {
     let p = SimPlatform::new(SimConfig::volatile(1103));
-    let opts = DirectoryOptions::new().with_open_budget(0);
-    let e = Directory::open_with_options(p.clone(), Path::new(DIR), true, Trust::default(), &opts)
-        .unwrap_err();
+    let opts = DirectoryOptions::default()
+        .with_create(true)
+        .with_open_budget(0);
+    let e = Directory::open(p.clone(), Path::new(DIR), &opts).unwrap_err();
     assert_eq!(not_written(&e), Some(NotWrittenCause::InvalidOptions));
     assert_eq!(DirectoryOptions::default().open_budget, 64);
 }
@@ -938,10 +952,7 @@ fn test_a_batch_meeting_a_busy_name_stops_there_unpoisoned() {
     });
     let e = d.replace_batch(&batch(&new)).unwrap_err();
     assert_eq!(e.renamed, 1, "{e:?}");
-    let partly = Error::PartlyApplied {
-        done: 1,
-        cause: NotWrittenCause::NameBusy,
-    };
+    let partly = Error::partly_applied(1, NotWrittenCause::NameBusy);
     assert_eq!(e.error, partly, "{e:?}");
     assert_eq!(Error::from(e), partly);
     // Exactly two renames: the third item was never tried.

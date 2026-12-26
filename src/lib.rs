@@ -117,16 +117,29 @@ pub use store_io_core::error::{
 pub use store_io_core::evidence::{Evidence, SharedExtents};
 pub use store_io_core::id::{Generation, RegionId, VolumeId};
 /// The observer's types: `Store::observe()` returns an [`observe::Snapshot`].
-pub use store_io_core::observe;
+pub mod observe {
+    pub use store_io_core::observe::{
+        Counter, Histogram, SAMPLE, Snapshot, Stage, bucket_upper_ns, enabled,
+    };
+}
+/// What an [`Evidence`] is made of: what the platform read of the device,
+/// the file system and the layers between.
+pub mod evidence {
+    pub use store_io_core::evidence::{
+        AtomicFields, Bus, DeviceFacts, Evidence, FsFacts, FsKind, Hypervisor, OsCacheMode,
+        PlatformKind, Privilege, SharedExtents, StackLayer, Timings, Tri,
+    };
+    pub use store_io_core::identity::{DeviceId, DeviceIdentity, DeviceNode};
+}
 /// Directory mode's options and a failed batch's report ([`Directory`]).
 pub use store_io_engine::{BatchError, DirectoryOptions};
 pub use store_io_engine::{
-    CONTAINER, COPY_LOCK, COPYING, CommitHold, CopyLosses, CopyOptions, CopyReport, DomainStats,
-    DurableReceipt, MAX_SET_STORES, Outstanding, Packed, QosReport, RegionKind, RegionOptions,
-    RegionPos, Repair, SWAP_LOCK, ScanItem, ScanOptions, ScanSummary, SetStats, ShadowCause,
-    ShadowCommit, ShadowLoss, ShadowOptions, ShadowRollback, ShareBlocks, SpaceReport,
-    StoreOptions, StoreReport, SwapReport, TagSpace, Unavailable, UnavailableRegion, UnshareReport,
-    WriteTicket,
+    CONTAINER, COPY_LOCK, COPYING, CommitHold, CopyLosses, CopyOptions, CopyReport, DamagedSlot,
+    DomainStats, DurableReceipt, Healed, MAX_SET_STORES, MetadataReport, Outstanding, Packed,
+    QosReport, RegionEntry, RegionKind, RegionOptions, RegionPos, Repair, SWAP_LOCK, ScanItem,
+    ScanOptions, ScanSummary, SetStats, ShadowCause, ShadowCommit, ShadowLoss, ShadowOptions,
+    ShadowRollback, ShareBlocks, SlotDamage, SpaceReport, StoreOptions, StoreReport, SwapOptions,
+    SwapReport, TagSpace, Unavailable, UnavailableRegion, UnshareReport, VerifiedUpTo, WriteTicket,
 };
 /// A read stream's items and options ([`ReadStream`]).
 pub use store_io_engine::{Chunk, StreamOptions};
@@ -149,7 +162,7 @@ pub use store_io_platform::{IoInterface, IoPath, LinuxTier};
 pub mod submit {
     pub use store_io_engine::completion::{Completion, Completions, Done, Rejected, Written};
     pub use store_io_engine::{MAX_DEPTH, SubmitterConfig, WriteMode};
-    pub use store_io_platform::{IoBuf, Wake};
+    pub use store_io_platform::IoBuf;
 
     /// The waker of a [`Submitter`](crate::Submitter) on the native backend
     /// (`Submitter::waker`).

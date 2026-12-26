@@ -195,7 +195,7 @@ where
         }
         Err(error) => Err(Box::new(ImportError {
             error,
-            source: from.get(),
+            source: from.take(),
             report,
         })),
     }
@@ -214,7 +214,7 @@ where
     P::Queue: Send,
 {
     let src = |e: SinkError| {
-        from.set(Some(e));
+        from.set(Some(e.clone()));
         sourced(call, e)
     };
     let header = source.header().map_err(src)?;

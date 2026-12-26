@@ -150,15 +150,17 @@ impl core::fmt::Display for Unavailable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Repair {
-    /// `repair_unavailable`: an unavailable region's table entry released
+    /// `release_unavailable`: an unavailable region's table entry released
     /// (its bytes untouched; its space free again where no other region's
     /// footprint lies).
+    #[non_exhaustive]
     EntryReleased {
         /// The region, as `unavailable_regions` listed it.
         region: UnavailableRegion,
     },
-    /// `repair_unavailable`: a table entry of a kind this version does not
+    /// `release_unavailable`: a table entry of a kind this version does not
     /// know (`metadata.invalid_entries`) released.
+    #[non_exhaustive]
     InvalidEntryReleased {
         /// Its table page.
         page: u32,
@@ -167,6 +169,7 @@ pub enum Repair {
     },
     /// `accept_page_rollback`: a stale page's winner made the page's
     /// content (whatever its lost commits held is given up).
+    #[non_exhaustive]
     PageAccepted {
         /// The page.
         page: u32,
@@ -174,6 +177,7 @@ pub enum Repair {
     /// `ShadowRegion::accept_rollback`: a shadow region's rollback
     /// accepted (what its lost root held is given up; the root used
     /// stamped above every number that root may have held).
+    #[non_exhaustive]
     ShadowRollbackAccepted {
         /// The rollback as the open reported it.
         rollback: ShadowRollback,
@@ -262,6 +266,28 @@ impl core::fmt::Display for ShadowRollback {
             self.cause
         )
     }
+}
+
+/// A region copied or exported in full because its table page is stale,
+/// and how much of it is known to be its data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VerifiedUpTo {
+    /// The region's name.
+    pub name: String,
+    /// The data size its page recorded: only the bytes before it are known
+    /// to be the region's acknowledged data.
+    pub len: u64,
+}
+
+/// A region of a store, as `Store::regions` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RegionEntry {
+    /// Its name, unique in the store.
+    pub name: String,
+    /// What it is for, and so which lookup opens it.
+    pub kind: RegionKind,
 }
 
 /// A region the region table names that could not be opened (D-090).

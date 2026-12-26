@@ -37,7 +37,10 @@ fn test_each_builder_sets_its_own_field_only() {
         (d().with_large_buffers(3), vec!["large_buffers: 3"]),
         (d().with_queues(5), vec!["queues: 5"]),
         (d().with_queue_depth(7), vec!["queue_depth: 7"]),
-        (d().with_t3_pool_threads(2), vec!["t3_pool_threads: 2"]),
+        (
+            d().with_submit_pool_threads(2),
+            vec!["submit_pool_threads: 2"],
+        ),
         (
             d().with_append_window(1 << 20),
             vec!["append_window: 1048576"],
@@ -89,7 +92,7 @@ fn test_each_builder_sets_its_own_field_only() {
         assert_eq!(changed(&o), want);
     }
     // Its value prints on many lines: the field, and no other field's line.
-    let o = d().with_region_defaults(RegionOptions::default().size(1 << 20));
+    let o = d().with_region_defaults(RegionOptions::default().with_size(1 << 20));
     assert!(o.region_defaults.is_some());
     let mut back = o;
     back.region_defaults = None;
@@ -135,4 +138,57 @@ fn test_the_other_options_builders_set_their_fields() {
     let k = StoreSinkOptions::default().with_store(store.clone());
     let r = FileSourceOptions::default().with_store(store);
     assert_eq!((i.store.queues, k.store.queues, r.store.queues), (7, 7, 7));
+}
+
+/// Each `with_*` of the region, shadow, scan, stream, directory and swap
+/// options sets its own field, which the getter of the plain name returns.
+#[test]
+fn test_the_region_and_stream_options_builders_set_their_fields() {
+    use store_io_core::IoClass;
+    use store_io_engine::{DirectoryOptions, ScanOptions, ShadowOptions, StreamOptions};
+
+    let r = RegionOptions::default().with_size(5).with_max_size(9);
+    assert_eq!((r.size(), r.max_size()), (5, Some(9)));
+    let s = ShadowOptions::new(3).with_page_size(8192).with_reserve(17);
+    assert_eq!(
+        (s.pages(), s.page_size(), s.reserve()),
+        (3, Some(8192), Some(17))
+    );
+    assert_eq!(s.with_pages(4).pages(), 4);
+    let c = ScanOptions::default();
+    assert_eq!(c.class(), IoClass::Background);
+    assert_eq!(c.with_class(IoClass::Read).class(), IoClass::Read);
+    let c = StreamOptions::default();
+    assert_eq!(
+        (c.class(), c.depth(), c.lend()),
+        (IoClass::Background, None, None)
+    );
+    let c = c.with_class(IoClass::Read).with_depth(2).with_lend(3);
+    assert_eq!(
+        (c.class(), c.depth(), c.lend()),
+        (IoClass::Read, Some(2), Some(3))
+    );
+
+    let d = DirectoryOptions::default();
+    assert!(!d.create, "nothing is created unasked");
+    assert_eq!(d.trust, Trust::default());
+    assert_eq!((d.open_budget, d.max_object), (64, 16 << 20));
+    let trust = Trust::default().with_override_refusal(true);
+    let d = d
+        .with_create(true)
+        .with_trust(trust.clone())
+        .with_open_budget(2)
+        .with_max_object(7);
+    assert_eq!((d.create, d.trust), (true, trust));
+    assert_eq!((d.open_budget, d.max_object), (2, 7));
+}
+
+/// A swap asks nothing of the copy but no losses, unless told.
+#[test]
+fn test_the_swap_options_default_accepts_no_losses() {
+    use store_io_engine::SwapOptions;
+    let s = SwapOptions::default();
+    assert!(s.expect.is_none() && !s.accept_losses);
+    let s = s.with_accept_losses(true);
+    assert!(s.expect.is_none() && s.accept_losses);
 }

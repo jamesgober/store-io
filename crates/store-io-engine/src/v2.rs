@@ -260,7 +260,7 @@ pub(crate) struct Meta2 {
     pub(crate) marked: u64,
     /// What each unavailable entry (and each of a kind this version does
     /// not know) holds: exactly what the open added for it, so
-    /// `repair_unavailable` takes away no more and no less (v0.5 E6).
+    /// `release_unavailable` takes away no more and no less (v0.5 E6).
     pub(crate) holds: Vec<Hold>,
     /// The extra extents counted allocated because their page is stale
     /// (spec §9 step 3): `(page, region id, range)`, freed when the page is
@@ -495,9 +495,8 @@ fn next_meta_seq(
             }
         }
     }
-    max.checked_add(1).ok_or(Error::Unsupported {
-        what: Capability::FormatVersion,
-    })
+    max.checked_add(1)
+        .ok_or(Error::unsupported(Capability::FormatVersion))
 }
 
 fn page_payload(p: u32) -> Result<Vec<u8>, Error> {
@@ -683,14 +682,12 @@ pub(crate) struct Opened {
 pub(crate) fn decode_volume(bytes: &[u8]) -> Result<VolumeMeta2, Error> {
     if bytes.len() > VOLUME_META2_LEN {
         // A longer record is a newer layout (spec §14).
-        return Err(Error::Unsupported {
-            what: Capability::FormatVersion,
-        });
+        return Err(Error::unsupported(Capability::FormatVersion));
     }
     let vm = VolumeMeta2::decode(bytes).map_err(|e| match e {
-        store_io_format::meta::MetaError::Field("features" | "flags") => Error::Unsupported {
-            what: Capability::FormatVersion,
-        },
+        store_io_format::meta::MetaError::Field("features" | "flags") => {
+            Error::unsupported(Capability::FormatVersion)
+        }
         _ => corrupt(),
     })?;
     // More pages than any store of this version can have: a later version's
@@ -699,9 +696,7 @@ pub(crate) fn decode_volume(bytes: &[u8]) -> Result<VolumeMeta2, Error> {
     // file of that length costs nothing). Unsupported, not corrupt: a
     // caller must never be invited to recreate a store over it.
     if vm.table_pages > max_table_pages(vm.base.log2_table_slot_size) {
-        return Err(Error::Unsupported {
-            what: Capability::FormatVersion,
-        });
+        return Err(Error::unsupported(Capability::FormatVersion));
     }
     Ok(vm)
 }
@@ -846,9 +841,7 @@ pub(crate) fn open_metadata<P: Platform>(
     ];
     let j = judge::judge(&reads, vm.clean_close, &mut verdicts).map_err(|_| corrupt())?;
     if j.refused {
-        return Err(Error::Unsupported {
-            what: Capability::FormatVersion,
-        });
+        return Err(Error::unsupported(Capability::FormatVersion));
     }
     let mut report = MetadataReport {
         clean_close: j.clean,
@@ -1361,6 +1354,7 @@ mod tests {
                         decode_volume(&record(log2_table, hostile)),
                         Err(Error::Unsupported {
                             what: Capability::FormatVersion,
+                            ..
                         })
                     ),
                     "{log2_table}: {hostile} pages"

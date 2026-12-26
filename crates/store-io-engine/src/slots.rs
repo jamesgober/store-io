@@ -703,9 +703,9 @@ pub(crate) fn write_slot<Q: Queue>(
         compat_flags: next.compat_flags,
     };
     let crc = encode(buf.as_mut_slice(), &fields, next.payload).map_err(|e| match e {
-        store_io_format::slot::EncodeError::Format => Error::Unsupported {
-            what: store_io_core::error::Capability::FormatVersion,
-        },
+        store_io_format::slot::EncodeError::Format => {
+            Error::unsupported(store_io_core::error::Capability::FormatVersion)
+        }
         _ => Error::NotWritten {
             cause: NotWrittenCause::TooLarge,
             ctx,
@@ -791,9 +791,9 @@ pub(crate) fn plan_next<'a>(
     let index = read.report.next_write().ok_or_else(fork)?;
     let (generation, prev, compat_flags) = match read.report.winner_info() {
         Some((_, info)) if !info.writable() => {
-            return Err(Error::Unsupported {
-                what: store_io_core::error::Capability::FormatVersion,
-            });
+            return Err(Error::unsupported(
+                store_io_core::error::Capability::FormatVersion,
+            ));
         }
         Some((_, info)) => (
             info.generation.checked_add(1).ok_or_else(fork)?,

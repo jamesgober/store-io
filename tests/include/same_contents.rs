@@ -35,7 +35,8 @@ fn same_contents(a: &Store, b: &Store) -> Result<bool, Error> {
         Ok(x.root() == y.root() && x.log_position() == y.log_position())
     }
     let regions = |s: &Store| {
-        let mut r = s.regions();
+        let r = s.regions().into_iter().map(|r| (r.name, r.kind));
+        let mut r: Vec<(String, RegionKind)> = r.collect();
         r.sort_by(|x, y| x.0.cmp(&y.0));
         r
     };
@@ -55,7 +56,7 @@ fn same_contents(a: &Store, b: &Store) -> Result<bool, Error> {
     if !whole(a) || !whole(b) || regions(a) != regions(b) {
         return Ok(false);
     }
-    for (name, kind) in a.regions() {
+    for (name, kind) in regions(a) {
         let same = match kind {
             RegionKind::Append => {
                 let (x, y) = (a.append_region(&name)?, b.append_region(&name)?);

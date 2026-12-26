@@ -182,7 +182,7 @@ fn test_a_scan_crosses_runs() {
                     assert_eq!(offset, got.len() as u64);
                     got.extend_from_slice(bytes);
                 }
-                ScanItem::Unreadable { start, end } => panic!("unreadable {start}..{end}"),
+                ScanItem::Unreadable { start, end, .. } => panic!("unreadable {start}..{end}"),
             }
             ControlFlow::Continue(())
         })

@@ -44,10 +44,7 @@ pub(crate) struct Context {
 /// block device's own number). Anonymous devices (major 0: btrfs, overlay,
 /// network and FUSE file systems, tmpfs) are unknown.
 pub(crate) fn of(dev: (u32, u32), cx: Context) -> DeviceIdentity {
-    let mut id = DeviceIdentity {
-        devices: Vec::new(),
-        complete: cx.single_device,
-    };
+    let mut id = DeviceIdentity::new(Vec::new(), cx.single_device);
     let _named_all = add(&mut id, dev, cx.hosted, 0);
     if id.devices.is_empty() {
         id.complete = false;
@@ -464,10 +461,7 @@ mod tests {
         let node = std::fs::canonicalize(root.join("block").join(name));
         assert!(node.is_ok(), "{name}");
         let walk = block::walk_at(node.unwrap_or_default());
-        let mut id = DeviceIdentity {
-            devices: Vec::new(),
-            complete: true,
-        };
+        let mut id = DeviceIdentity::new(Vec::new(), true);
         let all = add_walk(&mut id, &walk, false, 0);
         (id, all)
     }
@@ -560,10 +554,7 @@ mod tests {
             "{a:?}"
         );
         assert_eq!(a.names, b.names);
-        let one = |d: &DeviceId| DeviceIdentity {
-            devices: vec![d.clone()],
-            complete: true,
-        };
+        let one = |d: &DeviceId| DeviceIdentity::new(vec![d.clone()], true);
         assert!(!one(a).distinct(&one(b)), "two paths to one LUN");
         let other = fixture_identity(&root, "sdc");
         assert!(one(a).distinct(&one(&other.devices[0])), "another LUN");

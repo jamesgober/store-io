@@ -103,10 +103,10 @@ fn same(p: &SimPlatform, src: &Store<SimPlatform>) -> Store<SimPlatform> {
     assert_eq!(dst.report().format, 2);
     let mut want = src.regions();
     let mut got = dst.regions();
-    want.sort_by(|a, b| a.0.cmp(&b.0));
-    got.sort_by(|a, b| a.0.cmp(&b.0));
+    want.sort_by(|a, b| a.name.cmp(&b.name));
+    got.sort_by(|a, b| a.name.cmp(&b.name));
     assert_eq!(got, want, "the same regions");
-    for (name, kind) in &want {
+    for (name, kind) in want.iter().map(|r| (&r.name, &r.kind)) {
         match kind {
             RegionKind::Append => {
                 let (a, b) = (
@@ -215,7 +215,9 @@ fn test_a_format_2_store_is_copied_whole() {
     let capped = s
         .provision_page_region_with(
             "capped",
-            RegionOptions::default().size(8 * B).max_size(64 * B),
+            RegionOptions::default()
+                .with_size(8 * B)
+                .with_max_size(64 * B),
         )
         .unwrap();
     capped.grow(16 * B).unwrap();
@@ -669,7 +671,8 @@ fn test_an_open_whose_directory_flush_fails_writes_nothing() {
         matches!(
             e,
             Err(Error::Unsupported {
-                what: store_io_core::error::Capability::DirectoryFlush
+                what: store_io_core::error::Capability::DirectoryFlush,
+                ..
             })
         ),
         "{e:?}"
@@ -842,7 +845,9 @@ fn test_a_copied_capped_region_keeps_its_slack_written_on_windows() {
     let r = s
         .provision_page_region_with(
             "capped",
-            RegionOptions::default().size(16 * B).max_size(256 * B),
+            RegionOptions::default()
+                .with_size(16 * B)
+                .with_max_size(256 * B),
         )
         .unwrap();
     r.write_durable(r.pos(0).unwrap(), &[9; B as usize])

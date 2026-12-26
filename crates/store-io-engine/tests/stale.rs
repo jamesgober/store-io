@@ -251,7 +251,7 @@ fn test_an_open_with_a_failed_wait_never_opens_an_older_state() {
         match r {
             Ok(s) => {
                 opened += 1;
-                let mut names: Vec<String> = s.regions().into_iter().map(|(n, _)| n).collect();
+                let mut names: Vec<String> = s.regions().into_iter().map(|r| r.name).collect();
                 names.sort();
                 assert_eq!(names, ["r0", "r1", "r2"], "the wait failed at step {k}");
             }

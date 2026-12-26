@@ -145,9 +145,10 @@ pub(crate) fn fates(blocks: &[usize], seed: u64) -> (Vec<Vec<Fate>>, bool) {
 /// stale and lost pages.
 pub(crate) fn summary(s: &Store<SimPlatform>) -> String {
     let mut regions = s.regions();
-    regions.sort_by(|a, b| a.0.cmp(&b.0));
+    regions.sort_by(|a, b| a.name.cmp(&b.name));
     let lens: Vec<u64> = regions
         .iter()
+        .map(|r| (r.name.as_str(), r.kind))
         .map(|(name, kind)| match kind {
             store_io_format::meta::RegionKind::Page => {
                 s.page_region(name).map_or(u64::MAX, |r| r.len())

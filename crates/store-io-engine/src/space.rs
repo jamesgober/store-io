@@ -287,7 +287,7 @@ where
         name: &str,
         size: u64,
     ) -> Result<AppendRegion<P>, Error> {
-        self.provision_append_region_with(name, RegionOptions::default().size(size))
+        self.provision_append_region_with(name, RegionOptions::default().with_size(size))
     }
 
     /// Provisions an append region from this reservation as `opts` say (a
@@ -314,7 +314,7 @@ where
     /// As [`Store::provision_page_region`]; `NoSpace` if the reservation is
     /// too small.
     pub fn provision_page_region(&mut self, name: &str, size: u64) -> Result<PageRegion<P>, Error> {
-        self.provision_page_region_with(name, RegionOptions::default().size(size))
+        self.provision_page_region_with(name, RegionOptions::default().with_size(size))
     }
 
     /// Provisions an append region from this reservation with the store's

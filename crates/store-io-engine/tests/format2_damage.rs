@@ -322,7 +322,7 @@ fn copy_of(p: &SimPlatform, accept: bool) -> Result<CopyReport, Error> {
 
 /// The regions a store serves, sorted; their data as [`store`] wrote it.
 fn served(s: &Store<SimPlatform>, name: &str) -> Vec<String> {
-    let mut names: Vec<String> = s.regions().into_iter().map(|(n, _)| n).collect();
+    let mut names: Vec<String> = s.regions().into_iter().map(|r| r.name).collect();
     names.sort();
     if names.iter().any(|n| n == "p") {
         let reg = s.page_region("p").unwrap();
@@ -465,7 +465,8 @@ fn run(row: &Row, seed: u64) {
         let unsupported = matches!(
             e,
             Error::Unsupported {
-                what: Capability::FormatVersion
+                what: Capability::FormatVersion,
+                ..
             }
         );
         if refused {
@@ -482,7 +483,8 @@ fn run(row: &Row, seed: u64) {
                 matches!(
                     e,
                     Error::Unsupported {
-                        what: Capability::FormatVersion
+                        what: Capability::FormatVersion,
+                        ..
                     }
                 )
             } else {

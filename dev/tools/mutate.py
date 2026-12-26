@@ -122,6 +122,10 @@ V2 = "crates/store-io-engine/src/v2.rs"
 COPY_SRC = "crates/store-io-engine/src/copy.rs"
 # The target directory of a copy or an import (factored out of copy.rs, V6c2b).
 TARGET_SRC = "crates/store-io-engine/src/target.rs"
+CORE_LIB7 = ["-p", "store-io-core", "--lib"]
+OPTIONS_T = ["-p", "store-io-engine", "--test", "store_options"]
+DIR_ENGINE_T = ["-p", "store-io-engine", "--test", "directory", "--test", "directory_integrity",
+                "--test", "directory_batch"]
 SWAP_SRC = "crates/store-io-engine/src/swap.rs"
 COMBINE_SRC = "crates/store-io-engine/src/combine.rs"
 COMBINET = ["-p", "store-io-engine", "--test", "combine"]
@@ -676,7 +680,7 @@ M = [
  (V2, '            || std::thread::panicking()\n', '', F2),
  # a newer volume record is refused, not corrupt; format 2 regions wait
  # for E3
- (V2, 'Field("features" | "flags") => Error::Unsupported {', 'Field("features") => Error::Unsupported {', F2),
+ (V2, 'Field("features" | "flags") => {', 'Field("features") => {', F2),
  ('crates/store-io-engine/src/provision.rs', '        if inner.layout.format == store_io_format::slot::FORMAT_2 {', '        if inner.layout.format == 99 {', F2),
  # create takes over only a crashed format-2 create: the leftover rule is
  # format 2's; generation 1 only; a valid volume record is a store; a torn
@@ -777,7 +781,7 @@ M = [
  ('crates/store-io-engine/src/space.rs', '        let opts = self.store.region_defaults()?;\n        self.provision_append_region_with(name, opts)', '        let opts = self.store.region_defaults().map(|_| RegionOptions::default())?;\n        self.provision_append_region_with(name, opts)', F2OPT),
  ('crates/store-io-engine/src/region.rs', '        self.provision_append_region_with(name, self.region_defaults()?)', '        self.provision_append_region_with(name, self.region_defaults().map(|_| RegionOptions::default())?)', F2OPT),
  ('crates/store-io-engine/src/region.rs', '        self.provision_page_region_with(name, self.region_defaults()?)', '        self.provision_page_region_with(name, self.region_defaults().map(|_| RegionOptions::default())?)', F2OPT),
- ('crates/store-io-engine/src/region.rs', '        self.inner.opts.region_defaults.ok_or(Error::NotWritten {', '        Some(self.inner.opts.region_defaults.unwrap_or_default()).ok_or(Error::NotWritten {', F2OPT),
+ ('crates/store-io-engine/src/region.rs', '            .region_defaults\n            .clone()\n', '            .region_defaults\n            .clone()\n            .or(Some(RegionOptions::default()))\n', F2OPT),
  # E4 C10: a capped region is one extent of its cap, flagged, charged
  # whole; its slack allocated unwritten, or written where writes_slack
  # (Windows, macOS); validated before any I/O
@@ -789,7 +793,7 @@ M = [
  ('crates/store-io-engine/src/provision2.rs', '                .ok_or_else(too_large)?\n                .max(data_size),', '                .ok_or_else(too_large)?\n                .min(data_size),', F2OPT),
  ('crates/store-io-engine/src/provision2.rs', '                data_size: pl.data_size,\n                capacity: pl.capacity,', '                data_size: pl.data_size,\n                capacity: pl.data_size + (pl.capacity & 0),', F2OPT),
  ('crates/store-io-engine/src/provision.rs', '        opts.validate()?;', '        let _ = opts.validate();', F2OPT),
- ('crates/store-io-engine/src/provision.rs', '        if opts.max_size_bytes().is_some() {\n            return Err(Error::Unsupported {', '        if opts.max_size_bytes().is_some() && false {\n            return Err(Error::Unsupported {', F2OPT),
+ ('crates/store-io-engine/src/provision.rs', '        if opts.max_size().is_some() {\n            return Err(Error::unsupported(', '        if opts.max_size().is_some() && false {\n            return Err(Error::unsupported(', F2OPT),
  ('crates/store-io-engine/src/options.rs', '            Some(cap) if cap < self.size => Err(Error::NotWritten {', '            Some(cap) if cap < self.size && false => Err(Error::NotWritten {', F2OPT),
  ('crates/store-io-engine/src/provision2.rs', '        lock_acct(&inner.acct).add_usage(tag, 0, extent);', '        lock_acct(&inner.acct).add_usage(tag, 0, 2 * block + data_size + (extent & 0));', F2OPT),
  ('crates/store-io-sim/src/world.rs', '        let gap = asked.0.saturating_sub(f.valid_data);\n        f.valid_data = f.valid_data.max(asked.0.saturating_add(len as u64));', '        let gap = asked.0.saturating_sub(f.valid_data);\n        f.valid_data = f.valid_data.max(asked.0);', ['-p', 'store-io-sim', '--test', 'model']),
@@ -1089,7 +1093,7 @@ M = [
  (COPY_SRC, 'if self.frozen() {', 'if self.frozen() && false {', COPYT),
  (COPY_SRC, 'if let Some(u) = meta.unavailable.first() {', 'if let Some(u) = meta.unavailable.first().filter(|_| false) {', COPYT),
  (COPY_SRC, "o.len() > max_object(log2)", "o.len() > max_object(log2) + 100", COPYT),
- (TARGET_SRC, "            Ok(_) => Err(Error::AlreadyExists { what: Named::Store }),", "            Ok(_) => Ok(()),", COPYT),
+ (TARGET_SRC, "            Ok(_) => Err(Error::already_exists(Named::Store)),", "            Ok(_) => Ok(()),", COPYT),
  (COPY_SRC, '                .find(|&id| still(id))', '                .find(|&id| still(id) && false)', COPYT),
  (TARGET_SRC, "    let lock = platform.lock_exclusive(&file).map_err(|raw| {", "    let lock = platform.lock_shared(&file).map_err(|raw| {", COPYT),
  (TARGET_SRC, "        match platform.rename_noreplace(&self.dir, &self.temp, &self.final_name, &file) {", "        match platform.rename_replace(&self.dir, &self.temp, &self.final_name, &file) {", COPYT),
@@ -1197,7 +1201,7 @@ M = [
  (COPY_SRC, "a < b + m && b < a + n;", "a < b + m && n > 0;", COPYS),
  (COPY_SRC, "a < b + m && b < a + n;", "b < a + n && m > 0;", COPYS),
  (COPY_SRC, "        let full = if matches!(r.kind, RegionKind::Slot | RegionKind::Shadow) {", "        let full = if false {", COPYS),
- (COPY_SRC, "            verified_up_to.push((f.name.clone(), *recorded));", "            verified_up_to.truncate(0);\n            let _ = recorded;", COPYS),
+ (COPY_SRC, "                    len: *recorded,\n", "                    len: *recorded + 1,\n", COPYS),
  (COPY_SRC, "            superseded.push(f.name.clone());", "            superseded.truncate(0);", COPYS),
  (COPY_SRC, '            omitted = Self::omitted_for_copy(&meta);', '            omitted = Self::omitted_for_copy(&meta).into_iter().filter(|_| false).collect();', COPYS),
  (COPY_SRC, 'Standing::Lost | Standing::Refused => lost_pages.push(i as u32),', 'Standing::Lost | Standing::Refused => lost_pages.truncate(0),', COPYS),
@@ -1585,7 +1589,7 @@ M = [
  (TARGET_SRC, '        if is_lock_held(raw) {\n            Error::Locked\n        } else {\n            io(Op::Lock, raw)', '        if is_lock_held(raw) || true {\n            Error::Locked\n        } else {\n            io(Op::Lock, raw)', ["-p", "store-io-engine", "--test", "copy"]),
  ('crates/store-io-engine/src/open.rs', '            platform.sync_dir(&dir).map_err(|e| {', '            Ok::<(), store_io_platform::OsError>(()).map_err(|e| {', COPYT),
  ('crates/store-io-engine/src/open.rs', '            platform.sync_dir(&dir).map_err(|e| {', '            let _ = platform.sync_dir(&dir);\n            Ok::<(), store_io_platform::OsError>(()).map_err(|e| {', COPYT),
- ('crates/store-io-engine/src/open.rs', '                if store_io_core::errno::is_unsupported(e) {\n                    Error::Unsupported {\n                        what: store_io_core::error::Capability::DirectoryFlush,', '                if store_io_core::errno::is_unsupported(e) && false {\n                    Error::Unsupported {\n                        what: store_io_core::error::Capability::DirectoryFlush,', COPYT),
+ ('crates/store-io-engine/src/open.rs', '                if store_io_core::errno::is_unsupported(e) {\n                    Error::unsupported(store_io_core::error::Capability::DirectoryFlush)', '                if store_io_core::errno::is_unsupported(e) && false {\n                    Error::unsupported(store_io_core::error::Capability::DirectoryFlush)', COPYT),
  ('crates/store-io-engine/src/directory.rs', '            if store_io_core::errno::is_lock_held(raw) {', '            if store_io_core::errno::is_lock_held(raw) || true {', ["-p", "store-io-engine", "--test", "directory_changes"]),
  # Format 1's read-only open: a header that names another region, or says
  # released, makes its region unavailable.
@@ -1662,7 +1666,7 @@ M = [
  ('crates/store-io-win/src/probe/mod.rs', '            Bus::Sata => true,\n            _ => false,', '            Bus::Sata => true,\n            _ => true,', WIN_ID),
  ('crates/store-io-win/src/probe/mod.rs', '            Bus::Sata => true,\n            _ => false,', '            Bus::Sata | Bus::Usb => true,\n            _ => false,', WIN_ID),
  ('crates/store-io-win/src/probe/mod.rs', '        if !seen_whole || hosted {', '        if !seen_whole || (hosted && false) {', WIN_ID),
- ('crates/store-io-win/src/probe/mod.rs', '        complete: all,', '        complete: all || true,', WIN_ID),
+ ('crates/store-io-win/src/probe/mod.rs', 'DeviceIdentity::new(Vec::new(), all)', 'DeviceIdentity::new(Vec::new(), all || true)', WIN_ID),
  ('crates/store-io-posix/src/mac/probe.rs', '        && internal_of(device, removable_mount) == Tri::Yes\n', '        && (internal_of(device, removable_mount) == Tri::Yes || true)\n', MAC_ID),
  ('crates/store-io-win/src/probe/mod.rs', '        let hosted = guest || storage::hypervisor_from(bus, desc.product.as_deref()).is_some();', '        let hosted = (guest && false) || storage::hypervisor_from(bus, desc.product.as_deref()).is_some();', WIN_ID),
  ('crates/store-io-posix/src/probe/identity.rs', '        Bus::Nvme | Bus::Usb => !hosted && named,', '        Bus::Nvme | Bus::Usb => !hosted && (named || true),', LINUX_ID),
@@ -2299,7 +2303,7 @@ M = [
  (PROVISION_SRC, '((p.lone_piece(chunk as usize) as u64).min(chunk) / block * block).max(block)', '(p.lone_piece(chunk as usize) as u64).min(chunk).max(block)', IMPORT_T),
  (FILE_SOURCE_SRC, '            if view.header != h {', '            if view.header != h && false {', IMPORT_T),
  (FILE_SOURCE_SRC, '            if n < want {\n                break;', '            if n < want && false {\n                break;', IMPORT_T),
- (FILE_SOURCE_SRC, 'is_some_and(|&stream| *len <= stream)', 'is_some_and(|&stream| *len <= stream.max(*len))', IMPORT_T),
+ (FILE_SOURCE_SRC, 'is_some_and(|&stream| v.len <= stream)', 'is_some_and(|&stream| v.len <= stream.max(v.len))', IMPORT_T),
  (STORE_SINK_SRC, '        if self.state != State::Fresh {', '        if self.state != State::Fresh && false {', STORE_SINK_T),
  (STORE_SINK_SRC, '    fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {\n        self.mark = crate::pace::admissions_ended();\n        if !matches!(self.state, State::Begun | State::Ended) {', '    fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {\n        self.mark = crate::pace::admissions_ended();\n        if !matches!(self.state, State::Begun | State::Ended) && false {', STORE_SINK_T),
  (STORE_SINK_SRC, '    fn finish(&mut self) -> Result<(), SinkError> {\n        self.mark = crate::pace::admissions_ended();\n        if !matches!(self.state, State::Begun | State::Ended) {', '    fn finish(&mut self) -> Result<(), SinkError> {\n        self.mark = crate::pace::admissions_ended();\n        if !matches!(self.state, State::Begun | State::Ended) && false {', STORE_SINK_T),
@@ -2338,7 +2342,7 @@ M = [
  (STORE_SINK_SRC, '                        self.mark = crate::pace::admissions_ended();\n', '', STORE_SINK_LIB),
  (STORE_SINK_SRC, '        Error::Io { raw, .. } => crate::store::space_err(Op::Write, raw, 0),', '        Error::Io { raw, .. } => io(Op::Write, raw),', STORE_SINK_LIB),
  (STORE_SINK_SRC, '                let _live = p.finish_written(want)?;', '                let _live = p.finish_written(want - self.block)?;', STORE_SINK_T),
- ('crates/store-io-engine/src/provision.rs', '            let skip = (index % 8) as usize;', '            let skip = 0usize;', STORE_SINK_LIB),
+    ('crates/store-io-format/src/fill.rs', '            let skip = (index % 8) as usize;', '            let skip = 0usize;', STORE_SINK_LIB),
  (CALL_SRC, '        if let Some(n) = self.ended.borrow_mut().get_mut(id) {\n            if *n == region {', '        if let Some(n) = self.ended.borrow_mut().get_mut(id) {\n            if *n <= region {', ['-p', 'store-io-engine', '--test', 'file_sink', '--test', 'store_sink']),
  (CALL_SRC, '        if let Some(n) = self.whole.borrow_mut().get_mut(id) {\n            if *n == region {', '        if let Some(n) = self.whole.borrow_mut().get_mut(id) {\n            if *n <= region {', FILE_SINK_T),
  (EXPORT_SRC, '                if i < named.unwrap_or(report.regions) {', '                if i < named.unwrap_or(report.regions) && false {', ['-p', 'store-io-engine', '--lib', 'store_sink::']),
@@ -2948,7 +2952,7 @@ M = [
  (PROV2, "        let (root_a, payload_a) = encoded(true)?;", "        let (root_a, payload_a) = encoded(false)?;", F2SP),
  (PROV2, "        let (root_b, payload_b) = encoded(false)?;", "        let (root_b, payload_b) = encoded(true)?;", F2SP),
  (PROV2, "            &next(SlotIndex::B, 2, crc_a, &payload_b),", "            &next(SlotIndex::B, 1, crc_a, &payload_b),", F2SP),
- (PROV2, "            FillPattern::KeyedV1 => 1,\n        };\n        let dirs", "            FillPattern::KeyedV1 => 0,\n        };\n        let dirs", F2SP),
+ (PROV2, "        let fill = pl.fill.to_u8();\n", "        let fill = 0;\n", F2SP),
  (SHADOW_STATE, "            *last = (1u64 << tail) - 1;\n        }\n    }\n    Some(free)", "            *last = u64::MAX;\n        }\n    }\n    Some(free)", SHADOW_STATE_T),
  (SHADOW_STATE, "        if inner.free_count() != geometry.physical() {", "        if false && inner.free_count() != geometry.physical() {", SHADOW_STATE_T),
  (ENGINE_OPTIONS, "        let reserve = self.reserve.map_or(2 * pages, u64::from);", "        let reserve = self.reserve.map_or(pages, u64::from);", F2SP),
@@ -3039,10 +3043,10 @@ M = [
  (COPY_SRC, "    if let Some(f) = facts.iter().find(|f| require && f.shadow.is_some()) {", "    if let Some(f) = facts.iter().find(|f| false && require && f.shadow.is_some()) {", F2SCP),
  Joint([(COPY_SRC, "    if let Some(f) = facts.iter().find(|f| require && f.shadow.is_some()) {", "    if let Some(f) = facts.iter().find(|f| false && require && f.shadow.is_some()) {"),
         (COPY_SRC, "            if sharing.require {\n                return Err(refused(NotWrittenCause::NotReady, Some(f.source.id)));\n            }\n            return self.recreate_shadow", "            if false {\n                return Err(refused(NotWrittenCause::NotReady, Some(f.source.id)));\n            }\n            return self.recreate_shadow")], F2SCP),
- (COPY_SRC, "            0 => FillPattern::Zeros,\n            _ => FillPattern::KeyedV1,\n        };\n        Ok(HeaderFacts {", "            0 => FillPattern::Zeros,\n            _ => FillPattern::Zeros,\n        };\n        Ok(HeaderFacts {", F2SCP),
+ (COPY_SRC, "            0 => FillPattern::Zeros,\n            1 => FillPattern::KeyedV1,\n", "            0 => FillPattern::Zeros,\n            1 => FillPattern::Zeros,\n", F2SCP),
  (PROV2, "            } if v == version", "            } if v != version", F2SCP),
  (PROV2, "                    .is_ok_and(|now| now.used == store_io_format::shadow::Side::B) =>", "                    .is_ok_and(|now| now.used == store_io_format::shadow::Side::A) =>", F2SCP),
- (COPY_SRC, "            0 => FillPattern::Zeros,\n            _ => FillPattern::KeyedV1,\n        };\n        Ok(HeaderFacts {", "            0 => FillPattern::KeyedV1,\n            _ => FillPattern::KeyedV1,\n        };\n        Ok(HeaderFacts {", F2SCP),
+ (COPY_SRC, "            0 => FillPattern::Zeros,\n            1 => FillPattern::KeyedV1,\n", "            0 => FillPattern::KeyedV1,\n            1 => FillPattern::KeyedV1,\n", F2SCP),
  (SHADOW_ACCEPT, "    let version = version.unwrap_or(old.version());", "    let version = version.unwrap_or(1);", F2SCP),
  # 0.6.6: unread evidence never raises the class; every member disk judged.
  ("crates/store-io-core/src/decide.rs", "    if ev.missing.contains(Missing::MountOptions) || ev.missing.contains(Missing::InodeFlags) {", "    if ev.missing.contains(Missing::InodeFlags) {", DECIDE),
@@ -3259,8 +3263,8 @@ M = [
  ('crates/store-io-engine/src/directory.rs', '                let _cleanup = self.platform.unlink(&self.dir, &temp);\n                return Err(not_written(\n                    NotWrittenCause::NameBusy,', '                return Err(not_written(\n                    NotWrittenCause::NameBusy,', DIRB),
  ('crates/store-io-engine/src/directory.rs', '                Err(raw) if store_io_core::errno::is_delete_pending(raw) => {\n                    let _absent_or_removed', '                Err(raw) if store_io_core::errno::is_delete_pending(raw) && false => {\n                    let _absent_or_removed', DIRB),
  ('crates/store-io-engine/src/directory.rs', '                    let _absent_or_removed = self.platform.unlink(&self.dir, temp);\n                    busy = true;', '                    busy = true;', DIRB),
- ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::PartlyApplied {', '            Err(_) if busy && renamed > 0 && false => sync().and(Err(Error::PartlyApplied {', DIRB),
- ('crates/store-io-engine/src/directory.rs', '                done: renamed,\n                cause: NotWrittenCause::NameBusy,', '                done: renamed + 1,\n                cause: NotWrittenCause::NameBusy,', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::partly_applied(', '            Err(_) if busy && renamed > 0 && false => sync().and(Err(Error::partly_applied(', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '                renamed,\n                NotWrittenCause::NameBusy,', '                renamed + 1,\n                NotWrittenCause::NameBusy,', DIRB),
  # The second review (M2, L4): a reopen of a deleted file is gone (the
  # mapping; NTFS never fails ReOpenFile, so its call site has no entry),
  # and NotWritten(NameBusy) says targets, not media, untouched.
@@ -3271,7 +3275,7 @@ M = [
  ('crates/store-io-core/src/error.rs', '                "not written ({}){ctx}; targets untouched",', '                "not written ({}){ctx}; media untouched",', ['-p', 'store-io-core', '--lib', 'error::']),
  # The third review (L3): a failed flush after a busy name is the flush's
  # error, not PartlyApplied.
- ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::PartlyApplied {', '            Err(_) if busy && renamed > 0 => sync().or(Ok(())).and(Err(Error::PartlyApplied {', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::partly_applied(', '            Err(_) if busy && renamed > 0 => sync().or(Ok(())).and(Err(Error::partly_applied(', DIRB),
  ('crates/store-io-sim/src/world.rs', '            Some((at, raw)) if at == self.replace_renames => Err(raw),', '            Some((at, raw)) if at == self.replace_renames + 1 => Err(raw),', DIRB),
     # A disk not reached or not named, or an unknown layer: the identity never
     # complete; a btrfs member's list empty where a disk is not seen (0.6.8).
@@ -3301,6 +3305,17 @@ M = [
  ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && other != 1;', SLOT_DAMAGE_T),
  ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && info.generation == 1;', SLOT_DAMAGE_T),
  ('crates/store-io-engine/src/open2.rs', '                let erased = status == store_io_format::slot::SlotStatus::Blank', '                let erased = (status == store_io_format::slot::SlotStatus::Blank || true)', SLOT_DAMAGE_T),
+    # 0.7: the options that replaced arguments and handle builders.
+    (DIR_SRC, "            create: false,\n", "            create: true,\n", OPTIONS_T),
+    (DIR_SRC, "platform.open_dir(path, opts.create)", "platform.open_dir(path, true)", DIR_ENGINE_T),
+    (DIR_SRC, "            max_object: opts.max_object,", "            max_object: DirectoryOptions::DEFAULT_MAX_OBJECT,", DIR_ENGINE_T),
+    (DIR_SRC, "            trust: opts.trust.clone(),", "            trust: Trust::default(),", DIR_ENGINE_T),
+    ("crates/store-io-core/src/class.rs", "            Self::Unverified => 1,", "            Self::Unverified => 2,", CORE_LIB7),
+    ("crates/store-io-core/src/class.rs", "        self.rank() >= floor.rank()", "        self.rank() > floor.rank()", CORE_LIB7),
+    ("crates/store-io-core/src/class.rs", "        matches!(self, Self::Evidence | Self::Certified(_))", "        matches!(self, Self::Evidence | Self::Certified(_) | Self::Attested(_))", CORE_LIB7),
+    ("crates/store-io-core/src/decide.rs", "        matches!(self, Self::Allowed | Self::Overridden)", "        !matches!(self, Self::RefusedUnsafe)", CORE_LIB7),
+    ("crates/store-io-engine/src/store.rs", "        o if o.proceeds() => Ok(()),", "        o if !o.proceeds() => Ok(()),", DIR_ENGINE_T),
+    ("crates/store-io-core/src/observe.rs", "        &self.buckets\n", "        &self.buckets[1..]\n", OBSERVE),
 ]
 
 def kill_stuck_tests():

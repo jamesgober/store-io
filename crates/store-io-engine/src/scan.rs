@@ -58,6 +58,10 @@ use crate::store::{LiveRegion, Store};
 const DEPTH: usize = 8;
 
 /// One step of a scan, in region order.
+///
+/// Two cases, and there will be no third: the device gave a range's bytes
+/// or it did not. What a later release has to say of a range not read goes
+/// into `Unreadable`'s fields, so its pattern ends with `..`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ScanItem<'a> {
     /// Bytes read from the region, starting at region offset `offset`.
@@ -70,6 +74,7 @@ pub enum ScanItem<'a> {
     /// The device could not read `[start, end)` (whole sectors: the
     /// device's logical blocks where known, else store blocks). The scan
     /// continues after it; the range is not "end of data".
+    #[non_exhaustive]
     Unreadable {
         /// First unreadable byte.
         start: u64,
@@ -98,7 +103,7 @@ pub struct ScanSummary {
 /// scan at open; it competes with commits unpaced, so their latency may
 /// rise while it runs). Either way its buffers are under the pool's
 /// background cap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ScanOptions {
     class: IoClass,
@@ -115,9 +120,15 @@ impl Default for ScanOptions {
 impl ScanOptions {
     /// The class of its reads: `Background` or `Read`.
     #[must_use]
-    pub fn class(mut self, class: IoClass) -> Self {
+    pub fn with_class(mut self, class: IoClass) -> Self {
         self.class = class;
         self
+    }
+
+    /// The class asked for.
+    #[must_use]
+    pub fn class(&self) -> IoClass {
+        self.class
     }
 }
 

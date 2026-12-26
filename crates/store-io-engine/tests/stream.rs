@@ -114,7 +114,7 @@ fn test_a_stream_reads_a_page_region_in_order() {
     let r = page_region(&s, "pages", len);
     for class in [IoClass::Background, IoClass::Read] {
         let stream = r
-            .read_stream_with(0..len, StreamOptions::default().class(class))
+            .read_stream_with(0..len, StreamOptions::default().with_class(class))
             .unwrap();
         let (data, bad) = drain(stream, 0);
         assert!(bad.is_empty());
@@ -229,12 +229,12 @@ fn test_media_errors_are_exact_items_and_the_stream_goes_on() {
         });
         let o = match lend {
             None => StreamOptions::default(),
-            Some(l) => StreamOptions::default().depth(2).lend(l),
+            Some(l) => StreamOptions::default().with_depth(2).with_lend(l),
         };
         // Held, of class `Read`: a paced stream refused a charge with a read
         // in flight would read no further ahead whatever its window.
-        let o = if held { o.class(IoClass::Read) } else { o };
-        let mut stream = r.read_stream_with(0..len, o).unwrap();
+        let o = if held { o.with_class(IoClass::Read) } else { o };
+        let mut stream = r.read_stream_with(0..len, o.clone()).unwrap();
         // With `lend` 1, each chunk is dropped before the next call: a
         // buffer a run is still to be copied from is never reused.
         let mut data = Vec::new();
@@ -288,12 +288,12 @@ fn each_lent_chunk_held(held: bool) {
     let (p, s) = store(7, opts());
     let len = 6 * CHUNK as u64;
     let r = page_region(&s, "pages", len);
-    let mut o = StreamOptions::default().depth(2).lend(2);
+    let mut o = StreamOptions::default().with_depth(2).with_lend(2);
     if held {
-        o = o.class(IoClass::Read);
+        o = o.with_class(IoClass::Read);
         p.with_world(|w| w.hold_reaps(1 << 40));
     }
-    let mut stream = r.read_stream_with(0..len, o).unwrap();
+    let mut stream = r.read_stream_with(0..len, o.clone()).unwrap();
     let a = stream.next().unwrap().unwrap();
     let b = stream.next().unwrap().unwrap();
     let e = stream.next().unwrap().unwrap_err();
@@ -315,19 +315,19 @@ fn test_stream_options_are_validated_and_the_defaults_fit_the_pool() {
     let len = 8 * CHUNK as u64;
     let r = page_region(&s, "pages", len);
     for o in [
-        StreamOptions::default().depth(0),
-        StreamOptions::default().lend(0),
-        StreamOptions::default().class(IoClass::Commit),
+        StreamOptions::default().with_depth(0),
+        StreamOptions::default().with_lend(0),
+        StreamOptions::default().with_class(IoClass::Commit),
         // Over the cap: half of 16 buffers.
-        StreamOptions::default().depth(4).lend(4),
+        StreamOptions::default().with_depth(4).with_lend(4),
         // A sum that would overflow.
-        StreamOptions::default().depth(4).lend(usize::MAX),
+        StreamOptions::default().with_depth(4).with_lend(usize::MAX),
     ] {
-        let e = r.read_stream_with(0..len, o).unwrap_err();
+        let e = r.read_stream_with(0..len, o.clone()).unwrap_err();
         assert_eq!(cause(&e), Some(NotWrittenCause::InvalidOptions), "{o:?}");
     }
     // Over the cap on an empty range too.
-    let o = StreamOptions::default().depth(4).lend(4);
+    let o = StreamOptions::default().with_depth(4).with_lend(4);
     let e = r.read_stream_with(10..10, o).unwrap_err();
     assert_eq!(cause(&e), Some(NotWrittenCause::InvalidOptions));
     // The defaults on a 16-buffer class: cap 8, so depth 3 and lend 3.
@@ -344,7 +344,7 @@ fn test_stream_options_are_validated_and_the_defaults_fit_the_pool() {
     // Again with its reads not completed inline (reaps held back, as a real
     // device's: it keeps its depth, D-177), of class `Read`.
     p.with_world(|w| w.hold_reaps(1 << 40));
-    let read = StreamOptions::default().class(IoClass::Read);
+    let read = StreamOptions::default().with_class(IoClass::Read);
     let mut stream = r.read_stream_with(0..len, read).unwrap();
     let held: Vec<Chunk> = (0..3).map(|_| stream.next().unwrap().unwrap()).collect();
     let e = stream.next().unwrap().unwrap_err();
@@ -382,8 +382,8 @@ fn test_a_chunk_dropped_on_a_worker_after_its_stream_goes_back_to_the_pool() {
     let len = 8 * CHUNK as u64;
     let r = page_region(&s, "pages", len);
     // Exactly the cap (half of 16): depth 3 + lend 4 + the scratch.
-    let o = StreamOptions::default().depth(3).lend(4);
-    let mut stream = r.read_stream_with(0..len, o).unwrap();
+    let o = StreamOptions::default().with_depth(3).with_lend(4);
+    let mut stream = r.read_stream_with(0..len, o.clone()).unwrap();
     let c = stream.next().unwrap().unwrap();
     let held = stream.next().unwrap().unwrap();
     drop(stream);
@@ -391,10 +391,10 @@ fn test_a_chunk_dropped_on_a_worker_after_its_stream_goes_back_to_the_pool() {
     worker.join().unwrap();
     // `c`'s buffer is back in the pool though `held` keeps the stream's
     // list alive: a stream taking all of the cap but `held`'s opens.
-    let all_but_one = StreamOptions::default().depth(3).lend(3);
+    let all_but_one = StreamOptions::default().with_depth(3).with_lend(3);
     let again = r.read_stream_with(0..len, all_but_one).unwrap();
     drop((again, held));
-    let again = r.read_stream_with(0..len, o).unwrap();
+    let again = r.read_stream_with(0..len, o.clone()).unwrap();
     drop(again);
 }
 
@@ -410,10 +410,10 @@ fn test_a_dropped_full_cap_stream_waits_and_its_kept_chunk_holds_one_buffer() {
     let r = page_region(&s, "pages", len);
     // The cap (half of 16): depth 3 + lend 4 + the scratch; unpaced.
     let full = StreamOptions::default()
-        .depth(3)
-        .lend(4)
-        .class(IoClass::Read);
-    let mut stream = r.read_stream_with(0..len, full).unwrap();
+        .with_depth(3)
+        .with_lend(4)
+        .with_class(IoClass::Read);
+    let mut stream = r.read_stream_with(0..len, full.clone()).unwrap();
     // Its reads not completed inline (as a real device's, D-177).
     p.with_world(|w| w.hold_reaps(1 << 40));
     let kept = stream.next().unwrap().unwrap();
@@ -424,12 +424,12 @@ fn test_a_dropped_full_cap_stream_waits_and_its_kept_chunk_holds_one_buffer() {
     assert!(p.with_world(|w| w.waits()) > waits, "the drop waited");
     assert!(s.oldest_outstanding().is_none(), "no read outstanding");
     p.with_world(|w| w.hold_reaps(0));
-    let e = r.read_stream_with(0..len, full).unwrap_err();
+    let e = r.read_stream_with(0..len, full.clone()).unwrap_err();
     assert_eq!(cause(&e), Some(NotWrittenCause::PoolExhausted), "{e:?}");
     let all_but_one = StreamOptions::default()
-        .depth(3)
-        .lend(3)
-        .class(IoClass::Read);
+        .with_depth(3)
+        .with_lend(3)
+        .with_class(IoClass::Read);
     let (got, bad) = drain(r.read_stream_with(0..len, all_but_one).unwrap(), 0);
     assert!(bad.is_empty() && got == stamped(0, len as usize));
     assert!(
@@ -437,7 +437,7 @@ fn test_a_dropped_full_cap_stream_waits_and_its_kept_chunk_holds_one_buffer() {
         "the kept chunk's bytes"
     );
     drop(kept);
-    let (got, _) = drain(r.read_stream_with(0..len, full).unwrap(), 0);
+    let (got, _) = drain(r.read_stream_with(0..len, full.clone()).unwrap(), 0);
     assert!(got == stamped(0, len as usize));
 }
 
@@ -449,7 +449,7 @@ fn test_streams_leave_the_other_half_of_a_class_for_writes() {
     let r = page_region(&s, "pages", len);
     let mut streams = Vec::new();
     loop {
-        match r.read_stream_with(0..len, StreamOptions::default().depth(1).lend(1)) {
+        match r.read_stream_with(0..len, StreamOptions::default().with_depth(1).with_lend(1)) {
             Ok(st) => streams.push(st),
             Err(e) => {
                 assert_eq!(cause(&e), Some(NotWrittenCause::PoolExhausted));
@@ -481,7 +481,7 @@ fn test_cancel_waits_and_a_failed_wait_is_its_error() {
     // not completed inline (reaps held back from its first, as a real
     // device's: a stream whose reads complete inline reads one at a time,
     // D-177), so reads stay in flight.
-    let read = StreamOptions::default().class(IoClass::Read);
+    let read = StreamOptions::default().with_class(IoClass::Read);
     let mut stream = r.read_stream_with(0..len, read).unwrap();
     p.with_world(|w| w.hold_reaps(1 << 40));
     let first = stream.next().unwrap().unwrap();
@@ -543,8 +543,8 @@ fn test_a_stream_cuts_its_reads_where_an_extent_ends() {
             .unwrap();
     }
     for class in [IoClass::Background, IoClass::Read] {
-        let o = StreamOptions::default().class(class);
-        let (got, bad) = drain(r.read_stream_with(0..len, o).unwrap(), 0);
+        let o = StreamOptions::default().with_class(class);
+        let (got, bad) = drain(r.read_stream_with(0..len, o.clone()).unwrap(), 0);
         assert!(bad.is_empty());
         assert!(got == data, "{class:?}: the bytes of both runs");
     }
@@ -557,7 +557,7 @@ fn test_a_stream_read_in_flight_is_outstanding() {
     let (p, s) = store(15, opts());
     let len = 32 * CHUNK as u64;
     let r = page_region(&s, "pages", len);
-    let read = StreamOptions::default().class(IoClass::Read);
+    let read = StreamOptions::default().with_class(IoClass::Read);
     let mut stream = r.read_stream_with(0..len, read).unwrap();
     // Its reads not completed inline (as a real device's, D-177).
     p.with_world(|w| w.hold_reaps(1 << 40));
@@ -578,9 +578,9 @@ fn drain_ranges(stream: ReadStream<SimPlatform>, n: usize) -> Vec<Vec<u8>> {
     let mut last = 0;
     for item in stream {
         let c = item.unwrap();
-        assert!(c.range() >= last, "ranges out of order");
-        last = c.range();
-        out[c.range()].extend_from_slice(c.bytes());
+        assert!(c.range_index() >= last, "ranges out of order");
+        last = c.range_index();
+        out[c.range_index()].extend_from_slice(c.bytes());
     }
     out
 }
@@ -600,7 +600,7 @@ fn test_a_prefetch_reads_its_ranges_in_the_order_given() {
         log.stream_range(0..4096).unwrap(),
     ];
     for class in [IoClass::Background, IoClass::Read] {
-        let o = StreamOptions::default().class(class);
+        let o = StreamOptions::default().with_class(class);
         let got = drain_ranges(s.prefetch(&ranges, o).unwrap(), ranges.len());
         assert!(
             got[0] == stamped(1000, 2 * CHUNK - 1000),
@@ -643,12 +643,14 @@ fn test_a_prefetch_checks_each_read_against_its_own_region() {
         first.stream_range(0..2 * CHUNK as u64).unwrap(),
         second.stream_range(0..16 * CHUNK as u64).unwrap(),
     ];
-    let read = StreamOptions::default().class(IoClass::Read).depth(8);
+    let read = StreamOptions::default()
+        .with_class(IoClass::Read)
+        .with_depth(8);
     let mut stream = s.prefetch(&ranges, read).unwrap();
     // The first call submits both of the first range's reads and some of
     // the second's.
     let c = stream.next().unwrap().unwrap();
-    assert_eq!((c.range(), c.offset()), (0, 0));
+    assert_eq!((c.range_index(), c.offset()), (0, 0));
     drop(c);
     let id = first.pos(0).unwrap().region();
     let _first = first.recycle().unwrap();
@@ -760,12 +762,14 @@ fn test_a_prefetch_bisects_a_range_while_reading_the_next() {
     ];
     // The first call submits the first range's two reads and the second's
     // ahead, so the first range is bisected with the second current.
-    let read = StreamOptions::default().class(IoClass::Read).depth(8);
+    let read = StreamOptions::default()
+        .with_class(IoClass::Read)
+        .with_depth(8);
     let mut got = [Vec::new(), Vec::new()];
     let mut bad = Vec::new();
     for item in s.prefetch(&ranges, read).unwrap() {
         match item {
-            Ok(c) => got[c.range()].extend_from_slice(c.bytes()),
+            Ok(c) => got[c.range_index()].extend_from_slice(c.bytes()),
             Err(Error::Corruption { ctx, .. }) => {
                 let r = ctx.range.unwrap();
                 bad.push((ctx.region, r.start..r.end));

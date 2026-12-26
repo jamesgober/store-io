@@ -25,8 +25,8 @@ use format2_util::*;
 use store_io_core::error::{CorruptionKind, Error, NotWrittenCause};
 use store_io_engine::test_hook::shadow_probe;
 use store_io_engine::{
-    CONTAINER, COPYING, CopyOptions, CopyReport, ShadowRegion, ShareBlocks, Store, copy_store,
-    swap_into,
+    CONTAINER, COPYING, CopyOptions, CopyReport, ShadowRegion, ShareBlocks, Store, SwapOptions,
+    copy_store, swap_into,
 };
 use store_io_format::slot::SlotIndex;
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
@@ -419,8 +419,7 @@ fn test_a_swap_after_the_copy() {
         p.clone(),
         Path::new(TO),
         Path::new(DIR),
-        Some(&report),
-        false,
+        SwapOptions::default().with_expect(report),
     )
     .unwrap();
     assert_eq!(r.losses, Default::default());

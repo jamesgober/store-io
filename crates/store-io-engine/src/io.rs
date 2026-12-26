@@ -293,7 +293,7 @@ where
             let cfg = QueueConfig::default()
                 .with_depth(inner.opts.queue_depth.max(1))
                 .with_parallel(true)
-                .with_pool_threads(inner.opts.t3_pool_threads);
+                .with_pool_threads(inner.opts.submit_pool_threads);
             (0..n).map(|_| inner.platform.queue(cfg).ok()).collect()
         });
         self.cleared(lane, r, op)

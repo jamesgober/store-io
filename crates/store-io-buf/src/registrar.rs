@@ -34,6 +34,9 @@ use core::ptr::NonNull;
 ///   aborts the process if the thread is already unwinding;
 /// - a call back into the store can deadlock or recurse into the drop.
 ///
+/// Options hold it as an `Arc<dyn Registrar>`, so it owns what it keeps. A
+/// method added later has a default.
+///
 /// The memory stays the pool's: a registrar never reads or writes it, and
 /// must not keep using the range after `unregister` returns.
 pub trait Registrar: Send + Sync {

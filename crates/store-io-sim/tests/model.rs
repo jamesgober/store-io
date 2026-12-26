@@ -933,10 +933,7 @@ fn test_files_live_on_their_directorys_device() {
     // Identities are incomplete until a test sets them, per device.
     assert!(!p.device_identity(&db, &b).complete);
     let mut ev = eb.clone();
-    ev.device.identity = store_io_core::identity::DeviceIdentity {
-        complete: true,
-        ..ev.device.identity
-    };
+    ev.device.identity.complete = true;
     p.with_world(|w| w.set_device_evidence(1, Some(ev)));
     assert!(p.device_identity(&db, &b).complete);
     assert!(!p.device_identity(&da, &a).complete);

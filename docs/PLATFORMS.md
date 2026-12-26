@@ -169,7 +169,7 @@ Linux has two tiers, chosen by `StoreOptions::linux_tier` and named in `StoreRep
 - **Drop.** Dropping a queue waits for every operation it holds.
 - **Idle.** An idle store makes no system calls and has no timers (checked in CI).
 
-**Synchronous tier.** `submit` performs the operation with one system call (`pwrite`, `pwritev2(RWF_DSYNC)`, `pread` or `fdatasync`) and stores its completion in a fixed ring sized by the queue depth: no thread hop, no timer, no allocation, and `wait` never waits. Queues asked to run operations concurrently (a `Submitter`'s, and the blocking API's parallel lanes for multi-buffer calls) hand them to a small worker pool (`StoreOptions::t3_pool_threads`) instead.
+**Synchronous tier.** `submit` performs the operation with one system call (`pwrite`, `pwritev2(RWF_DSYNC)`, `pread` or `fdatasync`) and stores its completion in a fixed ring sized by the queue depth: no thread hop, no timer, no allocation, and `wait` never waits. Queues asked to run operations concurrently (a `Submitter`'s, and the blocking API's parallel lanes for multi-buffer calls) hand them to a small worker pool (`StoreOptions::submit_pool_threads`) instead.
 
 A short transfer the queue hands back is never retried by the engine (it is durability unknown, and the store stops); on a ring, a NOWAIT transfer cut short is first finished by the queue itself, as above. `EINTR` from a data call is returned as the result.
 

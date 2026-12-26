@@ -199,10 +199,7 @@ pub fn run(data: &[u8]) {
                 let one = |minor| {
                     let mut d = DeviceId::node(DeviceNode::Linux { major: 8, minor });
                     d.add_name(raw);
-                    DeviceIdentity {
-                        devices: vec![d],
-                        complete: true,
-                    }
+                    DeviceIdentity::new(vec![d], true)
                 };
                 assert!(!one(0).distinct(&one(16)), "a shared name read as distinct");
             }

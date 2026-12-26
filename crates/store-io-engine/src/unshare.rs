@@ -139,9 +139,7 @@ where
                 }
                 if self.shared_in(at, n) != Tri::No {
                     let _held = pace.as_ref().map(crate::pace::Pace::admit).transpose()?;
-                    let unsupported = Error::Unsupported {
-                        what: Capability::Unshare,
-                    };
+                    let unsupported = Error::unsupported(Capability::Unshare);
                     match inner.platform.unshare_range(&inner.file, at, n) {
                         None => return Err(unsupported),
                         Some(Err(raw)) if is_clone_unsupported(raw) => return Err(unsupported),

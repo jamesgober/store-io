@@ -105,8 +105,8 @@ fn test_copy_copies_a_store_and_refuses_a_second_time() {
     let s = Store::open_readonly(&new).unwrap();
     assert_eq!(s.report().format, 2);
     let mut regions = s.regions();
-    regions.sort_by(|a, b| a.0.cmp(&b.0));
-    let names: Vec<_> = regions.iter().map(|r| r.0.as_str()).collect();
+    regions.sort_by(|a, b| a.name.cmp(&b.name));
+    let names: Vec<_> = regions.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["manifest", "pages", "wal"]);
     let mut b = vec![0u8; 4096];
     let pages = s.page_region("pages").unwrap();

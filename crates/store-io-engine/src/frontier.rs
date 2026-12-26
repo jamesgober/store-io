@@ -862,7 +862,9 @@ mod tests {
         let c = s
             .provision_append_region_with(
                 "c",
-                RegionOptions::default().size(64 << 10).max_size(256 << 10),
+                RegionOptions::default()
+                    .with_size(64 << 10)
+                    .with_max_size(256 << 10),
             )
             .unwrap();
         let ring = |s: &Store<SimPlatform>, name: &str| {

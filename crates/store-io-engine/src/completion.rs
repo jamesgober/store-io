@@ -11,7 +11,7 @@ use crate::receipt::{DurableReceipt, WriteTicket};
 
 /// How a [`crate::Submitter`] is set up:
 /// `SubmitterConfig::default().with_depth(128)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SubmitterConfig {
     /// Operations submitted and not yet taken back from `reap` or `wait`, at
@@ -70,6 +70,7 @@ impl SubmitterConfig {
 /// append does). The buffer comes back; `None` only from a backend that
 /// broke its contract and kept it.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Rejected {
     /// Why.
     pub error: Error,

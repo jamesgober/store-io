@@ -345,7 +345,13 @@ fn test_a_stamp_left_behind() {
     // A stamped copy in place: refused, the stamp kept.
     let e = copy(&p).unwrap_err();
     assert!(
-        matches!(e, Error::AlreadyExists { what: Named::Store }),
+        matches!(
+            e,
+            Error::AlreadyExists {
+                what: Named::Store,
+                ..
+            }
+        ),
         "{e:?}"
     );
     assert_eq!(stamp_in(&p, TO), st);

@@ -13,11 +13,11 @@ use store_io_format::shadow::{
 ///
 /// // 64 MiB now, never more than 1 GiB: one extent of 1 GiB, so the
 /// // region grows to its cap without new space or a second extent.
-/// let opts = RegionOptions::default().size(64 << 20).max_size(1 << 30);
+/// let opts = RegionOptions::default().with_size(64 << 20).with_max_size(1 << 30);
 /// assert!(opts.validate().is_ok());
-/// assert!(RegionOptions::default().size(2).max_size(1).validate().is_err());
+/// assert!(RegionOptions::default().with_size(2).with_max_size(1).validate().is_err());
 /// ```
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegionOptions {
     size: u64,
     max_size: Option<u64>,
@@ -27,7 +27,7 @@ impl RegionOptions {
     /// The data size to provision, in bytes (rounded up to the block; a
     /// page or append region holds at least one block).
     #[must_use]
-    pub const fn size(mut self, bytes: u64) -> Self {
+    pub const fn with_size(mut self, bytes: u64) -> Self {
         self.size = bytes;
         self
     }
@@ -45,20 +45,20 @@ impl RegionOptions {
     /// space reports wait), and each growth within it writes its range
     /// again (as everywhere).
     #[must_use]
-    pub const fn max_size(mut self, bytes: u64) -> Self {
+    pub const fn with_max_size(mut self, bytes: u64) -> Self {
         self.max_size = Some(bytes);
         self
     }
 
     /// The data size asked for.
     #[must_use]
-    pub const fn size_bytes(&self) -> u64 {
+    pub const fn size(&self) -> u64 {
         self.size
     }
 
     /// The cap asked for, if any.
     #[must_use]
-    pub const fn max_size_bytes(&self) -> Option<u64> {
+    pub const fn max_size(&self) -> Option<u64> {
         self.max_size
     }
 
@@ -93,12 +93,12 @@ impl RegionOptions {
 /// // 1,000 logical pages of the store's block size, with the default
 /// // reserve (twice the pages).
 /// let opts = ShadowOptions::new(1000);
-/// assert_eq!(opts.pages_count(), 1000);
-/// assert_eq!(opts.reserve_pages(), None);
-/// let big = ShadowOptions::new(10).page_size(64 << 10).reserve(5);
-/// assert_eq!(big.page_size_bytes(), Some(64 << 10));
+/// assert_eq!(opts.pages(), 1000);
+/// assert_eq!(opts.reserve(), None);
+/// let big = ShadowOptions::new(10).with_page_size(64 << 10).with_reserve(5);
+/// assert_eq!(big.page_size(), Some(64 << 10));
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ShadowOptions {
     pages: u32,
@@ -120,7 +120,7 @@ impl ShadowOptions {
 
     /// The logical pages (at least 1).
     #[must_use]
-    pub const fn pages(mut self, pages: u32) -> Self {
+    pub const fn with_pages(mut self, pages: u32) -> Self {
         self.pages = pages;
         self
     }
@@ -132,7 +132,7 @@ impl ShadowOptions {
     /// page goes to a free physical page and its CRC is checked at each
     /// read (a torn page is never named by a durable root).
     #[must_use]
-    pub const fn page_size(mut self, bytes: u32) -> Self {
+    pub const fn with_page_size(mut self, bytes: u32) -> Self {
         self.page_size = Some(bytes);
         self
     }
@@ -143,26 +143,26 @@ impl ShadowOptions {
     /// commit rewrite every page. Fewer is allowed down to the format's
     /// least, which always leaves room for a commit of one page.
     #[must_use]
-    pub const fn reserve(mut self, pages: u32) -> Self {
+    pub const fn with_reserve(mut self, pages: u32) -> Self {
         self.reserve = Some(pages);
         self
     }
 
     /// The logical pages asked for.
     #[must_use]
-    pub const fn pages_count(&self) -> u32 {
+    pub const fn pages(&self) -> u32 {
         self.pages
     }
 
     /// The page size asked for, if any.
     #[must_use]
-    pub const fn page_size_bytes(&self) -> Option<u32> {
+    pub const fn page_size(&self) -> Option<u32> {
         self.page_size
     }
 
     /// The reserve asked for, if any.
     #[must_use]
-    pub const fn reserve_pages(&self) -> Option<u32> {
+    pub const fn reserve(&self) -> Option<u32> {
         self.reserve
     }
 

@@ -23,7 +23,7 @@ use format2_util::craft::{lose_page, region, tear_newer_copy_of, write_regions};
 use format2_util::*;
 use store_io_core::error::{Error, NotWrittenCause};
 use store_io_core::id::RegionId;
-use store_io_engine::{CopyOptions, CopyReport, Store, copy_store, swap_into};
+use store_io_engine::{CopyOptions, CopyReport, Store, SwapOptions, copy_store, swap_into};
 use store_io_format::meta::{RegionKind, RegionState};
 use store_io_format::stamp::{self, Losses};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
@@ -108,6 +108,11 @@ fn append_bytes(s: &Store<SimPlatform>, name: &str) -> Vec<u8> {
     out
 }
 
+/// Each region copied in full, with its recorded size.
+fn verified(of: &[store_io_engine::VerifiedUpTo]) -> Vec<(&str, u64)> {
+    of.iter().map(|v| (v.name.as_str(), v.len)).collect()
+}
+
 /// A stale page's regions copied in full: a page region's whole capacity
 /// and the extra extent its header lists (a growth that may be the lost
 /// commit; it overlaps nothing), an append region's whole capacity; their
@@ -149,10 +154,7 @@ fn test_a_stale_page_is_copied_in_full() {
     assert!(media(&p) == before, "the source was written");
     assert_eq!(r.regions, 3);
     assert_eq!(r.bytes, first_size + CAP + 4 * B + CAP);
-    assert_eq!(
-        r.verified_up_to,
-        [("p".to_owned(), p_size), ("q".to_owned(), q_size)]
-    );
+    assert_eq!(verified(&r.verified_up_to), [("p", p_size), ("q", q_size)]);
     assert!(r.omitted.is_empty() && r.lost_pages.is_empty() && r.superseded.is_empty());
     let s = target(&p);
     assert!(!s.frozen());
@@ -188,7 +190,7 @@ fn test_an_extra_extent_over_another_region_is_left_out() {
     tear_newer_copy_of(&p, 0);
     let r = copy(&p, true).unwrap();
     assert_eq!(r.regions, 2);
-    assert_eq!(r.verified_up_to, [("p".to_owned(), p_size)]);
+    assert_eq!(verified(&r.verified_up_to), [("p", p_size)]);
     let s = target(&p);
     assert!(page_bytes(&s, "p") == pdata, "the capacity only");
     drop(s);
@@ -212,8 +214,9 @@ fn test_a_lossy_copy_is_swapped_in_by_its_own_report() {
             p.clone(),
             Path::new(OTHER),
             Path::new(DIR),
-            Some(&report),
-            accept,
+            SwapOptions::default()
+                .with_expect(report.clone())
+                .with_accept_losses(accept),
         )
     };
     let e = swap(false).unwrap_err();
@@ -267,7 +270,7 @@ fn test_lost_pages_and_unusable_entries_are_reported() {
     let id = |seq: u64| RegionId::from_raw((1 << 32) | seq);
     assert_eq!(r.omitted, [id(1), id(2)]);
     assert_eq!(r.regions, 2);
-    assert_eq!(r.verified_up_to, [("stale".to_owned(), st_size)]);
+    assert_eq!(verified(&r.verified_up_to), [("stale", st_size)]);
     assert_eq!(r.superseded, ["stale".to_owned()], "page 0 is lost");
     let s = target(&p);
     assert!(
@@ -433,7 +436,7 @@ fn test_a_slot_of_a_stale_page_is_copied_as_committed() {
     let r = copy(&p, true).unwrap();
     assert_eq!(r.regions, 2);
     assert_eq!(r.stale_pages, [0]);
-    assert_eq!(r.verified_up_to, [("x".to_owned(), 8 * B)], "page 0 stale");
+    assert_eq!(verified(&r.verified_up_to), [("x", 8 * B)], "page 0 stale");
     let s = target(&p);
     assert_eq!(
         s.slot("s").unwrap().read().as_deref(),

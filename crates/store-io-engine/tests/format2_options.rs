@@ -31,7 +31,7 @@ const SIZE: u64 = 16 * B;
 const CAP: u64 = 1 << 20;
 
 fn capped() -> RegionOptions {
-    RegionOptions::default().size(SIZE).max_size(CAP)
+    RegionOptions::default().with_size(SIZE).with_max_size(CAP)
 }
 
 fn fresh(seed: u64) -> SimPlatform {
@@ -99,7 +99,9 @@ fn tag0(s: &Store<SimPlatform>) -> (u64, u64) {
 /// A cap below 1 MiB: placed unaligned, so the region after it starts
 /// where its slack ends.
 fn small_cap() -> RegionOptions {
-    RegionOptions::default().size(SIZE).max_size(CAP / 2)
+    RegionOptions::default()
+        .with_size(SIZE)
+        .with_max_size(CAP / 2)
 }
 
 /// A capped region is one extent of its cap, flagged in its entry and
@@ -202,9 +204,9 @@ fn test_options_are_checked_before_any_write() {
     let p = fresh(803);
     let s = open(&p);
     let writes = p.with_world(|w| w.writes());
-    let bad = RegionOptions::default().size(2 * B).max_size(B);
+    let bad = RegionOptions::default().with_size(2 * B).with_max_size(B);
     let e = s
-        .provision_page_region_with("p", bad)
+        .provision_page_region_with("p", bad.clone())
         .map(|_| ())
         .unwrap_err();
     assert!(is_cause(&e, NotWrittenCause::InvalidOptions), "{e:?}");
@@ -215,7 +217,7 @@ fn test_options_are_checked_before_any_write() {
     assert!(is_cause(&e, NotWrittenCause::InvalidOptions), "{e:?}");
     assert_eq!(p.with_world(|w| w.writes()), writes);
     let tiny = s
-        .provision_page_region_with("t", RegionOptions::default().max_size(1))
+        .provision_page_region_with("t", RegionOptions::default().with_max_size(1))
         .unwrap();
     assert_eq!((tiny.len(), tiny.capacity()), (B, B));
     // Format 1.
@@ -229,13 +231,14 @@ fn test_options_are_checked_before_any_write() {
         matches!(
             e,
             Error::Unsupported {
-                what: Capability::FormatVersion
+                what: Capability::FormatVersion,
+                ..
             }
         ),
         "{e:?}"
     );
     // Without a cap format 1 provisions as before.
-    s1.provision_page_region_with("q", RegionOptions::default().size(SIZE))
+    s1.provision_page_region_with("q", RegionOptions::default().with_size(SIZE))
         .unwrap();
     // A capped default is refused there too (format 1 opens read-only
     // from 0.5: a store created with the default).
@@ -256,7 +259,8 @@ fn test_options_are_checked_before_any_write() {
         matches!(
             e,
             Error::Unsupported {
-                what: Capability::FormatVersion
+                what: Capability::FormatVersion,
+                ..
             }
         ),
         "{e:?}"
@@ -490,7 +494,7 @@ fn test_store_wide_region_defaults() {
     let s = Store::open(
         p.clone(),
         Path::new(DIR),
-        with_defaults(Some(RegionOptions::default().size(2 * SIZE))),
+        with_defaults(Some(RegionOptions::default().with_size(2 * SIZE))),
     )
     .unwrap();
     assert_eq!(s.page_region("p").unwrap().capacity(), CAP);
@@ -498,7 +502,7 @@ fn test_store_wide_region_defaults() {
     assert_eq!((q.len(), q.capacity()), (2 * SIZE, 2 * SIZE));
     drop((q, s));
     // Defaults the call refuses: the open succeeds, the call does not.
-    let bad = RegionOptions::default().size(2 * B).max_size(B);
+    let bad = RegionOptions::default().with_size(2 * B).with_max_size(B);
     let s = Store::open(p.clone(), Path::new(DIR), with_defaults(Some(bad))).unwrap();
     let e = s
         .provision_page_region_default("r")
@@ -506,7 +510,7 @@ fn test_store_wide_region_defaults() {
         .unwrap_err();
     assert!(is_cause(&e, NotWrittenCause::InvalidOptions), "{e:?}");
     // Explicit options still work beside them.
-    s.provision_page_region_with("r", RegionOptions::default().size(SIZE))
+    s.provision_page_region_with("r", RegionOptions::default().with_size(SIZE))
         .unwrap();
     drop(s);
     // From a reservation: the defaults' whole cap.

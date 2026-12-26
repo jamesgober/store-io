@@ -75,7 +75,7 @@ where
         name: &str,
         g: Geometry,
     ) -> Result<Arc<LiveRegion>, Error> {
-        let opts = crate::RegionOptions::default().size(g.data_len());
+        let opts = crate::RegionOptions::default().with_size(g.data_len());
         let (placed, mut holds) =
             self.place2(name, RegionKind::Shadow, opts, None, None, Some(g))?;
         self.fill_and_commit2(&placed, &mut holds, None)
@@ -109,7 +109,7 @@ where
         data: &mut crate::provision::Content<'_>,
     ) -> Result<Arc<LiveRegion>, Error> {
         let g = sh.geometry;
-        let opts = crate::RegionOptions::default().size(g.data_len());
+        let opts = crate::RegionOptions::default().with_size(g.data_len());
         let (mut placed, mut holds) =
             self.place2(name, RegionKind::Shadow, opts, None, Some(copied), Some(g))?;
         placed.root = Some(CopiedRoot {
@@ -136,7 +136,7 @@ where
         shadow: Option<Geometry>,
     ) -> Result<(Placed, Holds<'a, P>), Error> {
         let inner = &self.inner;
-        let data_size = opts.size_bytes();
+        let data_size = opts.size();
         // A region `copy_store` recreates keeps its tag, generation, fill
         // pattern and key.
         let tag = copied.map_or_else(|| from.as_ref().map_or(0, |r| r.tag()), |c| c.tag);
@@ -165,7 +165,7 @@ where
             store_io_core::align::align_up(data_size.max(1), block).ok_or_else(too_large)?
         };
         // A capped region: one extent of its cap (at least its size).
-        let capped = opts.max_size_bytes().filter(|_| !slot);
+        let capped = opts.max_size().filter(|_| !slot);
         let capacity = match capped {
             Some(cap) => store_io_core::align::align_up(cap, block)
                 .ok_or_else(too_large)?
@@ -648,10 +648,7 @@ where
         let log2 = inner.layout.log2_block;
         let block = inner.layout.block() as usize;
         let extent = *pl.extents.first().ok_or_else(corrupt)?;
-        let fill = match pl.fill {
-            FillPattern::Zeros => 0,
-            FillPattern::KeyedV1 => 1,
-        };
+        let fill = pl.fill.to_u8();
         let dirs = vec![Entry::UNWRITTEN; g.dir_pages() as usize];
         // The root and the header payload carrying it.
         let encoded = |twin: bool| -> Result<(Vec<u8>, Vec<u8>), Error> {
@@ -895,9 +892,7 @@ where
                     (false, _) => at_first = false,
                     (true, true) => return Ok(None),
                     (true, false) => {
-                        return Err(Error::Unsupported {
-                            what: store_io_core::error::Capability::Clone,
-                        });
+                        return Err(Error::unsupported(store_io_core::error::Capability::Clone));
                     }
                 }
                 done += n;
@@ -913,9 +908,7 @@ where
     /// entry of a kind this version does not know (spec §9 step 5), or by a
     /// provisioning in flight.
     fn name_taken2(&self, meta: &Meta, name: &RegionName) -> Result<(), Error> {
-        let taken = || Error::AlreadyExists {
-            what: Named::Region,
-        };
+        let taken = || Error::already_exists(Named::Region);
         let live = self
             .inner
             .regions
@@ -1164,7 +1157,7 @@ where
         if (n as u64) < len {
             let index = (self.at + n as u64).saturating_sub(2 * block);
             let rest = &mut buf.as_mut_slice()[n..];
-            crate::provision::pattern_at(self.pl.fill, &self.pl.fill_key, index, rest);
+            store_io_format::fill::fill_at(self.pl.fill, &self.pl.fill_key, index, rest);
         }
         let now = store.fill_piece_len();
         if len <= now {

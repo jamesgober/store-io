@@ -38,6 +38,7 @@ pub enum DeviceNode {
 
 /// One physical device a store's bytes may live on.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct DeviceId {
     /// The operating system's name for the whole device.
     pub node: DeviceNode,
@@ -74,6 +75,7 @@ impl DeviceId {
 
 /// The physical devices a store's bytes may live on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DeviceIdentity {
     /// Every device found (every leaf of a stacked device, every disk of a
     /// spanned volume, every physical store of an APFS container).
@@ -86,6 +88,12 @@ pub struct DeviceIdentity {
 }
 
 impl DeviceIdentity {
+    /// The devices found, and whether they are all of them.
+    #[must_use]
+    pub fn new(devices: Vec<DeviceId>, complete: bool) -> Self {
+        Self { devices, complete }
+    }
+
     /// An identity the probe could not establish.
     #[must_use]
     pub fn unknown() -> Self {

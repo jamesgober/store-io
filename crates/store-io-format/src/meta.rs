@@ -217,7 +217,12 @@ impl RegionState {
 }
 
 /// How a region's blocks were filled at provisioning.
+///
+/// A later release may add a pattern; a version that does not know it does
+/// not use the region. Whoever acts on a pattern does the same: refuse one
+/// not known, never take it for another ([`Self::is_zeros`] is false for it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FillPattern {
     /// Zeros (physical stacks).
     Zeros,
@@ -227,7 +232,17 @@ pub enum FillPattern {
 }
 
 impl FillPattern {
-    pub(crate) fn to_u8(self) -> u8 {
+    /// Whether the bytes past a region's data read as zeros (false for
+    /// every other pattern).
+    #[inline]
+    #[must_use]
+    pub const fn is_zeros(self) -> bool {
+        matches!(self, Self::Zeros)
+    }
+
+    /// Its number in the format's records.
+    #[must_use]
+    pub fn to_u8(self) -> u8 {
         match self {
             Self::Zeros => 0,
             Self::KeyedV1 => 1,

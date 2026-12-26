@@ -207,33 +207,67 @@ fn device_name(name: &str) -> bool {
         || numbered("LPT")
 }
 
-/// How a [`Directory`] is opened ([`Directory::open_with_options`]).
+/// How a [`Directory`] is opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DirectoryOptions {
+    /// Create the directory, and sync its parent, if it does not exist
+    /// (default: an absent one is `NotFound`).
+    pub create: bool,
+    /// Applied when the device is probed.
+    pub trust: Trust,
     /// Files `read` keeps open, at most (default 64, at least 1): the least
     /// recently used is closed first.
     pub open_budget: usize,
+    /// The largest object the handle writes or reads (default
+    /// [`Self::DEFAULT_MAX_OBJECT`]): a larger `replace` is refused before
+    /// anything is written, and a file found larger is refused by `read`
+    /// before anything is allocated (a damaged, replaced or sparse file of
+    /// any length costs its reader nothing then).
+    pub max_object: u64,
 }
 
 impl Default for DirectoryOptions {
     fn default() -> Self {
-        Self { open_budget: 64 }
+        Self {
+            create: false,
+            trust: Trust::default(),
+            open_budget: 64,
+            max_object: Self::DEFAULT_MAX_OBJECT,
+        }
     }
 }
 
 impl DirectoryOptions {
-    /// The defaults.
+    /// The default of [`Self::max_object`]: 16 MiB.
+    pub const DEFAULT_MAX_OBJECT: u64 = 16 << 20;
+
+    /// Sets [`Self::create`].
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn with_create(mut self, create: bool) -> Self {
+        self.create = create;
+        self
     }
 
-    /// The options with `n` as the open budget (at least 1, else the open
-    /// fails `NotWritten(InvalidOptions)`).
+    /// Sets [`Self::trust`].
+    #[must_use]
+    pub fn with_trust(mut self, trust: Trust) -> Self {
+        self.trust = trust;
+        self
+    }
+
+    /// Sets [`Self::open_budget`] (0: the open fails
+    /// `NotWritten(InvalidOptions)`).
     #[must_use]
     pub fn with_open_budget(mut self, n: usize) -> Self {
         self.open_budget = n;
+        self
+    }
+
+    /// Sets [`Self::max_object`].
+    #[must_use]
+    pub fn with_max_object(mut self, max: u64) -> Self {
+        self.max_object = max;
         self
     }
 }
@@ -307,7 +341,7 @@ pub struct Directory<P: Platform> {
     /// The directory flush probed at open failed: every change is refused
     /// before any write, since its rename could never be made durable.
     dir_flush: Option<OsError>,
-    /// The largest object written or read ([`Self::with_max_object`]).
+    /// The largest object written or read ([`DirectoryOptions::max_object`]).
     max_object: u64,
     /// Files `read` keeps open, by name.
     cache: HandleCache<P::File>,
@@ -323,45 +357,27 @@ impl<P: Platform> core::fmt::Debug for Directory<P> {
 }
 
 impl<P: Platform> Directory<P> {
-    /// The largest object a handle writes or reads by default
-    /// ([`Self::with_max_object`]): 16 MiB.
-    pub const DEFAULT_MAX_OBJECT: u64 = 16 << 20;
-
-    /// Opens the directory at `path`, creating it (and syncing its parent)
-    /// when `create` is true. `trust` is applied when the device is probed.
-    /// It also tries a directory flush: if that fails, the handle still
-    /// reads, but every `replace`, `remove` and `sync` is refused before any
-    /// write, since no change could be made durable.
+    /// Opens the directory at `path` as `opts` say, creating it (and
+    /// syncing its parent) with [`DirectoryOptions::create`]. It also tries
+    /// a directory flush: if that fails, the handle still reads, but every
+    /// `replace`, `remove` and `sync` is refused before any write, since no
+    /// change could be made durable.
     ///
     /// # Errors
     ///
-    /// `NotFound` if it does not exist and `create` is false; `Io`.
-    pub fn open(platform: P, path: &Path, create: bool, trust: Trust) -> Result<Self, Error> {
-        Self::open_with_options(platform, path, create, trust, &DirectoryOptions::default())
-    }
-
-    /// [`Self::open`] with `opts`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::open`]; `NotWritten(InvalidOptions)` for an open budget
-    /// of 0 (before anything is opened).
-    pub fn open_with_options(
-        platform: P,
-        path: &Path,
-        create: bool,
-        trust: Trust,
-        opts: &DirectoryOptions,
-    ) -> Result<Self, Error> {
+    /// `NotFound` if it does not exist and is not to be created; `Io`;
+    /// `NotWritten(InvalidOptions)` for an open budget of 0 (before
+    /// anything is opened).
+    pub fn open(platform: P, path: &Path, opts: &DirectoryOptions) -> Result<Self, Error> {
         if opts.open_budget == 0 {
             return Err(not_written(
                 NotWrittenCause::InvalidOptions,
                 ErrorContext::default(),
             ));
         }
-        let dir = platform.open_dir(path, create).map_err(|raw| {
+        let dir = platform.open_dir(path, opts.create).map_err(|raw| {
             if store_io_core::errno::is_not_found(raw) {
-                Error::NotFound { what: Named::Store }
+                Error::not_found(Named::Store)
             } else {
                 io(Op::Open, raw)
             }
@@ -377,7 +393,7 @@ impl<P: Platform> Directory<P> {
         Ok(Self {
             platform,
             dir,
-            trust,
+            trust: opts.trust.clone(),
             decision: OnceLock::new(),
             poisoned: OnceLock::new(),
             pool,
@@ -385,20 +401,9 @@ impl<P: Platform> Directory<P> {
             change: Mutex::new(()),
             lock_file: OnceLock::new(),
             dir_flush,
-            max_object: Self::DEFAULT_MAX_OBJECT,
+            max_object: opts.max_object,
             cache: HandleCache::new(opts.open_budget),
         })
-    }
-
-    /// The handle with `max` as its largest object, written or read
-    /// (default [`Self::DEFAULT_MAX_OBJECT`]): a larger `replace` is refused
-    /// before anything is written, and a file found larger is refused by
-    /// `read` before anything is allocated (a damaged, replaced or sparse
-    /// file of any length costs its reader nothing then).
-    #[must_use]
-    pub fn with_max_object(mut self, max: u64) -> Self {
-        self.max_object = max;
-        self
     }
 
     /// The largest object this handle writes or reads.
@@ -454,9 +459,9 @@ impl<P: Platform> Directory<P> {
         }
         match self.dir_flush {
             None => Ok(()),
-            Some(raw) if store_io_core::errno::is_unsupported(raw) => Err(Error::Unsupported {
-                what: store_io_core::error::Capability::DirectoryFlush,
-            }),
+            Some(raw) if store_io_core::errno::is_unsupported(raw) => Err(Error::unsupported(
+                store_io_core::error::Capability::DirectoryFlush,
+            )),
             Some(raw) => Err(io(Op::SyncDir, raw)),
         }
     }
@@ -746,10 +751,10 @@ impl<P: Platform> Directory<P> {
             // Targets changed before the busy name: flushed, so durable,
             // and reported as partly applied, never as `NotWritten` (which
             // promises no target changed).
-            Err(_) if busy && renamed > 0 => sync().and(Err(Error::PartlyApplied {
-                done: renamed,
-                cause: NotWrittenCause::NameBusy,
-            })),
+            Err(_) if busy && renamed > 0 => sync().and(Err(Error::partly_applied(
+                renamed,
+                NotWrittenCause::NameBusy,
+            ))),
             Err(e) => Err(e),
         };
         flushed.map_err(|error| BatchError { error, renamed })
@@ -894,7 +899,7 @@ impl<P: Platform> Directory<P> {
                     .open_file(&self.dir, &target, FileMode::ReadOnly)
                     .map_err(|raw| {
                         if store_io_core::errno::is_not_found(raw) {
-                            Error::NotFound { what: Named::Slot }
+                            Error::not_found(Named::Slot)
                         } else {
                             io(Op::Open, raw)
                         }
@@ -1006,7 +1011,7 @@ impl<P: Platform> Directory<P> {
         match unlinked {
             Ok(()) => {}
             Err(raw) if store_io_core::errno::is_not_found(raw) => {
-                return Err(Error::NotFound { what: Named::Slot });
+                return Err(Error::not_found(Named::Slot));
             }
             Err(raw) => return Err(self.poison(Op::Unlink, Some(raw))),
         }

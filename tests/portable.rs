@@ -129,8 +129,8 @@ fn scenario(path: &Path, opts: &StoreOptions) {
         .provision_page_region_with(
             "capped",
             RegionOptions::default()
-                .size(16 * B as u64)
-                .max_size(128 * B as u64),
+                .with_size(16 * B as u64)
+                .with_max_size(128 * B as u64),
         )
         .unwrap();
     capped.grow(64 * B as u64).unwrap();

@@ -121,12 +121,12 @@ fn identity(
         && internal_of(device, removable_mount) == Tri::Yes
         && !is_disk_image(d)
         && under_hypervisor == Some(false);
-    DeviceIdentity {
-        devices: vec![DeviceId::node(DeviceNode::Mac {
+    DeviceIdentity::new(
+        vec![DeviceId::node(DeviceNode::Mac {
             device_path: path.to_owned(),
         })],
         complete,
-    }
+    )
 }
 
 /// One `F_FULLFSYNC` of `fd`: `None` accepted, the error if refused as

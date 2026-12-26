@@ -51,11 +51,11 @@ pub fn scan(ctx: &Ctx, fio: &mut dyn FnMut() -> Result<(f64, f64), String>) -> P
             let pos = pages.pos(i * MIB).map_err(|e| sioerr("pos", &e))?;
             let _t = pages.write(pos, &chunk).map_err(|e| sioerr("write", &e))?;
         }
-        let read = ScanOptions::default().class(IoClass::Read);
+        let read = ScanOptions::default().with_class(IoClass::Read);
         let background = ScanOptions::default();
         let warm_end = Instant::now() + Duration::from_secs_f64(ctx.warmup);
         while Instant::now() < warm_end {
-            if let (_, Some(why)) = pass(&pages, read, false)? {
+            if let (_, Some(why)) = pass(&pages, read.clone(), false)? {
                 p.verify = Verify::Failed(why);
                 return Ok(());
             }
@@ -66,7 +66,7 @@ pub fn scan(ctx: &Ctx, fio: &mut dyn FnMut() -> Result<(f64, f64), String>) -> P
             let first = paired::ours_first(i);
             for ours_turn in [first, !first] {
                 if ours_turn {
-                    match timed(ctx, &pages, read, &mut scans)? {
+                    match timed(ctx, &pages, read.clone(), &mut scans)? {
                         Ok(mb) => ours.push(mb),
                         Err(why) => {
                             p.verify = Verify::Failed(why);
@@ -97,7 +97,7 @@ pub fn scan(ctx: &Ctx, fio: &mut dyn FnMut() -> Result<(f64, f64), String>) -> P
         // wrong bytes (a scan's integrity failure).
         let mut quiet = Vec::new();
         for _ in 0..QUIET {
-            match timed(ctx, &pages, background, &mut scans) {
+            match timed(ctx, &pages, background.clone(), &mut scans) {
                 Ok(Ok(mb)) => quiet.push(mb),
                 Ok(Err(why)) => {
                     p.verify = Verify::Failed(format!("the Background scan: {why}"));
@@ -121,7 +121,7 @@ pub fn scan(ctx: &Ctx, fio: &mut dyn FnMut() -> Result<(f64, f64), String>) -> P
                 "the Background scan, after the rounds: {quiet:.0?} MB/s"
             ));
         }
-        p.verify = match pass(&pages, read, true)? {
+        p.verify = match pass(&pages, read.clone(), true)? {
             (_, Some(why)) => Verify::Failed(why),
             (_, None) => Verify::Passed(format!(
                 "every measured scan delivered all {} MiB in order, each block's first word checked; a final scan checked every word",
@@ -147,7 +147,7 @@ where
     let t0 = Instant::now();
     while t0.elapsed().as_secs_f64() < ctx.secs {
         let t = Instant::now();
-        let (n, bad) = pass(pages, opts, false)?;
+        let (n, bad) = pass(pages, opts.clone(), false)?;
         inside += t.elapsed();
         if let Some(why) = bad {
             return Ok(Err(why));
@@ -192,7 +192,7 @@ where
                 expect = offset + bytes.len() as u64;
                 ControlFlow::Continue(())
             }
-            ScanItem::Unreadable { start, end } => {
+            ScanItem::Unreadable { start, end, .. } => {
                 bad = Some(format!("[{start}, {end}) unreadable"));
                 ControlFlow::Break(())
             }

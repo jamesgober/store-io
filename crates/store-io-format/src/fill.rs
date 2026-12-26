@@ -13,6 +13,8 @@
 //! `0x9E37_79B9_7F4A_7C15`. The definition is byte-exact and stable: version 1
 //! never changes; a new pattern gets a new [`crate::meta::FillPattern`] value.
 
+use crate::meta::FillPattern;
+
 const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 
 #[inline(always)]
@@ -57,6 +59,28 @@ pub fn fill_keyed_v1(key: &[u8; 16], region_offset: u64, out: &mut [u8]) {
         let w = (mix(k0.wrapping_add(j.wrapping_mul(GAMMA))) ^ k1).to_le_bytes();
         let n = rest.len();
         rest.copy_from_slice(&w[..n]);
+    }
+}
+
+/// Fills `out` with a region's pattern for the data area's bytes from
+/// `index` on: zeros, or the keyed pattern's own bytes there even when
+/// `index` is not on one of its 8-byte words ([`fill_keyed_v1`] takes a
+/// word's offset: from any other its bytes would come out shifted).
+pub fn fill_at(fill: FillPattern, key: &[u8; 16], index: u64, out: &mut [u8]) {
+    match fill {
+        FillPattern::KeyedV1 => {
+            let skip = (index % 8) as usize;
+            if skip == 0 {
+                fill_keyed_v1(key, index, out);
+            } else {
+                let mut word = [0u8; 8];
+                fill_keyed_v1(key, index - skip as u64, &mut word);
+                let head = (8 - skip).min(out.len());
+                out[..head].copy_from_slice(&word[skip..skip + head]);
+                fill_keyed_v1(key, index - skip as u64 + 8, &mut out[head..]);
+            }
+        }
+        FillPattern::Zeros => out.fill(0),
     }
 }
 

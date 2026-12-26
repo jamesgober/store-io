@@ -119,7 +119,7 @@ impl ExportSink for VecSink {
     }
 
     fn data(&mut self, chunk: Chunk) -> Result<(), SinkError> {
-        if let Some((n, e)) = self.fail_data {
+        if let Some((n, e)) = self.fail_data.clone() {
             if self.datas == n {
                 return Err(e);
             }
@@ -156,7 +156,7 @@ impl ExportSink for VecSink {
     }
 
     fn finish(&mut self) -> Result<(), SinkError> {
-        if let Some(e) = self.fail_finish {
+        if let Some(e) = self.fail_finish.clone() {
             return Err(e);
         }
         self.finished = true;
@@ -180,6 +180,11 @@ fn region_named<'a>(sink: &'a VecSink, name: &str) -> &'a (RegionInfo, Vec<u8>) 
     sink.regions.iter().find(|(i, _)| i.name == name).unwrap()
 }
 
+/// Each region copied in full, with its recorded size.
+fn verified(of: &[store_io_engine::VerifiedUpTo]) -> Vec<(&str, u64)> {
+    of.iter().map(|v| (v.name.as_str(), v.len)).collect()
+}
+
 /// Every kind, in the store's order, its info and its bytes: a page
 /// region's data area, a capped one's cap, a positioned append region's
 /// durable prefix (not what is appended but unsynced), a slot's object,
@@ -192,7 +197,9 @@ fn test_every_kind_exports_its_info_and_bytes_in_order() {
     let capped = s
         .provision_page_region_with(
             "capped",
-            RegionOptions::default().size(4 * B).max_size(16 * B),
+            RegionOptions::default()
+                .with_size(4 * B)
+                .with_max_size(16 * B),
         )
         .unwrap();
     let cdata = stamped(2, 4 * B as usize);
@@ -364,7 +371,9 @@ fn test_the_total_charges_each_region_its_footprint() {
     page(&s, "pages", 3 * CHUNK as u64, 1);
     s.provision_page_region_with(
         "capped",
-        RegionOptions::default().size(4 * B).max_size(16 * B),
+        RegionOptions::default()
+            .with_size(4 * B)
+            .with_max_size(16 * B),
     )
     .unwrap();
     s.provision_slot("slot").unwrap().commit(b"x").unwrap();
@@ -562,11 +571,11 @@ fn test_the_sink_s_errors_stop_the_export() {
         let (_p, s) = store(2011, opts());
         page(&s, "pages", 4 * CHUNK as u64, 1);
         let mut sink = VecSink {
-            fail_data: Some((at, err)),
+            fail_data: Some((at, err.clone())),
             ..VecSink::default()
         };
         let e = export(&s, &mut sink).unwrap_err();
-        assert_eq!(e.sink, Some(err));
+        assert_eq!(e.sink, Some(err.clone()));
         match err {
             SinkError::Io(_) => {
                 assert!(matches!(e.error, Error::Io { op: Op::Write, raw: r, .. } if r == raw))
@@ -715,7 +724,7 @@ fn test_an_invalid_entry_given_up_since_the_open_no_longer_refuses() {
         Error::NotWritten { ctx, .. } => assert_eq!(ctx.region, Some(id)),
         other => panic!("{other:?}"),
     }
-    s.repair_unavailable(id).unwrap();
+    s.release_unavailable(id).unwrap();
     let r = export(&s, &mut VecSink::default()).unwrap();
     assert!(r.complete && r.regions == 0);
 }
@@ -766,8 +775,8 @@ fn test_a_stale_page_s_regions_export_in_full_only_read_only() {
     assert!(r.complete && !r.writable);
     assert_eq!(r.facts.stale_pages, [0]);
     assert_eq!(
-        r.facts.verified_up_to,
-        [("p".to_owned(), p_size), ("q".to_owned(), q_size)]
+        verified(&r.facts.verified_up_to),
+        [("p", p_size), ("q", q_size)]
     );
     let (i, b) = region_named(&sink, "p");
     assert!(i.full_copy && i.durable_len.is_none());

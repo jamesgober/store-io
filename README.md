@@ -66,7 +66,7 @@ store-io replaces [fsys](https://github.com/jamesgober/fsys-rs) as the only code
 ```rust
 use store_io::{Store, StoreOptions};
 
-// First run: create (the device is probed; unsafe devices are refused).
+// The first run creates the store (the device is probed; unsafe devices are refused).
 let store = Store::create("data/orders", StoreOptions::default())?;
 let wal = store.provision_append_region("wal", 256 << 20)?;
 
@@ -79,6 +79,17 @@ let mut batch = wal.batch();
 batch.append(b"order 1002")?;
 batch.append(b"order 1003")?;
 let (start, receipt) = batch.commit()?;
+```
+
+Every later run opens it and says where the next record goes. Your framing knows where your records end; store-io never guesses:
+
+```rust
+use store_io::Store;
+
+let store = Store::open("data/orders")?;
+let wal = store.append_region("wal")?;
+let end = end_of_my_records(&wal)?; // reads them back with wal.scan(..): the guide, section 7
+wal.resume_at(end)?; // before the first append
 ```
 
 ## Documentation

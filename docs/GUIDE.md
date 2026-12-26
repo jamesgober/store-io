@@ -162,14 +162,15 @@ let current: Option<Vec<u8>> = manifest.read();
 A **directory** holds small objects as ordinary files, for formats other tools must read (a `CURRENT` pointer, a configuration):
 
 ```rust
-use store_io::Directory;
+use store_io::{Directory, DirectoryOptions};
 
-let meta = Directory::open("data/meta", true)?;
+let opts = DirectoryOptions::default().with_create(true); // made if absent
+let meta = Directory::open_with("data/meta", opts)?;
 meta.replace("CURRENT", b"MANIFEST-000042")?;
 let current = meta.read("CURRENT")?;
 ```
 
-`replace` writes a temporary file in the same directory, sets its exact length, flushes it, renames it over the target and flushes the directory. It reports success only after all of that. If anything fails from the rename on, the directory may name either version, so the call returns `DurabilityUnknown` and the handle refuses further changes. One rename failure is known to change nothing: on Windows a removed file's name stays until the remover's handle closes (on a volume without POSIX delete semantics, until the file's last handle closes, which may be another handle's cached reader: its `forget(name)` releases it), and a rename over it then fails `NotWritten(NameBusy)`, the temporary file removed and the handle still usable (replace again); on Linux and macOS a rename over a name just removed makes it again. `open` tries a directory flush first: if the directory cannot be flushed, every `replace` and `remove` is refused (`Unsupported(DirectoryFlush)`, or `Io` for another failure) before anything is written, since the change could never be made durable. A failed length update after the writes poisons the handle, as a failed write does. Objects are small: a handle writes and reads at most `max_object()` bytes, 16 MiB by default (`Directory::with_max_object` changes it), and refuses a larger `replace` before writing and a longer file in `read` before allocating, since a damaged or sparse file's length is no reason to ask for memory. One replace runs at a time in a directory, across handles and processes (it locks the directory's `.sio-lock` file): another fails `Locked` with nothing written, and the caller retries. Object names that could resolve to another file on some platform are refused, in `replace`, `read` and `remove` alike: longer than 247 bytes, ending in `.` or a space, shaped like a Windows short name (`NAME~1`), a Windows device name (`NUL`, `COM1`), or the directory's own `.sio-lock` and `*.sio-tmp` (compared as a case-insensitive file system compares names: case folded, characters a file system may take for ASCII folded to it, such as `ı`, `ſ`, fullwidth `．` (U+FF01 to U+FF5E), the one dot leader U+2024, the small full stop U+FE52 and the small hyphen-minus U+FE63, ignorable code points dropped; other compatibility forms that only NFKC maps to ASCII are not caught).
+`replace` writes a temporary file in the same directory, sets its exact length, flushes it, renames it over the target and flushes the directory. It reports success only after all of that. If anything fails from the rename on, the directory may name either version, so the call returns `DurabilityUnknown` and the handle refuses further changes. One rename failure is known to change nothing: on Windows a removed file's name stays until the remover's handle closes (on a volume without POSIX delete semantics, until the file's last handle closes, which may be another handle's cached reader: its `forget(name)` releases it), and a rename over it then fails `NotWritten(NameBusy)`, the temporary file removed and the handle still usable (replace again); on Linux and macOS a rename over a name just removed makes it again. `open` tries a directory flush first: if the directory cannot be flushed, every `replace` and `remove` is refused (`Unsupported(DirectoryFlush)`, or `Io` for another failure) before anything is written, since the change could never be made durable. A failed length update after the writes poisons the handle, as a failed write does. Objects are small: a handle writes and reads at most `max_object()` bytes, 16 MiB by default (`DirectoryOptions::with_max_object` changes it), and refuses a larger `replace` before writing and a longer file in `read` before allocating, since a damaged or sparse file's length is no reason to ask for memory. One replace runs at a time in a directory, across handles and processes (it locks the directory's `.sio-lock` file): another fails `Locked` with nothing written, and the caller retries. Object names that could resolve to another file on some platform are refused, in `replace`, `read` and `remove` alike: longer than 247 bytes, ending in `.` or a space, shaped like a Windows short name (`NAME~1`), a Windows device name (`NUL`, `COM1`), or the directory's own `.sio-lock` and `*.sio-tmp` (compared as a case-insensitive file system compares names: case folded, characters a file system may take for ASCII folded to it, such as `ı`, `ſ`, fullwidth `．` (U+FF01 to U+FF5E), the one dot leader U+2024, the small full stop U+FE52 and the small hyphen-minus U+FE63, ignorable code points dropped; other compatibility forms that only NFKC maps to ASCII are not caught).
 
 **Many files at once.** A change that touches several files (a new table file and the manifest naming it, a set of configuration files) can use `replace_batch`, which pays one directory flush for the whole batch instead of one per file:
 
@@ -182,7 +183,7 @@ meta.replace("CURRENT", b"MANIFEST-000043")?;
 
 Every new file is written and flushed first, then every rename runs in the batch's order, then the directory is flushed once. The batch is **not atomic across files**: each file ends whole, old or new, but after a crash any subset of the renames may be there. The renames become durable only with that one flush at the end, so their order does not survive a crash: putting the pointer last in the batch does not make it a commit point. When files must change together, batch the files the pointer names, and replace the pointer (`CURRENT`) with its own `replace` after the batch returns `Ok`; have your recovery trust only what the pointer names. A failure reports a `BatchError` whose `renamed` counts the files already renamed, in batch order. A failed write, length update or flush of a new file, and any failure from the first rename on, poison the handle, as with `replace`, except a rename over a name another handle is removing (Windows), which changed nothing: `NotWritten(NameBusy)` if no file was renamed yet, else `PartlyApplied { done, .. }`, the first `done` files new and durable, the rest old, every temporary file removed, the handle usable. A name given twice is refused before anything is written, compared with case folded, non-ASCII case included (`Ä` and `ä`, `ς` and `σ`; `ß` and `ss` too, even on a case-sensitive file system); two spellings of one name under Unicode normalization (`é` as one code point or two) are not detected. Batch when the files belong to one logical change; a batch holds the directory's lock until it ends, and on Windows one open file per item (Linux and macOS close each new file once it is flushed).
 
-**Reads keep files open.** `read` keeps up to `open_budget` files open (64 by default, `DirectoryOptions::with_open_budget` and `Directory::open_with_options` change it), closing the least recently used, so reading the same files again costs no open. The cache sees only changes made through the same handle: a `replace`, `replace_batch` or `remove` there drops the handle of every name that may be the same file (equal with case folded, every non-ASCII name, and, for a non-ASCII name, every name, since file systems fold non-ASCII case, normalization and compatibility forms such as fullwidth `ａ` differently), and a read racing the change never keeps the old file's handle. A cached read makes no lookup by name, so a file replaced by another handle or process keeps reading as the version this handle opened until you call `forget(name)`. A read in flight always finishes on the file it opened, whole, even if the cache lets its handle go meanwhile. On Windows file systems without POSIX rename semantics (FAT, some network shares), a rename over a file still open fails, so a replace made while the file is open elsewhere (a read of the same name in flight on another thread, or another handle's cache) can fail there and poison the handle (this handle closes its own cached file before renaming); NTFS and ReFS are not affected.
+**Reads keep files open.** `read` keeps up to `open_budget` files open (64 by default, `DirectoryOptions::with_open_budget` changes it), closing the least recently used, so reading the same files again costs no open. The cache sees only changes made through the same handle: a `replace`, `replace_batch` or `remove` there drops the handle of every name that may be the same file (equal with case folded, every non-ASCII name, and, for a non-ASCII name, every name, since file systems fold non-ASCII case, normalization and compatibility forms such as fullwidth `ａ` differently), and a read racing the change never keeps the old file's handle. A cached read makes no lookup by name, so a file replaced by another handle or process keeps reading as the version this handle opened until you call `forget(name)`. A read in flight always finishes on the file it opened, whole, even if the cache lets its handle go meanwhile. On Windows file systems without POSIX rename semantics (FAT, some network shares), a rename over a file still open fails, so a replace made while the file is open elsewhere (a read of the same name in flight on another thread, or another handle's cache) can fail there and poison the handle (this handle closes its own cached file before renaming); NTFS and ReFS are not affected.
 
 ---
 
@@ -211,7 +212,7 @@ wal.scan(0, |item| match item {
             Parsed::End => ControlFlow::Break(()),
         }
     }
-    ScanItem::Unreadable { start, end } => {
+    ScanItem::Unreadable { start, end, .. } => {
         my_log.note_hole(start, end);           // your policy: stop, or skip
         ControlFlow::Continue(())
     }
@@ -347,7 +348,7 @@ These run only when you call them; store-io never reclaims space on its own.
 | `buffers_per_class` | 64 | Pooled buffers per size class (at most 16,777,215); bounds how much a batch can stage. |
 | `queues` | CPU count | I/O queues shared by blocking calls. |
 | `queue_depth` | 64 | Operations in flight per queue. |
-| `t3_pool_threads` | CPU count, at most 32 | Linux synchronous tier: worker threads that run a page batch's writes and a large read's pieces concurrently, started by the first such call; one pool per platform, sized by the first store on it (each simple-API store has its own). At the default, an export on a RAM-backed device runs its reads and its sink's writes on one pool for the whole process. A single write or read never uses them. |
+| `submit_pool_threads` | CPU count, at most 32 | Linux synchronous tier: worker threads that run a page batch's writes and a large read's pieces concurrently, started by the first such call; one pool per platform, sized by the first store on it (each simple-API store has its own). At the default, an export on a RAM-backed device runs its reads and its sink's writes on one pool for the whole process. A single write or read never uses them. |
 | `append_window` | 16 MiB | Bytes an append may run ahead of the oldest incomplete one on its region. |
 | `keyed_fill` | off | Fill new regions with an incompressible pattern instead of zeros (thin, deduplicating or compressing storage). |
 | `log2_table_slot` | 14 | Region-table page size: 16 KiB holds 169 regions (the table holds 65,536 by default). |
@@ -508,7 +509,8 @@ fn same_contents(a: &Store, b: &Store) -> Result<bool, Error> {
         Ok(x.root() == y.root() && x.log_position() == y.log_position())
     }
     let regions = |s: &Store| {
-        let mut r = s.regions();
+        let r = s.regions().into_iter().map(|r| (r.name, r.kind));
+        let mut r: Vec<(String, RegionKind)> = r.collect();
         r.sort_by(|x, y| x.0.cmp(&y.0));
         r
     };
@@ -528,7 +530,7 @@ fn same_contents(a: &Store, b: &Store) -> Result<bool, Error> {
     if !whole(a) || !whole(b) || regions(a) != regions(b) {
         return Ok(false);
     }
-    for (name, kind) in a.regions() {
+    for (name, kind) in regions(a) {
         let same = match kind {
             RegionKind::Append => {
                 let (x, y) = (a.append_region(&name)?, b.append_region(&name)?);
@@ -584,12 +586,12 @@ if same {
 - **`false` for an import** can be right: an append region exported from its writer's handle, or after `resume_at`, is restored without the bytes past its durable length. Compare its records up to that length.
 - **Do not open a copy for writing that you mean to swap in**: the swap (next) then refuses it. It reads the copy's stamp instead, and refuses if either store was opened for writing since the copy.
 
-**Swapping the copy in.** To put the copy where the old store was, in one rename, run `store-io swap data/orders-2 data/orders` (or `store_io::swap_into("data/orders-2", "data/orders", Some(&report), false)`):
+**Swapping the copy in.** To put the copy where the old store was, in one rename, run `store-io swap data/orders-2 data/orders` (or `store_io::swap_into("data/orders-2", "data/orders", SwapOptions::default().with_expect(report))`):
 
 - **Only if nothing changed.** The swap compares both stores with the copy's stamp: if the old store was opened for writing since the copy (a writer may have acknowledged writes the copy does not hold), another file is under its name, or the copy itself was opened for writing, it is refused with `NotWritten(SourceChanged)` and nothing moves. Remove the copy and its stamp (`store.sio` and `store.sio.source` in the copy's directory) and copy again. A source whose other volume slot is damaged is refused too, as the stamp cannot show a writer there ([FORMAT Part IV](FORMAT.md#part-iv-the-source-stamp-storesiosource)): open it for writing once, which heals the slot, then remove the copy and its stamp and copy again. The two directories must differ (`NotWritten(InvalidOptions)`).
 - **Who holds what.** A writer of the old store, any handle of the copy, another swap into the old store's directory, or a copy into the copy's directory makes it `Locked`. Readers of the old store are left alone: they keep reading the old store until they close. A writer that tries to open the old path while the swap runs gets `Locked`; one that opened it just before the swap and took its lock after the swap returned ends up on the new store (its open checks the file it locked).
 - **The new store is a different store.** It has the copy's volume id: receipts and tickets of the old store cover nothing in it.
-- **Losses.** A copy that left anything out (`accept_stale_pages`) is swapped in only with `accept_losses` (`--accept-losses`), else `NotWritten(LossyCopy)`; the counts come back in `SwapReport::losses`. Pass the copy's report as `expect` where you have it: it holds the stamp of the copy it reports, so the report of any other copy, one of the same source too, is `SourceChanged`.
+- **Losses.** A copy that left anything out (`accept_stale_pages`) is swapped in only with `SwapOptions::accept_losses` (`--accept-losses`), else `NotWritten(LossyCopy)`; the counts come back in `SwapReport::losses`. Pass the copy's report as `SwapOptions::expect` where you have it: it holds the stamp of the copy it reports, so the report of any other copy, one of the same source too, is `SourceChanged`.
 - **Crash-safe.** The source's directory is synced first, then the copy's, then the stamp removed. After a crash the old store or the new one is under the name; run the same swap again and it finishes (`SwapReport::resumed`) or, if the rename never happened, swaps. A swap that finished leaves no stamp, and run again is `NotWritten(NoStamp)`.
 - **One file system.** Both directories must be on the same volume (`Unsupported(Platform)` otherwise, nothing moved). The swap leaves a lock file, `store.sio.swap-lock`, in the old store's directory, created before any check (a refused swap leaves it too).
 
@@ -620,13 +622,16 @@ A format-2 store keeps its region table in pages, each written as two copies. Wh
 
 The store still opens: everything else is readable, and most regions of confirmed pages stay writable (not one possibly superseded, one whose header carries a feature this version may not write, or one whose page may hold an accepted rollback while another page is stale or lost: those are read-only too). Nothing is repaired automatically. You choose:
 
-**1. Release an unavailable region's entry: `repair_unavailable(id)`.** Allocation must not be frozen. The entry's table page is rewritten without it; its space becomes free where no other region uses it, its name reusable. Its bytes are not touched. Refused for an entry another verdict of the open rests on (`NotWritten(Overlap)`, naming the region to repair first, or the one it may have superseded), and while its page cannot be rewritten (`NotWritten(Frozen)`: the page not confirmed, or holding an entry newer than the page's own last write). Order matters: repair the region the error names first.
+**1. Release an unavailable region's entry: `release_unavailable(id)`.** Allocation must not be frozen. The entry's table page is rewritten without it; its space becomes free where no other region uses it, its name reusable. Its bytes are not touched. Refused for an entry another verdict of the open rests on (`NotWritten(Overlap)`, naming the region to repair first, or the one it may have superseded), and while its page cannot be rewritten (`NotWritten(Frozen)`: the page not confirmed, or holding an entry newer than the page's own last write). Order matters: repair the region the error names first.
 
 ```rust
 for u in store.unavailable_regions() {
-    // You decided its data is gone. `NotWritten(Overlap)` names the
-    // region to repair before this one.
-    store.repair_unavailable(u.id)?;
+    println!("{u}"); // its name, id, kind and why; shadow regions too
+    // Only one whose data you decided is gone. `NotWritten(Overlap)` names
+    // the region to release before this one.
+    if u.name == "scratch" {
+        store.release_unavailable(u.id)?;
+    }
 }
 ```
 
@@ -738,7 +743,7 @@ let mut buf = vec![0u8; region.page_size()];
 snap.read(7, &mut buf)?;              // a page never written reads as zeros
 ```
 
-**What it costs.** Provisioning writes the whole extent once (the store's fill pattern), as every region does. The extent holds `N` physical pages: the logical pages, the tree's map and directory pages, and a reserve of spare pages for the pages a commit writes while the previous version still holds the old ones. The default reserve is twice the logical pages, so `N` is about three times them and any one commit may rewrite every page. A smaller reserve (`ShadowOptions::reserve`) saves space and limits how much one commit, or the commits a live snapshot holds back, can change; the format's least always leaves room for a one-page commit. A page is one device write: `page_size` goes from the block size up to the store's `max_io`.
+**What it costs.** Provisioning writes the whole extent once (the store's fill pattern), as every region does. The extent holds `N` physical pages: the logical pages, the tree's map and directory pages, and a reserve of spare pages for the pages a commit writes while the previous version still holds the old ones. The default reserve is twice the logical pages, so `N` is about three times them and any one commit may rewrite every page. A smaller reserve (`ShadowOptions::with_reserve`) saves space and limits how much one commit, or the commits a live snapshot holds back, can change; the format's least always leaves room for a one-page commit. A page is one device write: `page_size` goes from the block size up to the store's `max_io`.
 
 **Transactions.** `begin` starts one on the version in use; one is open on a region at a time. `write` takes one whole page and reserves the room its commit needs, so a commit never runs out of space: when the region has too few free pages, `write` returns `NotWritten(RegionFull)` with nothing taken, and the transaction stays usable (commit what it holds, or let old snapshots go and write again). `read` on the transaction sees its own writes. Dropping it uncommitted gives its pages back. `commit_at` stores your root bytes (the root of your own structure: up to the block size less the slot header and the directory entries, about 3.8 KiB with 4 KiB blocks) and a log position with the version; `commit` stores no position.
 
@@ -754,7 +759,7 @@ snap.read(7, &mut buf)?;              // a page never written reads as zeros
 
 **Memory.** An open region keeps a bitmap of free physical pages (`N / 8` bytes, about `3 * pages / 8` with the default reserve), 4 bytes for each page waiting for reuse, and a cache of up to 64 tree pages or 4 MiB, whichever is smaller. Opening walks both versions' trees and needs two more bitmaps for the walk, dropped when it ends; an allocation that fails fails the open (`PoolExhausted`) rather than guessing. A region of a million pages opens in about a quarter of a second on the dev box.
 
-**Damage.** A shadow region whose header slots cannot be judged (both unreadable, a fork, a header that belongs elsewhere) is listed by `store.unavailable_regions()` (kind `Shadow`) with its reason; its name stays reserved, a lookup returns `Corruption` naming it, and `repair_unavailable(id)` releases its entry. A region either of whose header slots shows a `ro_compat_flags` bit this version does not know is read-only: open it with the release that wrote it.
+**Damage.** A shadow region whose header slots cannot be judged (both unreadable, a fork, a header that belongs elsewhere) is listed by `store.unavailable_regions()` (kind `Shadow`) with its reason; its name stays reserved, a lookup returns `Corruption` naming it, and `release_unavailable(id)` releases its entry. A region either of whose header slots shows a `ro_compat_flags` bit this version does not know is read-only: open it with the release that wrote it.
 
 **Copies and limits.** `copy_store` copies shadow regions from their version in use, checking the copied tree before the target region exists; the copy reports no rollback, and its header slots are fresh: what this release reads is carried, a header feature it does not know is not, and the copy is writable. A region with a rollback reported is refused, with or without `accept_stale_pages`: accept it first, then copy. A copy never shares a shadow region's blocks (refused before anything is created with `ShareBlocks::Require`, written by bytes otherwise). Export never carries a shadow region: `export` refuses a store holding one, and `export_with` a selection naming one; a selection without one exports as usual.
 
@@ -773,7 +778,7 @@ drop(hold);                     // idle: background work may run at full depth
 println!("{:?}", store.qos());  // pacing now: active, budget, pieces in flight
 ```
 
-`background_pacing: false` turns pacing off (for measurements); `background_autotune` lets the budget rise while commits stay within 1.25x of the paced latency (opt in: commits may then run at up to 1.4x it). A read its caller waits on can opt out of pacing with the `Read` class (`ScanOptions::class`, `StreamOptions::class`); it then competes with commits unpaced.
+`background_pacing: false` turns pacing off (for measurements); `background_autotune` lets the budget rise while commits stay within 1.25x of the paced latency (opt in: commits may then run at up to 1.4x it). A read its caller waits on can opt out of pacing with the `Read` class (`ScanOptions::with_class`, `StreamOptions::with_class`); it then competes with commits unpaced.
 
 **Read streams.** `read_stream` returns a region's bytes in order as owned chunks, with several reads in flight, for a shipment or a checksum that processes bytes as they arrive:
 
@@ -787,7 +792,7 @@ for chunk in pages.read_stream(0..pages.len())? {
 
 An append region streams its durable prefix, and only once positioned (on the writer's handle, or after `resume_at`): to replay a log after a reopen, `scan` it ([section 7](#7-recovery-read-only-open-scan-resume)).
 
-A chunk may be held while the next one is read, up to the stream's `lend` (`StreamOptions::lend`); asking for one more while all are held returns `NotWritten(TooManyInFlight)` and the stream goes on once one is dropped. `store.prefetch(&ranges, opts)` reads several regions' ranges (each made by `stream_range`) as one stream. A page region's stream is no snapshot: a write made meanwhile may show in it.
+A chunk may be held while the next one is read, up to the stream's `lend` (`StreamOptions::with_lend`); asking for one more while all are held returns `NotWritten(TooManyInFlight)` and the stream goes on once one is dropped. `store.prefetch(&ranges, opts)` reads several regions' ranges (each made by `stream_range`) as one stream. A page region's stream is no snapshot: a write made meanwhile may show in it.
 
 **Export and import.** `Store::export` pushes a store, region by region with its attributes, to a sink, for backup, restore or shipping a replica. Two sinks come with store-io: `file_sink` writes a directory (one file per region and a `regions.info` record with a CRC-32C of every 1 MiB span), and `store_sink` builds a new store directly. `import` reads an export back (from a `file_source`, or your own `ImportSource`) into a new store:
 
@@ -805,7 +810,7 @@ store_io::import(&mut source, "restored/orders", store_io::ImportOptions::defaul
 - **A backup is all or nothing.** A `file_sink` directory without a whole `regions.info` is never taken for an export, and an import or a `store_sink` renames its store into place only when it is whole and durable: after a crash the target holds nothing or the whole store.
 - **Nothing is hidden.** A media error fails the export at once. A damaged table can be exported as far as it can be (`ExportOptions::accept_stale_pages`, from a read-only open); what was left out travels in the header's `VolumeFacts`.
 - **What a reopened store exports.** A positioned append region exports its durable prefix; after a reopen (before `resume_at`) its whole data area. A page region exports its pages as read, so on a writable store bytes not yet durable, or written while the export runs, can be in it: export from a read-only open for a copy of durable bytes only. The imported append region's `durable_len` is where to `resume_at`.
-- **Your own framing.** An `ExportSink` of your own sees the header, each region's info and its chunks in order; `ExportHeader::to_bytes` and `RegionInfo::to_bytes` give the records to frame them with, and an `ImportSource` of your own feeds them back. Everything an import is given is checked as untrusted.
+- **Your own framing.** An `ExportSink` of your own sees the header, each region's info and its chunks in order; `ExportHeader::to_bytes` and `RegionInfo::to_bytes` give the records to frame them with, and an `ImportSource` of your own feeds them back (store each record's length with it: a later version's may be longer). Everything an import is given is checked as untrusted.
 
 Shadow regions are not exported: `export` refuses a store holding one, and `export_with` exports a selection without them; `copy_store` copies them.
 

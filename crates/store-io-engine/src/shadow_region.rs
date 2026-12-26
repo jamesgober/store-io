@@ -114,9 +114,9 @@ where
             return Err(Error::Poisoned { first });
         }
         if self.inner.layout.format != store_io_format::slot::FORMAT_2 {
-            return Err(Error::Unsupported {
-                what: store_io_core::error::Capability::FormatVersion,
-            });
+            return Err(Error::unsupported(
+                store_io_core::error::Capability::FormatVersion,
+            ));
         }
         // A page is one device write of the blocking layers (their largest,
         // `chunk`: `max_io`), never pieced (D-203 Q8).

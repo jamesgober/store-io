@@ -175,7 +175,8 @@ fn test_a_page_of_a_newer_format_is_refused() {
             matches!(
                 r,
                 Err(Error::Unsupported {
-                    what: Capability::FormatVersion
+                    what: Capability::FormatVersion,
+                    ..
                 })
             ),
             "{:?}",
@@ -279,7 +280,8 @@ fn test_a_volume_record_of_a_newer_format_is_refused() {
             matches!(
                 r,
                 Err(Error::Unsupported {
-                    what: Capability::FormatVersion
+                    what: Capability::FormatVersion,
+                    ..
                 })
             ),
             "{:?}",
@@ -512,7 +514,8 @@ fn test_a_longer_volume_record_is_refused() {
             matches!(
                 r,
                 Err(Error::Unsupported {
-                    what: Capability::FormatVersion
+                    what: Capability::FormatVersion,
+                    ..
                 })
             ),
             "{:?}",
@@ -540,7 +543,8 @@ fn test_a_newer_volume_copy_is_refused_even_after_a_failed_read() {
             matches!(
                 r,
                 Err(Error::Unsupported {
-                    what: Capability::FormatVersion
+                    what: Capability::FormatVersion,
+                    ..
                 })
             ),
             "read {k}: {:?}",

@@ -128,9 +128,9 @@ fn hotpath_window() {
     let pages = store.provision_page_region("p", SIZE).unwrap();
     let mut x = 1u64;
     let commit = SubmitterConfig::default().with_depth(DEPTH as u32);
-    let background = commit.with_class(IoClass::Background);
+    let background = commit.clone().with_class(IoClass::Background);
     // An idle background issuer registered beside the commit-class window.
-    let idle = store.submitter(background).unwrap();
+    let idle = store.submitter(background.clone()).unwrap();
     let mut sub = store.submitter(commit).unwrap();
     assert_eq!(window("", &mut sub, &pages, &mut x), 0);
     drop((sub, idle));

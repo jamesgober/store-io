@@ -170,7 +170,7 @@ where
         name: &FileName,
         opts: &StoreOptions,
     ) -> Result<(P::File, P::Lock), Error> {
-        let exists = || Error::AlreadyExists { what: Named::Store };
+        let exists = || Error::already_exists(Named::Store);
         let file = platform
             .open_file(dir, name, FileMode::ReadWrite)
             .map_err(|_| exists())?;

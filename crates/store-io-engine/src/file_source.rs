@@ -171,7 +171,7 @@ impl<P: Platform> FileSource<P> {
     pub fn open(platform: P, dir: &Path, opts: FileSourceOptions) -> Result<Self, Error> {
         let d = platform.open_dir(dir, false).map_err(|raw| {
             if is_not_found(raw) {
-                Error::NotFound { what: Named::Store }
+                Error::not_found(Named::Store)
             } else {
                 io(Op::Open, raw)
             }
@@ -472,11 +472,11 @@ impl<P: Platform> FileSource<P> {
             if self.crc_at != body || self.run_crc != self.want_crc {
                 return Err(bad(Some((0, body))));
             }
-            let all = header
-                .facts
-                .verified_up_to
-                .iter()
-                .all(|(n, len)| self.full.get(n).is_some_and(|&stream| *len <= stream));
+            let all = header.facts.verified_up_to.iter().all(|v| {
+                self.full
+                    .get(&v.name)
+                    .is_some_and(|&stream| v.len <= stream)
+            });
             if !all {
                 return Err(bad(None));
             }

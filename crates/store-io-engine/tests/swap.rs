@@ -16,8 +16,8 @@ use format2_util::*;
 use store_io_buf::{BufPool, PoolConfig};
 use store_io_core::error::{Capability, CorruptionKind, Error, Named, NotWrittenCause};
 use store_io_engine::{
-    CONTAINER, COPY_LOCK, CopyOptions, CopyReport, SWAP_LOCK, Store, SwapReport, copy_store,
-    swap_into,
+    CONTAINER, COPY_LOCK, CopyOptions, CopyReport, SWAP_LOCK, Store, SwapOptions, SwapReport,
+    copy_store, swap_into,
 };
 use store_io_format::slot::FORMAT_1;
 use store_io_format::stamp::{self, Losses, OtherSlot, SourceStamp};
@@ -39,7 +39,9 @@ fn copy(p: &SimPlatform) -> CopyReport {
 }
 
 fn swap(p: &SimPlatform, expect: Option<&CopyReport>, accept: bool) -> Result<SwapReport, Error> {
-    swap_into(p.clone(), Path::new(TO), Path::new(DIR), expect, accept)
+    let mut opts = SwapOptions::default().with_accept_losses(accept);
+    opts.expect = expect.cloned();
+    swap_into(p.clone(), Path::new(TO), Path::new(DIR), opts)
 }
 
 /// A source store in `DIR`: a page region with a page written, a slot
@@ -395,7 +397,15 @@ fn test_the_swap_holds_the_copy_s_lock_against_opens() {
 /// (`NotFound`).
 #[test]
 fn test_a_missing_or_damaged_stamp_and_missing_stores() {
-    let not_found = |e: Error| matches!(e, Error::NotFound { what: Named::Store });
+    let not_found = |e: Error| {
+        matches!(
+            e,
+            Error::NotFound {
+                what: Named::Store,
+                ..
+            }
+        )
+    };
     let p = SimPlatform::new(SimConfig::volatile(8230));
     assert!(not_found(swap(&p, None, false).unwrap_err()));
     drop(source(&p));
@@ -521,7 +531,8 @@ fn test_another_device_is_unsupported() {
         matches!(
             e,
             Error::Unsupported {
-                what: Capability::Platform
+                what: Capability::Platform,
+                ..
             }
         ),
         "{e:?}"
@@ -688,7 +699,13 @@ fn test_one_directory_given_twice_is_refused() {
     let p = SimPlatform::new(SimConfig::volatile(8280));
     drop(source(&p));
     copy(&p);
-    let e = swap_into(p.clone(), Path::new(TO), Path::new(TO), None, false).unwrap_err();
+    let e = swap_into(
+        p.clone(),
+        Path::new(TO),
+        Path::new(TO),
+        SwapOptions::default(),
+    )
+    .unwrap_err();
     assert!(
         matches!(
             e,

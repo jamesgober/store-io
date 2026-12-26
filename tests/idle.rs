@@ -562,10 +562,13 @@ fn idle_on(tier: Option<LinuxTier>) {
     }
     let before: BTreeSet<Key> = before.into_keys().collect();
     let probe = store_io::probe(&dir).unwrap();
-    let mut opts = StoreOptions::default().with_t3_pool_threads(2).with_trust(
-        Trust::default()
-            .with_override_refusal(!matches!(probe.decision.durable_open, DurableOpen::Allowed)),
-    );
+    let mut opts =
+        StoreOptions::default()
+            .with_submit_pool_threads(2)
+            .with_trust(Trust::default().with_override_refusal(!matches!(
+                probe.decision.durable_open,
+                DurableOpen::Allowed
+            )));
     if let Some(t) = tier {
         opts.linux_tier = t;
     }

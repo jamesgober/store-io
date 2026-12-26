@@ -253,7 +253,7 @@ fn test_a_full_region_refuses_the_write_and_keeps_the_transaction() {
     let (_p, s) = created(1405);
     // Four pages, no reserve: the least N, 2 (4 + 1 + 1) + 3 = 15.
     let r = s
-        .provision_shadow_region_with("sh", ShadowOptions::new(4).reserve(0))
+        .provision_shadow_region_with("sh", ShadowOptions::new(4).with_reserve(0))
         .unwrap();
     assert_eq!(r.physical(), 15);
     commit(&r, &[(0, 1), (1, 1), (2, 1), (3, 1)], b"");

@@ -409,10 +409,7 @@ pub(crate) struct Disk {
 /// (`BusTypeRAID` maps to SCSI) or a Storage Spaces disk (its bus type maps
 /// to unknown).
 pub(crate) fn identity_of(disks: &[Disk], all: bool, guest: bool) -> DeviceIdentity {
-    let mut id = DeviceIdentity {
-        devices: Vec::new(),
-        complete: all,
-    };
+    let mut id = DeviceIdentity::new(Vec::new(), all);
     for disk in disks {
         let Some(desc) = &disk.desc else {
             id.complete = false;

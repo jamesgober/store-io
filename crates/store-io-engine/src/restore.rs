@@ -169,9 +169,9 @@ where
     /// area to be given in order: the export's bytes (its stream length),
     /// then [`Pushed::finish`].
     pub(crate) fn region(&self, info: &RegionInfo) -> Result<Pushed<P>, Error> {
-        let mut opts = RegionOptions::default().size(info.data_size);
+        let mut opts = RegionOptions::default().with_size(info.data_size);
         if let Some(cap) = info.cap {
-            opts = opts.max_size(cap);
+            opts = opts.with_max_size(cap);
         }
         let attrs = CopyAttrs {
             generation: info.generation,

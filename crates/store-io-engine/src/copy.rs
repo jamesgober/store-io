@@ -165,10 +165,10 @@ pub struct CopyReport {
     /// in it, whatever regions the page holds.
     pub stale_pages: Vec<u32>,
     /// With `accept_stale_pages`: each region of a stale page, copied in
-    /// full, with its recorded data size (name, bytes): only that much is
+    /// full, with its recorded data size: only that much is
     /// known to be the region's acknowledged data (unless it is also listed
     /// in [`Self::superseded`]).
-    pub verified_up_to: Vec<(String, u64)>,
+    pub verified_up_to: Vec<crate::report::VerifiedUpTo>,
     /// The regions copied that may hold another region's bytes, by name
     /// (most only with `accept_stale_pages`): possibly superseded (spec §9 step 4:
     /// another region's newer footprint may cover them), or of a stale or
@@ -289,7 +289,7 @@ pub(crate) struct CopyPlan {
     pub(crate) omitted: Vec<RegionId>,
     pub(crate) lost_pages: Vec<u32>,
     pub(crate) stale_pages: Vec<u32>,
-    pub(crate) verified_up_to: Vec<(String, u64)>,
+    pub(crate) verified_up_to: Vec<crate::report::VerifiedUpTo>,
     pub(crate) superseded: Vec<String>,
     pub(crate) block: u64,
     pub(crate) source_format: u16,
@@ -692,9 +692,7 @@ where
     }
     let on = share != ShareBlocks::Never && whole && src.clone_aligned(block);
     if require && !on {
-        return Err(Error::Unsupported {
-            what: store_io_core::error::Capability::Clone,
-        });
+        return Err(Error::unsupported(store_io_core::error::Capability::Clone));
     }
     // The target directory under its copy lock, a crashed copy's or
     // import's temporary removed (`target.rs`).
@@ -1064,7 +1062,8 @@ where
         }
         let fill = match st.fill {
             0 => FillPattern::Zeros,
-            _ => FillPattern::KeyedV1,
+            1 => FillPattern::KeyedV1,
+            _ => return Err(crate::store::corrupt()),
         };
         Ok(HeaderFacts {
             fill,
@@ -1305,7 +1304,10 @@ where
             }
             let f = self.facts_for_copy(&meta, r, &all, h)?;
             if let Some((_, recorded)) = &f.full {
-                verified_up_to.push((f.name.clone(), *recorded));
+                verified_up_to.push(crate::report::VerifiedUpTo {
+                    name: f.name.clone(),
+                    len: *recorded,
+                });
             }
             if f.superseded {
                 superseded.push(f.name.clone());
@@ -1385,9 +1387,9 @@ where
             }
             return self.recreate_shadow(src, f, sh, reading);
         }
-        let mut opts = RegionOptions::default().size(f.data_size);
+        let mut opts = RegionOptions::default().with_size(f.data_size);
         if let Some(cap) = f.cap {
-            opts = opts.max_size(cap);
+            opts = opts.with_max_size(cap);
         }
         // A data size the target's blocks cannot hold exactly would be
         // rounded up: refused before anything is read or written, naming
@@ -1413,7 +1415,7 @@ where
             match self.provision2_cloned(
                 &f.name,
                 f.kind,
-                opts,
+                opts.clone(),
                 &f.attrs,
                 &src.inner.file,
                 &runs,
@@ -1426,9 +1428,7 @@ where
                     return Ok(f.data_size);
                 }
                 None if sharing.require => {
-                    return Err(Error::Unsupported {
-                        what: store_io_core::error::Capability::Clone,
-                    });
+                    return Err(Error::unsupported(store_io_core::error::Capability::Clone));
                 }
                 None => sharing.on = false,
             }
@@ -1438,7 +1438,14 @@ where
         // the source's reads in flight on a second thread.
         if f.full.is_none() && f.kind != RegionKind::Slot && f.data_size > 0 {
             let made = self.fed(src, f, reading, |content| {
-                self.provision2(&f.name, f.kind, opts, None, Some(&f.attrs), Some(content))
+                self.provision2(
+                    &f.name,
+                    f.kind,
+                    opts.clone(),
+                    None,
+                    Some(&f.attrs),
+                    Some(content),
+                )
             })?;
             debug_assert_eq!(made.generation.get(), f.attrs.generation, "{}", f.name);
             // Every byte of the data area was asked for: one the fill did

@@ -18,10 +18,11 @@ use store_io_core::error::CorruptionKind;
 use store_io_core::error::{Error, Named, NotWrittenCause, ReserveTag};
 use store_io_engine::{
     CONTAINER, COPYING, Chunk, ExportError, ExportHeader, ExportOptions, ExportReport, ExportSink,
-    FileSink, FileSinkOptions, FillPattern, PageRegion, REGIONS_INFO, RegionInfo, RegionOptions,
-    SinkError, Store, StoreOptions, StoreSink, StoreSinkOptions,
+    FileSink, FileSinkOptions, PageRegion, REGIONS_INFO, RegionInfo, RegionOptions, SinkError,
+    Store, StoreOptions, StoreSink, StoreSinkOptions,
 };
 use store_io_format::fill::fill_keyed_v1;
+use store_io_format::meta::FillPattern;
 use store_io_platform::Platform;
 use store_io_sim::FaultPlan;
 use store_io_sim::{CrashMode, DeviceKind, SimConfig, SimPlatform};
@@ -82,7 +83,9 @@ fn every_kind(p: &SimPlatform) -> Store<SimPlatform> {
     let capped = s
         .provision_page_region_with(
             "capped",
-            RegionOptions::default().size(4 * B).max_size(16 * B),
+            RegionOptions::default()
+                .with_size(4 * B)
+                .with_max_size(16 * B),
         )
         .unwrap();
     let _d = capped
@@ -161,7 +164,13 @@ fn kept(s: &Store<SimPlatform>) -> Keep {
 fn none_restored(p: &SimPlatform) {
     let e = Store::open(p.clone(), Path::new(TO), opts()).unwrap_err();
     assert!(
-        matches!(e, Error::NotFound { what: Named::Store }),
+        matches!(
+            e,
+            Error::NotFound {
+                what: Named::Store,
+                ..
+            }
+        ),
         "a store under the target name: {e:?}"
     );
 }
@@ -192,8 +201,9 @@ fn restored_matches(p: &SimPlatform, want: &Keep) {
                 // data area's start (never shifted to `d`'s word).
                 let mut area = vec![0u8; wi.data_size as usize];
                 match wi.fill {
-                    FillPattern::KeyedV1 => fill_keyed_v1(&wi.fill_key, 0, &mut area),
                     FillPattern::Zeros => {}
+                    FillPattern::KeyedV1 => fill_keyed_v1(&wi.fill_key, 0, &mut area),
+                    other => panic!("no such pattern: {other:?}"),
                 }
                 assert!(
                     gb[d as usize..] == area[d as usize..],
@@ -297,7 +307,13 @@ fn test_a_store_already_there_is_refused() {
     let before = p.with_world(|w| w.write_submits());
     let e = StoreSink::create(p.clone(), Path::new(TO), sink_opts()).unwrap_err();
     assert!(
-        matches!(e, Error::AlreadyExists { what: Named::Store }),
+        matches!(
+            e,
+            Error::AlreadyExists {
+                what: Named::Store,
+                ..
+            }
+        ),
         "{e:?}"
     );
     assert_eq!(p.with_world(|w| w.write_submits()), before, "it wrote");
@@ -1664,7 +1680,9 @@ fn test_a_restored_capped_region_keeps_its_slack_written_on_windows() {
     let r = s
         .provision_page_region_with(
             "capped",
-            RegionOptions::default().size(16 * B).max_size(256 * B),
+            RegionOptions::default()
+                .with_size(16 * B)
+                .with_max_size(256 * B),
         )
         .unwrap();
     let _d = r

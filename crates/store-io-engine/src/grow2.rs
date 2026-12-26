@@ -61,9 +61,7 @@ where
         let inner = &*self.inner;
         let c = ctx(r);
         if inner.layout.format != FORMAT_2 {
-            return Err(Error::Unsupported {
-                what: Capability::FormatVersion,
-            });
+            return Err(Error::unsupported(Capability::FormatVersion));
         }
         self.ready_for(r)?;
         // Frozen (a page Unconfirmed or Lost): refused, though the spec

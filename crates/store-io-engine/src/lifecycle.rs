@@ -107,9 +107,9 @@ where
         // A slot region is neither recycled nor released here, and a
         // shadow region is never recycled (it has no recycle).
         if r.kind == RegionKind::Slot || (r.kind == RegionKind::Shadow && how == Retire::Recycle) {
-            return Err(Error::Unsupported {
-                what: store_io_core::error::Capability::Platform,
-            });
+            return Err(Error::unsupported(
+                store_io_core::error::Capability::Platform,
+            ));
         }
         // Claimed for combining (R5.8): a new generation's frontier, or a
         // release, would land under the combining tail's announced

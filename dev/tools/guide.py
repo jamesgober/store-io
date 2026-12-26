@@ -21,7 +21,7 @@ GUIDE = [
     ("let (pos, receipt) = wal.append_durable(&record)?;", "wal: AppendRegion, record: Vec<u8>, a: Vec<u8>, b: Vec<u8>, encode_into: fn(&mut [u8])"),
     ("let log = wal.combining()?;", "wal: AppendRegion, record: Vec<u8>"),
     ("let manifest = store.provision_slot(", "store: Store, encoded: Vec<u8>"),
-    ("let meta = Directory::open(", ""),
+    ("let opts = DirectoryOptions::default()", ""),
     ("meta.replace_batch(", "meta: Directory, manifest: Vec<u8>, options: Vec<u8>"),
     ("let store = Store::open_readonly(", ""),
     ("let wal = store.append_region(", "store: Store, mut my_log: MyLog"),
@@ -47,7 +47,7 @@ GUIDE = [
     ("let pages = store.page_region(", "store: Store"),
     ("let store = store_io::Store::open(", ""),
 ]
-README = [("let store = Store::create(", "")]
+README = [("let store = Store::create(", ""), ("let store = Store::open(", "")]
 
 HEAD = '''//! Every Rust example of `docs/GUIDE.md` and `README.md`, compiled.
 //!
@@ -80,6 +80,9 @@ impl MyLog {
 struct Page {
     pos: RegionPos,
     bytes: Vec<u8>,
+}
+fn end_of_my_records(_wal: &AppendRegion) -> Result<u64, Error> {
+    Ok(0)
 }
 fn record(_tag: u64, _receipt: Option<DurableReceipt>) {}
 fn ship(_offset: u64, _bytes: &[u8]) {}

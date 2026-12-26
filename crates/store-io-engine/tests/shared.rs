@@ -315,7 +315,8 @@ fn test_an_unshare_is_refused_read_only_and_unsupported_where_the_platform_has_n
     assert!(matches!(
         s.unshare(),
         Err(Error::Unsupported {
-            what: Capability::Unshare
+            what: Capability::Unshare,
+            ..
         })
     ));
     drop(s);
@@ -390,7 +391,8 @@ fn test_an_unshare_the_file_system_refuses_is_unsupported_and_eio_is_io() {
     assert!(matches!(
         s.unshare(),
         Err(Error::Unsupported {
-            what: Capability::Unshare
+            what: Capability::Unshare,
+            ..
         })
     ));
     p.with_world(|w| w.set_unshare_error(Some(5)));

@@ -8,7 +8,7 @@ use store_io_core::error::{
     Error, ErrorContext, FirstCause, Named, NotWrittenCause, Op, ReserveTag,
 };
 use store_io_core::id::{Generation, RegionId};
-use store_io_format::fill::fill_keyed_v1;
+use store_io_format::fill::fill_at;
 use store_io_format::meta::{
     FillPattern, REGION_META_LEN, RegionKind, RegionMeta, RegionName, RegionState, TableEntry,
     encode_table,
@@ -27,28 +27,6 @@ use crate::store::*;
 /// source bytes, D-137).
 pub(crate) type Content<'a> = dyn FnMut(u64, &mut [u8]) -> Result<(), Error> + 'a;
 
-/// Fills `out` with a region's pattern for the data area's bytes from
-/// `index` on: zeros, or the keyed pattern's own bytes there even when
-/// `index` is not on one of its 8-byte words (`fill_keyed_v1` takes a
-/// word's offset: from any other its bytes would come out shifted).
-pub(crate) fn pattern_at(fill: FillPattern, key: &[u8; 16], index: u64, out: &mut [u8]) {
-    match fill {
-        FillPattern::KeyedV1 => {
-            let skip = (index % 8) as usize;
-            if skip == 0 {
-                fill_keyed_v1(key, index, out);
-            } else {
-                let mut word = [0u8; 8];
-                fill_keyed_v1(key, index - skip as u64, &mut word);
-                let head = (8 - skip).min(out.len());
-                out[..head].copy_from_slice(&word[skip..skip + head]);
-                fill_keyed_v1(key, index - skip as u64 + 8, &mut out[head..]);
-            }
-        }
-        FillPattern::Zeros => out.fill(0),
-    }
-}
-
 impl<P: Platform> Store<P>
 where
     P::Queue: Send,
@@ -64,7 +42,7 @@ where
         opts: crate::RegionOptions,
         from: Option<&mut Reservation<P>>,
     ) -> Result<Arc<LiveRegion>, Error> {
-        let data_size = opts.size_bytes();
+        let data_size = opts.size();
         let _timed = self
             .inner
             .observer
@@ -86,10 +64,10 @@ where
         if inner.layout.format == store_io_format::slot::FORMAT_2 {
             return self.provision2(name, kind, opts, from, None, None);
         }
-        if opts.max_size_bytes().is_some() {
-            return Err(Error::Unsupported {
-                what: store_io_core::error::Capability::FormatVersion,
-            });
+        if opts.max_size().is_some() {
+            return Err(Error::unsupported(
+                store_io_core::error::Capability::FormatVersion,
+            ));
         }
         let rname = RegionName::new(name).map_err(|_| Error::NotWritten {
             cause: NotWrittenCause::InvalidName,
@@ -116,9 +94,7 @@ where
             .iter()
             .any(|e| e.state == RegionState::Ready && e.name == rname)
         {
-            return Err(Error::AlreadyExists {
-                what: Named::Region,
-            });
+            return Err(Error::already_exists(Named::Region));
         }
         let extent = inner.layout.extent(data_size).ok_or(Error::NotWritten {
             cause: NotWrittenCause::TooLarge,
@@ -334,10 +310,7 @@ where
         key_at: u64,
     ) -> Result<(), Error> {
         self.write_range(offset, extent, zeros, key_at, &mut |index, dst| {
-            match fill {
-                FillPattern::KeyedV1 => fill_keyed_v1(key, index, dst),
-                FillPattern::Zeros => dst.fill(0),
-            }
+            fill_at(fill, key, index, dst);
             Ok(())
         })
     }

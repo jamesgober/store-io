@@ -157,7 +157,7 @@ fn test_accept_each_loss() {
         assert!(
             s.repairs().iter().any(|x| matches!(
                 x,
-                Repair::ShadowRollbackAccepted { rollback } if *rollback == rb
+                Repair::ShadowRollbackAccepted { rollback, .. } if *rollback == rb
             )),
             "row {i}: {:?}",
             s.repairs()

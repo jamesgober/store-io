@@ -79,7 +79,7 @@ const DEFAULT_DEPTH: usize = 8;
 /// [`IoClass::Background`] (the default: `background_io` requests, paced
 /// while the device's commits are active) or [`IoClass::Read`] (`max_io`
 /// requests, unpaced: a foreground read its caller waits on).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StreamOptions {
     depth: Option<usize>,
@@ -100,23 +100,41 @@ impl Default for StreamOptions {
 impl StreamOptions {
     /// Reads in flight at most.
     #[must_use]
-    pub fn depth(mut self, depth: usize) -> Self {
+    pub fn with_depth(mut self, depth: usize) -> Self {
         self.depth = Some(depth);
         self
     }
 
     /// Chunks the caller may hold at once.
     #[must_use]
-    pub fn lend(mut self, lend: usize) -> Self {
+    pub fn with_lend(mut self, lend: usize) -> Self {
         self.lend = Some(lend);
         self
     }
 
     /// The class of its reads: `Background` or `Read`.
     #[must_use]
-    pub fn class(mut self, class: IoClass) -> Self {
+    pub fn with_class(mut self, class: IoClass) -> Self {
         self.class = class;
         self
+    }
+
+    /// The reads in flight asked for, if any were.
+    #[must_use]
+    pub fn depth(&self) -> Option<usize> {
+        self.depth
+    }
+
+    /// The chunks to hold at once asked for, if any were.
+    #[must_use]
+    pub fn lend(&self) -> Option<usize> {
+        self.lend
+    }
+
+    /// The class asked for.
+    #[must_use]
+    pub fn class(&self) -> IoClass {
+        self.class
     }
 }
 
@@ -200,7 +218,7 @@ impl Chunk {
     /// region's own stream), so overlapping ranges read twice are told
     /// apart.
     #[must_use]
-    pub fn range(&self) -> usize {
+    pub fn range_index(&self) -> usize {
         self.range
     }
 
@@ -516,7 +534,7 @@ where
 {
     /// The bytes of several ranges, of this store's regions, as one
     /// [`ReadStream`] on one queue: each range in the order given, each in
-    /// offset order ([`Chunk::range`] says which; overlapping ranges are
+    /// offset order ([`Chunk::range_index`] says which; overlapping ranges are
     /// read twice; no range, an empty stream). An append region's range was
     /// clamped to its durable prefix when it was made. Each region's gate is
     /// checked again here and as the stream reads it: a retire of a region
@@ -585,7 +603,7 @@ where
     ) -> Result<ReadStream<P>, Error> {
         let mut opts = StreamOptions::default();
         if let Some(d) = depth {
-            opts = opts.depth(d);
+            opts = opts.with_depth(d);
         }
         self.stream_of(Vec::new(), opts, pace, true)
     }
@@ -1890,7 +1908,7 @@ mod collect_tests {
     #[test]
     fn test_a_stream_whose_reads_complete_inline_reads_one_at_a_time() {
         let (_p, _s, log, data) = setup_small_chunks(77);
-        let read = StreamOptions::default().class(IoClass::Read);
+        let read = StreamOptions::default().with_class(IoClass::Read);
         let mut stream = log.read_stream_with(0..LEN as u64, read).unwrap();
         let (start, depth) = stream.window();
         assert_eq!(start, depth, "it starts at its depth");
@@ -1920,7 +1938,7 @@ mod collect_tests {
     #[test]
     fn test_a_stream_whose_reads_do_not_complete_inline_keeps_its_depth() {
         let (p, _s, log, data) = setup_small_chunks(78);
-        let read = StreamOptions::default().class(IoClass::Read);
+        let read = StreamOptions::default().with_class(IoClass::Read);
         let mut stream = log.read_stream_with(0..LEN as u64, read).unwrap();
         let depth = stream.window().1;
         let mut back = Vec::new();
@@ -1981,7 +1999,7 @@ mod collect_tests {
     #[test]
     fn test_a_read_that_does_not_complete_inline_restores_the_depth() {
         let (p, _s, log, _data) = setup_small_chunks(79);
-        let read = StreamOptions::default().class(IoClass::Read);
+        let read = StreamOptions::default().with_class(IoClass::Read);
         let mut stream = log.read_stream_with(0..LEN as u64, read).unwrap();
         let depth = stream.window().1;
         for _ in 0..2 * depth {

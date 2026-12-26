@@ -93,7 +93,12 @@ fn test_a_provisioned_twin_pair_opens_with_no_rollback() {
     assert!(r.unavailable.is_empty(), "{:?}", r.unavailable);
     assert!(r.metadata.shadow_rollbacks.is_empty());
     assert_eq!(shadows(&st), ["sh"]);
-    assert_eq!(st.regions(), [("sh".to_owned(), RegionKind::Shadow)]);
+    let listed = st.regions();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].name.as_str(), listed[0].kind),
+        ("sh", RegionKind::Shadow)
+    );
     let probe = shadow_probe(&st, "sh").unwrap();
     assert_eq!(probe.physical, 18);
     assert!(probe.used_b, "the partner, one generation up");
@@ -346,10 +351,10 @@ fn test_each_unavailable_reason_is_listed() {
     );
     // A repair releases one; the record names it.
     let id = listed[0].id;
-    st.repair_unavailable(id).unwrap();
+    st.release_unavailable(id).unwrap();
     assert!(matches!(
         st.repairs().last(),
-        Some(Repair::EntryReleased { region }) if region.id == id
+        Some(Repair::EntryReleased { region, .. }) if region.id == id
     ));
     assert_eq!(shadows_gone(&st).len(), 6);
     st.provision_page_region(&listed[0].name, 4 * B).unwrap();

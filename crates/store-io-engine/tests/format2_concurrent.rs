@@ -183,7 +183,8 @@ fn test_a_provisioning_filling_holds_its_name_and_slot() {
             matches!(
                 e,
                 Error::AlreadyExists {
-                    what: Named::Region
+                    what: Named::Region,
+                    ..
                 }
             ),
             "{e:?}"

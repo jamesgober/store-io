@@ -265,7 +265,9 @@ fn workload(dir: &Path, acks_path: &Path, dm: Option<String>) {
     let capped = store
         .provision_page_region_with(
             "capped",
-            RegionOptions::default().size(small).max_size(1 << 20),
+            RegionOptions::default()
+                .with_size(small)
+                .with_max_size(1 << 20),
         )
         .unwrap();
     acks.note(&format!("region {}", state("capped", small, 1)));
@@ -354,7 +356,7 @@ fn workload(dir: &Path, acks_path: &Path, dm: Option<String>) {
         "the cut made loose unavailable: {unavailable:?}"
     );
     acks.note("region-try loose gone");
-    store.repair_unavailable(unavailable[0].id).unwrap();
+    store.release_unavailable(unavailable[0].id).unwrap();
     acks.note("region loose gone");
     drop(store);
     eprintln!("{} acknowledgements and attempts marked", acks.n);

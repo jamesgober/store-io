@@ -1,5 +1,5 @@
 //! Repairs of a format-2 store (v0.5 E6; spec §12, D-112, Q6):
-//! `repair_unavailable` releases an unavailable region's table entry (the
+//! `release_unavailable` releases an unavailable region's table entry (the
 //! page written without it, the commit; then free space is the complement
 //! again: the entry's span is never added back, other regions' bytes inside
 //! it stay allocated), its bytes untouched; `accept_page_rollback` makes a
@@ -149,14 +149,12 @@ where
     /// for format 1; `Poisoned`; `DurabilityUnknown` if the page write
     /// failed after submission (the store is then poisoned; the entry may or
     /// may not be gone at the next open).
-    pub fn repair_unavailable(&self, id: RegionId) -> Result<(), Error> {
+    pub fn release_unavailable(&self, id: RegionId) -> Result<(), Error> {
         self.ready()?;
         let inner = &self.inner;
         let ctx = ErrorContext::new(Some(id), None);
         if inner.layout.format != store_io_format::slot::FORMAT_2 {
-            return Err(Error::Unsupported {
-                what: Capability::FormatVersion,
-            });
+            return Err(Error::unsupported(Capability::FormatVersion));
         }
         if inner.frozen.load(std::sync::atomic::Ordering::Acquire) {
             return Err(not_written(NotWrittenCause::Frozen, ctx));
@@ -165,9 +163,7 @@ where
         let (p, payload, at) = {
             let v2 = meta.v2.as_deref().ok_or_else(corrupt)?;
             let Some(at) = v2.holds.iter().position(|h| h.id() == id.get()) else {
-                return Err(Error::NotFound {
-                    what: Named::Region,
-                });
+                return Err(Error::not_found(Named::Region));
             };
             let hold = &v2.holds[at];
             if let Some(region) = crate::repair::would_lift(self, v2, id.get()) {
@@ -304,9 +300,7 @@ where
         self.ready()?;
         let inner = &self.inner;
         if inner.layout.format != store_io_format::slot::FORMAT_2 {
-            return Err(Error::Unsupported {
-                what: Capability::FormatVersion,
-            });
+            return Err(Error::unsupported(Capability::FormatVersion));
         }
         let mut meta = lock_meta(&inner.meta);
         let mut todo: Vec<(u32, usize)> = Vec::new();

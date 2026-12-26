@@ -93,7 +93,7 @@ pub const BUCKETS: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Histogram {
     /// Sample counts per bucket.
-    pub buckets: [u64; BUCKETS],
+    buckets: [u64; BUCKETS],
 }
 
 impl Default for Histogram {
@@ -105,6 +105,14 @@ impl Default for Histogram {
 }
 
 impl Histogram {
+    /// The sample counts, bucket by bucket: bucket `b` holds the durations
+    /// below [`bucket_upper_ns`]`(b)` and not below the bound of `b - 1`. A
+    /// later release may have more or fewer buckets.
+    #[must_use]
+    pub fn buckets(&self) -> &[u64] {
+        &self.buckets
+    }
+
     /// Number of samples.
     #[must_use]
     pub fn samples(&self) -> u64 {
@@ -541,6 +549,8 @@ mod tests {
         h.buckets[bucket_of(100)] = 99;
         h.buckets[bucket_of(10_000)] = 1;
         assert_eq!(h.samples(), 100);
+        assert_eq!(h.buckets()[bucket_of(100)], 99);
+        assert_eq!(h.buckets().iter().sum::<u64>(), 100);
         assert_eq!(h.quantile_ns(0.5), Some(128));
         assert_eq!(h.quantile_ns(0.99), Some(128));
         assert_eq!(h.quantile_ns(1.0), Some(16_384));

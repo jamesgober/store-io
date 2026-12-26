@@ -325,7 +325,8 @@ fn test_format_1_refuses_growth() {
         matches!(
             e,
             Error::Unsupported {
-                what: Capability::FormatVersion
+                what: Capability::FormatVersion,
+                ..
             }
         ),
         "{e:?}"

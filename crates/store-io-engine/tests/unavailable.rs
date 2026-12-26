@@ -461,7 +461,8 @@ fn test_a_newer_volume_record_is_refused_as_unsupported() {
                 matches!(
                     r,
                     Err(Error::Unsupported {
-                        what: Capability::FormatVersion
+                        what: Capability::FormatVersion,
+                        ..
                     })
                 ),
                 "{newer}, read_only={read_only}: {:?}",

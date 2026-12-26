@@ -133,9 +133,7 @@ where
             // writable store (as `Directory`'s changes refuse there).
             platform.sync_dir(&dir).map_err(|e| {
                 if store_io_core::errno::is_unsupported(e) {
-                    Error::Unsupported {
-                        what: store_io_core::error::Capability::DirectoryFlush,
-                    }
+                    Error::unsupported(store_io_core::error::Capability::DirectoryFlush)
                 } else {
                     Error::DurabilityUnknown {
                         op: Op::SyncDir,
@@ -164,9 +162,9 @@ where
             // Format 1 is read-only from 0.5 (D-112, D-116): refused before
             // any write (nothing above wrote).
             Found::V1(_) if !read_only => {
-                return Err(Error::Unsupported {
-                    what: store_io_core::error::Capability::FormatVersion,
-                });
+                return Err(Error::unsupported(
+                    store_io_core::error::Capability::FormatVersion,
+                ));
             }
             Found::V1(vm) => vm,
             Found::V2(vm) => {
@@ -188,7 +186,7 @@ where
                             let cfg = QueueConfig::default()
                                 .with_depth(opts.queue_depth.max(1))
                                 .with_parallel(true)
-                                .with_pool_threads(opts.t3_pool_threads);
+                                .with_pool_threads(opts.submit_pool_threads);
                             platform.queue(cfg).ok().map(|q| (q, cfg.depth as usize))
                         },
                     )?
@@ -653,15 +651,13 @@ pub(crate) fn find_volume<Q: Queue>(
             media_error |= pair.media_error;
             let bytes = match winner_payload(&pair) {
                 Ok(b) => b,
-                Err(Error::Unsupported { what }) => return Err(Error::Unsupported { what }),
+                Err(Error::Unsupported { what, .. }) => return Err(Error::unsupported(what)),
                 Err(_) => continue,
             };
             // A longer record, or a feature this version does not know, is a
             // newer format: refused as unsupported (and never rewritten),
             // not reported as corruption.
-            let newer = Error::Unsupported {
-                what: store_io_core::error::Capability::FormatVersion,
-            };
+            let newer = Error::unsupported(store_io_core::error::Capability::FormatVersion);
             if v2 {
                 let vm = crate::v2::decode_volume(&bytes)?;
                 if vm.base.log2_block_size != log2 {
@@ -754,7 +750,7 @@ fn may_share_blocks(kind: FsKind) -> bool {
 
 pub(crate) fn not_found_or(op: Op, raw: OsError, what: Named) -> Error {
     if store_io_core::errno::is_not_found(raw) {
-        Error::NotFound { what }
+        Error::not_found(what)
     } else {
         io(op, raw)
     }
@@ -763,9 +759,9 @@ pub(crate) fn not_found_or(op: Op, raw: OsError, what: Named) -> Error {
 pub(crate) fn winner_payload(p: &PairRead) -> Result<Vec<u8>, Error> {
     match p.report.winner {
         Winner::Confirmed(_) | Winner::Unconfirmed(_) => p.payload.clone().ok_or_else(corrupt),
-        Winner::Refused => Err(Error::Unsupported {
-            what: store_io_core::error::Capability::FormatVersion,
-        }),
+        Winner::Refused => Err(Error::unsupported(
+            store_io_core::error::Capability::FormatVersion,
+        )),
         Winner::Fork => Err(Error::Corruption {
             kind: store_io_core::error::CorruptionKind::Fork,
             ctx: ErrorContext::default(),

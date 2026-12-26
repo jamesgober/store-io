@@ -99,7 +99,7 @@ pub struct StoreOptions {
     /// `StoreSink` on a RAM-backed device run on one pool for the whole
     /// process instead, so a source and its sink share its workers
     /// (D-195). Other backends ignore this.
-    pub t3_pool_threads: u32,
+    pub submit_pool_threads: u32,
     /// How far, in bytes, a new append may start ahead of the oldest
     /// incomplete one on the same region, in blocks: rounded down to a power
     /// of two, or, on a region that cannot grow past a size smaller than the
@@ -249,7 +249,7 @@ impl Default for StoreOptions {
             large_buffers: 8,
             queues: 0,
             queue_depth: 64,
-            t3_pool_threads: 0,
+            submit_pool_threads: 0,
             append_window: 16 << 20,
             keyed_fill: false,
             linux_tier: LinuxTier::Auto,
@@ -334,10 +334,10 @@ impl StoreOptions {
         self
     }
 
-    /// Sets [`Self::t3_pool_threads`].
+    /// Sets [`Self::submit_pool_threads`].
     #[must_use]
-    pub fn with_t3_pool_threads(mut self, t3_pool_threads: u32) -> Self {
-        self.t3_pool_threads = t3_pool_threads;
+    pub fn with_submit_pool_threads(mut self, submit_pool_threads: u32) -> Self {
+        self.submit_pool_threads = submit_pool_threads;
         self
     }
 
@@ -899,12 +899,15 @@ where
             .clone()
     }
 
-    /// Names and kinds of the ready regions.
+    /// The ready regions.
     #[must_use]
-    pub fn regions(&self) -> Vec<(String, RegionKind)> {
+    pub fn regions(&self) -> Vec<crate::report::RegionEntry> {
         self.regions_snapshot()
             .iter()
-            .map(|r| (r.name.as_str().to_owned(), r.kind))
+            .map(|r| crate::report::RegionEntry {
+                name: r.name.as_str().to_owned(),
+                kind: r.kind,
+            })
             .collect()
     }
 
@@ -938,7 +941,7 @@ where
                 kind: reason.corruption_kind(),
                 ctx: ErrorContext::new(Some(id), None),
             }),
-            None => Err(Error::NotFound { what }),
+            None => Err(Error::not_found(what)),
         }
     }
 
@@ -960,7 +963,7 @@ where
     }
 
     /// What this handle's repairs and accepts did, in order
-    /// ([`Self::repair_unavailable`], [`Self::accept_page_rollback`]): the
+    /// ([`Self::release_unavailable`], [`Self::accept_page_rollback`]): the
     /// store's log of them, for the caller to record. The library prints
     /// nothing.
     #[must_use]
@@ -1149,12 +1152,9 @@ pub(crate) fn container_name() -> Result<FileName, Error> {
 
 pub(crate) fn refuse(d: &ClassDecision) -> Result<(), Error> {
     match d.durable_open {
-        DurableOpen::Allowed | DurableOpen::Overridden => Ok(()),
-        DurableOpen::RefusedUnsafe => Err(Error::UnsafeDevice { reasons: d.reasons }),
-        DurableOpen::RefusedUnverified => Err(Error::Unverified {
-            missing: d.missing,
-            reasons: d.reasons,
-        }),
+        o if o.proceeds() => Ok(()),
+        DurableOpen::RefusedUnverified => Err(Error::unverified(d.missing, d.reasons)),
+        _ => Err(Error::unsafe_device(d.reasons)),
     }
 }
 

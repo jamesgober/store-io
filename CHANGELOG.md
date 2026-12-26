@@ -31,6 +31,16 @@
 
 ### Fixed
 
+- Directory, Windows: `replace`, `replace_batch` and `remove` at a file
+  another program has open without sharing deletes changed nothing but
+  returned `DurabilityUnknown` and poisoned the handle. They now return
+  `NotWritten(NameBusy)` (a batch that already renamed some files,
+  `PartlyApplied`), the temporary files removed and the handle usable.
+- Windows: a queue kept its own handle to each of the last 64 files it
+  used until the queue closed. A `Directory` so held the replaced and
+  removed versions of its files, with their disk space, and refused other
+  programs that open a file without sharing writes. The handles now close
+  with the file. Containers were not affected: a store has one file.
 - CLI: `store-io copy` exited with 0 instead of 3 when its output was a
   pipe closed early (`| head`) and the copy had left something out. A
   closed pipe no longer ends a command or changes its exit status.

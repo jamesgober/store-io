@@ -3262,9 +3262,9 @@ M = [
  ('crates/store-io-win/src/dir.rs', '            Err(e) if deleted_meanwhile(e) => Ok(()),', '            Err(e) if deleted_meanwhile(e) && false => Ok(()),', WIN_LIB),
  ('crates/store-io-core/src/errno.rs', '        OsErrorSource::Win32 => raw.code == 303,', '        OsErrorSource::Win32 => raw.code == 5,', ERRNO_T),
  ('crates/store-io-core/src/errno.rs', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0056,', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0022,', ERRNO_T),
- ('crates/store-io-engine/src/directory.rs', '            Err(raw) if store_io_core::errno::is_delete_pending(raw) => {\n                let _cleanup', '            Err(raw) if store_io_core::errno::is_delete_pending(raw) && false => {\n                let _cleanup', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '            Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                let _cleanup', '            Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                let _cleanup', DIRB),
  ('crates/store-io-engine/src/directory.rs', '                let _cleanup = self.platform.unlink(&self.dir, &temp);\n                return Err(not_written(\n                    NotWrittenCause::NameBusy,', '                return Err(not_written(\n                    NotWrittenCause::NameBusy,', DIRB),
- ('crates/store-io-engine/src/directory.rs', '                Err(raw) if store_io_core::errno::is_delete_pending(raw) => {\n                    let _absent_or_removed', '                Err(raw) if store_io_core::errno::is_delete_pending(raw) && false => {\n                    let _absent_or_removed', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '                Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                    let _absent_or_removed', '                Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                    let _absent_or_removed', DIRB),
  ('crates/store-io-engine/src/directory.rs', '                    let _absent_or_removed = self.platform.unlink(&self.dir, temp);\n                    busy = true;', '                    busy = true;', DIRB),
  ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::partly_applied(', '            Err(_) if busy && renamed > 0 && false => sync().and(Err(Error::partly_applied(', DIRB),
  ('crates/store-io-engine/src/directory.rs', '                renamed,\n                NotWrittenCause::NameBusy,', '                renamed + 1,\n                NotWrittenCause::NameBusy,', DIRB),
@@ -3391,6 +3391,15 @@ M = [
  (CHECK_SRC, '    if identity_at(p, &src.inner.dir, &name(COPY_UNPROVED)?)?.is_some() {', '    if false && identity_at(p, &src.inner.dir, &name(COPY_UNPROVED)?)?.is_some() {', CHECKT),
  (CHECK_SRC, '                let before = if at % self.page == 0 { 0 } else { self.crc };', '                let before = if at % self.page == 0 { 0 } else { 0 & self.crc };', CHECK_LIB),
  (CHECK_SRC, 'Self::part(physical as u32, self.crc)', 'Self::part(physical as u32, !self.crc)', CHECKT),
+ ('crates/store-io-core/src/errno.rs', '            OsErrorSource::Win32 => raw.code == 32,', '            OsErrorSource::Win32 => raw.code == 5,', ERRNO_T),
+ ('crates/store-io-core/src/errno.rs', '            OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0043,', '            OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0022,', ERRNO_T),
+ # A queue's handles belong to the file, and a held name is busy.
+ ('crates/store-io-win/src/queue.rs', '                    e.held = None;\n', '', ["-p", "store-io-win", "--test", "ntfs"]),
+ ('crates/store-io-win/src/queue.rs', '                    e.held = Some(own);\n', '', ["-p", "store-io-win", "--test", "ntfs"]),
+ ('crates/store-io-win/src/queue.rs', '            file.forget(&self.own);', '            let _ = (&file, &self.own);', WIN_LIB),
+ ('crates/store-io-win/src/queue.rs', '            .or_else(|| self.own.upgrade())', '            .or_else(|| self.own.upgrade().filter(|_| false))', ["-p", "store-io-win", "--test", "ntfs"]),
+ ('crates/store-io-win/src/queue.rs', '        self.held.is_none() && self.own.strong_count() == 0', '        self.held.is_none() && false', ["-p", "store-io-win", "--test", "ntfs"]),
+ ('crates/store-io-win/src/file.rs', '                .position(|q| core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));', '                .position(|q| !core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));', WIN_LIB),
 ]
 
 def kill_stuck_tests():

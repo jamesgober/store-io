@@ -1036,10 +1036,11 @@ impl Directory {
     /// `NotWritten(TooLarge)` for `data` longer than [`Self::max_object`].
     /// `NotWritten`, `UnsafeDevice`, `Unverified`, `NoSpace` or `Io` before
     /// anything reached the device (the target is untouched).
-    /// `NotWritten(NameBusy)` (Windows) when the name is being removed by
-    /// another handle or process: the rename over it failed and changed
-    /// nothing, the new file is cleaned up, and the handle is not poisoned;
-    /// replace again. The name stays until the remover's handle closes, or
+    /// `NotWritten(NameBusy)` (Windows) when another handle or process holds
+    /// the name: the rename over it failed and changed nothing, the new
+    /// file is cleaned up, and the handle is not poisoned; replace again.
+    /// It has the file open without sharing deletes, or it is removing it:
+    /// a removed name stays until the remover's handle closes, or
     /// on a volume without POSIX delete semantics until the file's last
     /// handle closes, which may be another handle's cached reader of it
     /// (its [`Self::forget`] releases it).
@@ -1092,7 +1093,7 @@ impl Directory {
     /// allocating; `NotWritten(PoolExhausted)` or `NotWritten(QueueFull)`;
     /// `Io(Write)` when a write's submission is refused (nothing was
     /// written; the handle is not poisoned); `Poisoned` if the handle was
-    /// poisoned meanwhile. A rename meeting a name being removed by another
+    /// poisoned meanwhile. A rename meeting a name held by another
     /// handle or process (Windows, as for [`Self::replace`]) changed
     /// nothing; no later item is renamed, their new files are cleaned up,
     /// and the handle is not poisoned: `NotWritten(NameBusy)` with
@@ -1145,7 +1146,9 @@ impl Directory {
     ///
     /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
     /// cannot be flushed (nothing changed); `NotFound` (nothing changed);
-    /// `DurabilityUnknown` if the unlink or the directory flush failed (the
+    /// `NotWritten(NameBusy)` when another program has the file open without
+    /// sharing deletes (Windows; nothing changed, the handle not poisoned;
+    /// remove again); `DurabilityUnknown` if the unlink or the directory flush failed (the
     /// handle is poisoned); `Poisoned`; `NotWritten(InvalidName)` as for
     /// [`Self::replace`]. A remove takes no lock: it touches no temporary
     /// file. A replace and a remove of one name racing each other end in

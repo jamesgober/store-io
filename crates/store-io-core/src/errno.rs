@@ -309,6 +309,24 @@ pub fn is_delete_pending(raw: OsError) -> bool {
     }
 }
 
+/// Whether a rename over a name, or a remove of it, failed on Windows
+/// because another handle holds the name, with nothing changed: the file is
+/// being deleted ([`is_delete_pending`]), or some program has it open
+/// without sharing deletes (`ERROR_SHARING_VIOLATION` /
+/// `STATUS_SHARING_VIOLATION`, given before the names are touched). POSIX
+/// systems have neither, so never there.
+#[must_use]
+pub fn is_name_busy(raw: OsError) -> bool {
+    is_delete_pending(raw)
+        || match raw.source {
+            // ERROR_SHARING_VIOLATION = 32.
+            OsErrorSource::Win32 => raw.code == 32,
+            // STATUS_SHARING_VIOLATION.
+            OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0043,
+            OsErrorSource::Errno | OsErrorSource::Sim => false,
+        }
+}
+
 /// Whether a non-blocking lock attempt failed because another holder has
 /// the lock (as opposed to the file system being unable to lock at all,
 /// say `ENOLCK` or `EOPNOTSUPP`, which is a plain failure).
@@ -584,6 +602,14 @@ mod tests {
             code: 303,
             source: OsErrorSource::Sim,
         }));
+        // Busy: that, or open without sharing deletes.
+        for busy in [win(303), nt(0xC000_0056), win(32), nt(0xC000_0043)] {
+            assert!(is_name_busy(busy), "{busy:?}");
+        }
+        // 32 is EPIPE elsewhere.
+        for not in [win(5), win(33), nt(0xC000_0022), errno(32), errno(303)] {
+            assert!(!is_name_busy(not), "{not:?}");
+        }
     }
 
     #[test]

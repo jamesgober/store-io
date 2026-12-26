@@ -46,7 +46,7 @@ Every call blocks until its I/O is done (the `Submitter`, read streams and expor
 | `Store::open_with(path, StoreOptions) -> Result<Store>` | As `open`, with explicit options. |
 | `Store::open_readonly(path) -> Result<Store>` | Opens for reading and recovery with one handle that has no write rights, so it works on a read-only mount or a write-protected copy; nothing on disk changes. Takes the shared form of the ownership lock: other readers may open the store at the same time, and no writer runs meanwhile. |
 | `Store::open_readonly_with(path, StoreOptions) -> Result<Store>` | As `open_readonly`, with explicit options. |
-| `store.engine() -> &store_io::engine::Store<NativePlatform>` | The engine store underneath, for calls the facade does not wrap. |
+| `store.engine() -> &store_io::engine::Store<NativePlatform>` | The engine store underneath, for code written on the engine crate. With the feature `engine`, outside the promise (section 20). |
 | `store.append_region(name)` / `page_region(name)` / `slot(name)` | Looks up an existing region or slot. Never creates one. A name the region table holds but open could not use returns `Corruption` naming the region (`Truncated`, `HeaderCrc` or `Metadata`), never `NotFound`; `NotFound` also where the name is a region of another kind. |
 | `store.unavailable_regions() -> Vec<UnavailableRegion>` | Regions the region table names that open could not use, each with its name, id, kind and reason (`Unavailable`): the container is too short, neither header copy is valid, the header holds impossible values, belongs to another region, or says released. Empty for a healthy store. Their names stay reserved. Live: a repair removes its entry. |
 | `store.frozen() -> bool` | Allocation frozen: a table page is stale or lost (format 2). No provisioning, growth (within the capacity too), release or repair until no page is (`accept_page_rollback`), or copy the store (`copy_store` with `accept_stale_pages`). |
@@ -74,7 +74,7 @@ Every call blocks until its I/O is done (the `Submitter`, read streams and expor
 | `store.poison()` | Poisons the device's barrier domain on purpose: every later write and barrier fails. |
 | `store.volume() -> VolumeId` | The store's identity. |
 
-Names are 1 to 24 bytes with no NUL. `Store` derefs to `engine::Store<NativePlatform>`, so everything there is available.
+Names are 1 to 24 bytes with no NUL.
 
 ### `StoreOptions`
 
@@ -361,8 +361,8 @@ The variants' payloads: `NotWrittenCause` (above); `CorruptionKind` (the `Corrup
 
 ## 12. The engine and platforms
 
-- `store_io::engine` is the generic engine (`engine::Store<P>` and friends) over any `Platform`, including the deterministic simulator used by store-io's own tests.
-- `NativePlatform` is `store_io_win::WinPlatform` on Windows and `store_io_posix::PosixPlatform` on Linux and macOS. On macOS the store's class needs an internal device (DiskArbitration and IOKit; `DeviceNotInternal` otherwise), every flush is `F_FULLFSYNC`, and nothing is power-safe ([Platforms](./PLATFORMS.md), section 5). On other targets only the shared types compile.
+- With the feature `engine` (off by default, and outside the promise of section 20): `store_io::engine` is the generic engine (`engine::Store<P>` and friends) over any `Platform`, including the deterministic simulator used by store-io's own tests; `NativePlatform` names the backend; `store.engine()`, `Store::from` and `engine::Store::from` go between a `Store` and the engine's.
+- The native backend is `store_io_win::WinPlatform` on Windows and `store_io_posix::PosixPlatform` on Linux and macOS. On macOS the store's class needs an internal device (DiskArbitration and IOKit; `DeviceNotInternal` otherwise), every flush is `F_FULLFSYNC`, and nothing is power-safe ([Platforms](./PLATFORMS.md), section 5). On other targets only the shared types compile.
 - The engine layer: `Store::submitter(SubmitterConfig)` returns a `Submitter`, which keeps many operations in flight from one thread with owned buffers and completion tags ([GUIDE section 13](GUIDE.md#13-many-operations-from-one-thread-the-submitter)). Its types are in `store_io::submit`:
   - `SubmitterConfig`, `MAX_DEPTH`;
   - `WriteMode` (`Plain`, `Durable`);
@@ -406,7 +406,7 @@ Exit status: 0 done, 1 failed (the error on standard error), 2 the command line 
 | Item | Description |
 |---|---|
 | `StoreSet::new(stores) -> Result<StoreSet>` | Writable stores (the caller keeps its handles; stores on one device are allowed, and flushed separately). Refused: the same open store twice, or two stores with one volume id (a container copied by another tool), `NotWritten(Overlap)`; a read-only store `NotWritten(ReadOnly)`; more than `MAX_SET_STORES` (65,536) `NotWritten(InvalidOptions)`. |
-| `len()`, `is_empty()`, `iter()`, `set[i]` | The stores, in set order, as engine stores (`store_io::engine::Store<NativePlatform>`, what a `Store` derefs to). |
+| `len()`, `is_empty()`, `iter()`, `set[i]` | The stores, in set order. |
 | `barrier(&[&WriteTicket]) -> Result<Vec<DurableReceipt>>` | Every ticket made durable, each store flushed at most once (none for a power-safe store unless a region forces data sync, or where a finished flush already covers it), every store flushed even if one fails; the first failing ticket's error. |
 | `barrier_each(&[&WriteTicket]) -> Result<Vec<Result<DurableReceipt>>>` | One result per ticket, for a quorum: a store's failure is its own. The outer error only for a ticket of no store in the set (`NotWritten(ForeignPosition)`, nothing flushed); per ticket `NotReady` (released), `StaleGeneration` (recycled), `Poisoned`, `DurabilityUnknown` (a store whose flush failed on its flush thread may answer `Poisoned`, the failed flush as its first cause). |
 | `distinct(i, j) -> bool` | Whether stores `i` and `j` share no physical device, read afresh (false when either identity is incomplete). |
@@ -415,7 +415,7 @@ Exit status: 0 done, 1 failed (the error on standard error), 2 the command line 
 | `append_after(&AppendRegion, &deps, bytes)`, `write_after(&PageRegion, &deps, pos, bytes)` | Dependent writes with dependencies on any store of the set checked as the region's own store's are; a region of a store outside the set `NotWritten(ForeignPosition)`. |
 | `stats() -> SetStats` | `barriers`; `stores` (stores waited on: each with a ticket that became ready, flushed or not); `sleeps` (waits for a flush thread's answer); `fallbacks` (stores flushed on the calling thread because no flush thread took them). |
 
-A `Submitter` has `append_after_in(&set, &region, &deps, buf, mode, tag)` and `write_after_in(&set, &region, &deps, pos, buf, mode, tag)`: refused with the buffer unless its own store is in the set.
+Through a `Submitter`: `set.submit_append_after(&mut submitter, &region, &deps, buf, mode, tag)` and `set.submit_write_after(&mut submitter, &region, &deps, pos, buf, mode, tag)`, refused with the buffer unless the submitter's store is in the set.
 
 ---
 
@@ -581,12 +581,11 @@ From 1.0, the SemVer promise covers the `store-io` crate: every item its root an
 
 It does not cover `store_io::engine`, or the other crates (`store-io-core`, `-engine`, `-format`, `-platform`, `-buf`, `-posix`, `-win`, `-sim`, `-conformance`). They are the parts `store-io` is built from, released together under one version, and a minor release may change them. If you use one directly, to write a platform backend or a test on the simulator, pin it exactly (`=1.2.3`).
 
-A type of theirs that `store-io` exports is covered as exported there, with the methods it gives you. Every type a covered signature names is exported; `dev/tools/api_names.py` checks that against the compiler's own listing. The exceptions name nothing you need:
+Outside it too is all that the feature `engine` adds: `store_io::engine`, `NativePlatform`, `Store::engine()` and the conversions between a `Store` and the engine's. The feature is off by default.
 
-- `Store`, `StoreSet` and `Directory` deref to an engine type. What you reach through them is covered: the methods, and passing `&set` where a call takes the engine's set. The engine type's own name is not.
-- `Store::engine()` and the conversions between a `Store` and the engine's are the way out to that crate, for code written on it.
-- `NativePlatform` is a name to give the engine crate. What it can do is the platform layer's.
-- The aliases that fix an engine type to `NativePlatform` are bounded by the platform layer's traits, which no caller names.
+A type of those crates that `store-io` exports is covered as exported there, with every method it gives you: `AppendRegion`, `Submitter` and `StoreOptions` are the engine's own types under `store-io`'s name.
+
+`dev/api.txt` lists all that is covered, every item with its signature, on Windows, Linux and macOS. `dev/tools/api_names.py` writes it from the compiler's own output, and CI fails when the code and the file differ, or when a signature names a type of ours you could not name. What it names and you never do: the platform layer's traits, as bounds on the parameter that names like `AppendRegion` fix.
 
 ### Types that may gain members
 
@@ -603,7 +602,7 @@ A `match` on such an enum needs a wildcard arm. Make it the safe side: treat a c
 | `RegionKind` | | not your region: leave it alone |
 | `Error` | | as `DurabilityUnknown`: what was written may or may not be there |
 
-The fields of a variant are fixed, except where its own pattern must end with `..` (the compiler says so): those of `Error` without a `ctx` or `first` (which can grow themselves), of `Repair`, and `ScanItem::Unreadable`. What a later release has to add to another one goes into the struct that carries it, or into a new variant.
+The fields of a variant are fixed, except where its own pattern must end with `..` (the compiler says so): those of `Error` without a `ctx` or `first` (which can grow themselves), of `Repair`, and `ScanItem::Unreadable`. What a later release has to add to another one goes into the struct that carries it, or into a new variant. `Error::Locked` has no fields and gets none; `ScanItem::Data` is a range's bytes and where they start, and stays that.
 
 These cannot grow, and why:
 

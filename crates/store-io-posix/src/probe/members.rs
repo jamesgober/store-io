@@ -150,12 +150,12 @@ fn standing(d: &DeviceFacts) -> u8 {
 }
 
 /// A bus the decision refuses outranks one it does not; one not known here
-/// stands with the refused.
+/// stands between them, so it hides neither.
 fn bus_standing(b: Bus) -> u8 {
     match b {
         Bus::Ram => 0,
-        Bus::Nvme | Bus::Sata | Bus::Scsi | Bus::Unknown => 2,
-        _ => 1,
+        Bus::Nvme | Bus::Sata | Bus::Scsi | Bus::Unknown => 3,
+        _ => 2,
     }
 }
 

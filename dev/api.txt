@@ -1,0 +1,2153 @@
+const fn store_io::DurabilityClass::allows_durable(self: Self) -> bool
+const fn store_io::DurabilityClass::at_least(self: Self, floor: Self) -> bool
+const fn store_io::DurabilityClass::needs_flush(self: Self) -> bool
+const fn store_io::DurableOpen::proceeds(self: Self) -> bool
+const fn store_io::Error::already_exists(what: store_io::Named) -> Self
+const fn store_io::Error::not_found(what: store_io::Named) -> Self
+const fn store_io::Error::partly_applied(done: usize, cause: store_io::NotWrittenCause) -> Self
+const fn store_io::Error::unsafe_device(reasons: store_io::ReasonSet) -> Self
+const fn store_io::Error::unsupported(what: store_io::Capability) -> Self
+const fn store_io::Error::unverified(missing: store_io::MissingSet, reasons: store_io::ReasonSet) -> Self
+const fn store_io::ErrorContext::new(region: core::option::Option<store_io::RegionId>, range: core::option::Option<store_io::ByteRange>) -> Self
+const fn store_io::FillPattern::is_zeros(self: Self) -> bool
+const fn store_io::FirstCause::new(op: core::option::Option<store_io::Op>, raw: core::option::Option<store_io::OsError>) -> Self
+const fn store_io::Generation::from_raw(raw: u64) -> core::option::Option<Self>
+const fn store_io::Generation::get(self: Self) -> u64
+const fn store_io::Generation::next(self: Self) -> core::option::Option<Self>
+const fn store_io::IoClass::is_background(self: Self) -> bool
+const fn store_io::IoClass::is_commit(self: Self) -> bool
+const fn store_io::MissingSet::is_empty(self: &Self) -> bool
+const fn store_io::MissingSet::len(self: &Self) -> u32
+const fn store_io::MissingSet::new() -> Self
+const fn store_io::MissingSet::union(self: Self, other: Self) -> Self
+const fn store_io::ReceiptLabel::is_backed(self: Self) -> bool
+const fn store_io::RegionId::from_raw(raw: u64) -> Self
+const fn store_io::RegionId::get(self: Self) -> u64
+const fn store_io::RegionOptions::max_size(self: &Self) -> core::option::Option<u64>
+const fn store_io::RegionOptions::size(self: &Self) -> u64
+const fn store_io::RegionOptions::with_max_size(self: Self, bytes: u64) -> Self
+const fn store_io::RegionOptions::with_size(self: Self, bytes: u64) -> Self
+const fn store_io::ShadowOptions::new(pages: u32) -> Self
+const fn store_io::ShadowOptions::page_size(self: &Self) -> core::option::Option<u32>
+const fn store_io::ShadowOptions::pages(self: &Self) -> u32
+const fn store_io::ShadowOptions::reserve(self: &Self) -> core::option::Option<u32>
+const fn store_io::ShadowOptions::with_page_size(self: Self, bytes: u32) -> Self
+const fn store_io::ShadowOptions::with_pages(self: Self, pages: u32) -> Self
+const fn store_io::ShadowOptions::with_reserve(self: Self, pages: u32) -> Self
+const fn store_io::Trust::with_attestation(self: Self, attestation: store_io::CertId) -> Self
+const fn store_io::Trust::with_certificate(self: Self, certificate: store_io::CertId) -> Self
+const fn store_io::Trust::with_override_refusal(self: Self, override_refusal: bool) -> Self
+const fn store_io::VolumeId::as_bytes(self: &Self) -> &[u8; 16]
+const fn store_io::VolumeId::from_bytes(bytes: [u8; 16]) -> Self
+const fn store_io::observe::enabled() -> bool
+const store_io::CONTAINER: &str
+const store_io::COPYING: &str
+const store_io::COPY_LOCK: &str
+const store_io::DirectoryOptions::DEFAULT_MAX_OBJECT: u64
+const store_io::Generation::FIRST: Self
+const store_io::MAX_SET_STORES: usize
+const store_io::REGIONS_INFO: &str
+const store_io::SWAP_LOCK: &str
+const store_io::observe::SAMPLE: u32
+const store_io::submit::MAX_DEPTH: u32
+enum store_io::Capability  (can grow)
+enum store_io::CorruptionKind  (can grow)
+enum store_io::DurabilityClass  (can grow)
+enum store_io::DurableOpen  (can grow)
+enum store_io::Error  (can grow)
+enum store_io::FillPattern  (can grow)
+enum store_io::Healed  (can grow)
+enum store_io::IoClass  (can grow)
+enum store_io::IoInterface  (can grow)
+enum store_io::LinuxTier  (can grow)
+enum store_io::Missing  (can grow)
+enum store_io::Named  (can grow)
+enum store_io::NodePlacement  (can grow)
+enum store_io::NotWrittenCause  (can grow)
+enum store_io::NumaPolicy  (can grow)
+enum store_io::Op  (can grow)
+enum store_io::OsErrorSource  (can grow)
+enum store_io::Reason  (can grow)
+enum store_io::ReceiptLabel  (can grow)
+enum store_io::RegionKind  (can grow)
+enum store_io::Repair  (can grow)
+enum store_io::ReserveTag  (can grow)
+enum store_io::ScanItem<'a>
+enum store_io::ShadowCause  (can grow)
+enum store_io::ShadowLoss  (can grow)
+enum store_io::ShareBlocks  (can grow)
+enum store_io::SinkError  (can grow)
+enum store_io::SlotDamage  (can grow)
+enum store_io::Unavailable  (can grow)
+enum store_io::evidence::Bus  (can grow)
+enum store_io::evidence::DeviceNode  (can grow)
+enum store_io::evidence::FsKind  (can grow)
+enum store_io::evidence::Hypervisor  (can grow)
+enum store_io::evidence::OsCacheMode  (can grow)
+enum store_io::evidence::PlatformKind  (can grow)
+enum store_io::evidence::Privilege  (can grow)
+enum store_io::evidence::SharedExtents  (can grow)
+enum store_io::evidence::StackLayer  (can grow)
+enum store_io::evidence::Tri
+enum store_io::observe::Counter  (can grow)
+enum store_io::observe::Stage  (can grow)
+enum store_io::submit::Done  (can grow)
+enum store_io::submit::WriteMode  (can grow)
+fn store_io::AppendBatch::append(self: &mut Self, data: &[u8]) -> core::result::Result<u64, store_io::Error>
+fn store_io::AppendBatch::append_with(self: &mut Self, len: usize, fill: impl core::ops::function::FnOnce(&mut [u8])) -> core::result::Result<u64, store_io::Error>
+fn store_io::AppendBatch::bytes(self: &Self) -> u64
+fn store_io::AppendBatch::clear(self: &mut Self)
+fn store_io::AppendBatch::commit(self: &mut Self) -> core::result::Result<(store_io::RegionPos, store_io::DurableReceipt), store_io::Error>
+fn store_io::AppendBatch::is_empty(self: &Self) -> bool
+fn store_io::AppendBatch::len(self: &Self) -> usize
+fn store_io::AppendBatch::max_in_place(self: &Self) -> usize
+fn store_io::AppendBatch::write(self: &mut Self) -> core::result::Result<(store_io::RegionPos, store_io::WriteTicket), store_io::Error>
+fn store_io::AppendRegion::append(self: &Self, data: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
+fn store_io::AppendRegion::append_after(self: &Self, deps: &[store_io::DurableReceipt], data: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
+fn store_io::AppendRegion::append_durable(self: &Self, data: &[u8]) -> core::result::Result<(store_io::RegionPos, store_io::DurableReceipt), store_io::Error>
+fn store_io::AppendRegion::batch(self: &Self) -> store_io::AppendBatch<P>
+fn store_io::AppendRegion::block_size(self: &Self) -> u64
+fn store_io::AppendRegion::capacity(self: &Self) -> u64
+fn store_io::AppendRegion::combining(self: &Self) -> core::result::Result<store_io::CombiningRegion<P>, store_io::Error>
+fn store_io::AppendRegion::durable_through(self: &Self) -> u64
+fn store_io::AppendRegion::force_data_sync(self: &Self) -> bool
+fn store_io::AppendRegion::generation(self: &Self) -> store_io::Generation
+fn store_io::AppendRegion::grow(self: &Self, new_size: u64) -> core::result::Result<u64, store_io::Error>
+fn store_io::AppendRegion::is_empty(self: &Self) -> bool
+fn store_io::AppendRegion::len(self: &Self) -> u64
+fn store_io::AppendRegion::read(self: &Self, offset: u64, out: &mut [u8]) -> core::result::Result<usize, store_io::Error>
+fn store_io::AppendRegion::read_stream(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
+fn store_io::AppendRegion::read_stream_with(self: &Self, range: core::ops::range::Range<u64>, opts: store_io::StreamOptions) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
+fn store_io::AppendRegion::recycle(self: &Self) -> core::result::Result<Self, store_io::Error>
+fn store_io::AppendRegion::release(self: Self) -> core::result::Result<(), store_io::Error>
+fn store_io::AppendRegion::resume_at(self: &Self, offset: u64) -> core::result::Result<u64, store_io::Error>
+fn store_io::AppendRegion::scan(self: &Self, from: u64, visit: impl core::ops::function::FnMut(store_io::ScanItem<'_>) -> core::ops::control_flow::ControlFlow<()>) -> core::result::Result<store_io::ScanSummary, store_io::Error>
+fn store_io::AppendRegion::scan_with(self: &Self, from: u64, opts: store_io::ScanOptions, visit: impl core::ops::function::FnMut(store_io::ScanItem<'_>) -> core::ops::control_flow::ControlFlow<()>) -> core::result::Result<store_io::ScanSummary, store_io::Error>
+fn store_io::AppendRegion::set_force_data_sync(self: &Self, on: bool)
+fn store_io::AppendRegion::stream_range(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::StreamRange<'_, P>, store_io::Error>
+fn store_io::AppendRegion::sync_through(self: &Self, ticket: &store_io::WriteTicket) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
+fn store_io::AppendRegion::tail(self: &Self) -> u64
+fn store_io::Chunk::bytes(self: &Self) -> &[u8]
+fn store_io::Chunk::offset(self: &Self) -> u64
+fn store_io::Chunk::range_index(self: &Self) -> usize
+fn store_io::ClassDecision::needs_flush(self: &Self) -> bool
+fn store_io::CombiningRegion::append(self: &Self, data: &[u8]) -> core::result::Result<store_io::Packed, store_io::Error>
+fn store_io::CombiningRegion::flush_through(self: &Self, p: &store_io::Packed) -> core::result::Result<store_io::WriteTicket, store_io::Error>
+fn store_io::CombiningRegion::max_record(self: &Self) -> usize
+fn store_io::CombiningRegion::read(self: &Self, offset: u64, out: &mut [u8]) -> core::result::Result<usize, store_io::Error>
+fn store_io::CombiningRegion::region(self: &Self) -> &store_io::AppendRegion<P>
+fn store_io::CombiningRegion::sync_through(self: &Self, p: &store_io::Packed) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
+fn store_io::CopyLosses::is_empty(self: &Self) -> bool
+fn store_io::CopyOptions::with_accept_stale_pages(self: Self, accept_stale_pages: bool) -> Self
+fn store_io::CopyOptions::with_share(self: Self, share: store_io::ShareBlocks) -> Self
+fn store_io::CopyOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
+fn store_io::CopyReport::losses(self: &Self) -> store_io::CopyLosses
+fn store_io::Directory::class(self: &Self) -> core::option::Option<store_io::DurabilityClass>
+fn store_io::Directory::decision(self: &Self) -> core::option::Option<&store_io::ClassDecision>
+fn store_io::Directory::forget(self: &Self, name: &str)
+fn store_io::Directory::max_object(self: &Self) -> u64
+fn store_io::Directory::open(path: impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, store_io::Error>
+fn store_io::Directory::open_with(path: impl core::convert::AsRef<std::path::Path>, opts: store_io::DirectoryOptions) -> core::result::Result<Self, store_io::Error>
+fn store_io::Directory::read(self: &Self, name: &str) -> core::result::Result<alloc::vec::Vec<u8>, store_io::Error>
+fn store_io::Directory::remove(self: &Self, name: &str) -> core::result::Result<(), store_io::Error>
+fn store_io::Directory::replace(self: &Self, name: &str, data: &[u8]) -> core::result::Result<(), store_io::Error>
+fn store_io::Directory::replace_batch(self: &Self, items: &[(&str, &[u8])]) -> core::result::Result<(), store_io::BatchError>
+fn store_io::Directory::sync(self: &Self) -> core::result::Result<(), store_io::Error>
+fn store_io::DirectoryOptions::with_create(self: Self, create: bool) -> Self
+fn store_io::DirectoryOptions::with_max_object(self: Self, max: u64) -> Self
+fn store_io::DirectoryOptions::with_open_budget(self: Self, n: usize) -> Self
+fn store_io::DirectoryOptions::with_trust(self: Self, trust: store_io::Trust) -> Self
+fn store_io::DurableReceipt::class(self: &Self) -> store_io::DurabilityClass
+fn store_io::DurableReceipt::covers(self: &Self, t: &store_io::WriteTicket) -> bool
+fn store_io::DurableReceipt::data_synced(self: &Self) -> bool
+fn store_io::DurableReceipt::durable_through(self: &Self) -> u64
+fn store_io::DurableReceipt::generation(self: &Self) -> store_io::Generation
+fn store_io::DurableReceipt::is_prefix(self: &Self) -> bool
+fn store_io::DurableReceipt::label(self: &Self) -> store_io::ReceiptLabel
+fn store_io::DurableReceipt::region(self: &Self) -> store_io::RegionId
+fn store_io::DurableReceipt::untorn(self: &Self) -> bool
+fn store_io::DurableReceipt::volume(self: &Self) -> store_io::VolumeId
+fn store_io::ExportHeader::from_bytes(bytes: &[u8]) -> core::result::Result<Self, store_io::Error>
+fn store_io::ExportHeader::to_bytes(self: &Self) -> core::result::Result<alloc::vec::Vec<u8>, store_io::Error>
+fn store_io::ExportOptions::with_accept_stale_pages(self: Self, accept_stale_pages: bool) -> Self
+fn store_io::ExportOptions::with_depth(self: Self, depth: usize) -> Self
+fn store_io::ExportOptions::with_regions(self: Self, regions: alloc::vec::Vec<alloc::string::String>) -> Self
+fn store_io::ExportSink::begin(self: &mut Self, header: &store_io::ExportHeader) -> core::result::Result<(), store_io::SinkError>  (required)
+fn store_io::ExportSink::data(self: &mut Self, chunk: store_io::Chunk) -> core::result::Result<(), store_io::SinkError>  (required)
+fn store_io::ExportSink::end_region(self: &mut Self) -> core::result::Result<(), store_io::SinkError>  (required)
+fn store_io::ExportSink::finish(self: &mut Self) -> core::result::Result<(), store_io::SinkError>  (required)
+fn store_io::ExportSink::region(self: &mut Self, info: &store_io::RegionInfo) -> core::result::Result<(), store_io::SinkError>  (required)
+fn store_io::ExportSink::settle(self: &mut Self) -> core::result::Result<(), store_io::SinkError>  (has a default)
+fn store_io::FileSink::create(platform: P, dir: &std::path::Path, opts: store_io::FileSinkOptions) -> core::result::Result<Self, store_io::Error>
+fn store_io::FileSinkOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
+fn store_io::FileSinkOptions::with_sync_batch(self: Self, sync_batch: usize) -> Self
+fn store_io::FileSource::open(platform: P, dir: &std::path::Path, opts: store_io::FileSourceOptions) -> core::result::Result<Self, store_io::Error>
+fn store_io::FileSourceOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
+fn store_io::FillPattern::to_u8(self: Self) -> u8
+fn store_io::ImportError::from_error(error: store_io::Error) -> Self
+fn store_io::ImportOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
+fn store_io::ImportSource::header(self: &mut Self) -> core::result::Result<store_io::ExportHeader, store_io::SinkError>  (required)
+fn store_io::ImportSource::next_region(self: &mut Self) -> core::result::Result<core::option::Option<store_io::RegionInfo>, store_io::SinkError>  (required)
+fn store_io::ImportSource::read(self: &mut Self, buf: &mut [u8]) -> core::result::Result<usize, store_io::SinkError>  (required)
+fn store_io::IoPath::new(interface: store_io::IoInterface, reason: impl core::convert::Into<alloc::string::String>) -> Self
+fn store_io::MissingSet::contains(self: &Self, v: T) -> bool
+fn store_io::MissingSet::insert(self: &mut Self, v: T)
+fn store_io::MissingSet::iter(self: &Self) -> impl core::iter::traits::iterator::Iterator<Item = T> + '_
+fn store_io::MissingSet::with(self: Self, v: T) -> Self
+fn store_io::NumaReport::flush_thread(self: &Self) -> store_io::NodePlacement
+fn store_io::Packed::end(self: &Self) -> u64
+fn store_io::Packed::generation(self: &Self) -> store_io::Generation
+fn store_io::Packed::offset(self: &Self) -> u64
+fn store_io::PageBatch::clear(self: &mut Self)
+fn store_io::PageBatch::commit(self: &mut Self) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
+fn store_io::PageBatch::is_empty(self: &Self) -> bool
+fn store_io::PageBatch::len(self: &Self) -> usize
+fn store_io::PageBatch::write(self: &mut Self, pos: store_io::RegionPos, data: &[u8]) -> core::result::Result<(), store_io::Error>
+fn store_io::PageBatch::write_with(self: &mut Self, pos: store_io::RegionPos, len: usize, fill: impl core::ops::function::FnOnce(&mut [u8])) -> core::result::Result<(), store_io::Error>
+fn store_io::PageRegion::batch(self: &Self) -> store_io::PageBatch<P>
+fn store_io::PageRegion::block_size(self: &Self) -> u64
+fn store_io::PageRegion::capacity(self: &Self) -> u64
+fn store_io::PageRegion::force_data_sync(self: &Self) -> bool
+fn store_io::PageRegion::generation(self: &Self) -> store_io::Generation
+fn store_io::PageRegion::grow(self: &Self, new_size: u64) -> core::result::Result<u64, store_io::Error>
+fn store_io::PageRegion::is_empty(self: &Self) -> bool
+fn store_io::PageRegion::len(self: &Self) -> u64
+fn store_io::PageRegion::pos(self: &Self, offset: u64) -> core::result::Result<store_io::RegionPos, store_io::Error>
+fn store_io::PageRegion::read(self: &Self, pos: store_io::RegionPos, out: &mut [u8]) -> core::result::Result<usize, store_io::Error>
+fn store_io::PageRegion::read_stream(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
+fn store_io::PageRegion::read_stream_with(self: &Self, range: core::ops::range::Range<u64>, opts: store_io::StreamOptions) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
+fn store_io::PageRegion::recycle(self: &Self) -> core::result::Result<Self, store_io::Error>
+fn store_io::PageRegion::release(self: Self) -> core::result::Result<(), store_io::Error>
+fn store_io::PageRegion::scan(self: &Self, from: u64, visit: impl core::ops::function::FnMut(store_io::ScanItem<'_>) -> core::ops::control_flow::ControlFlow<()>) -> core::result::Result<store_io::ScanSummary, store_io::Error>
+fn store_io::PageRegion::scan_with(self: &Self, from: u64, opts: store_io::ScanOptions, visit: impl core::ops::function::FnMut(store_io::ScanItem<'_>) -> core::ops::control_flow::ControlFlow<()>) -> core::result::Result<store_io::ScanSummary, store_io::Error>
+fn store_io::PageRegion::set_force_data_sync(self: &Self, on: bool)
+fn store_io::PageRegion::stream_range(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::StreamRange<'_, P>, store_io::Error>
+fn store_io::PageRegion::sync_through(self: &Self, ticket: &store_io::WriteTicket) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
+fn store_io::PageRegion::write(self: &Self, pos: store_io::RegionPos, data: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
+fn store_io::PageRegion::write_after(self: &Self, deps: &[store_io::DurableReceipt], pos: store_io::RegionPos, data: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
+fn store_io::PageRegion::write_durable(self: &Self, pos: store_io::RegionPos, data: &[u8]) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
+fn store_io::ReadStream::cancel(self: Self) -> core::result::Result<(), store_io::Error>
+fn store_io::RegionInfo::from_bytes(bytes: &[u8], block_size: u64) -> core::result::Result<Self, store_io::Error>
+fn store_io::RegionInfo::stream_len(self: &Self) -> u64
+fn store_io::RegionInfo::to_bytes(self: &Self) -> core::result::Result<alloc::vec::Vec<u8>, store_io::Error>
+fn store_io::RegionInfo::validate(self: &Self, block_size: u64) -> core::result::Result<(), store_io::Error>
+fn store_io::RegionOptions::validate(self: &Self) -> core::result::Result<(), store_io::Error>
+fn store_io::RegionPos::generation(self: &Self) -> store_io::Generation
+fn store_io::RegionPos::offset(self: &Self) -> u64
+fn store_io::RegionPos::region(self: &Self) -> store_io::RegionId
+fn store_io::Registrar::register(self: &Self, base: core::ptr::non_null::NonNull<u8>, len: usize)  (has a default)
+fn store_io::Registrar::unregister(self: &Self, base: core::ptr::non_null::NonNull<u8>, len: usize)  (has a default)
+fn store_io::Reservation::provision_append_region(self: &mut Self, name: &str, size: u64) -> core::result::Result<store_io::AppendRegion<P>, store_io::Error>
+fn store_io::Reservation::provision_append_region_default(self: &mut Self, name: &str) -> core::result::Result<store_io::AppendRegion<P>, store_io::Error>
+fn store_io::Reservation::provision_append_region_with(self: &mut Self, name: &str, opts: store_io::RegionOptions) -> core::result::Result<store_io::AppendRegion<P>, store_io::Error>
+fn store_io::Reservation::provision_page_region(self: &mut Self, name: &str, size: u64) -> core::result::Result<store_io::PageRegion<P>, store_io::Error>
+fn store_io::Reservation::provision_page_region_default(self: &mut Self, name: &str) -> core::result::Result<store_io::PageRegion<P>, store_io::Error>
+fn store_io::Reservation::provision_page_region_with(self: &mut Self, name: &str, opts: store_io::RegionOptions) -> core::result::Result<store_io::PageRegion<P>, store_io::Error>
+fn store_io::Reservation::provision_slot(self: &mut Self, name: &str) -> core::result::Result<store_io::Slot<P>, store_io::Error>
+fn store_io::Reservation::remaining(self: &Self) -> u64
+fn store_io::Reservation::tag(self: &Self) -> u32
+fn store_io::ScanOptions::class(self: &Self) -> store_io::IoClass
+fn store_io::ScanOptions::with_class(self: Self, class: store_io::IoClass) -> Self
+fn store_io::ShadowRegion::accept_rollback(self: &Self) -> core::result::Result<u64, store_io::Error>
+fn store_io::ShadowRegion::begin(self: &Self) -> core::result::Result<store_io::ShadowTransaction<P>, store_io::Error>
+fn store_io::ShadowRegion::free_pages(self: &Self) -> u32
+fn store_io::ShadowRegion::generation(self: &Self) -> store_io::Generation
+fn store_io::ShadowRegion::is_read_only(self: &Self) -> bool
+fn store_io::ShadowRegion::name(self: &Self) -> &str
+fn store_io::ShadowRegion::oldest_snapshot(self: &Self) -> core::option::Option<u64>
+fn store_io::ShadowRegion::page_size(self: &Self) -> usize
+fn store_io::ShadowRegion::pages(self: &Self) -> u32
+fn store_io::ShadowRegion::physical(self: &Self) -> u32
+fn store_io::ShadowRegion::release(self: Self) -> core::result::Result<(), store_io::Error>
+fn store_io::ShadowRegion::rollback(self: &Self) -> core::option::Option<store_io::ShadowRollback>
+fn store_io::ShadowRegion::snapshot(self: &Self) -> core::result::Result<store_io::ShadowSnapshot<P>, store_io::Error>
+fn store_io::ShadowRegion::version(self: &Self) -> u64
+fn store_io::ShadowSnapshot::log_position(self: &Self) -> core::option::Option<u64>
+fn store_io::ShadowSnapshot::read(self: &Self, page: u32, out: &mut [u8]) -> core::result::Result<(), store_io::Error>
+fn store_io::ShadowSnapshot::root(self: &Self) -> &[u8]
+fn store_io::ShadowSnapshot::version(self: &Self) -> u64
+fn store_io::ShadowTransaction::base_version(self: &Self) -> u64
+fn store_io::ShadowTransaction::commit(self: Self, root: &[u8]) -> core::result::Result<store_io::ShadowCommit, store_io::Error>
+fn store_io::ShadowTransaction::commit_at(self: Self, root: &[u8], log_position: u64) -> core::result::Result<store_io::ShadowCommit, store_io::Error>
+fn store_io::ShadowTransaction::read(self: &Self, page: u32, out: &mut [u8]) -> core::result::Result<(), store_io::Error>
+fn store_io::ShadowTransaction::write(self: &mut Self, page: u32, data: &[u8]) -> core::result::Result<(), store_io::Error>
+fn store_io::Slot::capacity(self: &Self) -> usize
+fn store_io::Slot::commit(self: &Self, data: &[u8]) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
+fn store_io::Slot::force_data_sync(self: &Self) -> bool
+fn store_io::Slot::read(self: &Self) -> core::option::Option<alloc::vec::Vec<u8>>
+fn store_io::Slot::set_force_data_sync(self: &Self, on: bool)
+fn store_io::Store::accept_page_rollback(self: &Self, pages: &[u32]) -> core::result::Result<(), store_io::Error>
+fn store_io::Store::append_region(self: &Self, name: &str) -> core::result::Result<store_io::AppendRegion, store_io::Error>
+fn store_io::Store::commit_hold(self: &Self) -> store_io::CommitHold
+fn store_io::Store::create(path: impl core::convert::AsRef<std::path::Path>, opts: store_io::StoreOptions) -> core::result::Result<Self, store_io::Error>
+fn store_io::Store::domain_stats(self: &Self) -> store_io::DomainStats
+fn store_io::Store::export(self: &Self, sink: &mut dyn store_io::ExportSink) -> core::result::Result<store_io::ExportReport, alloc::boxed::Box<store_io::ExportError>>
+fn store_io::Store::export_with(self: &Self, sink: &mut dyn store_io::ExportSink, opts: store_io::ExportOptions) -> core::result::Result<store_io::ExportReport, alloc::boxed::Box<store_io::ExportError>>
+fn store_io::Store::extent_of(self: &Self, data_size: u64) -> core::option::Option<u64>
+fn store_io::Store::frozen(self: &Self) -> bool
+fn store_io::Store::io_path(self: &Self) -> store_io::IoPath
+fn store_io::Store::observe(self: &Self) -> store_io::observe::Snapshot
+fn store_io::Store::oldest_outstanding(self: &Self) -> core::option::Option<store_io::Outstanding>
+fn store_io::Store::open(path: impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, store_io::Error>
+fn store_io::Store::open_readonly(path: impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, store_io::Error>
+fn store_io::Store::open_readonly_with(path: impl core::convert::AsRef<std::path::Path>, opts: store_io::StoreOptions) -> core::result::Result<Self, store_io::Error>
+fn store_io::Store::open_with(path: impl core::convert::AsRef<std::path::Path>, opts: store_io::StoreOptions) -> core::result::Result<Self, store_io::Error>
+fn store_io::Store::page_region(self: &Self, name: &str) -> core::result::Result<store_io::PageRegion, store_io::Error>
+fn store_io::Store::poison(self: &Self)
+fn store_io::Store::poisoned(self: &Self) -> core::option::Option<store_io::FirstCause>
+fn store_io::Store::prefetch(self: &Self, ranges: &[store_io::StreamRange<'_>], opts: store_io::StreamOptions) -> core::result::Result<store_io::ReadStream, store_io::Error>
+fn store_io::Store::provision_append_region(self: &Self, name: &str, size: u64) -> core::result::Result<store_io::AppendRegion, store_io::Error>
+fn store_io::Store::provision_append_region_default(self: &Self, name: &str) -> core::result::Result<store_io::AppendRegion, store_io::Error>
+fn store_io::Store::provision_append_region_with(self: &Self, name: &str, opts: store_io::RegionOptions) -> core::result::Result<store_io::AppendRegion, store_io::Error>
+fn store_io::Store::provision_page_region(self: &Self, name: &str, size: u64) -> core::result::Result<store_io::PageRegion, store_io::Error>
+fn store_io::Store::provision_page_region_default(self: &Self, name: &str) -> core::result::Result<store_io::PageRegion, store_io::Error>
+fn store_io::Store::provision_page_region_with(self: &Self, name: &str, opts: store_io::RegionOptions) -> core::result::Result<store_io::PageRegion, store_io::Error>
+fn store_io::Store::provision_shadow_region(self: &Self, name: &str, pages: u32) -> core::result::Result<store_io::ShadowRegion, store_io::Error>
+fn store_io::Store::provision_shadow_region_with(self: &Self, name: &str, opts: store_io::ShadowOptions) -> core::result::Result<store_io::ShadowRegion, store_io::Error>
+fn store_io::Store::provision_slot(self: &Self, name: &str) -> core::result::Result<store_io::Slot, store_io::Error>
+fn store_io::Store::qos(self: &Self) -> store_io::QosReport
+fn store_io::Store::regions(self: &Self) -> alloc::vec::Vec<store_io::RegionEntry>
+fn store_io::Store::release_unavailable(self: &Self, id: store_io::RegionId) -> core::result::Result<(), store_io::Error>
+fn store_io::Store::repairs(self: &Self) -> alloc::vec::Vec<store_io::Repair>
+fn store_io::Store::report(self: &Self) -> &store_io::StoreReport
+fn store_io::Store::reserve(self: &Self, bytes: u64, tag: u32) -> core::result::Result<store_io::Reservation, store_io::Error>
+fn store_io::Store::set_cap(self: &Self, tag: u32, cap: core::option::Option<u64>)
+fn store_io::Store::shadow_region(self: &Self, name: &str) -> core::result::Result<store_io::ShadowRegion, store_io::Error>
+fn store_io::Store::slot(self: &Self, name: &str) -> core::result::Result<store_io::Slot, store_io::Error>
+fn store_io::Store::space(self: &Self) -> store_io::SpaceReport
+fn store_io::Store::submit_pool_threads(self: &Self) -> core::option::Option<usize>
+fn store_io::Store::submitter(self: &Self, cfg: store_io::submit::SubmitterConfig) -> core::result::Result<store_io::Submitter, store_io::Error>
+fn store_io::Store::unavailable_regions(self: &Self) -> alloc::vec::Vec<store_io::UnavailableRegion>
+fn store_io::Store::unshare(self: &Self) -> core::result::Result<store_io::UnshareReport, store_io::Error>
+fn store_io::Store::volume(self: &Self) -> store_io::VolumeId
+fn store_io::StoreOptions::with_append_window(self: Self, append_window: u64) -> Self
+fn store_io::StoreOptions::with_background_autotune(self: Self, background_autotune: bool) -> Self
+fn store_io::StoreOptions::with_background_depth_max(self: Self, background_depth_max: u32) -> Self
+fn store_io::StoreOptions::with_background_io(self: Self, background_io: u32) -> Self
+fn store_io::StoreOptions::with_background_pacing(self: Self, background_pacing: bool) -> Self
+fn store_io::StoreOptions::with_background_unpaced(self: Self, background_unpaced: u32) -> Self
+fn store_io::StoreOptions::with_block_size(self: Self, block_size: u32) -> Self
+fn store_io::StoreOptions::with_buffers_per_class(self: Self, buffers_per_class: u32) -> Self
+fn store_io::StoreOptions::with_commit_quiet(self: Self, commit_quiet: core::time::Duration) -> Self
+fn store_io::StoreOptions::with_flushes_in_flight(self: Self, flushes_in_flight: u8) -> Self
+fn store_io::StoreOptions::with_keyed_fill(self: Self, keyed_fill: bool) -> Self
+fn store_io::StoreOptions::with_large_buffers(self: Self, large_buffers: u32) -> Self
+fn store_io::StoreOptions::with_linux_tier(self: Self, linux_tier: store_io::LinuxTier) -> Self
+fn store_io::StoreOptions::with_log2_table_slot(self: Self, log2_table_slot: u8) -> Self
+fn store_io::StoreOptions::with_max_io(self: Self, max_io: usize) -> Self
+fn store_io::StoreOptions::with_max_write(self: Self, max_write: usize) -> Self
+fn store_io::StoreOptions::with_numa(self: Self, numa: store_io::NumaPolicy) -> Self
+fn store_io::StoreOptions::with_queue_depth(self: Self, queue_depth: u32) -> Self
+fn store_io::StoreOptions::with_queues(self: Self, queues: usize) -> Self
+fn store_io::StoreOptions::with_region_defaults(self: Self, region_defaults: store_io::RegionOptions) -> Self
+fn store_io::StoreOptions::with_register_file(self: Self, register_file: bool) -> Self
+fn store_io::StoreOptions::with_registrar(self: Self, registrar: alloc::sync::Arc<dyn store_io::Registrar>) -> Self
+fn store_io::StoreOptions::with_submit_pool_threads(self: Self, submit_pool_threads: u32) -> Self
+fn store_io::StoreOptions::with_trust(self: Self, trust: store_io::Trust) -> Self
+fn store_io::StoreReport::shared(self: &Self) -> store_io::evidence::SharedExtents
+fn store_io::StoreSet::append_after(self: &Self, region: &store_io::AppendRegion, deps: &[store_io::DurableReceipt], bytes: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
+fn store_io::StoreSet::barrier(self: &Self, tickets: &[&store_io::WriteTicket]) -> core::result::Result<alloc::vec::Vec<store_io::DurableReceipt>, store_io::Error>
+fn store_io::StoreSet::barrier_each(self: &Self, tickets: &[&store_io::WriteTicket]) -> core::result::Result<alloc::vec::Vec<core::result::Result<store_io::DurableReceipt, store_io::Error>>, store_io::Error>
+fn store_io::StoreSet::distinct(self: &Self, i: usize, j: usize) -> bool
+fn store_io::StoreSet::ditto(self: &Self, regions: &[&store_io::AppendRegion], bytes: &[u8]) -> core::result::Result<alloc::vec::Vec<core::result::Result<store_io::WriteTicket, store_io::Error>>, store_io::Error>
+fn store_io::StoreSet::ditto_pages(self: &Self, writes: &[(&store_io::PageRegion, store_io::RegionPos)], bytes: &[u8]) -> core::result::Result<alloc::vec::Vec<core::result::Result<store_io::WriteTicket, store_io::Error>>, store_io::Error>
+fn store_io::StoreSet::is_empty(self: &Self) -> bool
+fn store_io::StoreSet::iter(self: &Self) -> core::slice::iter::Iter<'_, store_io::Store>
+fn store_io::StoreSet::len(self: &Self) -> usize
+fn store_io::StoreSet::new(stores: impl core::iter::traits::collect::IntoIterator<Item = store_io::Store>) -> core::result::Result<Self, store_io::Error>
+fn store_io::StoreSet::stats(self: &Self) -> store_io::SetStats
+fn store_io::StoreSet::submit_append_after(self: &Self, submitter: &mut store_io::Submitter, region: &store_io::AppendRegion, deps: &[store_io::DurableReceipt], buf: store_io::submit::IoBuf, mode: store_io::submit::WriteMode, tag: u64) -> core::result::Result<store_io::RegionPos, store_io::submit::Rejected>
+fn store_io::StoreSet::submit_write_after(self: &Self, submitter: &mut store_io::Submitter, region: &store_io::PageRegion, deps: &[store_io::DurableReceipt], pos: store_io::RegionPos, buf: store_io::submit::IoBuf, mode: store_io::submit::WriteMode, tag: u64) -> core::result::Result<(), store_io::submit::Rejected>
+fn store_io::StoreSet::write_after(self: &Self, region: &store_io::PageRegion, deps: &[store_io::DurableReceipt], pos: store_io::RegionPos, bytes: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
+fn store_io::StoreSink::create(platform: P, dir: &std::path::Path, opts: store_io::StoreSinkOptions) -> core::result::Result<Self, store_io::Error>
+fn store_io::StoreSink::header(self: &Self) -> core::option::Option<&store_io::ExportHeader>
+fn store_io::StoreSink::is_complete(self: &Self) -> bool
+fn store_io::StoreSink::restored(self: &Self) -> &[store_io::RegionInfo]
+fn store_io::StoreSinkOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
+fn store_io::StreamOptions::class(self: &Self) -> store_io::IoClass
+fn store_io::StreamOptions::depth(self: &Self) -> core::option::Option<usize>
+fn store_io::StreamOptions::lend(self: &Self) -> core::option::Option<usize>
+fn store_io::StreamOptions::with_class(self: Self, class: store_io::IoClass) -> Self
+fn store_io::StreamOptions::with_depth(self: Self, depth: usize) -> Self
+fn store_io::StreamOptions::with_lend(self: Self, lend: usize) -> Self
+fn store_io::Submitter::append(self: &mut Self, region: &store_io::AppendRegion<P>, buf: store_io::submit::IoBuf, mode: store_io::submit::WriteMode, tag: u64) -> core::result::Result<store_io::RegionPos, store_io::submit::Rejected>
+fn store_io::Submitter::append_after(self: &mut Self, region: &store_io::AppendRegion<P>, deps: &[store_io::DurableReceipt], buf: store_io::submit::IoBuf, mode: store_io::submit::WriteMode, tag: u64) -> core::result::Result<store_io::RegionPos, store_io::submit::Rejected>
+fn store_io::Submitter::barrier(self: &mut Self, ticket: &store_io::WriteTicket, tag: u64) -> core::result::Result<(), store_io::submit::Rejected>
+fn store_io::Submitter::barrier_all(self: &mut Self, tag: u64) -> core::result::Result<(), store_io::submit::Rejected>
+fn store_io::Submitter::in_flight(self: &Self) -> usize
+fn store_io::Submitter::max_buf(self: &Self) -> usize
+fn store_io::Submitter::read_append(self: &mut Self, region: &store_io::AppendRegion<P>, offset: u64, buf: store_io::submit::IoBuf, tag: u64) -> core::result::Result<(), store_io::submit::Rejected>
+fn store_io::Submitter::read_page(self: &mut Self, region: &store_io::PageRegion<P>, pos: store_io::RegionPos, buf: store_io::submit::IoBuf, tag: u64) -> core::result::Result<(), store_io::submit::Rejected>
+fn store_io::Submitter::reap(self: &mut Self) -> store_io::submit::Completions<'_>
+fn store_io::Submitter::take_buf(self: &Self, len: usize) -> core::result::Result<store_io::submit::IoBuf, store_io::Error>
+fn store_io::Submitter::wait(self: &mut Self, min: usize) -> core::result::Result<store_io::submit::Completions<'_>, store_io::Error>
+fn store_io::Submitter::waker(self: &Self) -> store_io::submit::Waker<<<P as store_io_platform::Platform>::Queue as store_io_platform::Queue>::Waker>
+fn store_io::Submitter::write(self: &mut Self, region: &store_io::PageRegion<P>, pos: store_io::RegionPos, buf: store_io::submit::IoBuf, mode: store_io::submit::WriteMode, tag: u64) -> core::result::Result<(), store_io::submit::Rejected>
+fn store_io::Submitter::write_after(self: &mut Self, region: &store_io::PageRegion<P>, deps: &[store_io::DurableReceipt], pos: store_io::RegionPos, buf: store_io::submit::IoBuf, mode: store_io::submit::WriteMode, tag: u64) -> core::result::Result<(), store_io::submit::Rejected>
+fn store_io::SwapOptions::with_accept_losses(self: Self, accept: bool) -> Self
+fn store_io::SwapOptions::with_expect(self: Self, report: store_io::CopyReport) -> Self
+fn store_io::Unavailable::corruption_kind(self: &Self) -> store_io::CorruptionKind
+fn store_io::WriteTicket::end(self: &Self) -> u64
+fn store_io::WriteTicket::pos(self: &Self) -> store_io::RegionPos
+fn store_io::copy_store(from: impl core::convert::AsRef<std::path::Path>, to: impl core::convert::AsRef<std::path::Path>, opts: store_io::CopyOptions) -> core::result::Result<store_io::CopyReport, store_io::Error>
+fn store_io::evidence::DeviceId::add_name(self: &mut Self, raw: &str)
+fn store_io::evidence::DeviceId::node(node: store_io::evidence::DeviceNode) -> Self
+fn store_io::evidence::DeviceIdentity::distinct(self: &Self, other: &Self) -> bool
+fn store_io::evidence::DeviceIdentity::new(devices: alloc::vec::Vec<store_io::evidence::DeviceId>, complete: bool) -> Self
+fn store_io::evidence::DeviceIdentity::unknown() -> Self
+fn store_io::evidence::Evidence::unknown(platform: store_io::evidence::PlatformKind) -> Self
+fn store_io::evidence::SharedExtents::may_share(self: Self) -> bool
+fn store_io::file_sink(dir: impl core::convert::AsRef<std::path::Path>, opts: store_io::FileSinkOptions) -> core::result::Result<store_io::FileSink, store_io::Error>
+fn store_io::file_source(dir: impl core::convert::AsRef<std::path::Path>, opts: store_io::FileSourceOptions) -> core::result::Result<store_io::FileSource, store_io::Error>
+fn store_io::import(source: &mut dyn store_io::ImportSource, to: impl core::convert::AsRef<std::path::Path>, opts: store_io::ImportOptions) -> core::result::Result<store_io::ImportReport, alloc::boxed::Box<store_io::ImportError>>
+fn store_io::io_uring_fallbacks() -> u64  [linux only]
+fn store_io::observe::Histogram::buckets(self: &Self) -> &[u64]
+fn store_io::observe::Histogram::quantile_ns(self: &Self, q: f64) -> core::option::Option<u64>
+fn store_io::observe::Histogram::samples(self: &Self) -> u64
+fn store_io::observe::Snapshot::counter(self: &Self, c: store_io::observe::Counter) -> u64
+fn store_io::observe::Snapshot::stage(self: &Self, s: store_io::observe::Stage) -> &store_io::observe::Histogram
+fn store_io::observe::bucket_upper_ns(b: usize) -> u64
+fn store_io::probe(dir: impl core::convert::AsRef<std::path::Path>) -> core::result::Result<store_io::Probe, store_io::Error>
+fn store_io::store_sink(to: impl core::convert::AsRef<std::path::Path>, opts: store_io::StoreSinkOptions) -> core::result::Result<store_io::StoreSink, store_io::Error>
+fn store_io::submit::IoBuf::as_mut_capacity(self: &mut Self) -> &mut [u8]
+fn store_io::submit::IoBuf::as_mut_ptr(self: &mut Self) -> *mut u8
+fn store_io::submit::IoBuf::as_mut_slice(self: &mut Self) -> &mut [u8]
+fn store_io::submit::IoBuf::as_ptr(self: &Self) -> *const u8
+fn store_io::submit::IoBuf::as_slice(self: &Self) -> &[u8]
+fn store_io::submit::IoBuf::capacity(self: &Self) -> usize
+fn store_io::submit::IoBuf::is_empty(self: &Self) -> bool
+fn store_io::submit::IoBuf::len(self: &Self) -> usize
+fn store_io::submit::IoBuf::set_len(self: &mut Self, len: usize) -> bool
+fn store_io::submit::SubmitterConfig::with_class(self: Self, class: store_io::IoClass) -> Self
+fn store_io::submit::SubmitterConfig::with_depth(self: Self, depth: u32) -> Self
+fn store_io::submit::Waker::wake(self: &Self)
+fn store_io::swap_into(copy_dir: impl core::convert::AsRef<std::path::Path>, source_dir: impl core::convert::AsRef<std::path::Path>, opts: store_io::SwapOptions) -> core::result::Result<store_io::SwapReport, store_io::Error>
+impl !Send for store_io::FileSink<P>
+impl !Send for store_io::FileSource<P>
+impl !Send for store_io::ReadStream<P>
+impl !Send for store_io::StoreSink<P>
+impl !Send for store_io::Submitter<P>
+impl !Sync for store_io::FileSink<P>
+impl !Sync for store_io::FileSource<P>
+impl !Sync for store_io::ReadStream<P>
+impl !Sync for store_io::StoreSink<P>
+impl !Sync for store_io::Submitter<P>
+impl Clone for store_io::AppendRegion<P>
+impl Clone for store_io::ByteRange
+impl Clone for store_io::Capability
+impl Clone for store_io::CertId
+impl Clone for store_io::ClassDecision
+impl Clone for store_io::CombiningRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Clone for store_io::CopyLosses
+impl Clone for store_io::CopyOptions
+impl Clone for store_io::CopyReport
+impl Clone for store_io::CorruptionKind
+impl Clone for store_io::DamagedSlot
+impl Clone for store_io::DirectoryOptions
+impl Clone for store_io::DomainStats
+impl Clone for store_io::DurabilityClass
+impl Clone for store_io::DurableOpen
+impl Clone for store_io::DurableReceipt
+impl Clone for store_io::Error
+impl Clone for store_io::ErrorContext
+impl Clone for store_io::ExportError
+impl Clone for store_io::ExportHeader
+impl Clone for store_io::ExportOptions
+impl Clone for store_io::ExportReport
+impl Clone for store_io::FileSinkOptions
+impl Clone for store_io::FileSourceOptions
+impl Clone for store_io::FillPattern
+impl Clone for store_io::FirstCause
+impl Clone for store_io::Generation
+impl Clone for store_io::Healed
+impl Clone for store_io::ImportError
+impl Clone for store_io::ImportOptions
+impl Clone for store_io::ImportReport
+impl Clone for store_io::IoClass
+impl Clone for store_io::IoInterface
+impl Clone for store_io::IoPath
+impl Clone for store_io::LinuxTier
+impl Clone for store_io::MetadataReport
+impl Clone for store_io::Missing
+impl Clone for store_io::MissingSet<T>
+impl Clone for store_io::Named
+impl Clone for store_io::NodePlacement
+impl Clone for store_io::NotWrittenCause
+impl Clone for store_io::NumaPolicy
+impl Clone for store_io::NumaReport
+impl Clone for store_io::Op
+impl Clone for store_io::OsError
+impl Clone for store_io::OsErrorSource
+impl Clone for store_io::Outstanding
+impl Clone for store_io::Packed
+impl Clone for store_io::PageRegion<P>
+impl Clone for store_io::Probe
+impl Clone for store_io::QosReport
+impl Clone for store_io::Reason
+impl Clone for store_io::ReceiptLabel
+impl Clone for store_io::RegionEntry
+impl Clone for store_io::RegionId
+impl Clone for store_io::RegionInfo
+impl Clone for store_io::RegionKind
+impl Clone for store_io::RegionOptions
+impl Clone for store_io::RegionPos
+impl Clone for store_io::Repair
+impl Clone for store_io::ReserveTag
+impl Clone for store_io::ScanOptions
+impl Clone for store_io::ScanSummary
+impl Clone for store_io::SetStats
+impl Clone for store_io::ShadowCause
+impl Clone for store_io::ShadowCommit
+impl Clone for store_io::ShadowLoss
+impl Clone for store_io::ShadowOptions
+impl Clone for store_io::ShadowRegion<P>
+impl Clone for store_io::ShadowRollback
+impl Clone for store_io::ShareBlocks
+impl Clone for store_io::SinkError
+impl Clone for store_io::Slot<P>
+impl Clone for store_io::SlotDamage
+impl Clone for store_io::SpaceReport
+impl Clone for store_io::Store
+impl Clone for store_io::StoreOptions
+impl Clone for store_io::StoreReport
+impl Clone for store_io::StoreSinkOptions
+impl Clone for store_io::StreamOptions
+impl Clone for store_io::SwapOptions
+impl Clone for store_io::SwapReport
+impl Clone for store_io::TagSpace
+impl Clone for store_io::Trust
+impl Clone for store_io::Unavailable
+impl Clone for store_io::UnavailableRegion
+impl Clone for store_io::UnshareReport
+impl Clone for store_io::VerifiedUpTo
+impl Clone for store_io::VolumeFacts
+impl Clone for store_io::VolumeId
+impl Clone for store_io::evidence::AtomicFields
+impl Clone for store_io::evidence::Bus
+impl Clone for store_io::evidence::DeviceFacts
+impl Clone for store_io::evidence::DeviceId
+impl Clone for store_io::evidence::DeviceIdentity
+impl Clone for store_io::evidence::DeviceNode
+impl Clone for store_io::evidence::Evidence
+impl Clone for store_io::evidence::FsFacts
+impl Clone for store_io::evidence::FsKind
+impl Clone for store_io::evidence::Hypervisor
+impl Clone for store_io::evidence::OsCacheMode
+impl Clone for store_io::evidence::PlatformKind
+impl Clone for store_io::evidence::Privilege
+impl Clone for store_io::evidence::SharedExtents
+impl Clone for store_io::evidence::StackLayer
+impl Clone for store_io::evidence::Timings
+impl Clone for store_io::evidence::Tri
+impl Clone for store_io::observe::Counter
+impl Clone for store_io::observe::Histogram
+impl Clone for store_io::observe::Snapshot
+impl Clone for store_io::observe::Stage
+impl Clone for store_io::submit::SubmitterConfig
+impl Clone for store_io::submit::Waker<W>
+impl Clone for store_io::submit::WriteMode
+impl Copy for store_io::ByteRange
+impl Copy for store_io::Capability
+impl Copy for store_io::CertId
+impl Copy for store_io::ClassDecision
+impl Copy for store_io::CopyLosses
+impl Copy for store_io::CorruptionKind
+impl Copy for store_io::DamagedSlot
+impl Copy for store_io::DomainStats
+impl Copy for store_io::DurabilityClass
+impl Copy for store_io::DurableOpen
+impl Copy for store_io::DurableReceipt
+impl Copy for store_io::ErrorContext
+impl Copy for store_io::FillPattern
+impl Copy for store_io::FirstCause
+impl Copy for store_io::Generation
+impl Copy for store_io::Healed
+impl Copy for store_io::IoClass
+impl Copy for store_io::IoInterface
+impl Copy for store_io::LinuxTier
+impl Copy for store_io::Missing
+impl Copy for store_io::MissingSet<T>
+impl Copy for store_io::Named
+impl Copy for store_io::NodePlacement
+impl Copy for store_io::NotWrittenCause
+impl Copy for store_io::NumaPolicy
+impl Copy for store_io::Op
+impl Copy for store_io::OsError
+impl Copy for store_io::OsErrorSource
+impl Copy for store_io::Outstanding
+impl Copy for store_io::Packed
+impl Copy for store_io::QosReport
+impl Copy for store_io::Reason
+impl Copy for store_io::ReceiptLabel
+impl Copy for store_io::RegionId
+impl Copy for store_io::RegionKind
+impl Copy for store_io::RegionPos
+impl Copy for store_io::ReserveTag
+impl Copy for store_io::ScanSummary
+impl Copy for store_io::SetStats
+impl Copy for store_io::ShadowCause
+impl Copy for store_io::ShadowCommit
+impl Copy for store_io::ShadowLoss
+impl Copy for store_io::ShareBlocks
+impl Copy for store_io::SlotDamage
+impl Copy for store_io::SwapReport
+impl Copy for store_io::TagSpace
+impl Copy for store_io::Unavailable
+impl Copy for store_io::UnshareReport
+impl Copy for store_io::VolumeId
+impl Copy for store_io::evidence::AtomicFields
+impl Copy for store_io::evidence::Bus
+impl Copy for store_io::evidence::FsFacts
+impl Copy for store_io::evidence::FsKind
+impl Copy for store_io::evidence::Hypervisor
+impl Copy for store_io::evidence::OsCacheMode
+impl Copy for store_io::evidence::PlatformKind
+impl Copy for store_io::evidence::Privilege
+impl Copy for store_io::evidence::SharedExtents
+impl Copy for store_io::evidence::StackLayer
+impl Copy for store_io::evidence::Timings
+impl Copy for store_io::evidence::Tri
+impl Copy for store_io::observe::Counter
+impl Copy for store_io::observe::Histogram
+impl Copy for store_io::observe::Stage
+impl Copy for store_io::submit::WriteMode
+impl Debug for store_io::AppendBatch<P>
+impl Debug for store_io::AppendRegion<P>
+impl Debug for store_io::BatchError
+impl Debug for store_io::ByteRange
+impl Debug for store_io::Capability
+impl Debug for store_io::CertId
+impl Debug for store_io::Chunk
+impl Debug for store_io::ClassDecision
+impl Debug for store_io::CombiningRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Debug for store_io::CommitHold
+impl Debug for store_io::CopyLosses
+impl Debug for store_io::CopyOptions
+impl Debug for store_io::CopyReport
+impl Debug for store_io::CorruptionKind
+impl Debug for store_io::DamagedSlot
+impl Debug for store_io::Directory
+impl Debug for store_io::DirectoryOptions
+impl Debug for store_io::DomainStats
+impl Debug for store_io::DurabilityClass
+impl Debug for store_io::DurableOpen
+impl Debug for store_io::DurableReceipt
+impl Debug for store_io::Error
+impl Debug for store_io::ErrorContext
+impl Debug for store_io::ExportError
+impl Debug for store_io::ExportHeader
+impl Debug for store_io::ExportOptions
+impl Debug for store_io::ExportReport
+impl Debug for store_io::FileSink<P>
+impl Debug for store_io::FileSinkOptions
+impl Debug for store_io::FileSource<P>
+impl Debug for store_io::FileSourceOptions
+impl Debug for store_io::FillPattern
+impl Debug for store_io::FirstCause
+impl Debug for store_io::Generation
+impl Debug for store_io::Healed
+impl Debug for store_io::ImportError
+impl Debug for store_io::ImportOptions
+impl Debug for store_io::ImportReport
+impl Debug for store_io::IoClass
+impl Debug for store_io::IoInterface
+impl Debug for store_io::IoPath
+impl Debug for store_io::LinuxTier
+impl Debug for store_io::MetadataReport
+impl Debug for store_io::Missing
+impl Debug for store_io::MissingSet<T>
+impl Debug for store_io::Named
+impl Debug for store_io::NodePlacement
+impl Debug for store_io::NotWrittenCause
+impl Debug for store_io::NumaPolicy
+impl Debug for store_io::NumaReport
+impl Debug for store_io::Op
+impl Debug for store_io::OsError
+impl Debug for store_io::OsErrorSource
+impl Debug for store_io::Outstanding
+impl Debug for store_io::Packed
+impl Debug for store_io::PageBatch<P>
+impl Debug for store_io::PageRegion<P>
+impl Debug for store_io::Probe
+impl Debug for store_io::QosReport
+impl Debug for store_io::ReadStream<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Debug for store_io::Reason
+impl Debug for store_io::ReceiptLabel
+impl Debug for store_io::RegionEntry
+impl Debug for store_io::RegionId
+impl Debug for store_io::RegionInfo
+impl Debug for store_io::RegionKind
+impl Debug for store_io::RegionOptions
+impl Debug for store_io::RegionPos
+impl Debug for store_io::Repair
+impl Debug for store_io::Reservation<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Debug for store_io::ReserveTag
+impl Debug for store_io::ScanItem<'a>
+impl Debug for store_io::ScanOptions
+impl Debug for store_io::ScanSummary
+impl Debug for store_io::SetStats
+impl Debug for store_io::ShadowCause
+impl Debug for store_io::ShadowCommit
+impl Debug for store_io::ShadowLoss
+impl Debug for store_io::ShadowOptions
+impl Debug for store_io::ShadowRegion<P>
+impl Debug for store_io::ShadowRollback
+impl Debug for store_io::ShadowSnapshot<P>
+impl Debug for store_io::ShadowTransaction<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Debug for store_io::ShareBlocks
+impl Debug for store_io::SinkError
+impl Debug for store_io::Slot<P>
+impl Debug for store_io::SlotDamage
+impl Debug for store_io::SpaceReport
+impl Debug for store_io::Store
+impl Debug for store_io::StoreOptions
+impl Debug for store_io::StoreReport
+impl Debug for store_io::StoreSet
+impl Debug for store_io::StoreSink<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Debug for store_io::StoreSinkOptions
+impl Debug for store_io::StreamOptions
+impl Debug for store_io::StreamRange<'_, P>
+impl Debug for store_io::Submitter<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Debug for store_io::SwapOptions
+impl Debug for store_io::SwapReport
+impl Debug for store_io::TagSpace
+impl Debug for store_io::Trust
+impl Debug for store_io::Unavailable
+impl Debug for store_io::UnavailableRegion
+impl Debug for store_io::UnshareReport
+impl Debug for store_io::VerifiedUpTo
+impl Debug for store_io::VolumeFacts
+impl Debug for store_io::VolumeId
+impl Debug for store_io::WriteTicket
+impl Debug for store_io::evidence::AtomicFields
+impl Debug for store_io::evidence::Bus
+impl Debug for store_io::evidence::DeviceFacts
+impl Debug for store_io::evidence::DeviceId
+impl Debug for store_io::evidence::DeviceIdentity
+impl Debug for store_io::evidence::DeviceNode
+impl Debug for store_io::evidence::Evidence
+impl Debug for store_io::evidence::FsFacts
+impl Debug for store_io::evidence::FsKind
+impl Debug for store_io::evidence::Hypervisor
+impl Debug for store_io::evidence::OsCacheMode
+impl Debug for store_io::evidence::PlatformKind
+impl Debug for store_io::evidence::Privilege
+impl Debug for store_io::evidence::SharedExtents
+impl Debug for store_io::evidence::StackLayer
+impl Debug for store_io::evidence::Timings
+impl Debug for store_io::evidence::Tri
+impl Debug for store_io::observe::Counter
+impl Debug for store_io::observe::Histogram
+impl Debug for store_io::observe::Snapshot
+impl Debug for store_io::observe::Stage
+impl Debug for store_io::submit::Completion
+impl Debug for store_io::submit::Completions<'a>
+impl Debug for store_io::submit::Done
+impl Debug for store_io::submit::IoBuf
+impl Debug for store_io::submit::Rejected
+impl Debug for store_io::submit::SubmitterConfig
+impl Debug for store_io::submit::Waker<W>
+impl Debug for store_io::submit::WriteMode
+impl Debug for store_io::submit::Written
+impl Default for store_io::CopyLosses
+impl Default for store_io::CopyOptions
+impl Default for store_io::DirectoryOptions
+impl Default for store_io::DomainStats
+impl Default for store_io::ErrorContext
+impl Default for store_io::ExportOptions
+impl Default for store_io::ExportReport
+impl Default for store_io::FileSinkOptions
+impl Default for store_io::FileSourceOptions
+impl Default for store_io::ImportOptions
+impl Default for store_io::ImportReport
+impl Default for store_io::IoClass
+impl Default for store_io::LinuxTier
+impl Default for store_io::MetadataReport
+impl Default for store_io::MissingSet<T>
+impl Default for store_io::NumaPolicy
+impl Default for store_io::RegionOptions
+impl Default for store_io::ScanOptions
+impl Default for store_io::ScanSummary
+impl Default for store_io::SetStats
+impl Default for store_io::ShareBlocks
+impl Default for store_io::SpaceReport
+impl Default for store_io::StoreOptions
+impl Default for store_io::StoreSinkOptions
+impl Default for store_io::StreamOptions
+impl Default for store_io::SwapOptions
+impl Default for store_io::TagSpace
+impl Default for store_io::Trust
+impl Default for store_io::VolumeFacts
+impl Default for store_io::evidence::AtomicFields
+impl Default for store_io::evidence::Bus
+impl Default for store_io::evidence::DeviceFacts
+impl Default for store_io::evidence::DeviceIdentity
+impl Default for store_io::evidence::FsFacts
+impl Default for store_io::evidence::FsKind
+impl Default for store_io::evidence::OsCacheMode
+impl Default for store_io::evidence::Privilege
+impl Default for store_io::evidence::SharedExtents
+impl Default for store_io::evidence::Timings
+impl Default for store_io::evidence::Tri
+impl Default for store_io::observe::Histogram
+impl Default for store_io::observe::Snapshot
+impl Default for store_io::submit::SubmitterConfig
+impl Default for store_io::submit::WriteMode
+impl Display for store_io::BatchError
+impl Display for store_io::DurabilityClass
+impl Display for store_io::Error
+impl Display for store_io::ErrorContext
+impl Display for store_io::ExportError
+impl Display for store_io::Generation
+impl Display for store_io::ImportError
+impl Display for store_io::IoClass
+impl Display for store_io::IoInterface
+impl Display for store_io::MetadataReport
+impl Display for store_io::Missing
+impl Display for store_io::NodePlacement
+impl Display for store_io::NotWrittenCause
+impl Display for store_io::Op
+impl Display for store_io::OsError
+impl Display for store_io::Reason
+impl Display for store_io::ReceiptLabel
+impl Display for store_io::RegionId
+impl Display for store_io::ShadowCause
+impl Display for store_io::ShadowLoss
+impl Display for store_io::ShadowRollback
+impl Display for store_io::SinkError
+impl Display for store_io::StoreReport
+impl Display for store_io::Unavailable
+impl Display for store_io::UnavailableRegion
+impl Display for store_io::VolumeId
+impl Drop for store_io::Chunk
+impl Drop for store_io::CombiningRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Drop for store_io::CommitHold
+impl Drop for store_io::FileSink<P>
+impl Drop for store_io::Reservation<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Drop for store_io::ShadowSnapshot<P>
+impl Drop for store_io::ShadowTransaction<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Drop for store_io::StoreSink<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Drop for store_io::Submitter<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Drop for store_io::submit::IoBuf
+impl Eq for store_io::ByteRange
+impl Eq for store_io::Capability
+impl Eq for store_io::CertId
+impl Eq for store_io::ClassDecision
+impl Eq for store_io::CopyLosses
+impl Eq for store_io::CopyReport
+impl Eq for store_io::CorruptionKind
+impl Eq for store_io::DamagedSlot
+impl Eq for store_io::DirectoryOptions
+impl Eq for store_io::DomainStats
+impl Eq for store_io::DurabilityClass
+impl Eq for store_io::DurableOpen
+impl Eq for store_io::DurableReceipt
+impl Eq for store_io::Error
+impl Eq for store_io::ErrorContext
+impl Eq for store_io::ExportHeader
+impl Eq for store_io::ExportReport
+impl Eq for store_io::FillPattern
+impl Eq for store_io::FirstCause
+impl Eq for store_io::Generation
+impl Eq for store_io::Healed
+impl Eq for store_io::IoClass
+impl Eq for store_io::IoInterface
+impl Eq for store_io::IoPath
+impl Eq for store_io::LinuxTier
+impl Eq for store_io::MetadataReport
+impl Eq for store_io::Missing
+impl Eq for store_io::MissingSet<T>
+impl Eq for store_io::Named
+impl Eq for store_io::NodePlacement
+impl Eq for store_io::NotWrittenCause
+impl Eq for store_io::NumaPolicy
+impl Eq for store_io::Op
+impl Eq for store_io::OsError
+impl Eq for store_io::OsErrorSource
+impl Eq for store_io::Outstanding
+impl Eq for store_io::Packed
+impl Eq for store_io::QosReport
+impl Eq for store_io::Reason
+impl Eq for store_io::ReceiptLabel
+impl Eq for store_io::RegionEntry
+impl Eq for store_io::RegionId
+impl Eq for store_io::RegionInfo
+impl Eq for store_io::RegionKind
+impl Eq for store_io::RegionOptions
+impl Eq for store_io::RegionPos
+impl Eq for store_io::Repair
+impl Eq for store_io::ReserveTag
+impl Eq for store_io::ScanItem<'a>
+impl Eq for store_io::ScanOptions
+impl Eq for store_io::ScanSummary
+impl Eq for store_io::SetStats
+impl Eq for store_io::ShadowCause
+impl Eq for store_io::ShadowLoss
+impl Eq for store_io::ShadowOptions
+impl Eq for store_io::ShadowRollback
+impl Eq for store_io::ShareBlocks
+impl Eq for store_io::SinkError
+impl Eq for store_io::SlotDamage
+impl Eq for store_io::SpaceReport
+impl Eq for store_io::StreamOptions
+impl Eq for store_io::SwapOptions
+impl Eq for store_io::SwapReport
+impl Eq for store_io::TagSpace
+impl Eq for store_io::Trust
+impl Eq for store_io::Unavailable
+impl Eq for store_io::UnavailableRegion
+impl Eq for store_io::UnshareReport
+impl Eq for store_io::VerifiedUpTo
+impl Eq for store_io::VolumeFacts
+impl Eq for store_io::VolumeId
+impl Eq for store_io::WriteTicket
+impl Eq for store_io::evidence::AtomicFields
+impl Eq for store_io::evidence::Bus
+impl Eq for store_io::evidence::DeviceFacts
+impl Eq for store_io::evidence::DeviceId
+impl Eq for store_io::evidence::DeviceIdentity
+impl Eq for store_io::evidence::DeviceNode
+impl Eq for store_io::evidence::Evidence
+impl Eq for store_io::evidence::FsFacts
+impl Eq for store_io::evidence::FsKind
+impl Eq for store_io::evidence::Hypervisor
+impl Eq for store_io::evidence::OsCacheMode
+impl Eq for store_io::evidence::PlatformKind
+impl Eq for store_io::evidence::Privilege
+impl Eq for store_io::evidence::SharedExtents
+impl Eq for store_io::evidence::StackLayer
+impl Eq for store_io::evidence::Timings
+impl Eq for store_io::evidence::Tri
+impl Eq for store_io::observe::Counter
+impl Eq for store_io::observe::Histogram
+impl Eq for store_io::observe::Snapshot
+impl Eq for store_io::observe::Stage
+impl Eq for store_io::submit::Done
+impl Eq for store_io::submit::SubmitterConfig
+impl Eq for store_io::submit::WriteMode
+impl Eq for store_io::submit::Written
+impl Error for store_io::BatchError
+impl Error for store_io::Error
+impl Error for store_io::ExportError
+impl Error for store_io::ImportError
+impl Error for store_io::OsError
+impl Error for store_io::SinkError
+impl ExactSizeIterator for store_io::submit::Completions<'_>
+impl ExportSink for store_io::FileSink<P>
+impl ExportSink for store_io::StoreSink<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Flag for store_io::Missing
+impl Flag for store_io::Reason
+impl From<store_io::BatchError> for store_io::Error
+impl FromIterator<T> for store_io::MissingSet<T>
+impl Hash for store_io::CertId
+impl Hash for store_io::DurabilityClass
+impl Hash for store_io::FillPattern
+impl Hash for store_io::Generation
+impl Hash for store_io::IoClass
+impl Hash for store_io::Missing
+impl Hash for store_io::Reason
+impl Hash for store_io::RegionId
+impl Hash for store_io::RegionKind
+impl Hash for store_io::RegionPos
+impl Hash for store_io::VolumeId
+impl Hash for store_io::evidence::DeviceId
+impl Hash for store_io::evidence::DeviceNode
+impl Hash for store_io::observe::Counter
+impl Hash for store_io::observe::Stage
+impl ImportSource for store_io::FileSource<P>
+impl Index<usize> for store_io::StoreSet
+impl IntoIterator for &'a store_io::StoreSet
+impl Iterator for store_io::ReadStream<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Iterator for store_io::submit::Completions<'_>
+impl Ord for store_io::Generation
+impl Ord for store_io::RegionId
+impl Ord for store_io::VolumeId
+impl PartialEq for store_io::ByteRange
+impl PartialEq for store_io::Capability
+impl PartialEq for store_io::CertId
+impl PartialEq for store_io::ClassDecision
+impl PartialEq for store_io::CopyLosses
+impl PartialEq for store_io::CopyReport
+impl PartialEq for store_io::CorruptionKind
+impl PartialEq for store_io::DamagedSlot
+impl PartialEq for store_io::DirectoryOptions
+impl PartialEq for store_io::DomainStats
+impl PartialEq for store_io::DurabilityClass
+impl PartialEq for store_io::DurableOpen
+impl PartialEq for store_io::DurableReceipt
+impl PartialEq for store_io::Error
+impl PartialEq for store_io::ErrorContext
+impl PartialEq for store_io::ExportHeader
+impl PartialEq for store_io::ExportReport
+impl PartialEq for store_io::FillPattern
+impl PartialEq for store_io::FirstCause
+impl PartialEq for store_io::Generation
+impl PartialEq for store_io::Healed
+impl PartialEq for store_io::IoClass
+impl PartialEq for store_io::IoInterface
+impl PartialEq for store_io::IoPath
+impl PartialEq for store_io::LinuxTier
+impl PartialEq for store_io::MetadataReport
+impl PartialEq for store_io::Missing
+impl PartialEq for store_io::MissingSet<T>
+impl PartialEq for store_io::Named
+impl PartialEq for store_io::NodePlacement
+impl PartialEq for store_io::NotWrittenCause
+impl PartialEq for store_io::NumaPolicy
+impl PartialEq for store_io::Op
+impl PartialEq for store_io::OsError
+impl PartialEq for store_io::OsErrorSource
+impl PartialEq for store_io::Outstanding
+impl PartialEq for store_io::Packed
+impl PartialEq for store_io::QosReport
+impl PartialEq for store_io::Reason
+impl PartialEq for store_io::ReceiptLabel
+impl PartialEq for store_io::RegionEntry
+impl PartialEq for store_io::RegionId
+impl PartialEq for store_io::RegionInfo
+impl PartialEq for store_io::RegionKind
+impl PartialEq for store_io::RegionOptions
+impl PartialEq for store_io::RegionPos
+impl PartialEq for store_io::Repair
+impl PartialEq for store_io::ReserveTag
+impl PartialEq for store_io::ScanItem<'a>
+impl PartialEq for store_io::ScanOptions
+impl PartialEq for store_io::ScanSummary
+impl PartialEq for store_io::SetStats
+impl PartialEq for store_io::ShadowCause
+impl PartialEq for store_io::ShadowLoss
+impl PartialEq for store_io::ShadowOptions
+impl PartialEq for store_io::ShadowRollback
+impl PartialEq for store_io::ShareBlocks
+impl PartialEq for store_io::SinkError
+impl PartialEq for store_io::SlotDamage
+impl PartialEq for store_io::SpaceReport
+impl PartialEq for store_io::StreamOptions
+impl PartialEq for store_io::SwapOptions
+impl PartialEq for store_io::SwapReport
+impl PartialEq for store_io::TagSpace
+impl PartialEq for store_io::Trust
+impl PartialEq for store_io::Unavailable
+impl PartialEq for store_io::UnavailableRegion
+impl PartialEq for store_io::UnshareReport
+impl PartialEq for store_io::VerifiedUpTo
+impl PartialEq for store_io::VolumeFacts
+impl PartialEq for store_io::VolumeId
+impl PartialEq for store_io::WriteTicket
+impl PartialEq for store_io::evidence::AtomicFields
+impl PartialEq for store_io::evidence::Bus
+impl PartialEq for store_io::evidence::DeviceFacts
+impl PartialEq for store_io::evidence::DeviceId
+impl PartialEq for store_io::evidence::DeviceIdentity
+impl PartialEq for store_io::evidence::DeviceNode
+impl PartialEq for store_io::evidence::Evidence
+impl PartialEq for store_io::evidence::FsFacts
+impl PartialEq for store_io::evidence::FsKind
+impl PartialEq for store_io::evidence::Hypervisor
+impl PartialEq for store_io::evidence::OsCacheMode
+impl PartialEq for store_io::evidence::PlatformKind
+impl PartialEq for store_io::evidence::Privilege
+impl PartialEq for store_io::evidence::SharedExtents
+impl PartialEq for store_io::evidence::StackLayer
+impl PartialEq for store_io::evidence::Timings
+impl PartialEq for store_io::evidence::Tri
+impl PartialEq for store_io::observe::Counter
+impl PartialEq for store_io::observe::Histogram
+impl PartialEq for store_io::observe::Snapshot
+impl PartialEq for store_io::observe::Stage
+impl PartialEq for store_io::submit::Done
+impl PartialEq for store_io::submit::SubmitterConfig
+impl PartialEq for store_io::submit::WriteMode
+impl PartialEq for store_io::submit::Written
+impl PartialOrd for store_io::Generation
+impl PartialOrd for store_io::RegionId
+impl PartialOrd for store_io::VolumeId
+impl Send for store_io::AppendBatch<P>
+impl Send for store_io::AppendRegion<P>
+impl Send for store_io::BatchError
+impl Send for store_io::ByteRange
+impl Send for store_io::Capability
+impl Send for store_io::CertId
+impl Send for store_io::Chunk
+impl Send for store_io::ClassDecision
+impl Send for store_io::CombiningRegion<P>
+impl Send for store_io::CommitHold
+impl Send for store_io::CopyLosses
+impl Send for store_io::CopyOptions
+impl Send for store_io::CopyReport
+impl Send for store_io::CorruptionKind
+impl Send for store_io::DamagedSlot
+impl Send for store_io::Directory
+impl Send for store_io::DirectoryOptions
+impl Send for store_io::DomainStats
+impl Send for store_io::DurabilityClass
+impl Send for store_io::DurableOpen
+impl Send for store_io::DurableReceipt
+impl Send for store_io::Error
+impl Send for store_io::ErrorContext
+impl Send for store_io::ExportError
+impl Send for store_io::ExportHeader
+impl Send for store_io::ExportOptions
+impl Send for store_io::ExportReport
+impl Send for store_io::FileSinkOptions
+impl Send for store_io::FileSourceOptions
+impl Send for store_io::FillPattern
+impl Send for store_io::FirstCause
+impl Send for store_io::Generation
+impl Send for store_io::Healed
+impl Send for store_io::ImportError
+impl Send for store_io::ImportOptions
+impl Send for store_io::ImportReport
+impl Send for store_io::IoClass
+impl Send for store_io::IoInterface
+impl Send for store_io::IoPath
+impl Send for store_io::LinuxTier
+impl Send for store_io::MetadataReport
+impl Send for store_io::Missing
+impl Send for store_io::MissingSet<T>
+impl Send for store_io::Named
+impl Send for store_io::NodePlacement
+impl Send for store_io::NotWrittenCause
+impl Send for store_io::NumaPolicy
+impl Send for store_io::NumaReport
+impl Send for store_io::Op
+impl Send for store_io::OsError
+impl Send for store_io::OsErrorSource
+impl Send for store_io::Outstanding
+impl Send for store_io::Packed
+impl Send for store_io::PageBatch<P>
+impl Send for store_io::PageRegion<P>
+impl Send for store_io::Probe
+impl Send for store_io::QosReport
+impl Send for store_io::Reason
+impl Send for store_io::ReceiptLabel
+impl Send for store_io::RegionEntry
+impl Send for store_io::RegionId
+impl Send for store_io::RegionInfo
+impl Send for store_io::RegionKind
+impl Send for store_io::RegionOptions
+impl Send for store_io::RegionPos
+impl Send for store_io::Repair
+impl Send for store_io::Reservation<P>
+impl Send for store_io::ReserveTag
+impl Send for store_io::ScanItem<'a>
+impl Send for store_io::ScanOptions
+impl Send for store_io::ScanSummary
+impl Send for store_io::SetStats
+impl Send for store_io::ShadowCause
+impl Send for store_io::ShadowCommit
+impl Send for store_io::ShadowLoss
+impl Send for store_io::ShadowOptions
+impl Send for store_io::ShadowRegion<P>
+impl Send for store_io::ShadowRollback
+impl Send for store_io::ShadowSnapshot<P>
+impl Send for store_io::ShadowTransaction<P>
+impl Send for store_io::ShareBlocks
+impl Send for store_io::SinkError
+impl Send for store_io::Slot<P>
+impl Send for store_io::SlotDamage
+impl Send for store_io::SpaceReport
+impl Send for store_io::Store
+impl Send for store_io::StoreOptions
+impl Send for store_io::StoreReport
+impl Send for store_io::StoreSet
+impl Send for store_io::StoreSinkOptions
+impl Send for store_io::StreamOptions
+impl Send for store_io::StreamRange<'a, P>
+impl Send for store_io::SwapOptions
+impl Send for store_io::SwapReport
+impl Send for store_io::TagSpace
+impl Send for store_io::Trust
+impl Send for store_io::Unavailable
+impl Send for store_io::UnavailableRegion
+impl Send for store_io::UnshareReport
+impl Send for store_io::VerifiedUpTo
+impl Send for store_io::VolumeFacts
+impl Send for store_io::VolumeId
+impl Send for store_io::WriteTicket
+impl Send for store_io::evidence::AtomicFields
+impl Send for store_io::evidence::Bus
+impl Send for store_io::evidence::DeviceFacts
+impl Send for store_io::evidence::DeviceId
+impl Send for store_io::evidence::DeviceIdentity
+impl Send for store_io::evidence::DeviceNode
+impl Send for store_io::evidence::Evidence
+impl Send for store_io::evidence::FsFacts
+impl Send for store_io::evidence::FsKind
+impl Send for store_io::evidence::Hypervisor
+impl Send for store_io::evidence::OsCacheMode
+impl Send for store_io::evidence::PlatformKind
+impl Send for store_io::evidence::Privilege
+impl Send for store_io::evidence::SharedExtents
+impl Send for store_io::evidence::StackLayer
+impl Send for store_io::evidence::Timings
+impl Send for store_io::evidence::Tri
+impl Send for store_io::observe::Counter
+impl Send for store_io::observe::Histogram
+impl Send for store_io::observe::Snapshot
+impl Send for store_io::observe::Stage
+impl Send for store_io::submit::Completion
+impl Send for store_io::submit::Completions<'a>
+impl Send for store_io::submit::Done
+impl Send for store_io::submit::IoBuf
+impl Send for store_io::submit::Rejected
+impl Send for store_io::submit::SubmitterConfig
+impl Send for store_io::submit::Waker<W>
+impl Send for store_io::submit::WriteMode
+impl Send for store_io::submit::Written
+impl Sync for store_io::AppendBatch<P>
+impl Sync for store_io::AppendRegion<P>
+impl Sync for store_io::BatchError
+impl Sync for store_io::ByteRange
+impl Sync for store_io::Capability
+impl Sync for store_io::CertId
+impl Sync for store_io::Chunk
+impl Sync for store_io::ClassDecision
+impl Sync for store_io::CombiningRegion<P>
+impl Sync for store_io::CommitHold
+impl Sync for store_io::CopyLosses
+impl Sync for store_io::CopyOptions
+impl Sync for store_io::CopyReport
+impl Sync for store_io::CorruptionKind
+impl Sync for store_io::DamagedSlot
+impl Sync for store_io::Directory
+impl Sync for store_io::DirectoryOptions
+impl Sync for store_io::DomainStats
+impl Sync for store_io::DurabilityClass
+impl Sync for store_io::DurableOpen
+impl Sync for store_io::DurableReceipt
+impl Sync for store_io::Error
+impl Sync for store_io::ErrorContext
+impl Sync for store_io::ExportError
+impl Sync for store_io::ExportHeader
+impl Sync for store_io::ExportOptions
+impl Sync for store_io::ExportReport
+impl Sync for store_io::FileSinkOptions
+impl Sync for store_io::FileSourceOptions
+impl Sync for store_io::FillPattern
+impl Sync for store_io::FirstCause
+impl Sync for store_io::Generation
+impl Sync for store_io::Healed
+impl Sync for store_io::ImportError
+impl Sync for store_io::ImportOptions
+impl Sync for store_io::ImportReport
+impl Sync for store_io::IoClass
+impl Sync for store_io::IoInterface
+impl Sync for store_io::IoPath
+impl Sync for store_io::LinuxTier
+impl Sync for store_io::MetadataReport
+impl Sync for store_io::Missing
+impl Sync for store_io::MissingSet<T>
+impl Sync for store_io::Named
+impl Sync for store_io::NodePlacement
+impl Sync for store_io::NotWrittenCause
+impl Sync for store_io::NumaPolicy
+impl Sync for store_io::NumaReport
+impl Sync for store_io::Op
+impl Sync for store_io::OsError
+impl Sync for store_io::OsErrorSource
+impl Sync for store_io::Outstanding
+impl Sync for store_io::Packed
+impl Sync for store_io::PageBatch<P>
+impl Sync for store_io::PageRegion<P>
+impl Sync for store_io::Probe
+impl Sync for store_io::QosReport
+impl Sync for store_io::Reason
+impl Sync for store_io::ReceiptLabel
+impl Sync for store_io::RegionEntry
+impl Sync for store_io::RegionId
+impl Sync for store_io::RegionInfo
+impl Sync for store_io::RegionKind
+impl Sync for store_io::RegionOptions
+impl Sync for store_io::RegionPos
+impl Sync for store_io::Repair
+impl Sync for store_io::Reservation<P>
+impl Sync for store_io::ReserveTag
+impl Sync for store_io::ScanItem<'a>
+impl Sync for store_io::ScanOptions
+impl Sync for store_io::ScanSummary
+impl Sync for store_io::SetStats
+impl Sync for store_io::ShadowCause
+impl Sync for store_io::ShadowCommit
+impl Sync for store_io::ShadowLoss
+impl Sync for store_io::ShadowOptions
+impl Sync for store_io::ShadowRegion<P>
+impl Sync for store_io::ShadowRollback
+impl Sync for store_io::ShadowSnapshot<P>
+impl Sync for store_io::ShadowTransaction<P>
+impl Sync for store_io::ShareBlocks
+impl Sync for store_io::SinkError
+impl Sync for store_io::Slot<P>
+impl Sync for store_io::SlotDamage
+impl Sync for store_io::SpaceReport
+impl Sync for store_io::Store
+impl Sync for store_io::StoreOptions
+impl Sync for store_io::StoreReport
+impl Sync for store_io::StoreSet
+impl Sync for store_io::StoreSinkOptions
+impl Sync for store_io::StreamOptions
+impl Sync for store_io::StreamRange<'a, P>
+impl Sync for store_io::SwapOptions
+impl Sync for store_io::SwapReport
+impl Sync for store_io::TagSpace
+impl Sync for store_io::Trust
+impl Sync for store_io::Unavailable
+impl Sync for store_io::UnavailableRegion
+impl Sync for store_io::UnshareReport
+impl Sync for store_io::VerifiedUpTo
+impl Sync for store_io::VolumeFacts
+impl Sync for store_io::VolumeId
+impl Sync for store_io::WriteTicket
+impl Sync for store_io::evidence::AtomicFields
+impl Sync for store_io::evidence::Bus
+impl Sync for store_io::evidence::DeviceFacts
+impl Sync for store_io::evidence::DeviceId
+impl Sync for store_io::evidence::DeviceIdentity
+impl Sync for store_io::evidence::DeviceNode
+impl Sync for store_io::evidence::Evidence
+impl Sync for store_io::evidence::FsFacts
+impl Sync for store_io::evidence::FsKind
+impl Sync for store_io::evidence::Hypervisor
+impl Sync for store_io::evidence::OsCacheMode
+impl Sync for store_io::evidence::PlatformKind
+impl Sync for store_io::evidence::Privilege
+impl Sync for store_io::evidence::SharedExtents
+impl Sync for store_io::evidence::StackLayer
+impl Sync for store_io::evidence::Timings
+impl Sync for store_io::evidence::Tri
+impl Sync for store_io::observe::Counter
+impl Sync for store_io::observe::Histogram
+impl Sync for store_io::observe::Snapshot
+impl Sync for store_io::observe::Stage
+impl Sync for store_io::submit::Completion
+impl Sync for store_io::submit::Completions<'a>
+impl Sync for store_io::submit::Done
+impl Sync for store_io::submit::IoBuf
+impl Sync for store_io::submit::Rejected
+impl Sync for store_io::submit::SubmitterConfig
+impl Sync for store_io::submit::Waker<W>
+impl Sync for store_io::submit::WriteMode
+impl Sync for store_io::submit::Written
+impl Unpin for store_io::AppendBatch<P>
+impl Unpin for store_io::AppendRegion<P>
+impl Unpin for store_io::BatchError
+impl Unpin for store_io::ByteRange
+impl Unpin for store_io::Capability
+impl Unpin for store_io::CertId
+impl Unpin for store_io::Chunk
+impl Unpin for store_io::ClassDecision
+impl Unpin for store_io::CombiningRegion<P>
+impl Unpin for store_io::CommitHold
+impl Unpin for store_io::CopyLosses
+impl Unpin for store_io::CopyOptions
+impl Unpin for store_io::CopyReport
+impl Unpin for store_io::CorruptionKind
+impl Unpin for store_io::DamagedSlot
+impl Unpin for store_io::Directory
+impl Unpin for store_io::DirectoryOptions
+impl Unpin for store_io::DomainStats
+impl Unpin for store_io::DurabilityClass
+impl Unpin for store_io::DurableOpen
+impl Unpin for store_io::DurableReceipt
+impl Unpin for store_io::Error
+impl Unpin for store_io::ErrorContext
+impl Unpin for store_io::ExportError
+impl Unpin for store_io::ExportHeader
+impl Unpin for store_io::ExportOptions
+impl Unpin for store_io::ExportReport
+impl Unpin for store_io::FileSink<P>
+impl Unpin for store_io::FileSinkOptions
+impl Unpin for store_io::FileSource<P>
+impl Unpin for store_io::FileSourceOptions
+impl Unpin for store_io::FillPattern
+impl Unpin for store_io::FirstCause
+impl Unpin for store_io::Generation
+impl Unpin for store_io::Healed
+impl Unpin for store_io::ImportError
+impl Unpin for store_io::ImportOptions
+impl Unpin for store_io::ImportReport
+impl Unpin for store_io::IoClass
+impl Unpin for store_io::IoInterface
+impl Unpin for store_io::IoPath
+impl Unpin for store_io::LinuxTier
+impl Unpin for store_io::MetadataReport
+impl Unpin for store_io::Missing
+impl Unpin for store_io::MissingSet<T>
+impl Unpin for store_io::Named
+impl Unpin for store_io::NodePlacement
+impl Unpin for store_io::NotWrittenCause
+impl Unpin for store_io::NumaPolicy
+impl Unpin for store_io::NumaReport
+impl Unpin for store_io::Op
+impl Unpin for store_io::OsError
+impl Unpin for store_io::OsErrorSource
+impl Unpin for store_io::Outstanding
+impl Unpin for store_io::Packed
+impl Unpin for store_io::PageBatch<P>
+impl Unpin for store_io::PageRegion<P>
+impl Unpin for store_io::Probe
+impl Unpin for store_io::QosReport
+impl Unpin for store_io::ReadStream<P>
+impl Unpin for store_io::Reason
+impl Unpin for store_io::ReceiptLabel
+impl Unpin for store_io::RegionEntry
+impl Unpin for store_io::RegionId
+impl Unpin for store_io::RegionInfo
+impl Unpin for store_io::RegionKind
+impl Unpin for store_io::RegionOptions
+impl Unpin for store_io::RegionPos
+impl Unpin for store_io::Repair
+impl Unpin for store_io::Reservation<P>
+impl Unpin for store_io::ReserveTag
+impl Unpin for store_io::ScanItem<'a>
+impl Unpin for store_io::ScanOptions
+impl Unpin for store_io::ScanSummary
+impl Unpin for store_io::SetStats
+impl Unpin for store_io::ShadowCause
+impl Unpin for store_io::ShadowCommit
+impl Unpin for store_io::ShadowLoss
+impl Unpin for store_io::ShadowOptions
+impl Unpin for store_io::ShadowRegion<P>
+impl Unpin for store_io::ShadowRollback
+impl Unpin for store_io::ShadowSnapshot<P>
+impl Unpin for store_io::ShadowTransaction<P>
+impl Unpin for store_io::ShareBlocks
+impl Unpin for store_io::SinkError
+impl Unpin for store_io::Slot<P>
+impl Unpin for store_io::SlotDamage
+impl Unpin for store_io::SpaceReport
+impl Unpin for store_io::Store
+impl Unpin for store_io::StoreOptions
+impl Unpin for store_io::StoreReport
+impl Unpin for store_io::StoreSet
+impl Unpin for store_io::StoreSink<P>
+impl Unpin for store_io::StoreSinkOptions
+impl Unpin for store_io::StreamOptions
+impl Unpin for store_io::StreamRange<'a, P>
+impl Unpin for store_io::Submitter<P>
+impl Unpin for store_io::SwapOptions
+impl Unpin for store_io::SwapReport
+impl Unpin for store_io::TagSpace
+impl Unpin for store_io::Trust
+impl Unpin for store_io::Unavailable
+impl Unpin for store_io::UnavailableRegion
+impl Unpin for store_io::UnshareReport
+impl Unpin for store_io::VerifiedUpTo
+impl Unpin for store_io::VolumeFacts
+impl Unpin for store_io::VolumeId
+impl Unpin for store_io::WriteTicket
+impl Unpin for store_io::evidence::AtomicFields
+impl Unpin for store_io::evidence::Bus
+impl Unpin for store_io::evidence::DeviceFacts
+impl Unpin for store_io::evidence::DeviceId
+impl Unpin for store_io::evidence::DeviceIdentity
+impl Unpin for store_io::evidence::DeviceNode
+impl Unpin for store_io::evidence::Evidence
+impl Unpin for store_io::evidence::FsFacts
+impl Unpin for store_io::evidence::FsKind
+impl Unpin for store_io::evidence::Hypervisor
+impl Unpin for store_io::evidence::OsCacheMode
+impl Unpin for store_io::evidence::PlatformKind
+impl Unpin for store_io::evidence::Privilege
+impl Unpin for store_io::evidence::SharedExtents
+impl Unpin for store_io::evidence::StackLayer
+impl Unpin for store_io::evidence::Timings
+impl Unpin for store_io::evidence::Tri
+impl Unpin for store_io::observe::Counter
+impl Unpin for store_io::observe::Histogram
+impl Unpin for store_io::observe::Snapshot
+impl Unpin for store_io::observe::Stage
+impl Unpin for store_io::submit::Completion
+impl Unpin for store_io::submit::Completions<'a>
+impl Unpin for store_io::submit::Done
+impl Unpin for store_io::submit::IoBuf
+impl Unpin for store_io::submit::Rejected
+impl Unpin for store_io::submit::SubmitterConfig
+impl Unpin for store_io::submit::Waker<W>
+impl Unpin for store_io::submit::WriteMode
+impl Unpin for store_io::submit::Written
+impl Wake for store_io::submit::Waker<W>
+store_io::BatchError.error: store_io::Error
+store_io::BatchError.renamed: usize
+store_io::ByteRange.end: u64
+store_io::ByteRange.start: u64
+store_io::Capability::AtomicWrite
+store_io::Capability::Clone
+store_io::Capability::DirectoryFlush
+store_io::Capability::FormatVersion
+store_io::Capability::Platform
+store_io::Capability::TrimInPlace
+store_io::Capability::Unshare
+store_io::CertId.0: u64
+store_io::ClassDecision.class: store_io::DurabilityClass
+store_io::ClassDecision.durable_open: store_io::DurableOpen
+store_io::ClassDecision.label: store_io::ReceiptLabel
+store_io::ClassDecision.missing: store_io::MissingSet
+store_io::ClassDecision.power_safe_candidate: bool
+store_io::ClassDecision.reasons: store_io::ReasonSet
+store_io::CopyLosses.full_copies: u32
+store_io::CopyLosses.lost_pages: u32
+store_io::CopyLosses.omitted: u32
+store_io::CopyLosses.shadow_rollbacks: u32
+store_io::CopyLosses.stale_pages: u32
+store_io::CopyLosses.superseded: u32
+store_io::CopyOptions.accept_stale_pages: bool
+store_io::CopyOptions.share: store_io::ShareBlocks
+store_io::CopyOptions.store: store_io::StoreOptions
+store_io::CopyReport.bytes: u64
+store_io::CopyReport.lost_pages: alloc::vec::Vec<u32>
+store_io::CopyReport.omitted: alloc::vec::Vec<store_io::RegionId>
+store_io::CopyReport.regions: usize
+store_io::CopyReport.shared_bytes: u64
+store_io::CopyReport.source_format: u16
+store_io::CopyReport.stale_pages: alloc::vec::Vec<u32>
+store_io::CopyReport.superseded: alloc::vec::Vec<alloc::string::String>
+store_io::CopyReport.verified_up_to: alloc::vec::Vec<store_io::VerifiedUpTo>
+store_io::CorruptionKind::Fork
+store_io::CorruptionKind::HeaderCrc
+store_io::CorruptionKind::IdentityMismatch
+store_io::CorruptionKind::MediaError
+store_io::CorruptionKind::Metadata
+store_io::CorruptionKind::Truncated
+store_io::DamagedSlot.damage: store_io::SlotDamage
+store_io::DamagedSlot.page: core::option::Option<u32>
+store_io::DamagedSlot.slot_b: bool
+store_io::DirectoryOptions.create: bool
+store_io::DirectoryOptions.max_object: u64
+store_io::DirectoryOptions.open_budget: usize
+store_io::DirectoryOptions.trust: store_io::Trust
+store_io::DomainStats.already_durable: u64
+store_io::DomainStats.flushes: u64
+store_io::DomainStats.joined: u64
+store_io::DomainStats.led: u64
+store_io::DomainStats.out_of_order: u64
+store_io::DomainStats.peak_in_flight: u64
+store_io::DurabilityClass::FlushRequired
+store_io::DurabilityClass::PowerSafe
+store_io::DurabilityClass::Unsafe
+store_io::DurabilityClass::Unverified
+store_io::DurableOpen::Allowed
+store_io::DurableOpen::Overridden
+store_io::DurableOpen::RefusedUnsafe
+store_io::DurableOpen::RefusedUnverified
+store_io::Error::AlreadyExists { what: store_io::Named }  (can grow)
+store_io::Error::Corruption { kind: store_io::CorruptionKind, ctx: store_io::ErrorContext }
+store_io::Error::DurabilityUnknown { op: store_io::Op, raw: core::option::Option<store_io::OsError>, ctx: store_io::ErrorContext }
+store_io::Error::Io { op: store_io::Op, raw: store_io::OsError, ctx: store_io::ErrorContext }
+store_io::Error::Locked
+store_io::Error::NoSpace { tag: store_io::ReserveTag, ctx: store_io::ErrorContext }
+store_io::Error::NotFound { what: store_io::Named }  (can grow)
+store_io::Error::NotWritten { cause: store_io::NotWrittenCause, ctx: store_io::ErrorContext }
+store_io::Error::PartlyApplied { done: usize, cause: store_io::NotWrittenCause }  (can grow)
+store_io::Error::Poisoned { first: store_io::FirstCause }
+store_io::Error::UnsafeDevice { reasons: store_io::ReasonSet }  (can grow)
+store_io::Error::Unsupported { what: store_io::Capability }  (can grow)
+store_io::Error::Unverified { missing: store_io::MissingSet, reasons: store_io::ReasonSet }  (can grow)
+store_io::ErrorContext.range: core::option::Option<store_io::ByteRange>
+store_io::ErrorContext.region: core::option::Option<store_io::RegionId>
+store_io::ExportError.error: store_io::Error
+store_io::ExportError.report: store_io::ExportReport
+store_io::ExportError.sink: core::option::Option<store_io::SinkError>
+store_io::ExportHeader.block_size: u64
+store_io::ExportHeader.facts: store_io::VolumeFacts
+store_io::ExportHeader.lend: usize
+store_io::ExportHeader.region_count: u32
+store_io::ExportHeader.total: u64
+store_io::ExportHeader.writable: bool
+store_io::ExportOptions.accept_stale_pages: bool
+store_io::ExportOptions.depth: core::option::Option<usize>
+store_io::ExportOptions.regions: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+store_io::ExportReport.bytes: u64
+store_io::ExportReport.complete: bool
+store_io::ExportReport.facts: store_io::VolumeFacts
+store_io::ExportReport.offset: u64
+store_io::ExportReport.region: core::option::Option<alloc::string::String>
+store_io::ExportReport.regions: usize
+store_io::ExportReport.writable: bool
+store_io::FileSinkOptions.store: store_io::StoreOptions
+store_io::FileSinkOptions.sync_batch: usize
+store_io::FileSourceOptions.store: store_io::StoreOptions
+store_io::FillPattern::KeyedV1
+store_io::FillPattern::Zeros
+store_io::FirstCause.op: core::option::Option<store_io::Op>
+store_io::FirstCause.raw: core::option::Option<store_io::OsError>
+store_io::Healed::Page(u32)
+store_io::Healed::VolumeRecord
+store_io::ImportError.error: store_io::Error
+store_io::ImportError.report: store_io::ImportReport
+store_io::ImportError.source: core::option::Option<store_io::SinkError>
+store_io::ImportOptions.store: store_io::StoreOptions
+store_io::ImportReport.bytes: u64
+store_io::ImportReport.complete: bool
+store_io::ImportReport.header: core::option::Option<store_io::ExportHeader>
+store_io::ImportReport.index: core::option::Option<u32>
+store_io::ImportReport.region: core::option::Option<alloc::string::String>
+store_io::ImportReport.regions: alloc::vec::Vec<store_io::RegionInfo>
+store_io::IoClass::Background
+store_io::IoClass::Commit
+store_io::IoClass::Read
+store_io::IoInterface::IoUring
+store_io::IoInterface::Iocp
+store_io::IoInterface::Other
+store_io::IoInterface::Simulator
+store_io::IoInterface::Synchronous
+store_io::IoPath.interface: store_io::IoInterface
+store_io::IoPath.reason: alloc::string::String
+store_io::LinuxTier::Auto
+store_io::LinuxTier::Sync
+store_io::LinuxTier::Uring
+store_io::MetadataReport.clean_close: bool
+store_io::MetadataReport.damaged_slots: alloc::vec::Vec<store_io::DamagedSlot>
+store_io::MetadataReport.extra_extents: alloc::vec::Vec<(store_io::RegionId, (u64, u64))>
+store_io::MetadataReport.frozen: bool
+store_io::MetadataReport.healed: core::option::Option<store_io::Healed>
+store_io::MetadataReport.invalid_entries: alloc::vec::Vec<(u32, u32)>
+store_io::MetadataReport.lost_header_writes: alloc::vec::Vec<store_io::RegionId>
+store_io::MetadataReport.lost_pages: alloc::vec::Vec<u32>
+store_io::MetadataReport.read_only_reason: core::option::Option<&'static str>
+store_io::MetadataReport.retried_reads: u32
+store_io::MetadataReport.shadow_rollbacks: alloc::vec::Vec<store_io::ShadowRollback>
+store_io::MetadataReport.shares_reserved: alloc::vec::Vec<store_io::RegionId>
+store_io::MetadataReport.stale_page_agreement: alloc::vec::Vec<(u32, bool)>
+store_io::MetadataReport.stale_pages: alloc::vec::Vec<u32>
+store_io::MetadataReport.superseded: alloc::vec::Vec<store_io::RegionId>
+store_io::MetadataReport.truncated: bool
+store_io::MetadataReport.volume_stale: bool
+store_io::Missing::AtomicFields
+store_io::Missing::CacheEnabled
+store_io::Missing::CachePresence
+store_io::Missing::DioAlignment
+store_io::Missing::Identify
+store_io::Missing::InodeFlags
+store_io::Missing::MountOptions
+store_io::Missing::OsCacheMode
+store_io::Missing::PageCache
+store_io::Missing::Smart
+store_io::Missing::Stack
+store_io::Named::Region
+store_io::Named::Slot
+store_io::Named::Store
+store_io::NodePlacement::Failed { node: u16, code: i32 }
+store_io::NodePlacement::NoNode
+store_io::NodePlacement::NoThread
+store_io::NodePlacement::NotAsked
+store_io::NodePlacement::Placed { node: u16 }
+store_io::NodePlacement::Unsupported
+store_io::NotWrittenCause::Empty
+store_io::NotWrittenCause::ForeignBuffer
+store_io::NotWrittenCause::ForeignPosition
+store_io::NotWrittenCause::Frozen
+store_io::NotWrittenCause::Interrupted
+store_io::NotWrittenCause::InvalidName
+store_io::NotWrittenCause::InvalidOptions
+store_io::NotWrittenCause::LossyCopy
+store_io::NotWrittenCause::Misaligned
+store_io::NotWrittenCause::NameBusy
+store_io::NotWrittenCause::NoStamp
+store_io::NotWrittenCause::NotPositioned
+store_io::NotWrittenCause::NotPrefix
+store_io::NotWrittenCause::NotReady
+store_io::NotWrittenCause::OutOfBounds
+store_io::NotWrittenCause::Overlap
+store_io::NotWrittenCause::OverwritesDurable
+store_io::NotWrittenCause::Paced
+store_io::NotWrittenCause::PoolExhausted
+store_io::NotWrittenCause::QueueFull
+store_io::NotWrittenCause::ReadOnly
+store_io::NotWrittenCause::RegionFull
+store_io::NotWrittenCause::RollbackPending
+store_io::NotWrittenCause::SameDevice
+store_io::NotWrittenCause::SourceChanged
+store_io::NotWrittenCause::StaleGeneration
+store_io::NotWrittenCause::SwapPending
+store_io::NotWrittenCause::TooLarge
+store_io::NotWrittenCause::TooManyInFlight
+store_io::NumaPolicy::DeviceNode
+store_io::NumaPolicy::Off
+store_io::NumaReport.arena: store_io::NodePlacement
+store_io::NumaReport.node: core::option::Option<u16>
+store_io::NumaReport.policy: store_io::NumaPolicy
+store_io::Op::Allocate
+store_io::Op::Clone
+store_io::Op::Create
+store_io::Op::FlushAll
+store_io::Op::FlushData
+store_io::Op::Lock
+store_io::Op::Open
+store_io::Op::Probe
+store_io::Op::Queue
+store_io::Op::Read
+store_io::Op::Release
+store_io::Op::Rename
+store_io::Op::SyncDir
+store_io::Op::Unlink
+store_io::Op::Write
+store_io::OsError.code: i32
+store_io::OsError.source: store_io::OsErrorSource
+store_io::OsErrorSource::Errno
+store_io::OsErrorSource::NtStatus
+store_io::OsErrorSource::Sim
+store_io::OsErrorSource::Win32
+store_io::Outstanding.age: core::time::Duration
+store_io::Outstanding.flush: bool
+store_io::Probe.decision: store_io::ClassDecision
+store_io::Probe.evidence: store_io::evidence::Evidence
+store_io::QosReport.active: bool
+store_io::QosReport.autotune: bool
+store_io::QosReport.background_io: u32
+store_io::QosReport.budget: u64
+store_io::QosReport.depth_max: u32
+store_io::QosReport.floor_p99_ns: u64
+store_io::QosReport.in_flight: u64
+store_io::QosReport.loaded_p99_ns: u64
+store_io::QosReport.members: usize
+store_io::QosReport.paced: bool
+store_io::QosReport.tuned_budget: u64
+store_io::QosReport.unknown: bool
+store_io::Reason::AllocatingLayer
+store_io::Reason::BackupFailed
+store_io::Reason::CacheLayer
+store_io::Reason::CacheStateUnknown
+store_io::Reason::DataJournal
+store_io::Reason::DeviceNotInternal
+store_io::Reason::FilterDriver
+store_io::Reason::FlushSuppressed
+store_io::Reason::FlushUnsupported
+store_io::Reason::FsUnqualified
+store_io::Reason::FsUnsafe
+store_io::Reason::FullFlushUnsupported
+store_io::Reason::Hypervisor
+store_io::Reason::InodeFlags
+store_io::Reason::KnownBug
+store_io::Reason::MountUnread
+store_io::Reason::NoBarrier
+store_io::Reason::ParityWriteHole
+store_io::Reason::RemoteTarget
+store_io::Reason::StoragePool
+store_io::Reason::SyncDisabled
+store_io::Reason::UntrustedBus
+store_io::Reason::UserPowerProtection
+store_io::Reason::WeakErrorMode
+store_io::Reason::WriteBehind
+store_io::ReceiptLabel::Attested(store_io::CertId)
+store_io::ReceiptLabel::Certified(store_io::CertId)
+store_io::ReceiptLabel::Evidence
+store_io::ReceiptLabel::Overridden(store_io::ReasonSet)
+store_io::RegionEntry.kind: store_io::RegionKind
+store_io::RegionEntry.name: alloc::string::String
+store_io::RegionInfo.block_size: u64
+store_io::RegionInfo.cap: core::option::Option<u64>
+store_io::RegionInfo.data_size: u64
+store_io::RegionInfo.durable_len: core::option::Option<u64>
+store_io::RegionInfo.fill: store_io::FillPattern
+store_io::RegionInfo.fill_key: [u8; 16]
+store_io::RegionInfo.full_copy: bool
+store_io::RegionInfo.generation: u64
+store_io::RegionInfo.kind: store_io::RegionKind
+store_io::RegionInfo.name: alloc::string::String
+store_io::RegionInfo.object_len: core::option::Option<u64>
+store_io::RegionInfo.superseded: bool
+store_io::RegionInfo.tag: u32
+store_io::RegionKind::Append
+store_io::RegionKind::Page
+store_io::RegionKind::Shadow
+store_io::RegionKind::Slot
+store_io::Repair::EntryReleased { region: store_io::UnavailableRegion }  (can grow)
+store_io::Repair::InvalidEntryReleased { page: u32, seq: u32 }  (can grow)
+store_io::Repair::PageAccepted { page: u32 }  (can grow)
+store_io::Repair::ShadowRollbackAccepted { rollback: store_io::ShadowRollback }  (can grow)
+store_io::ReserveTag::Caller(u32)
+store_io::ReserveTag::Extents
+store_io::ReserveTag::Growth
+store_io::ReserveTag::RegionLimit
+store_io::ReserveTag::Table
+store_io::ScanItem::Data { offset: u64, bytes: &'a [u8] }
+store_io::ScanItem::Unreadable { start: u64, end: u64 }  (can grow)
+store_io::ScanSummary.end: u64
+store_io::ScanSummary.stopped: bool
+store_io::ScanSummary.unreadable: u64
+store_io::SetStats.barriers: u64
+store_io::SetStats.fallbacks: u64
+store_io::SetStats.sleeps: u64
+store_io::SetStats.stores: u64
+store_io::ShadowCause::Decayed
+store_io::ShadowCause::UncleanStop
+store_io::ShadowCommit.receipt: store_io::DurableReceipt
+store_io::ShadowCommit.version: u64
+store_io::ShadowLoss::Lost { version: u64 }
+store_io::ShadowLoss::NoneLost
+store_io::ShadowLoss::PossiblyLost { version: u64 }
+store_io::ShadowRollback.cause: store_io::ShadowCause
+store_io::ShadowRollback.id: store_io::RegionId
+store_io::ShadowRollback.loss: store_io::ShadowLoss
+store_io::ShadowRollback.name: alloc::string::String
+store_io::ShadowRollback.version: u64
+store_io::ShareBlocks::Never
+store_io::ShareBlocks::Prefer
+store_io::ShareBlocks::Require
+store_io::SinkError::Io(store_io::OsError)
+store_io::SinkError::Other(u32)
+store_io::SinkError::Refused
+store_io::SlotDamage::Damage
+store_io::SlotDamage::InFlight
+store_io::SlotDamage::Older
+store_io::SpaceReport.container: u64
+store_io::SpaceReport.regions: u64
+store_io::SpaceReport.released: u64
+store_io::SpaceReport.reserved: u64
+store_io::SpaceReport.tags: alloc::vec::Vec<store_io::TagSpace>
+store_io::StoreOptions.append_window: u64
+store_io::StoreOptions.background_autotune: bool
+store_io::StoreOptions.background_depth_max: u32
+store_io::StoreOptions.background_io: u32
+store_io::StoreOptions.background_pacing: bool
+store_io::StoreOptions.background_unpaced: u32
+store_io::StoreOptions.block_size: core::option::Option<u32>
+store_io::StoreOptions.buffers_per_class: u32
+store_io::StoreOptions.commit_quiet: core::time::Duration
+store_io::StoreOptions.flushes_in_flight: u8
+store_io::StoreOptions.keyed_fill: bool
+store_io::StoreOptions.large_buffers: u32
+store_io::StoreOptions.linux_tier: store_io::LinuxTier
+store_io::StoreOptions.log2_table_slot: u8
+store_io::StoreOptions.max_io: usize
+store_io::StoreOptions.max_write: usize
+store_io::StoreOptions.numa: store_io::NumaPolicy
+store_io::StoreOptions.queue_depth: u32
+store_io::StoreOptions.queues: usize
+store_io::StoreOptions.region_defaults: core::option::Option<store_io::RegionOptions>
+store_io::StoreOptions.register_file: bool
+store_io::StoreOptions.registrar: core::option::Option<alloc::sync::Arc<dyn store_io::Registrar>>
+store_io::StoreOptions.submit_pool_threads: u32
+store_io::StoreOptions.trust: store_io::Trust
+store_io::StoreReport.block_size: u64
+store_io::StoreReport.decision: store_io::ClassDecision
+store_io::StoreReport.evidence: store_io::evidence::Evidence
+store_io::StoreReport.flushes_in_flight: u8
+store_io::StoreReport.format: u16
+store_io::StoreReport.io: store_io::IoPath
+store_io::StoreReport.metadata: store_io::MetadataReport
+store_io::StoreReport.numa: store_io::NumaReport
+store_io::StoreReport.owner_generation: u64
+store_io::StoreReport.read_only: bool
+store_io::StoreReport.shared_bytes: core::option::Option<u64>
+store_io::StoreReport.table_capacity: usize
+store_io::StoreReport.unavailable: alloc::vec::Vec<store_io::UnavailableRegion>
+store_io::StoreReport.volume: store_io::VolumeId
+store_io::StoreSinkOptions.store: store_io::StoreOptions
+store_io::SwapOptions.accept_losses: bool
+store_io::SwapOptions.expect: core::option::Option<store_io::CopyReport>
+store_io::SwapReport.losses: store_io::CopyLosses
+store_io::SwapReport.resumed: bool
+store_io::TagSpace.cap: core::option::Option<u64>
+store_io::TagSpace.logical: u64
+store_io::TagSpace.physical: u64
+store_io::TagSpace.reserved: u64
+store_io::TagSpace.tag: u32
+store_io::Trust.attestation: core::option::Option<store_io::CertId>
+store_io::Trust.certificate: core::option::Option<store_io::CertId>
+store_io::Trust.override_refusal: bool
+store_io::Unavailable::ContainerShort { needed: u64, actual: u64 }
+store_io::Unavailable::EntryInvalid
+store_io::Unavailable::ExtentsInvalid
+store_io::Unavailable::HeaderInvalid
+store_io::Unavailable::HeaderMismatch
+store_io::Unavailable::HeaderReleased
+store_io::Unavailable::HeaderUnreadable
+store_io::Unavailable::NameTaken
+store_io::Unavailable::Overlaps
+store_io::UnavailableRegion.id: store_io::RegionId
+store_io::UnavailableRegion.kind: store_io::RegionKind
+store_io::UnavailableRegion.name: alloc::string::String
+store_io::UnavailableRegion.reason: store_io::Unavailable
+store_io::UnshareReport.shared_after: store_io::evidence::SharedExtents
+store_io::UnshareReport.shared_bytes_after: core::option::Option<u64>
+store_io::UnshareReport.unshared_bytes: u64
+store_io::VerifiedUpTo.len: u64
+store_io::VerifiedUpTo.name: alloc::string::String
+store_io::VolumeFacts.lost_pages: alloc::vec::Vec<u32>
+store_io::VolumeFacts.omitted: alloc::vec::Vec<store_io::RegionId>
+store_io::VolumeFacts.stale_pages: alloc::vec::Vec<u32>
+store_io::VolumeFacts.superseded: alloc::vec::Vec<alloc::string::String>
+store_io::VolumeFacts.verified_up_to: alloc::vec::Vec<store_io::VerifiedUpTo>
+store_io::evidence::AtomicFields.awupf: core::option::Option<u16>
+store_io::evidence::AtomicFields.nabo: u16
+store_io::evidence::AtomicFields.nabspf: u16
+store_io::evidence::AtomicFields.nawupf: u16
+store_io::evidence::AtomicFields.nsabp: bool
+store_io::evidence::Bus::Nvme
+store_io::evidence::Bus::Ram
+store_io::evidence::Bus::Remote
+store_io::evidence::Bus::Sata
+store_io::evidence::Bus::Scsi
+store_io::evidence::Bus::Unknown
+store_io::evidence::Bus::Usb
+store_io::evidence::Bus::Virtual
+store_io::evidence::DeviceFacts.atomic: store_io::evidence::AtomicFields
+store_io::evidence::DeviceFacts.backup_failed: store_io::evidence::Tri
+store_io::evidence::DeviceFacts.bus: store_io::evidence::Bus
+store_io::evidence::DeviceFacts.cache_enabled: store_io::evidence::Tri
+store_io::evidence::DeviceFacts.cache_present: store_io::evidence::Tri
+store_io::evidence::DeviceFacts.firmware: core::option::Option<alloc::string::String>
+store_io::evidence::DeviceFacts.fua_supported: store_io::evidence::Tri
+store_io::evidence::DeviceFacts.identity: store_io::evidence::DeviceIdentity
+store_io::evidence::DeviceFacts.internal: store_io::evidence::Tri
+store_io::evidence::DeviceFacts.logical_block: u32
+store_io::evidence::DeviceFacts.max_transfer: u32
+store_io::evidence::DeviceFacts.members: alloc::vec::Vec<store_io::evidence::DeviceId>
+store_io::evidence::DeviceFacts.model: core::option::Option<alloc::string::String>
+store_io::evidence::DeviceFacts.multi_controller: bool
+store_io::evidence::DeviceFacts.numa_node: core::option::Option<u16>
+store_io::evidence::DeviceFacts.optimal_write: u32
+store_io::evidence::DeviceFacts.os_cache_mode: store_io::evidence::OsCacheMode
+store_io::evidence::DeviceFacts.os_flush_supported: store_io::evidence::Tri
+store_io::evidence::DeviceFacts.physical_block: u32
+store_io::evidence::DeviceFacts.user_power_protection: store_io::evidence::Tri
+store_io::evidence::DeviceId.names: alloc::vec::Vec<alloc::string::String>
+store_io::evidence::DeviceId.node: store_io::evidence::DeviceNode
+store_io::evidence::DeviceIdentity.complete: bool
+store_io::evidence::DeviceIdentity.devices: alloc::vec::Vec<store_io::evidence::DeviceId>
+store_io::evidence::DeviceNode::Linux { major: u32, minor: u32 }
+store_io::evidence::DeviceNode::Mac { device_path: alloc::string::String }
+store_io::evidence::DeviceNode::Sim { device: u32 }
+store_io::evidence::DeviceNode::Windows { disk: u32 }
+store_io::evidence::Evidence.device: store_io::evidence::DeviceFacts
+store_io::evidence::Evidence.fs: store_io::evidence::FsFacts
+store_io::evidence::Evidence.hypervisor: core::option::Option<store_io::evidence::Hypervisor>
+store_io::evidence::Evidence.kernel: core::option::Option<(u16, u16, u16)>
+store_io::evidence::Evidence.missing: store_io::MissingSet
+store_io::evidence::Evidence.platform: store_io::evidence::PlatformKind
+store_io::evidence::Evidence.privilege: store_io::evidence::Privilege
+store_io::evidence::Evidence.stack: alloc::vec::Vec<store_io::evidence::StackLayer>
+store_io::evidence::Evidence.timings: store_io::evidence::Timings
+store_io::evidence::FsFacts.cow: store_io::evidence::Tri
+store_io::evidence::FsFacts.data_journal: bool
+store_io::evidence::FsFacts.device: core::option::Option<u64>
+store_io::evidence::FsFacts.dio_mem_align: u32
+store_io::evidence::FsFacts.dio_offset_align: u32
+store_io::evidence::FsFacts.dir_flush: store_io::evidence::Tri
+store_io::evidence::FsFacts.direct_io: store_io::evidence::Tri
+store_io::evidence::FsFacts.full_flush: store_io::evidence::Tri
+store_io::evidence::FsFacts.kind: store_io::evidence::FsKind
+store_io::evidence::FsFacts.no_barrier: bool
+store_io::evidence::FsFacts.os_atomic_unit: u32
+store_io::evidence::FsFacts.shared: store_io::evidence::SharedExtents
+store_io::evidence::FsFacts.sync_disabled: bool
+store_io::evidence::FsFacts.transformed: bool
+store_io::evidence::FsFacts.weak_error_mode: bool
+store_io::evidence::FsKind::Apfs
+store_io::evidence::FsKind::Bcachefs
+store_io::evidence::FsKind::Btrfs
+store_io::evidence::FsKind::Ext4
+store_io::evidence::FsKind::F2fs
+store_io::evidence::FsKind::Fat
+store_io::evidence::FsKind::Fuse
+store_io::evidence::FsKind::Hfs
+store_io::evidence::FsKind::Network
+store_io::evidence::FsKind::Ntfs
+store_io::evidence::FsKind::Ntfs3
+store_io::evidence::FsKind::Other
+store_io::evidence::FsKind::Overlay
+store_io::evidence::FsKind::Passthrough
+store_io::evidence::FsKind::Raw
+store_io::evidence::FsKind::Refs
+store_io::evidence::FsKind::Sim
+store_io::evidence::FsKind::Tmpfs
+store_io::evidence::FsKind::Xfs
+store_io::evidence::FsKind::Zfs
+store_io::evidence::Hypervisor::HyperV
+store_io::evidence::Hypervisor::Kvm
+store_io::evidence::Hypervisor::Nitro
+store_io::evidence::Hypervisor::Other
+store_io::evidence::Hypervisor::Vmware
+store_io::evidence::Hypervisor::Xen
+store_io::evidence::OsCacheMode::Unknown
+store_io::evidence::OsCacheMode::WriteBack
+store_io::evidence::OsCacheMode::WriteThrough
+store_io::evidence::PlatformKind::Linux
+store_io::evidence::PlatformKind::MacOs
+store_io::evidence::PlatformKind::Sim
+store_io::evidence::PlatformKind::Windows
+store_io::evidence::Privilege::Full
+store_io::evidence::Privilege::Unprivileged
+store_io::evidence::SharedExtents::No
+store_io::evidence::SharedExtents::NotAsked
+store_io::evidence::SharedExtents::Undetectable
+store_io::evidence::SharedExtents::Unknown
+store_io::evidence::SharedExtents::Yes
+store_io::evidence::StackLayer::Crypt
+store_io::evidence::StackLayer::Dedupe
+store_io::evidence::StackLayer::Filter
+store_io::evidence::StackLayer::Linear
+store_io::evidence::StackLayer::Loop
+store_io::evidence::StackLayer::Mirror
+store_io::evidence::StackLayer::ParityProtected
+store_io::evidence::StackLayer::ParityUnprotected
+store_io::evidence::StackLayer::Pool
+store_io::evidence::StackLayer::Thin
+store_io::evidence::StackLayer::VirtualDisk
+store_io::evidence::StackLayer::WriteBackCache
+store_io::evidence::StackLayer::WriteBehind
+store_io::evidence::Timings.flush_blocks_writes_pct: core::option::Option<u32>
+store_io::evidence::Timings.flush_idle_ns: core::option::Option<u64>
+store_io::evidence::Timings.flush_loaded_ns: core::option::Option<u64>
+store_io::evidence::Timings.fua_extra_ns: core::option::Option<u64>
+store_io::evidence::Tri::No
+store_io::evidence::Tri::Unknown
+store_io::evidence::Tri::Yes
+store_io::observe::Counter::Barriers
+store_io::observe::Counter::Dependencies
+store_io::observe::Counter::Flushes
+store_io::observe::Counter::MediaErrors
+store_io::observe::Counter::ReadBytes
+store_io::observe::Counter::Reads
+store_io::observe::Counter::Refused
+store_io::observe::Counter::Splits
+store_io::observe::Counter::WriteBytes
+store_io::observe::Counter::Writes
+store_io::observe::Stage::Barrier
+store_io::observe::Stage::Flush
+store_io::observe::Stage::Provision
+store_io::observe::Stage::Read
+store_io::observe::Stage::SlotCommit
+store_io::observe::Stage::Write
+store_io::submit::Completion.buf: core::option::Option<store_io::submit::IoBuf>
+store_io::submit::Completion.outcome: core::result::Result<store_io::submit::Done, store_io::Error>
+store_io::submit::Completion.tag: u64
+store_io::submit::Done::Flushed
+store_io::submit::Done::Read { len: usize }
+store_io::submit::Done::Synced(store_io::DurableReceipt)
+store_io::submit::Done::Written(store_io::submit::Written)
+store_io::submit::Rejected.buf: core::option::Option<store_io::submit::IoBuf>
+store_io::submit::Rejected.error: store_io::Error
+store_io::submit::SubmitterConfig.class: store_io::IoClass
+store_io::submit::SubmitterConfig.depth: u32
+store_io::submit::WriteMode::Durable
+store_io::submit::WriteMode::Plain
+store_io::submit::Written.receipt: core::option::Option<store_io::DurableReceipt>
+store_io::submit::Written.ticket: store_io::WriteTicket
+struct store_io::AppendBatch<P: store_io_platform::Platform>
+struct store_io::AppendRegion<P: store_io_platform::Platform>
+struct store_io::BatchError  (can grow)
+struct store_io::ByteRange
+struct store_io::CertId
+struct store_io::Chunk
+struct store_io::ClassDecision  (can grow)
+struct store_io::CombiningRegion<P: store_io_platform::Platform>
+struct store_io::CommitHold
+struct store_io::CopyLosses  (can grow)
+struct store_io::CopyOptions  (can grow)
+struct store_io::CopyReport  (can grow)
+struct store_io::DamagedSlot  (can grow)
+struct store_io::Directory
+struct store_io::DirectoryOptions  (can grow)
+struct store_io::DomainStats  (can grow)
+struct store_io::DurableReceipt
+struct store_io::ErrorContext  (can grow)
+struct store_io::ExportError  (can grow)
+struct store_io::ExportHeader  (can grow)
+struct store_io::ExportOptions  (can grow)
+struct store_io::ExportReport  (can grow)
+struct store_io::FileSink<P: store_io_platform::Platform>
+struct store_io::FileSinkOptions  (can grow)
+struct store_io::FileSource<P: store_io_platform::Platform>
+struct store_io::FileSourceOptions  (can grow)
+struct store_io::FirstCause  (can grow)
+struct store_io::Generation
+struct store_io::ImportError  (can grow)
+struct store_io::ImportOptions  (can grow)
+struct store_io::ImportReport  (can grow)
+struct store_io::IoPath  (can grow)
+struct store_io::MetadataReport  (can grow)
+struct store_io::MissingSet<T: store_io_core::set::Flag>
+struct store_io::NumaReport  (can grow)
+struct store_io::OsError
+struct store_io::Outstanding  (can grow)
+struct store_io::Packed
+struct store_io::PageBatch<P: store_io_platform::Platform>
+struct store_io::PageRegion<P: store_io_platform::Platform>
+struct store_io::Probe  (can grow)
+struct store_io::QosReport  (can grow)
+struct store_io::ReadStream<P: store_io_platform::Platform>
+struct store_io::RegionEntry  (can grow)
+struct store_io::RegionId
+struct store_io::RegionInfo  (can grow)
+struct store_io::RegionOptions
+struct store_io::RegionPos
+struct store_io::Reservation<P: store_io_platform::Platform>
+struct store_io::ScanOptions  (can grow)
+struct store_io::ScanSummary  (can grow)
+struct store_io::SetStats  (can grow)
+struct store_io::ShadowCommit  (can grow)
+struct store_io::ShadowOptions  (can grow)
+struct store_io::ShadowRegion<P: store_io_platform::Platform>
+struct store_io::ShadowRollback  (can grow)
+struct store_io::ShadowSnapshot<P: store_io_platform::Platform>
+struct store_io::ShadowTransaction<P: store_io_platform::Platform>
+struct store_io::Slot<P: store_io_platform::Platform>
+struct store_io::SpaceReport  (can grow)
+struct store_io::Store
+struct store_io::StoreOptions  (can grow)
+struct store_io::StoreReport  (can grow)
+struct store_io::StoreSet
+struct store_io::StoreSink<P: store_io_platform::Platform + core::clone::Clone>
+struct store_io::StoreSinkOptions  (can grow)
+struct store_io::StreamOptions  (can grow)
+struct store_io::StreamRange<'a, P: store_io_platform::Platform>
+struct store_io::Submitter<P: store_io_platform::Platform>
+struct store_io::SwapOptions  (can grow)
+struct store_io::SwapReport  (can grow)
+struct store_io::TagSpace  (can grow)
+struct store_io::Trust  (can grow)
+struct store_io::UnavailableRegion  (can grow)
+struct store_io::UnshareReport  (can grow)
+struct store_io::VerifiedUpTo  (can grow)
+struct store_io::VolumeFacts  (can grow)
+struct store_io::VolumeId
+struct store_io::WriteTicket
+struct store_io::evidence::AtomicFields  (can grow)
+struct store_io::evidence::DeviceFacts  (can grow)
+struct store_io::evidence::DeviceId  (can grow)
+struct store_io::evidence::DeviceIdentity  (can grow)
+struct store_io::evidence::Evidence  (can grow)
+struct store_io::evidence::FsFacts  (can grow)
+struct store_io::evidence::Timings  (can grow)
+struct store_io::observe::Histogram
+struct store_io::observe::Snapshot
+struct store_io::submit::Completion  (can grow)
+struct store_io::submit::Completions<'a>
+struct store_io::submit::IoBuf
+struct store_io::submit::Rejected  (can grow)
+struct store_io::submit::SubmitterConfig  (can grow)
+struct store_io::submit::Waker<W>
+struct store_io::submit::Written  (can grow)
+trait store_io::ExportSink: 
+trait store_io::ImportSource: 
+trait store_io::Registrar: core::marker::Send + core::marker::Sync
+type <store_io::ReadStream as Iterator>::Item = core::result::Result<store_io::Chunk, store_io::Error>
+type <store_io::StoreSet as Index>::Output = store_io::Store
+type <store_io::StoreSet as IntoIterator>::IntoIter = core::slice::iter::Iter<'a, store_io::Store>
+type <store_io::StoreSet as IntoIterator>::Item = &'a store_io::Store
+type <store_io::submit::Completions as Iterator>::Item = store_io::submit::Completion
+type store_io::AppendBatch = store_io::AppendBatch<<native>>
+type store_io::AppendRegion = store_io::AppendRegion<<native>>
+type store_io::CombiningRegion = store_io::CombiningRegion<<native>>
+type store_io::FileSink = store_io::FileSink<<native>>
+type store_io::FileSource = store_io::FileSource<<native>>
+type store_io::MissingSet = store_io::MissingSet<store_io::Missing>
+type store_io::PageBatch = store_io::PageBatch<<native>>
+type store_io::PageRegion = store_io::PageRegion<<native>>
+type store_io::ReadStream = store_io::ReadStream<<native>>
+type store_io::ReasonSet = store_io::MissingSet<store_io::Reason>
+type store_io::Reservation = store_io::Reservation<<native>>
+type store_io::Result<T> = core::result::Result<T, store_io::Error>
+type store_io::ShadowRegion = store_io::ShadowRegion<<native>>
+type store_io::ShadowSnapshot = store_io::ShadowSnapshot<<native>>
+type store_io::ShadowTransaction = store_io::ShadowTransaction<<native>>
+type store_io::Slot = store_io::Slot<<native>>
+type store_io::StoreSink = store_io::StoreSink<<native>>
+type store_io::StreamRange<'a> = store_io::StreamRange<'a, <native>>
+type store_io::Submitter = store_io::Submitter<<native>>
+type store_io::submit::Waker = store_io::submit::Waker<<<<native> as store_io_platform::Platform>::Queue as store_io_platform::Queue>::Waker>
+use store_io::Evidence = store_io::evidence::Evidence
+use store_io::SharedExtents = store_io::evidence::SharedExtents

@@ -293,9 +293,7 @@ fn copy(_from: &str, _to: &str, _flags: CopyFlags) -> Result<bool, store_io::Err
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn probe(_dir: &str) -> Result<(), store_io::Error> {
-    Err(store_io::Error::Unsupported {
-        what: store_io::Capability::Platform,
-    })
+    Err(store_io::Error::unsupported(store_io::Capability::Platform))
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]

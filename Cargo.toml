@@ -60,6 +60,10 @@ path = "src/lib.rs"
 # The `store-io` command-line tool (`store-io probe <dir>`, `store-io info
 # <store>`, `store-io copy <old> <new>`). Off by default so libraries
 # depending on store-io build no binary.
+[[test]]
+name = "conformance"
+required-features = ["engine"]
+
 [[bin]]
 name = "store-io"
 path = "src/bin/store-io.rs"
@@ -71,6 +75,9 @@ required-features = ["cli"]
 default = []
 # Per-stage timing and counters (`Store::observe`). Off: compiled out.
 observe = ["store-io-engine/observe"]
+# `store_io::engine`, `NativePlatform`, and the way between a `Store` and the
+# engine's: outside the SemVer promise (docs/API.md, section 20).
+engine = []
 # Builds the `store-io` binary.
 cli = []
 

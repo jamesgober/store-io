@@ -35,6 +35,6 @@ findmnt -no SOURCE,FSTYPE,OPTIONS /tmp/sio
 export STORE_IO_TEST_DIR=/tmp/sio HOME=/tmp/sio TMPDIR=/tmp/sio
 if [ "$expect" = 1 ]; then export STORE_IO_EXPECT_URING=1; fi
 cd "$repo"
-cargo test --offline --test conformance --test native -- --nocapture
+cargo test --offline --features engine --test conformance --test native -- --nocapture
 cargo test --offline -p store-io-posix --lib --tests
 echo "kernel $(uname -r): all passed"

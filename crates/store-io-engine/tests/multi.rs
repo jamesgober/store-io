@@ -935,11 +935,11 @@ fn test_submitter_dependent_writes_through_a_set() {
     let (_at, r) = data.append_durable(&[1u8; B]).unwrap();
     let mut sub = b.submitter(SubmitterConfig::default()).unwrap();
     let buf = sub.take_buf(B).unwrap();
-    sub.append_after_in(&set, &ptr, &[r], buf, WriteMode::Durable, 1)
+    set.submit_append_after(&mut sub, &ptr, &[r], buf, WriteMode::Durable, 1)
         .unwrap();
     let buf = sub.take_buf(B).unwrap();
-    sub.write_after_in(
-        &set,
+    set.submit_write_after(
+        &mut sub,
         &pages,
         &[r],
         pages.pos(0).unwrap(),
@@ -957,8 +957,8 @@ fn test_submitter_dependent_writes_through_a_set() {
     }
     let _data = data.recycle().unwrap();
     let buf = sub.take_buf(B).unwrap();
-    let refused = sub
-        .append_after_in(&set, &ptr, &[r], buf, WriteMode::Durable, 3)
+    let refused = set
+        .submit_append_after(&mut sub, &ptr, &[r], buf, WriteMode::Durable, 3)
         .unwrap_err();
     assert_eq!(
         cause(Err::<(), _>(refused.error)),
@@ -966,9 +966,9 @@ fn test_submitter_dependent_writes_through_a_set() {
     );
     assert!(refused.buf.is_some());
     let buf = sub.take_buf(B).unwrap();
-    let refused = sub
-        .write_after_in(
-            &set,
+    let refused = set
+        .submit_write_after(
+            &mut sub,
             &pages,
             &[r],
             pages.pos(0).unwrap(),
@@ -985,8 +985,8 @@ fn test_submitter_dependent_writes_through_a_set() {
     let other = outside.provision_append_region("x", MIB).unwrap();
     let mut foreign = outside.submitter(SubmitterConfig::default()).unwrap();
     let buf = foreign.take_buf(B).unwrap();
-    let refused = foreign
-        .append_after_in(&set, &other, &[], buf, WriteMode::Durable, 4)
+    let refused = set
+        .submit_append_after(&mut foreign, &other, &[], buf, WriteMode::Durable, 4)
         .unwrap_err();
     assert_eq!(
         cause(Err::<(), _>(refused.error)),
@@ -995,9 +995,9 @@ fn test_submitter_dependent_writes_through_a_set() {
     assert!(refused.buf.is_some());
     let other_pages = outside.provision_page_region("y", MIB).unwrap();
     let buf = foreign.take_buf(B).unwrap();
-    let refused = foreign
-        .write_after_in(
-            &set,
+    let refused = set
+        .submit_write_after(
+            &mut foreign,
             &other_pages,
             &[],
             other_pages.pos(0).unwrap(),

@@ -82,14 +82,15 @@
 //! - **Submitter:** [`Submitter`] ([`submit`]): many reads and writes in
 //!   flight from one thread without blocking, from pooled buffers with no
 //!   copy; tickets come with the completions.
-//! - **Engine:** the generic [`engine`] crate under all of it, which also runs
-//!   on the deterministic simulator.
+//! - **Engine:** the generic `store_io::engine` crate under all of it, which
+//!   also runs on the deterministic simulator. Behind the feature `engine`,
+//!   and outside the SemVer promise.
 //!
 //! ## Platforms
 //!
 //! Windows (unbuffered overlapped I/O on IOCP), Linux (direct I/O, io_uring
 //! or `pwritev2`) and macOS (`pwrite` and `F_FULLFSYNC`, uncached where the
-//! kernel can) have native backends ([`NativePlatform`]). On other targets the
+//! kernel can) have native backends. On other targets the
 //! types compile but there is no native backend.
 
 #![deny(warnings)]
@@ -103,7 +104,9 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 /// The generic engine under the simple API (stores over any platform,
-/// including the simulator).
+/// including the simulator). With the feature `engine`, and outside the
+/// SemVer promise: a minor release may change it.
+#[cfg(feature = "engine")]
 pub use store_io_engine as engine;
 
 pub use store_io_core::class::{
@@ -172,13 +175,19 @@ pub mod submit {
     >;
 }
 
-/// The operating system's native backend.
-#[cfg(windows)]
+/// The operating system's native backend, for the [`engine`] crate. With
+/// the feature `engine`, and outside the SemVer promise.
+#[cfg(all(feature = "engine", windows))]
 pub type NativePlatform = store_io_win::WinPlatform;
+#[cfg(all(not(feature = "engine"), windows))]
+type NativePlatform = store_io_win::WinPlatform;
 
-/// The operating system's native backend.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// The operating system's native backend, for the [`engine`] crate. With
+/// the feature `engine`, and outside the SemVer promise.
+#[cfg(all(feature = "engine", any(target_os = "linux", target_os = "macos")))]
 pub type NativePlatform = store_io_posix::PosixPlatform;
+#[cfg(all(not(feature = "engine"), any(target_os = "linux", target_os = "macos")))]
+type NativePlatform = store_io_posix::PosixPlatform;
 
 /// Operations, process-wide, that the io_uring tier finished with a
 /// blocking system call because the kernel would have blocked or cut them

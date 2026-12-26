@@ -651,7 +651,7 @@ pub(crate) fn find_volume<Q: Queue>(
             media_error |= pair.media_error;
             let bytes = match winner_payload(&pair) {
                 Ok(b) => b,
-                Err(Error::Unsupported { what, .. }) => return Err(Error::unsupported(what)),
+                Err(e @ Error::Unsupported { .. }) => return Err(e),
                 Err(_) => continue,
             };
             // A longer record, or a feature this version does not know, is a

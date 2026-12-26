@@ -379,6 +379,7 @@ fn test_a_write_protected_store_opens_read_only_for_two_readers() {
 
 /// The platform's coarse clock (`GetTickCount64`, `CLOCK_MONOTONIC_COARSE`)
 /// advances with real time: `oldest_outstanding` ages depend on it.
+#[cfg(feature = "engine")]
 #[test]
 fn test_the_coarse_clock_advances_with_real_time() {
     use store_io_platform::Platform;
@@ -859,6 +860,7 @@ fn test_concurrent_probes_of_one_directory() {
 /// A directory's replace takes the real lock on the real file system: held
 /// by another handle (another process would hold it the same way), the
 /// replace fails `Locked` and leaves the object as it was.
+#[cfg(feature = "engine")]
 #[test]
 fn test_a_directory_replace_takes_the_lock_on_the_real_file_system() {
     use store_io_platform::{FileMode, FileName, Platform};

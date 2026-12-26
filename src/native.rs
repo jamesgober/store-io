@@ -1,16 +1,21 @@
 //! The simple API on the operating system's native backend.
 
-use std::ops::Deref;
 use std::path::Path;
 
 use store_io_core::decide::{Trust, decide};
 use store_io_core::error::{Error, ErrorContext, Named, NotWrittenCause, Op, OsError};
 use store_io_platform::{FileName, LinuxTier, Platform};
 
+use crate::observe::Snapshot;
+use crate::submit::{IoBuf, Rejected, SubmitterConfig, WriteMode};
 use crate::{
-    CopyOptions, CopyReport, FileSinkOptions, FileSourceOptions, ImportError, ImportOptions,
-    ImportReport, ImportSource, NativePlatform, Probe, StoreOptions, StoreSinkOptions, SwapOptions,
-    SwapReport,
+    BatchError, ClassDecision, CommitHold, CopyOptions, CopyReport, DomainStats, DurabilityClass,
+    DurableReceipt, ExportError, ExportOptions, ExportReport, ExportSink, FileSinkOptions,
+    FileSourceOptions, FirstCause, ImportError, ImportOptions, ImportReport, ImportSource, IoPath,
+    NativePlatform, Outstanding, Probe, QosReport, RegionEntry, RegionId, RegionOptions, RegionPos,
+    Repair, SetStats, ShadowOptions, SpaceReport, StoreOptions, StoreReport, StoreSinkOptions,
+    StreamOptions, SwapOptions, SwapReport, UnavailableRegion, UnshareReport, VolumeId,
+    WriteTicket,
 };
 
 /// The native platform on the kernel interface `tier` asks for (D-082;
@@ -73,10 +78,6 @@ pub type FileSource = store_io_engine::FileSource<NativePlatform>;
 pub type StoreSink = store_io_engine::StoreSink<NativePlatform>;
 
 /// A store: one container file in a directory of its own, on one device.
-///
-/// Every method of [`store_io_engine::Store`] is available through `Deref`:
-/// provisioning and looking up regions and slots, `reserve`, `space`,
-/// `report`, `poison`.
 ///
 /// ```no_run
 /// use store_io::{Store, StoreOptions};
@@ -155,36 +156,552 @@ impl Store {
     /// The engine store underneath, for code written on the
     /// [`engine`](crate::engine) crate. That crate is outside the SemVer
     /// promise (`docs/API.md`, section 20), and so is what this returns.
+    #[cfg(feature = "engine")]
     #[must_use]
     pub fn engine(&self) -> &store_io_engine::Store<NativePlatform> {
         &self.0
     }
 }
 
-impl Deref for Store {
-    type Target = store_io_engine::Store<NativePlatform>;
+/// The calls on an open store.
+impl Store {
+    /// Exports every region to `sink`, in the store's order: as
+    /// [`Self::export_with`] with the default options.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::export_with`].
+    pub fn export(&self, sink: &mut dyn ExportSink) -> Result<ExportReport, Box<ExportError>> {
+        self.0.export(sink)
+    }
 
-    fn deref(&self) -> &Self::Target {
-        &self.0
+    /// Exports the regions `opts` names (all by default) to `sink`: its
+    /// `begin` with the header, then for each region its `region`, its
+    /// bytes through `data` and its `end_region`, then its `finish`.
+    ///
+    /// # Errors
+    ///
+    /// An [`ExportError`] (boxed: it holds the report) with how far it got. Before the sink is
+    /// called: `NotWritten(InvalidOptions)` for a region named twice, a
+    /// name no region has, a depth out of range, or on a writable open a
+    /// region that only a read-only open exports (one of a stale page,
+    /// possibly superseded, or at risk: open the store read-only to export
+    /// it); `NotWritten(NotReady)` for an unavailable region or an entry
+    /// that does not decode, `NotWritten(Frozen)` for a stale or lost table
+    /// page (both unless [`ExportOptions::accept_stale_pages`]);
+    /// `NotWritten(TooLarge)` for a slot object a format-2 slot cannot
+    /// hold; `NotWritten(StaleGeneration)` for a region that changed while
+    /// the plan read it; `NotWritten(PoolExhausted)` with too few buffers
+    /// free for the stream; `Io` if its queue could not be made. At a
+    /// region's turn: `NotWritten(StaleGeneration)` (recycled) or
+    /// `NotWritten(NotReady)` (released) since the plan or while it
+    /// streams, `NotWritten(TooLarge)` for a slot object committed since
+    /// that a format-2 slot cannot hold; a read's errors as a
+    /// [`ReadStream`]'s, a media error (`Corruption(MediaError)`, the
+    /// range named) among them; `NotWritten(TooManyInFlight)` if the sink
+    /// still holds every lent chunk after `settle`. Any error of the sink
+    /// (in `sink`).
+    pub fn export_with(
+        &self,
+        sink: &mut dyn ExportSink,
+        opts: ExportOptions,
+    ) -> Result<ExportReport, Box<ExportError>> {
+        self.0.export_with(sink, opts)
+    }
+
+    /// Looks up an existing append region.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] if no ready append region has that name.
+    pub fn append_region(&self, name: &str) -> Result<AppendRegion, Error> {
+        self.0.append_region(name)
+    }
+
+    /// Provisions a new append region of at least `size` bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::AlreadyExists`], [`Error::NoSpace`], or a platform error.
+    pub fn provision_append_region(&self, name: &str, size: u64) -> Result<AppendRegion, Error> {
+        self.0.provision_append_region(name, size)
+    }
+
+    /// Provisions a new append region as `opts` say (its size, and in
+    /// container format 2 its cap).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::provision_append_region`]; `NotWritten(InvalidOptions)`
+    /// for options [`RegionOptions::validate`] refuses; `Unsupported` for a
+    /// cap in container format 1.
+    pub fn provision_append_region_with(
+        &self,
+        name: &str,
+        opts: RegionOptions,
+    ) -> Result<AppendRegion, Error> {
+        self.0.provision_append_region_with(name, opts)
+    }
+
+    /// Provisions a new append region with the store's
+    /// [`StoreOptions::region_defaults`].
+    ///
+    /// ```no_run
+    /// use store_io::{RegionOptions, Store, StoreOptions};
+    ///
+    /// let opts = StoreOptions::default()
+    ///     .with_region_defaults(RegionOptions::default().with_size(1 << 20));
+    /// let store = Store::create("data/orders", opts)?;
+    /// let log = store.provision_append_region_default("log")?;
+    /// assert_eq!(log.len(), 1 << 20);
+    /// # Ok::<(), store_io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::provision_append_region_with`];
+    /// `NotWritten(InvalidOptions)` when the store has no defaults (before
+    /// any other refusal).
+    pub fn provision_append_region_default(&self, name: &str) -> Result<AppendRegion, Error> {
+        self.0.provision_append_region_default(name)
+    }
+
+    /// Provisions a new page region with the store's
+    /// [`StoreOptions::region_defaults`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::provision_append_region_default`].
+    pub fn provision_page_region_default(&self, name: &str) -> Result<PageRegion, Error> {
+        self.0.provision_page_region_default(name)
+    }
+
+    /// Looks up an existing page region.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] if no ready page region has that name.
+    pub fn page_region(&self, name: &str) -> Result<PageRegion, Error> {
+        self.0.page_region(name)
+    }
+
+    /// Provisions a new page region of at least `size` bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::AlreadyExists`], [`Error::NoSpace`], or a platform error.
+    pub fn provision_page_region(&self, name: &str, size: u64) -> Result<PageRegion, Error> {
+        self.0.provision_page_region(name, size)
+    }
+
+    /// Provisions a new page region as `opts` say (its size, and in
+    /// container format 2 its cap).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::provision_append_region_with`].
+    pub fn provision_page_region_with(
+        &self,
+        name: &str,
+        opts: RegionOptions,
+    ) -> Result<PageRegion, Error> {
+        self.0.provision_page_region_with(name, opts)
+    }
+
+    /// Looks up an existing small-object slot.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] if no slot has that name.
+    pub fn slot(&self, name: &str) -> Result<Slot, Error> {
+        self.0.slot(name)
+    }
+
+    /// Provisions a new small-object slot. Its capacity is the block size
+    /// minus 176 bytes of headers ([`Slot::capacity`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::AlreadyExists`], [`Error::NoSpace`], or a platform error.
+    pub fn provision_slot(&self, name: &str) -> Result<Slot, Error> {
+        self.0.provision_slot(name)
+    }
+
+    /// Releases the table entry of an unavailable region, one that
+    /// [`Self::unavailable_regions`] lists (or, named by its id
+    /// `page << 32 | seq`, an entry of a kind this version does not know,
+    /// `report().metadata.invalid_entries`: given up deliberately). The
+    /// entry's page is written without it (durable on return); the region's
+    /// bytes are not touched, and its space becomes free where no other
+    /// region's footprint lies. Its name is free again; the repair is
+    /// recorded ([`Self::repairs`]). Container format 2.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound(Region)` if `id` names no unavailable entry (a usable
+    /// region is released with `release`); `NotWritten(Overlap)`, naming a
+    /// region whose open-time verdict rests on this entry (spec §9 step 4:
+    /// a live region it supersedes, which may read another's bytes, or an
+    /// unavailable one it demoted by an overlap or a name): the entry stays
+    /// while that region does (repair a demoted one first; a superseded
+    /// one is read-only and cannot be released: the way out is a copy of
+    /// the store that leaves unavailable entries out, `copy_store`'s
+    /// `accept_stale_pages`, v0.5 E6 C4); `NotWritten(Frozen)` also for a page holding an entry
+    /// past its own write that would be kept (repair that one first, when
+    /// it can be: one that supersedes a live region cannot, and two on one
+    /// page block each other; the way out is then the copy);
+    /// `NotWritten(Frozen)` while
+    /// allocation is frozen (a table page is stale or lost: free space
+    /// cannot be trusted); `NotWritten(ReadOnly)`; `Unsupported(FormatVersion)`
+    /// for format 1; `Poisoned`; `DurabilityUnknown` if the page write
+    /// failed after submission (the store is then poisoned; the entry may or
+    /// may not be gone at the next open).
+    pub fn release_unavailable(&self, id: RegionId) -> Result<(), Error> {
+        self.0.release_unavailable(id)
+    }
+
+    /// Accepts the rollback of stale table pages (spec §12): for each page
+    /// of `pages` that is Unconfirmed (`report().metadata.stale_pages`),
+    /// its winner is rewritten byte for byte into its failed slot (even an
+    /// unreadable one: writing usually remaps the sector) at the next
+    /// `meta_seq`, durably, and read back; once the new copy reads back as
+    /// the winner the page counts as Confirmed: whatever its lost commits
+    /// held is given up (space they used may be handed out again) and the
+    /// extra extents counted allocated for it are free. Every page is
+    /// checked before any is written (an error from a check accepts
+    /// none). Each accepted page is recorded ([`Self::repairs`]); a
+    /// Confirmed page is left as it is.
+    ///
+    /// Once no page is stale or lost, allocation is no longer frozen
+    /// ([`Self::frozen`]) and the regions become writable (not one possibly
+    /// superseded, or with a header feature this version may not write).
+    /// Not before: a region of an accepted page may be one a lost commit
+    /// released, its space then given to a region of another stale page's
+    /// lost commit, whose bytes it would overwrite. The same holds across
+    /// a reopen: an accepted page's two slots then hold the same payload
+    /// (as after a heal), and while any page is stale or lost the open
+    /// keeps such a page's regions read-only (also once its older copy is
+    /// damaged: any Confirmed page with a damaged older copy counts). A store with a Lost page
+    /// stays frozen, the regions of the pages accepted read-only: it is
+    /// copied (`copy_store`). An accepted page's `next_seq` counts higher
+    /// (raised by the open that found it stale and by each open while its
+    /// trace lasts, written by its next commit): the region ids its lost
+    /// commit gave out are not given out
+    /// again (unless more than 4,096 provisionings failed on that page
+    /// between its last two commits). Container format 2.
+    ///
+    /// # Errors
+    ///
+    /// `NotWritten(NotReady)` for a Lost page, its slots named (no winner
+    /// to keep); `NotWritten(OutOfBounds)` for a page the table does not
+    /// have; `NotWritten(Frozen)` for a page holding an entry whose
+    /// `footprint_seq` is past the page's own write, the entry named (the
+    /// rewrite would change how the next open counts it, and no repair
+    /// runs while allocation is frozen: such a store is copied).
+    /// `Corruption(MediaError)` if the page does not read back with both
+    /// slots Valid and the same, and `Io` if it does not read: the write was
+    /// durable, so the store is poisoned (what the next open finds is the
+    /// page's state: Confirmed if the new copy reads, else stale, to be
+    /// accepted again). `NotWritten(ReadOnly)`; `Unsupported(FormatVersion)`
+    /// for format 1; `Poisoned`; `DurabilityUnknown` if the write failed
+    /// after submission (the store poisoned; at the next open the page is
+    /// still stale, or Confirmed if the new copy reached the media).
+    pub fn accept_page_rollback(&self, pages: &[u32]) -> Result<(), Error> {
+        self.0.accept_page_rollback(pages)
+    }
+
+    /// Looks up a shadow region (`docs/FORMAT.md` section 22).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] if no ready shadow region has that name;
+    /// `Corruption` naming the region if the table names it but the open
+    /// could not use it ([`Store::unavailable_regions`]); a page,
+    /// append or slot region of that name is not found here.
+    pub fn shadow_region(&self, name: &str) -> Result<ShadowRegion, Error> {
+        self.0.shadow_region(name)
+    }
+
+    /// Provisions a shadow region of `pages` logical pages of the store's
+    /// block size, with the default reserve ([`ShadowOptions`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::provision_shadow_region_with`].
+    pub fn provision_shadow_region(&self, name: &str, pages: u32) -> Result<ShadowRegion, Error> {
+        self.0.provision_shadow_region(name, pages)
+    }
+
+    /// Provisions a shadow region as `opts` say (`docs/FORMAT.md` section
+    /// 22): one extent of N physical pages, written whole with the store's
+    /// fill pattern, made durable and verified; then both header slots
+    /// with its first root (version 1, every page unwritten, reading as
+    /// zeros); then the table entry, its commit. A crash before the commit
+    /// leaves no region; after it, the whole region.
+    ///
+    /// # Errors
+    ///
+    /// `NotWritten(ReadOnly)` on a read-only store; `Poisoned`;
+    /// `Unsupported(FormatVersion)` in container format 1;
+    /// `NotWritten(InvalidOptions)` or `NotWritten(TooLarge)` for options
+    /// the format refuses ([`ShadowOptions`]); `NotWritten(InvalidName)`;
+    /// [`Error::AlreadyExists`] for a name any region (or an unavailable
+    /// one) holds; `NoSpace`; `NotWritten(Frozen)` when the table page
+    /// that would hold its entry is not confirmed;
+    /// `NotWritten(PoolExhausted)` when the free page bitmap cannot be had;
+    /// or a platform error.
+    pub fn provision_shadow_region_with(
+        &self,
+        name: &str,
+        opts: ShadowOptions,
+    ) -> Result<ShadowRegion, Error> {
+        self.0.provision_shadow_region_with(name, opts)
+    }
+
+    /// Bytes a region of `data_size` data bytes occupies in the container:
+    /// the data size rounded up to the block, plus two header blocks.
+    #[must_use]
+    pub fn extent_of(&self, data_size: u64) -> Option<u64> {
+        self.0.extent_of(data_size)
+    }
+
+    /// Sets (or with `None` removes) the hard cap of `tag`: the most bytes
+    /// its regions and reservations may hold together. Caps live in memory;
+    /// set them again after every open.
+    pub fn set_cap(&self, tag: u32, cap: Option<u64>) {
+        self.0.set_cap(tag, cap)
+    }
+
+    /// Reserves `bytes` for later provisioning under `tag`: checks the tag's
+    /// cap and grows the container so that provisioning from the reservation
+    /// cannot run out of space.
+    ///
+    /// # Errors
+    ///
+    /// `NoSpace { tag }` if the cap or the file system is exceeded (nothing
+    /// changes and nothing is poisoned); `NotWritten(ReadOnly)`; `Poisoned`;
+    /// `Io` for other allocation failures.
+    pub fn reserve(&self, bytes: u64, tag: u32) -> Result<Reservation, Error> {
+        self.0.reserve(bytes, tag)
+    }
+
+    /// Where space goes: the container, regions, released extents,
+    /// reservations, and usage per tag.
+    #[must_use]
+    pub fn space(&self) -> SpaceReport {
+        self.0.space()
+    }
+
+    /// The oldest operation still in flight on the store's queues (shared,
+    /// parallel and flush), among its writes and flushes made without a
+    /// queue (D-184), and on its submitters, or `None` when all are idle. O(queues + submitters), no I/O; reads the platform's coarse
+    /// clock once. A submitter's operation counts until its completion is
+    /// processed by `reap` or `wait`, a read stream's until `next()`
+    /// collects it.
+    ///
+    /// The age counts from the first call that saw the operation, so a
+    /// watchdog calling this every second learns of a hung device within a
+    /// second of its deadline.
+    #[must_use]
+    pub fn oldest_outstanding(&self) -> Option<Outstanding> {
+        self.0.oldest_outstanding()
+    }
+
+    /// The failure that poisoned the store, if one has: every write and
+    /// barrier fails with `Poisoned` from then on. A cheap check, for a
+    /// health probe or a monitor.
+    #[must_use]
+    pub fn poisoned(&self) -> Option<FirstCause> {
+        self.0.poisoned()
+    }
+
+    /// Event counters and sampled per-stage latencies since this handle was
+    /// opened. With feature `observe` off (the default) nothing is recorded
+    /// and the snapshot is all zeros.
+    #[must_use]
+    pub fn observe(&self) -> Snapshot {
+        self.0.observe()
+    }
+
+    /// What the store learned about its device and what it decided, as
+    /// the open found it (never changed after: what repairs change since
+    /// is in [`Self::unavailable_regions`], [`Self::frozen`] and
+    /// [`Self::repairs`]).
+    #[must_use]
+    pub fn report(&self) -> &StoreReport {
+        self.0.report()
+    }
+
+    /// Keeps this store's device group's commits active until the hold
+    /// drops (PLANNING R5.4), so background work on the device (scans,
+    /// copies, background `Submitter`s, of this store or another on the
+    /// device) stays paced at one piece in flight per call. For a layer
+    /// that commits rarely but needs every commit fast: it holds one while
+    /// its transactions are open and drops it when idle. The cost: while a
+    /// hold lives, background work runs at the paced rate.
+    pub fn commit_hold(&self) -> CommitHold {
+        self.0.commit_hold()
+    }
+
+    /// This store's device pacing now: whether pacing is on, whether the
+    /// device's commits are active, the budget, the background pieces in
+    /// flight in the device group.
+    #[must_use]
+    pub fn qos(&self) -> QosReport {
+        self.0.qos()
+    }
+
+    /// The kernel interface the store's I/O uses now, and why: as
+    /// [`StoreReport::io`], with every queue made since counted (a ring the
+    /// kernel refused for a `Submitter` or a parallel lane, and what
+    /// served instead).
+    #[must_use]
+    pub fn io_path(&self) -> IoPath {
+        self.0.io_path()
+    }
+
+    /// The volume identity.
+    #[must_use]
+    pub fn volume(&self) -> VolumeId {
+        self.0.volume()
+    }
+
+    /// Poisons the device domain (for a caller's watchdog that decided the
+    /// device is hung). Every later write and barrier fails with
+    /// [`Error::Poisoned`]; reads keep working.
+    pub fn poison(&self) {
+        self.0.poison()
+    }
+
+    /// Flush-sharing counters of the device domain.
+    #[must_use]
+    pub fn domain_stats(&self) -> DomainStats {
+        self.0.domain_stats()
+    }
+
+    /// Worker threads in the submit pool that runs this store's page batches
+    /// and large reads concurrently, once this store's first such call has
+    /// started its parallel queues (the pool may have been started earlier by
+    /// another store on the same platform, and stays `None` if they could
+    /// not be started);
+    /// `None` before that, or on a backend that needs no pool (IOCP, the
+    /// simulator).
+    #[must_use]
+    pub fn submit_pool_threads(&self) -> Option<usize> {
+        self.0.submit_pool_threads()
+    }
+
+    /// The ready regions.
+    #[must_use]
+    pub fn regions(&self) -> Vec<RegionEntry> {
+        self.0.regions()
+    }
+
+    /// Regions the region table names that open could not use, with the
+    /// reason (D-090), less any repaired since. Empty for a healthy store.
+    /// Their names stay reserved.
+    #[must_use]
+    pub fn unavailable_regions(&self) -> Vec<UnavailableRegion> {
+        self.0.unavailable_regions()
+    }
+
+    /// Whether allocation is frozen now (format 2: a table page is stale
+    /// or lost; spec §9 step 2): no provisioning, no growth beyond
+    /// capacity, no release, no repair. `report().metadata.frozen` is what
+    /// the open found.
+    #[must_use]
+    pub fn frozen(&self) -> bool {
+        self.0.frozen()
+    }
+
+    /// What this handle's repairs and accepts did, in order
+    /// ([`Self::release_unavailable`], [`Self::accept_page_rollback`]): the
+    /// store's log of them, for the caller to record. The library prints
+    /// nothing.
+    #[must_use]
+    pub fn repairs(&self) -> Vec<Repair> {
+        self.0.repairs()
+    }
+
+    /// The bytes of several ranges, of this store's regions, as one
+    /// [`ReadStream`] on one queue: each range in the order given, each in
+    /// offset order ([`Chunk::range_index`](crate::Chunk::range_index) says which; overlapping ranges are
+    /// read twice; no range, an empty stream). An append region's range was
+    /// clamped to its durable prefix when it was made. Each region's gate is
+    /// checked again here and as the stream reads it: a retire of a region
+    /// ends the stream before any more of that region's reads are
+    /// delivered. An error tied to no read (`TooManyInFlight`, a failed
+    /// wait, `Interrupted`) names the range being read ahead.
+    ///
+    /// # Errors
+    ///
+    /// `NotWritten`: `ForeignPosition` (a range of another store, or of
+    /// another open of this one), `StaleGeneration` or `NotReady` (a region
+    /// recycled or released), `PoolExhausted`, `InvalidOptions`; `Io` if
+    /// its queue could not be made.
+    pub fn prefetch(
+        &self,
+        ranges: &[StreamRange<'_>],
+        opts: StreamOptions,
+    ) -> Result<ReadStream, Error> {
+        self.0.prefetch(ranges, opts)
+    }
+
+    /// A [`Submitter`] for this thread, with its own queue of
+    /// `cfg.depth` operations (1 to [`MAX_DEPTH`](crate::submit::MAX_DEPTH)).
+    ///
+    /// # Errors
+    ///
+    /// `Io` if the platform could not create the queue.
+    pub fn submitter(&self, cfg: SubmitterConfig) -> Result<Submitter, Error> {
+        self.0.submitter(cfg)
+    }
+
+    /// Gives the container blocks of its own where it shares them with
+    /// another file (a reflink copy, a range clone; D-198), the bytes
+    /// unchanged: later overwrites there no longer allocate. A store whose
+    /// open found sharing ([`StoreReport::shared`])
+    /// runs at `FlushRequired` at most; after an unshare that reports
+    /// `shared_after == No`, the next open can decide its class again.
+    ///
+    /// Runs in pieces as a background call on the store's device group,
+    /// beside the store's other work; the container's extent map is read
+    /// before, per piece, and after. It allocates, so it can run out of
+    /// space; a failure part way leaves the bytes as they were, and what
+    /// was unshared before it is made durable all the same. Where the file
+    /// system never shares blocks or copies on write anyway, it does
+    /// nothing and reports `NotAsked`.
+    ///
+    /// # Errors
+    ///
+    /// `NotWritten(ReadOnly)` on a read-only store; `Poisoned` (also when
+    /// another operation poisons the store meanwhile: no piece and no
+    /// flush follows); `Unsupported { what: Unshare }` where the platform
+    /// or file system has no unshare; `NoSpace` when the file system runs
+    /// out of space; `DurabilityUnknown` if the flush fails (the store is
+    /// then poisoned, as for any failed flush); `Io` for any other failure.
+    pub fn unshare(&self) -> Result<UnshareReport, Error> {
+        self.0.unshare()
     }
 }
 
+/// Outside the SemVer promise, as the feature `engine` is.
+#[cfg(feature = "engine")]
 impl From<store_io_engine::Store<NativePlatform>> for Store {
     fn from(s: store_io_engine::Store<NativePlatform>) -> Self {
         Self(s)
     }
 }
 
+/// Outside the SemVer promise, as the feature `engine` is.
+#[cfg(feature = "engine")]
 impl From<Store> for store_io_engine::Store<NativePlatform> {
     fn from(s: Store) -> Self {
         s.0
     }
 }
 
-/// Stores on several devices, made durable together. Every method of
-/// [`store_io_engine::StoreSet`] is available through `Deref`: `barrier`,
-/// `barrier_each`, `append_after`, `write_after`, `ditto`, `distinct`,
-/// `stats`.
+/// Stores on several devices, made durable together.
 ///
 /// ```no_run
 /// use store_io::{Store, StoreSet};
@@ -215,7 +732,7 @@ impl StoreSet {
     /// receipt could not name which).
     pub fn new(stores: impl IntoIterator<Item = Store>) -> Result<Self, Error> {
         let stores: Vec<Store> = stores.into_iter().collect();
-        let set = store_io_engine::StoreSet::new(stores.iter().cloned())?;
+        let set = store_io_engine::StoreSet::new(stores.iter().map(|s| s.0.clone()))?;
         Ok(Self { set, stores })
     }
 
@@ -223,13 +740,196 @@ impl StoreSet {
     pub fn iter(&self) -> core::slice::Iter<'_, Store> {
         self.stores.iter()
     }
+
+    /// The number of stores.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.set.len()
+    }
+
+    /// Whether the set has no store.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.set.is_empty()
+    }
+
+    /// Whether stores `i` and `j` share no physical device, read afresh
+    /// (`Platform::device_identity`: a volume moved online changes it): false
+    /// when either identity is incomplete.
+    ///
+    /// # Panics
+    ///
+    /// If `i` or `j` is not a store of the set.
+    #[must_use]
+    pub fn distinct(&self, i: usize, j: usize) -> bool {
+        self.set.distinct(i, j)
+    }
+
+    /// Writes `bytes` once into each of `regions`, a copy on each device
+    /// (API-10): one result per copy, in `regions`' order. The copies are
+    /// written one after another, in set order, each by its store's own
+    /// blocking append (one lane held at a time, so dittos naming stores in
+    /// different orders cannot deadlock); a copy's failure is its store's
+    /// (a write failing after submission poisons that store). Make them
+    /// durable with [`Self::barrier`], which flushes the stores in
+    /// parallel. The quorum is the caller's.
+    ///
+    /// Every pair of the regions' stores must be on distinct devices, read
+    /// afresh ([`Self::distinct`]): two regions of one store, or stores
+    /// whose devices' identities are incomplete, are refused. (One region
+    /// has no pair: it is written as an `append` would be; none writes
+    /// nothing.) A copy its own region refuses (too large, say) is that
+    /// copy's result.
+    ///
+    /// # Errors
+    ///
+    /// Before any write: `NotWritten(ForeignPosition)` for a region of no
+    /// store in the set, `NotWritten(SameDevice)` unless every pair is
+    /// distinct.
+    pub fn ditto(
+        &self,
+        regions: &[&AppendRegion],
+        bytes: &[u8],
+    ) -> Result<Vec<Result<WriteTicket, Error>>, Error> {
+        self.set.ditto(regions, bytes)
+    }
+
+    /// [`Self::ditto`] for pages: `bytes` written at each position, each
+    /// position's region on a distinct device.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ditto`]; also before any write, a position its region
+    /// refuses (`ForeignPosition`, `StaleGeneration`, `OutOfBounds`,
+    /// `Misaligned`, `Empty`).
+    pub fn ditto_pages(
+        &self,
+        writes: &[(&PageRegion, RegionPos)],
+        bytes: &[u8],
+    ) -> Result<Vec<Result<WriteTicket, Error>>, Error> {
+        self.set.ditto_pages(writes, bytes)
+    }
+
+    /// What the set's barriers did so far.
+    #[must_use]
+    pub fn stats(&self) -> SetStats {
+        self.set.stats()
+    }
+
+    /// Makes every ticket durable, each store flushed at most once and the
+    /// flushes in parallel; every store is flushed even if one fails.
+    /// Returns the receipts in ticket order.
+    ///
+    /// Like [`AppendRegion::sync_through`], a ticket behind the calling
+    /// thread's own unreaped [`Submitter`] appends waits for completions only
+    /// that thread can reap.
+    ///
+    /// # Errors
+    ///
+    /// The first failing ticket's error (see [`Self::barrier_each`]).
+    pub fn barrier(&self, tickets: &[&WriteTicket]) -> Result<Vec<DurableReceipt>, Error> {
+        self.set.barrier(tickets)
+    }
+
+    /// [`Self::barrier`] with one result per ticket, for a caller deciding a
+    /// quorum: a store's failure is its own (its flush failing poisons that
+    /// store only), and the others' receipts stand.
+    ///
+    /// # Errors
+    ///
+    /// The outer error only for a ticket of no store in the set
+    /// (`NotWritten(ForeignPosition)`), before anything is flushed. Per
+    /// ticket: `NotWritten(NotReady)` for a region since released,
+    /// `NotWritten(StaleGeneration)` for one since recycled, `Poisoned`,
+    /// `DurabilityUnknown` if its store's flush failed (a flush handed to
+    /// its store's flush thread may instead answer `Poisoned`, the failed
+    /// flush as its first cause, when the call sees the poison first).
+    pub fn barrier_each(
+        &self,
+        tickets: &[&WriteTicket],
+    ) -> Result<Vec<Result<DurableReceipt, Error>>, Error> {
+        self.set.barrier_each(tickets)
+    }
+
+    /// [`AppendRegion::append_after`] with dependencies on any store of the
+    /// set checked as that region's own store's are (each matched to its
+    /// store by volume, its region held from the append's lane through its
+    /// reservation, the holds taken in set order).
+    ///
+    /// # Errors
+    ///
+    /// `NotWritten(ForeignPosition)` before any work if `region` is of no
+    /// store in the set; else as [`AppendRegion::append_after`].
+    pub fn append_after(
+        &self,
+        region: &AppendRegion,
+        deps: &[DurableReceipt],
+        bytes: &[u8],
+    ) -> Result<WriteTicket, Error> {
+        self.set.append_after(region, deps, bytes)
+    }
+
+    /// [`PageRegion::write_after`] with dependencies on any store of the set
+    /// (as [`Self::append_after`]).
+    ///
+    /// # Errors
+    ///
+    /// `NotWritten(ForeignPosition)` before any work if `region` is of no
+    /// store in the set; else as [`PageRegion::write_after`].
+    pub fn write_after(
+        &self,
+        region: &PageRegion,
+        deps: &[DurableReceipt],
+        pos: RegionPos,
+        bytes: &[u8],
+    ) -> Result<WriteTicket, Error> {
+        self.set.write_after(region, deps, pos, bytes)
+    }
 }
 
-impl Deref for StoreSet {
-    type Target = store_io_engine::StoreSet<NativePlatform>;
+/// Dependencies across devices, through a submitter.
+impl StoreSet {
+    /// [`Submitter::append_after`](store_io_engine::Submitter::append_after)
+    /// with dependencies on any store of the set (data through a submitter
+    /// on one device, the pointer through one on another).
+    ///
+    /// # Errors
+    ///
+    /// `NotWritten(ForeignPosition)`, with the buffer and before any work,
+    /// unless the submitter's store is in the set (so its own store's
+    /// dependencies are always checked); else as the submitter's call.
+    pub fn submit_append_after(
+        &self,
+        submitter: &mut Submitter,
+        region: &AppendRegion,
+        deps: &[DurableReceipt],
+        buf: IoBuf,
+        mode: WriteMode,
+        tag: u64,
+    ) -> Result<RegionPos, Rejected> {
+        self.set
+            .submit_append_after(submitter, region, deps, buf, mode, tag)
+    }
 
-    fn deref(&self) -> &Self::Target {
-        &self.set
+    /// [`Submitter::write_after`](store_io_engine::Submitter::write_after)
+    /// with dependencies on any store of the set.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::submit_append_after`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_write_after(
+        &self,
+        submitter: &mut Submitter,
+        region: &PageRegion,
+        deps: &[DurableReceipt],
+        pos: RegionPos,
+        buf: IoBuf,
+        mode: WriteMode,
+        tag: u64,
+    ) -> Result<(), Rejected> {
+        self.set
+            .submit_write_after(submitter, region, deps, pos, buf, mode, tag)
     }
 }
 
@@ -250,8 +950,7 @@ impl<'a> IntoIterator for &'a StoreSet {
     }
 }
 
-/// A directory of small files, each replaced atomically and durably (see
-/// [`store_io_engine::Directory`]).
+/// A directory of small files, each replaced atomically and durably.
 ///
 /// ```no_run
 /// use store_io::{Directory, DirectoryOptions};
@@ -286,13 +985,197 @@ impl Directory {
         store_io_engine::Directory::open(platform(LinuxTier::Auto)?, path_of(&path), &opts)
             .map(Self)
     }
-}
 
-impl Deref for Directory {
-    type Target = store_io_engine::Directory<NativePlatform>;
+    /// The largest object this handle writes or reads.
+    #[must_use]
+    pub fn max_object(&self) -> u64 {
+        self.0.max_object()
+    }
 
-    fn deref(&self) -> &Self::Target {
-        &self.0
+    /// The durability class of the directory's device, once a file has been
+    /// opened through this handle.
+    #[must_use]
+    pub fn class(&self) -> Option<DurabilityClass> {
+        self.0.class()
+    }
+
+    /// The class decision (evidence, reasons, label), once probed.
+    #[must_use]
+    pub fn decision(&self) -> Option<&ClassDecision> {
+        self.0.decision()
+    }
+
+    /// Replaces the file `name` with `data`, atomically and durably: after
+    /// any crash the file holds exactly the old or exactly the new bytes, and
+    /// once this returns, exactly the new ones. One replace runs at a time in
+    /// the directory: while another handle or process is replacing, this
+    /// fails `Locked` with nothing written (the caller retries). Every
+    /// writer must take the lock for that to hold: a process of a version
+    /// before 0.5 does not. The lock is the file `.sio-lock` in the
+    /// directory, created on first use and kept; delete it only while no
+    /// `Directory` is open on the directory (an open handle keeps locking
+    /// the file it opened, so a new one beside it splits the writers).
+    ///
+    /// On Windows file systems without POSIX rename semantics (FAT, some
+    /// network shares), a rename over a file still open fails: this handle
+    /// closes its own cached handle on the name first, but a read of the
+    /// name in flight on another thread, or another handle's cache, makes
+    /// the rename fail and poisons the handle. NTFS and ReFS are not
+    /// affected.
+    ///
+    /// # Errors
+    ///
+    /// `Locked` while another handle or process replaces in the directory;
+    /// `Io(Lock)` if the file system cannot lock at all.
+    /// `NotWritten(InvalidName)` for a name that could resolve to another
+    /// file: longer than 247 bytes; shaped like a Windows short name (`~`
+    /// and digits) or a Windows device name; and, compared as a
+    /// case-insensitive file system compares names (case folded, ignorable
+    /// code points dropped), empty, ending in `.` or a space, or the
+    /// directory's own `.sio-lock` or a name ending in `.sio-tmp`.
+    /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
+    /// cannot be flushed (found at open; nothing is written).
+    /// `NotWritten(TooLarge)` for `data` longer than [`Self::max_object`].
+    /// `NotWritten`, `UnsafeDevice`, `Unverified`, `NoSpace` or `Io` before
+    /// anything reached the device (the target is untouched).
+    /// `NotWritten(NameBusy)` (Windows) when the name is being removed by
+    /// another handle or process: the rename over it failed and changed
+    /// nothing, the new file is cleaned up, and the handle is not poisoned;
+    /// replace again. The name stays until the remover's handle closes, or
+    /// on a volume without POSIX delete semantics until the file's last
+    /// handle closes, which may be another handle's cached reader of it
+    /// (its [`Self::forget`] releases it).
+    /// `DurabilityUnknown` if a write, the length update or the flush of the
+    /// new bytes failed (the target is untouched) or anything else from the
+    /// rename on failed (the directory may name either version); the handle
+    /// is then poisoned and later changes fail with `Poisoned`.
+    pub fn replace(&self, name: &str, data: &[u8]) -> Result<(), Error> {
+        self.0.replace(name, data)
+    }
+
+    /// Replaces many files with one directory flush: every new file written
+    /// and flushed, then every rename in the batch's order, then one flush
+    /// of the directory. Each file ends whole, old or new, as with
+    /// [`Self::replace`], but the batch is **not atomic across files**: a
+    /// crash may leave some renamed and some not. Once this returns `Ok`,
+    /// every file holds its new bytes durably. An empty batch writes
+    /// nothing (on a poisoned handle it returns `Poisoned`).
+    ///
+    /// The batch holds the directory's change lock throughout, as
+    /// [`Self::replace`] does. Where the platform renames by name (Linux,
+    /// macOS) each new file is closed once flushed; where it renames by
+    /// handle (Windows) each stays open until its rename, so a batch holds
+    /// one open file per item there. The legacy-rename limit of
+    /// [`Self::replace`] applies to each rename.
+    ///
+    /// A name given twice is refused, compared folded and then with each
+    /// character's Unicode uppercase lowercased (`Ä` and `ä`, `ς` and `σ`,
+    /// `µ` and `μ` are one name; `ß` and `ss` are too, even on a
+    /// case-sensitive file system). Two spellings of one
+    /// name under Unicode normalization (`é` as one code point and as `e`
+    /// and a combining accent) are not detected: on a file system that
+    /// treats them as one file, the batch leaves that file whole, holding
+    /// one of the two items' bytes, and may fail its later rename and
+    /// poison the handle.
+    ///
+    /// # Errors
+    ///
+    /// A [`BatchError`]: the error and the renames done. Every error before
+    /// the first rename has `renamed` 0 and leaves every target untouched.
+    /// Refused before anything is written: a name refused as
+    /// [`Self::replace`] refuses it (`NotWritten(InvalidName)`); a name
+    /// given twice (`NotWritten(InvalidOptions)`); an item longer than
+    /// [`Self::max_object`] (`NotWritten(TooLarge)`); `Poisoned`,
+    /// `Unsupported(DirectoryFlush)` and `Io(SyncDir)` as for
+    /// [`Self::replace`] (an empty batch too). Then, with nothing renamed:
+    /// `Locked` or `Io(Lock)`; `Io(Open)` opening an existing `.sio-lock`;
+    /// `Io(Create)` creating a new file; `UnsafeDevice`, `Unverified` or
+    /// `Io(Probe)` from the device check; `NoSpace` or `Io(Allocate)`
+    /// allocating; `NotWritten(PoolExhausted)` or `NotWritten(QueueFull)`;
+    /// `Io(Write)` when a write's submission is refused (nothing was
+    /// written; the handle is not poisoned); `Poisoned` if the handle was
+    /// poisoned meanwhile. A rename meeting a name being removed by another
+    /// handle or process (Windows, as for [`Self::replace`]) changed
+    /// nothing; no later item is renamed, their new files are cleaned up,
+    /// and the handle is not poisoned: `NotWritten(NameBusy)` with
+    /// `renamed` 0 (no target changed), else `PartlyApplied { done:
+    /// renamed, cause: NameBusy }`, the `renamed` items before it flushed
+    /// first, so new and durable (a failed flush of those is
+    /// `DurabilityUnknown`). `DurabilityUnknown`,
+    /// poisoning the handle: a failed or short write completion, a failed
+    /// length update or flush of a new file (`renamed` 0), or any other
+    /// failure from the first rename on (`renamed` saying how far the
+    /// renames got).
+    pub fn replace_batch(&self, items: &[(&str, &[u8])]) -> Result<(), BatchError> {
+        self.0.replace_batch(items)
+    }
+
+    /// Drops the handle `read` keeps for `name`, if any, and for every name
+    /// that may be the same file: equal with case folded and ignorable code
+    /// points dropped; every non-ASCII name; and, when `name` has a
+    /// non-ASCII character, every name (non-ASCII case, normalization and
+    /// compatibility forms differ by file system, so this drops more than it
+    /// must). Use it after `name` was changed other
+    /// than through this handle (another handle, another process), which
+    /// the cache cannot see. A read in flight keeps its own handle.
+    pub fn forget(&self, name: &str) {
+        self.0.forget(name)
+    }
+
+    /// Reads the whole file `name` (direct I/O: never the OS page cache).
+    ///
+    /// The file is kept open for the next read, at most
+    /// [`DirectoryOptions::open_budget`](crate::DirectoryOptions::open_budget) files, the least recently used
+    /// closed first, until a `replace`, `replace_batch` or `remove` of the
+    /// name through this handle, or [`Self::forget`]. A change made any
+    /// other way is not seen until then: a cached read makes no lookup by
+    /// name.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`; `Corruption(MediaError)` for an unreadable range;
+    /// `NotWritten(InvalidName)` as for [`Self::replace`];
+    /// `NotWritten(TooLarge)` for a file longer than [`Self::max_object`]
+    /// (nothing allocated); `Io`.
+    pub fn read(&self, name: &str) -> Result<Vec<u8>, Error> {
+        self.0.read(name)
+    }
+
+    /// Removes the file `name` durably (unlink, then flush the directory).
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
+    /// cannot be flushed (nothing changed); `NotFound` (nothing changed);
+    /// `DurabilityUnknown` if the unlink or the directory flush failed (the
+    /// handle is poisoned); `Poisoned`; `NotWritten(InvalidName)` as for
+    /// [`Self::replace`]. A remove takes no lock: it touches no temporary
+    /// file. A replace and a remove of one name racing each other end in
+    /// either order on Linux and macOS (a rename over a name just removed
+    /// makes it again). On Windows the name of a removed file stays until
+    /// the remover's handle closes, so the replace may instead fail
+    /// `NotWritten(NameBusy)`, changing nothing (the remove won); and a
+    /// remove whose file a replace renamed over meanwhile is `Ok`, the
+    /// remove first, the name holding the new file. Two removes of one name
+    /// racing through two handles end with the name gone, each `Ok` or
+    /// `NotFound`; on Windows both can be `Ok` (each opened the file before
+    /// the other deleted it), and on macOS too (seen on APFS). So an `Ok`
+    /// says the name is gone, not that this call alone removed it: do not
+    /// use a remove to choose one of several callers.
+    pub fn remove(&self, name: &str) -> Result<(), Error> {
+        self.0.remove(name)
+    }
+
+    /// Flushes the directory: every create, rename and unlink in it so far
+    /// becomes durable.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
+    /// cannot be flushed; `DurabilityUnknown` (the handle is poisoned);
+    /// `Poisoned`.
+    pub fn sync(&self) -> Result<(), Error> {
+        self.0.sync()
     }
 }
 

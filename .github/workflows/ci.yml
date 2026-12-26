@@ -149,7 +149,7 @@ jobs:
           sudo chown "$(id -u):$(id -g)" /mnt/sio
           findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/sio
       - name: Conformance and end-to-end tests
-        run: cargo test --test conformance --test native -- --nocapture
+        run: cargo test --features engine --test conformance --test native -- --nocapture
         env:
           STORE_IO_TEST_DIR: /mnt/sio
           STORE_IO_EXPECT_URING: "1"
@@ -265,7 +265,7 @@ jobs:
           pipx install virtme-ng
       - name: Build the tests on the host
         run: |
-          cargo test --test conformance --test native --no-run
+          cargo test --features engine --test conformance --test native --no-run
           cargo test -p store-io-posix --lib --tests --no-run
       - name: Run them on ${{ matrix.kernel }}
         shell: bash
@@ -699,6 +699,24 @@ jobs:
       # overlay until they are on crates.io.
       - name: Package (dry run)
         run: cargo package --workspace --locked
+
+  # Every item the 1.0 promise covers, with its signature, on the three
+  # systems: a change that is not written down in dev/api.txt fails, and so
+  # does a type of ours that a signature names and a caller cannot.
+  api:
+    name: API (dev/api.txt)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      # A fixed nightly: rustdoc's JSON changes between them.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-05-12
+          targets: x86_64-pc-windows-msvc,x86_64-unknown-linux-gnu,aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Compare the API with dev/api.txt
+        run: python3 dev/tools/api_names.py --toolchain nightly-2026-05-12
 
   security:
     name: Security (audit + deny + vet)

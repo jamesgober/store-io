@@ -152,14 +152,28 @@
   `len`) in `CopyReport` and `VolumeFacts`, not a pair. Migration: `for
   (name, len) in &r.verified_up_to` becomes `for v in &r.verified_up_to`
   with `v.name` and `v.len`.
-- Facade: **a `StoreSet` holds `Store`s**: `set[i]` and `set.iter()` give
-  `store_io::Store`, in 0.6 the engine crate's. Migration: none, unless
-  you made the set from the engine's stores: wrap each with `Store::from`.
+- Facade: **`Store`, `StoreSet` and `Directory` no longer deref to the
+  engine's types**, whose every public method was so part of this crate's
+  API. Each has the same methods of its own, documented with it, and a
+  `StoreSet` gives back `store_io::Store`s. Migration: none for calls on
+  them; a function of yours that takes the engine's type takes `store_io`'s.
+- Facade: **the engine crate is behind the feature `engine`**, off by
+  default: `store_io::engine`, `NativePlatform`, `Store::engine()` and the
+  conversions between a `Store` and the engine's, all outside the promise.
+  Migration: `features = ["engine"]` if you use one of them; wrap an
+  engine store with `Store::from` before a `StoreSet` takes it.
+- Engine and facade: **a submitter's dependencies across devices are the
+  set's to check**: `set.submit_append_after(&mut submitter, ..)` and
+  `set.submit_write_after(&mut submitter, ..)`. Migration:
+  `submitter.append_after_in(&set, ..)` and `write_after_in(&set, ..)`
+  become those.
 - Facade: **every type in a signature has a name in `store-io`**:
   `store_io::evidence` has what an `Evidence` is made of, the root
   `MetadataReport`, `DamagedSlot`, `SlotDamage` and `Healed`; and a
   submitter's `Waker` has `wake()` itself, so `submit::Wake` is gone.
-  Migration: delete `use store_io::submit::Wake`.
+  Migration: delete `use store_io::submit::Wake`. All that 1.0 will
+  promise is listed, with its signatures, in `dev/api.txt`, and CI fails
+  when the code and the list differ.
 - Platform: **`RangeState` carries `shared_bytes`**, from the one reading
   of the extent map; an open that finds sharing reads the map once, not
   twice.

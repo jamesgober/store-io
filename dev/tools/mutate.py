@@ -267,7 +267,7 @@ WIN_ID = ["-p", "store-io-win", "--lib", "probe::identity_tests"]
 BUF_LIB = ["-p", "store-io-buf", "--lib"]
 POSIX_LINUX_T = ["-p", "store-io-posix", "--test", "linux"]
 WIN_NTFS_T = ["-p", "store-io-win", "--test", "ntfs"]
-ROOT_CONFORMANCE = ["-p", "store-io", "--test", "conformance"]
+ROOT_CONFORMANCE = ["-p", "store-io", "--features", "engine", "--test", "conformance"]
 QOS_SRC = "crates/store-io-engine/src/qos.rs"
 QOS_T = ["-p", "store-io-engine", "--lib", "qos::"]
 QOS_STORE_T = ["-p", "store-io-engine", "--test", "qos"]
@@ -286,7 +286,7 @@ STAMP = "crates/store-io-format/src/stamp.rs"
 STAMP_T = ["-p", "store-io-format", "--lib", "stamp::"]
 # The platform conformance suite on the simulator, and on this system (V6c0).
 CONF_SIM_T = ["-p", "store-io-conformance"]
-CONF_NATIVE_T = ["-p", "store-io", "--test", "conformance"]
+CONF_NATIVE_T = ["-p", "store-io", "--features", "engine", "--test", "conformance"]
 SIM_MODEL_T = ["-p", "store-io-sim", "--test", "model"]
 SIM_SHARE_T = ["-p", "store-io-sim", "--test", "share"]
 ERRNO_T = ["-p", "store-io-core", "--lib", "errno::"]
@@ -1438,7 +1438,7 @@ M = [
  (MAC_LOCK, '            Kind::Ofd => sys::ofd_setlk(raw, libc::F_UNLCK),', '            Kind::Ofd => Ok(()),', MAC_LIB),
  (MAC_ALLOC, '    if len > held {', '    if false && len > held {', MAC_LIB),
  (MAC_ALLOC, '            sys::punch_hole(file.raw(), off, l)', '            sys::punch_hole(file.raw(), off, l & 0)', MAC_LIB),
- (MAC_ALLOC, '    if len == 0 {\n        return Ok(());', '    if len == 0 && false {\n        return Ok(());', ['-p', 'store-io', '--test', 'conformance']),
+ (MAC_ALLOC, '    if len == 0 {\n        return Ok(());', '    if len == 0 && false {\n        return Ok(());', ROOT_CONFORMANCE),
  (MAC_DIR, '            Err(was) => was == REFUSED,', '            Err(_) => true,', MAC_LIB),
  (MAC_DIR, '            ACCEPTED => Tri::Yes,', '            ACCEPTED => Tri::Unknown,', MAC_LIB),
  (MAC_DIR, '        Err(e) if matches!(e.code, libc::EACCES | libc::EPERM) => None,', '        Err(e) if e.code < 0 => None,', MAC_LIB),
@@ -1752,10 +1752,10 @@ M = [
  (MULTI_SRC, '        self.member(region.store())?;\n        region.write_after_in(', '        region.write_after_in(', MULTI_T),
  (MULTI_SRC, '        region.append_after_in(deps, bytes, &self.stores)', '        region.append_after_in(deps, bytes, core::slice::from_ref(region.store()))', MULTI_T),
  (MULTI_SRC, '        region.write_after_in(deps, pos, bytes, &self.stores)', '        region.write_after_in(deps, pos, bytes, core::slice::from_ref(region.store()))', MULTI_T),
- (MULTI_SRC, '    ) -> Result<RegionPos, Rejected> {\n        if let Err(error) = set.member(&self.store) {', '    ) -> Result<RegionPos, Rejected> {\n        if let Err(error) = set.member(&self.store).or(Ok::<(), Error>(())) {', MULTI_T),
- (MULTI_SRC, '    ) -> Result<(), Rejected> {\n        if let Err(error) = set.member(&self.store) {', '    ) -> Result<(), Rejected> {\n        if let Err(error) = set.member(&self.store).or(Ok::<(), Error>(())) {', MULTI_T),
- (MULTI_SRC, '        self.append_after_with(region, deps, buf, mode, tag, &set.stores)', '        self.append_after_with(region, deps, buf, mode, tag, core::slice::from_ref(region.store()))', MULTI_T),
- (MULTI_SRC, '        self.write_after_with(region, deps, pos, buf, mode, tag, &set.stores)', '        self.write_after_with(region, deps, pos, buf, mode, tag, core::slice::from_ref(region.store()))', MULTI_T),
+ (MULTI_SRC, '    ) -> Result<RegionPos, Rejected> {\n        if let Err(error) = self.member(&submitter.store) {', '    ) -> Result<RegionPos, Rejected> {\n        if let Err(error) = self.member(&submitter.store).or(Ok::<(), Error>(())) {', MULTI_T),
+ (MULTI_SRC, '    ) -> Result<(), Rejected> {\n        if let Err(error) = self.member(&submitter.store) {', '    ) -> Result<(), Rejected> {\n        if let Err(error) = self.member(&submitter.store).or(Ok::<(), Error>(())) {', MULTI_T),
+ (MULTI_SRC, '        submitter.append_after_with(region, deps, buf, mode, tag, &self.stores)', '        submitter.append_after_with(region, deps, buf, mode, tag, core::slice::from_ref(region.store()))', MULTI_T),
+ (MULTI_SRC, '        submitter.write_after_with(region, deps, pos, buf, mode, tag, &self.stores)', '        submitter.write_after_with(region, deps, pos, buf, mode, tag, core::slice::from_ref(region.store()))', MULTI_T),
  # MULTI: answers of another call are dropped (loom); a handed-off store
  # flushed by its own thread; a poison waker registered.
  (MULTI_SRC, '        if st.seq != seq {\n            return;\n        }', '        if st.seq != seq && false {\n            return;\n        }', LOOM_ENGINE, LOOM),
@@ -2466,7 +2466,7 @@ M = [
  (CRC_SRC, '        let r = _mm_crc32_u64(_mm_crc32_u64(0, lo), hi) as u32;', '        let r = _mm_crc32_u64(_mm_crc32_u64(0, hi), lo) as u32;', CRC_WIDE),
  (CRC_SRC, '        unsafe { super::x86::update(r, &data[at..]) }', '        unsafe { super::x86::update(r, &data[data.len()..]) }', CRC_WIDE),
  ('crates/store-io-sim/src/world.rs', '        let d = digest.filter(|_| !self.no_digests)?;', '        let d = digest?;', FILE_SINK_T),
- ('crates/store-io-posix/src/pool.rs', '    b.as_slice().get(..*n).map(|bytes| d.apply(bytes))', '    b.as_slice().get(..b.as_slice().len().max(*n)).map(|bytes| d.apply(bytes))', ["--test", "conformance"]),
+ ('crates/store-io-posix/src/pool.rs', '    b.as_slice().get(..*n).map(|bytes| d.apply(bytes))', '    b.as_slice().get(..b.as_slice().len().max(*n)).map(|bytes| d.apply(bytes))', ["--features", "engine", "--test", "conformance"]),
  ('crates/store-io-posix/src/pool.rs', '        let digested = digested(digest, buf.as_ref(), &result);', '        let digested = digested(digest.filter(|_| false), buf.as_ref(), &result);', ["-p", "store-io-posix", "--test", "pool"]),
     # V6s (D-195): queues of Owner::Pool at the default size on the
     # process's pool, kept with the fork generation that started it.

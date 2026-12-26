@@ -62,8 +62,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use store_io::engine::completion::Done;
-use store_io::engine::{SubmitterConfig, WriteMode};
+use store_io::submit::{Done, SubmitterConfig, WriteMode};
 use store_io::{
     DurableOpen, IoClass, IoInterface, LinuxTier, Store, StoreOptions, StoreSet, Trust,
 };

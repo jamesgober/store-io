@@ -395,8 +395,8 @@ pub enum ReserveTag {
 
 /// Every error store-io returns.
 ///
-/// A later release may add an error, or a fact to one: end a pattern on a
-/// variant with `..`, and let a wildcard arm do what
+/// A later release may add an error, or a fact to one whose pattern must
+/// end with `..`; let a wildcard arm do what
 /// [`Self::DurabilityUnknown`]'s does (what was written may or may not be
 /// there).
 #[derive(Debug, Clone, PartialEq, Eq)]

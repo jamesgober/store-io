@@ -414,46 +414,47 @@ impl<'a, P: Platform> IntoIterator for &'a StoreSet<P> {
     }
 }
 
-impl<P: Platform> Submitter<P>
+impl<P: Platform> StoreSet<P>
 where
     P::Queue: Send,
 {
-    /// [`Self::append_after`] with dependencies on any store of `set` (data
-    /// through a submitter on one device, the pointer through one on
+    /// [`Submitter::append_after`] with dependencies on any store of the set
+    /// (data through a submitter on one device, the pointer through one on
     /// another).
     ///
     /// # Errors
     ///
     /// `NotWritten(ForeignPosition)`, with the buffer and before any work,
-    /// unless this submitter's store is in the set (so its own store's
-    /// dependencies are always checked); else as [`Self::append_after`].
-    pub fn append_after_in(
-        &mut self,
-        set: &StoreSet<P>,
+    /// unless the submitter's store is in the set (so its own store's
+    /// dependencies are always checked); else as
+    /// [`Submitter::append_after`].
+    pub fn submit_append_after(
+        &self,
+        submitter: &mut Submitter<P>,
         region: &AppendRegion<P>,
         deps: &[DurableReceipt],
         buf: IoBuf,
         mode: WriteMode,
         tag: u64,
     ) -> Result<RegionPos, Rejected> {
-        if let Err(error) = set.member(&self.store) {
+        if let Err(error) = self.member(&submitter.store) {
             return Err(Rejected {
                 error,
                 buf: Some(buf),
             });
         }
-        self.append_after_with(region, deps, buf, mode, tag, &set.stores)
+        submitter.append_after_with(region, deps, buf, mode, tag, &self.stores)
     }
 
-    /// [`Self::write_after`] with dependencies on any store of `set`.
+    /// [`Submitter::write_after`] with dependencies on any store of the set.
     ///
     /// # Errors
     ///
-    /// As [`Self::append_after_in`], else as [`Self::write_after`].
+    /// As [`Self::submit_append_after`], else as [`Submitter::write_after`].
     #[allow(clippy::too_many_arguments)]
-    pub fn write_after_in(
-        &mut self,
-        set: &StoreSet<P>,
+    pub fn submit_write_after(
+        &self,
+        submitter: &mut Submitter<P>,
         region: &PageRegion<P>,
         deps: &[DurableReceipt],
         pos: RegionPos,
@@ -461,13 +462,13 @@ where
         mode: WriteMode,
         tag: u64,
     ) -> Result<(), Rejected> {
-        if let Err(error) = set.member(&self.store) {
+        if let Err(error) = self.member(&submitter.store) {
             return Err(Rejected {
                 error,
                 buf: Some(buf),
             });
         }
-        self.write_after_with(region, deps, pos, buf, mode, tag, &set.stores)
+        submitter.write_after_with(region, deps, pos, buf, mode, tag, &self.stores)
     }
 }
 

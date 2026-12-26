@@ -97,8 +97,8 @@ WRAPS = {
     "store_io_engine::directory::Directory": "store_io::Directory",
 }
 # Compiler-made impls a caller can rely on.
-AUTO = {"Send", "Sync", "Unpin", "UnwindSafe", "RefUnwindSafe"}
-SKIP_IMPL = {"StructuralPartialEq", "Freeze", "UnsafeUnpin"}
+AUTO = {"Send", "Sync", "Unpin"}
+SKIP_IMPL = {"StructuralPartialEq", "Freeze", "UnsafeUnpin", "UnwindSafe", "RefUnwindSafe"}
 
 
 def inner(it):
@@ -263,7 +263,8 @@ class Api:
                 if "function" in mi["inner"]:
                     self.methods.setdefault(name, set()).add(mi["name"])
                     self.lines.add(self.fn(c, mi, f"{name}::{mi['name']}") + on)
-                    if any(t == {"generic": "P"} for _, t in mi["inner"]["function"]["sig"]["inputs"]):
+                    f = mi["inner"]["function"]
+                    if self.bare(c, f["sig"], self.platforms(c, x["generics"]) | self.platforms(c, f["generics"])):
                         self.bad.append(f"takes a platform, which no caller can name: {name}::{mi['name']}")
                 else:
                     self.lines.add(f"const {name}::{mi['name']}: {self.show(c, mi['inner']['assoc_const']['type'], name)}")
@@ -282,6 +283,25 @@ class Api:
             if "assoc_type" in mi["inner"]:
                 at = f"<{name} as {t}>::{mi['name']}"
                 self.lines.add(f"type {at} = {self.show(c, mi['inner']['assoc_type']['type'], at)}")
+
+    def platforms(self, c, g):
+        """The parameters `g` bounds by the platform layer's own trait."""
+        named = lambda k: any(self.canon(c, b["trait_bound"]["trait"]["id"]) == "store_io_platform::Platform"
+                              for b in k.get("bounds", []) if "trait_bound" in b)
+        return {p["name"] for p in g["params"] if named(p["kind"].get("type", {}))}
+
+    def bare(self, c, t, params):
+        """Whether `t` uses one of `params` outside a type of ours."""
+        if isinstance(t, list):
+            return any(self.bare(c, x, params) for x in t)
+        if not isinstance(t, dict):
+            return False
+        if t.get("generic") in params and isinstance(t["generic"], str):
+            return True
+        p = t.get("resolved_path")
+        if p and (self.canon(c, p["id"]) or "").startswith("store_io"):
+            return False
+        return any(self.bare(c, x, params) for x in t.values())
 
     # --- signatures, as text ----------------------------------------------
 

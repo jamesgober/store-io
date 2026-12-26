@@ -162,11 +162,11 @@
   conversions between a `Store` and the engine's, all outside the promise.
   Migration: `features = ["engine"]` if you use one of them; wrap an
   engine store with `Store::from` before a `StoreSet` takes it.
-- Engine: **`file_sink`, `file_source` and `store_sink` are functions**, as
-  in the facade: `FileSink::create`, `FileSource::open` and
-  `StoreSink::create` took a platform on types the facade exports, where
-  no caller could name one. Migration: `file_sink(platform, dir, opts)`
-  for `FileSink::create(platform, dir, opts)`, and so on.
+- Engine and facade: **`FileSink::create`, `FileSource::open` and
+  `StoreSink::create` are gone from the types**: they took a platform,
+  which only the feature `engine` can name. Migration:
+  `store_io::file_sink(dir, opts)`, `file_source` and `store_sink`; on the
+  engine crate `file_sink(platform, dir, opts)` and so on.
 - Engine and facade: **a submitter's dependencies across devices are the
   set's to check**: `set.submit_append_after(&mut submitter, ..)` and
   `set.submit_write_after(&mut submitter, ..)`. Migration:

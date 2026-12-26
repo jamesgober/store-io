@@ -182,11 +182,10 @@ fn test_the_stores_own_calls() {
     assert!(matches!(capped, Err(Error::NoSpace { .. })), "{capped:?}");
     s.set_cap(9, None);
     drop(s.reserve(1 << 20, 9).unwrap());
-    let block = vec![7u8; 4096];
-    let _receipt = pages
-        .write_durable(pages.pos(4096).unwrap(), &block)
-        .unwrap();
-    let range = pages.stream_range(4096..8192).unwrap();
+    let bs = pages.block_size();
+    let block = vec![7u8; bs as usize];
+    let _receipt = pages.write_durable(pages.pos(bs).unwrap(), &block).unwrap();
+    let range = pages.stream_range(bs..2 * bs).unwrap();
     let read: Vec<u8> = s
         .prefetch(&[range], store_io::StreamOptions::default())
         .unwrap()
@@ -201,6 +200,8 @@ fn test_the_stores_own_calls() {
     let r = s.export_with(&mut sink, only).unwrap();
     assert!(r.complete);
     assert_eq!(r.regions, 1);
+    // No page is stale: nothing to accept.
+    s.accept_page_rollback(&[0]).unwrap();
     assert!(s.repairs().is_empty());
     let _counts = s.observe();
     assert!(s.poisoned().is_none());
@@ -225,13 +226,18 @@ fn test_the_sets_own_calls() {
     let log = b.provision_append_region("log", 1 << 20).unwrap();
     let pages = b.provision_page_region("pages", 1 << 20).unwrap();
     let set = store_io::StoreSet::new([a.clone(), b.clone()]).unwrap();
-    let (_at, dep) = data.append_durable(&[1; 4096]).unwrap();
-    let at = |n: u64| pages.pos(n * 4096).unwrap();
-    let ticket = set.write_after(&pages, &[dep], at(1), &[3; 4096]).unwrap();
+    let bs = pages.block_size() as usize;
+    let page = |v: u8| vec![v; bs];
+    let (_at, dep) = data.append_durable(&page(1)).unwrap();
+    let at = |n: u64| pages.pos(n * bs as u64).unwrap();
+    let ticket = set.write_after(&pages, &[dep], at(1), &page(3)).unwrap();
     let _receipts = set.barrier(&[&ticket]).unwrap();
+    let mut each = set.barrier_each(&[&ticket]).unwrap();
+    let _receipt = each.remove(0).unwrap();
+    assert!(each.is_empty(), "one result per ticket");
     let mut sub = b.submitter(SubmitterConfig::default()).unwrap();
     let filled = |sub: &store_io::Submitter, v: u8| {
-        let mut buf = sub.take_buf(4096).unwrap();
+        let mut buf = sub.take_buf(bs).unwrap();
         buf.as_mut_slice().fill(v);
         buf
     };
@@ -252,23 +258,23 @@ fn test_the_sets_own_calls() {
     }
     tags.sort_unstable();
     assert_eq!(tags, [41, 42]);
-    let mut got = vec![0u8; 3 * 4096];
+    let mut got = vec![0u8; 3 * bs];
     pages.read(at(0), &mut got).unwrap();
-    assert!(got[4096..8192].iter().all(|&x| x == 3));
-    assert!(got[8192..].iter().all(|&x| x == 4));
+    assert!(got[bs..2 * bs].iter().all(|&x| x == 3));
+    assert!(got[2 * bs..].iter().all(|&x| x == 4));
     // Recycled since: only the set, which knows both stores, can tell.
     let data = data.recycle().unwrap();
     let stale = |r: Result<store_io::WriteTicket, Error>| match r.unwrap_err() {
         Error::NotWritten { cause, .. } => cause == store_io::NotWrittenCause::StaleGeneration,
         _ => false,
     };
-    assert!(stale(set.write_after(&pages, &[dep], at(0), &[7; 4096])));
-    assert!(stale(set.append_after(&log, &[dep], &[7; 4096])));
+    assert!(stale(set.write_after(&pages, &[dep], at(0), &page(7))));
+    assert!(stale(set.append_after(&log, &[dep], &page(7))));
     drop(data);
     // One device under both: no second copy to rely on.
     let both = [(&pages, at(3)), (&more, more.pos(0).unwrap())];
     assert!(matches!(
-        set.ditto_pages(&both, &[6; 4096]),
+        set.ditto_pages(&both, &page(6)),
         Err(Error::NotWritten {
             cause: store_io::NotWrittenCause::SameDevice,
             ..
@@ -899,23 +905,24 @@ fn test_a_registered_file_round_trips_and_is_reported() {
         } else {
             assert!(!path.reason.contains("registration"), "{path:?}");
         }
-        let mut buf = sub.take_buf(4096).unwrap();
+        let bs = pages.block_size();
+        let mut buf = sub.take_buf(bs as usize).unwrap();
         buf.as_mut_slice().fill(0x6B);
-        sub.write(&pages, pages.pos(8192).unwrap(), buf, WriteMode::Plain, 1)
+        sub.write(&pages, pages.pos(2 * bs).unwrap(), buf, WriteMode::Plain, 1)
             .map_err(|r| r.error)
             .unwrap();
         for c in sub.wait(1).unwrap() {
             assert!(matches!(c.outcome, Ok(Done::Written(_))));
         }
-        let buf = sub.take_buf(4096).unwrap();
-        sub.read_page(&pages, pages.pos(8192).unwrap(), buf, 2)
+        let buf = sub.take_buf(bs as usize).unwrap();
+        sub.read_page(&pages, pages.pos(2 * bs).unwrap(), buf, 2)
             .map_err(|r| r.error)
             .unwrap();
         let c = sub.wait(1).unwrap().next().unwrap();
-        assert!(matches!(c.outcome, Ok(Done::Read { len: 4096 })));
+        assert!(matches!(c.outcome, Ok(Done::Read { len }) if len == bs as usize));
         assert!(c.buf.unwrap().as_slice().iter().all(|&b| b == 0x6B));
-        let mut out = vec![0u8; 4096];
-        pages.read(pages.pos(8192).unwrap(), &mut out).unwrap();
+        let mut out = vec![0u8; bs as usize];
+        pages.read(pages.pos(2 * bs).unwrap(), &mut out).unwrap();
         assert!(
             out.iter().all(|&b| b == 0x6B),
             "the blocking read disagrees ({on})"

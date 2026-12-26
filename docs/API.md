@@ -585,7 +585,7 @@ Outside it too is all that the feature `engine` adds: `store_io::engine`, `Nativ
 
 A type of those crates that `store-io` exports is covered as exported there, with every method it gives you: `AppendRegion`, `Submitter` and `StoreOptions` are the engine's own types under `store-io`'s name.
 
-`dev/api.txt` lists all that is covered, every item with its signature, on Windows, Linux and macOS. `dev/tools/api_names.py` writes it from the compiler's own output, and CI fails when the code and the file differ, or when a signature names a type of ours you could not name. What it names and you never do: the bounds on the parameters that names like `AppendRegion` and `ReasonSet` fix. What is hidden from the documentation (`#[doc(hidden)]`: a few hooks for store-io's own tests) is in neither the list nor the promise.
+`dev/api.txt` lists all that is covered, every item with its signature, on Windows, Linux and macOS. `dev/tools/api_names.py` writes it from the compiler's own output, and CI fails when the code and the file differ, or when a signature names a type of ours you could not name. What it names and you never do: the bounds on the parameters that names like `AppendRegion` and `ReasonSet` fix. What is hidden from the documentation (`#[doc(hidden)]`: hooks and settings for store-io's own tests) is in neither the list nor the promise, and neither is unwind safety (`UnwindSafe`): a later option may hold a handle that has none.
 
 ### Types that may gain members
 

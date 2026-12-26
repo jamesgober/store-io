@@ -166,7 +166,9 @@ Mirror writes, dependent writes, multi-device barriers, flush-sharing certificat
 
 **0.6.5 released 2026-12-25** (`docs/release/v0.6.5.md`): shadow paging: regions of logical pages (kind 4) changed only by transactions, each commit a new version, every page read checked against its CRC, and a rollback reported and refused until accepted.
 
-The 0.6.x releases, in order: the export's speed, with G21 gated at 80% (0.6.1); range clone and unshare (0.6.2); copy-and-swap (0.6.3); write-combining append regions (0.6.4); shadow paging (0.6.5); many-file mode; NUMA and the registration hook; flush-sharing conformance per file system, then the exit gate.
+**0.6.6 released 2026-12-26** (`docs/release/v0.6.6.md`): many-file directory mode: `Directory::replace_batch` replaces many files with one directory flush, each whole after a crash, and `read` keeps up to `open_budget` files open.
+
+The 0.6.x releases, in order: the export's speed, with G21 gated at 80% (0.6.1); range clone and unshare (0.6.2); copy-and-swap (0.6.3); write-combining append regions (0.6.4); shadow paging (0.6.5); many-file mode (0.6.6); NUMA and the registration hook; flush-sharing conformance per file system, then the exit gate.
 
 Exit criteria:
 - [ ] At least 90% of summed per-device fio on the devices available.

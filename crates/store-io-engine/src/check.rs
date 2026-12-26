@@ -7,22 +7,27 @@
 //! lost, stale or given up), then the region lists, then the bytes: one
 //! read stream over each store, both over the same regions in the same
 //! order, compared as they arrive. A shadow region is copied byte for byte,
-//! so its data area is compared raw as well; only where its root or a raw
-//! byte differs are its pages walked through a snapshot (a free page may
-//! hold anything).
+//! so its data area is compared raw as well, and every page its root reaches
+//! is held to its checksum on the way ([`PageSums`]: the same damaged page
+//! in both stores is no complete copy). Only where its root or a raw byte
+//! differs, or a checksum does, are its pages walked through a snapshot (a
+//! free page may hold anything).
 //!
 //! The copy's name is made durable last, by a sync of its directory. A
 //! failed sync may be followed by one that succeeds with nothing left to
-//! write, so a name whose sync failed is never proved by a later one: the
-//! copy's call leaves a mark ([`COPY_UNPROVED`], `target.rs`) until its own
-//! sync has succeeded, and a check whose sync fails leaves one as well.
+//! write, so a name whose sync failed is never proved by a later one: a
+//! mark ([`COPY_UNPROVED`], `target.rs`) lies there from before the copy's
+//! rename until the sync after it has succeeded, and from before the check's
+//! own sync until that has.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use store_io_core::error::{Capability, CorruptionKind, Error, ErrorContext, NotWrittenCause, Op};
 use store_io_core::evidence::Tri;
+use store_io_format::crc32c::crc32c_append;
 use store_io_format::meta::RegionKind;
+use store_io_format::shadow::{Entry, Geometry};
 use store_io_format::slot::FORMAT_1;
 use store_io_format::stamp::{self, Losses};
 use store_io_platform::{FileName, Platform};
@@ -34,7 +39,7 @@ use crate::shadow_region::{ShadowRegion, ShadowSnapshot};
 use crate::store::{CONTAINER, LiveRegion, Store, StoreOptions, corrupt, io, lock_meta};
 use crate::stream::{Chunk, ReadStream, StreamOptions};
 use crate::swap::{closed_view, identity_at, read_stamp, read_volume};
-use crate::target::{lock_file, mark_unproved};
+use crate::target::{lock_file, mark_unproved, unmark_proved};
 
 /// The problems a [`CopyCheck`] lists; the rest are counted.
 const MAX_PROBLEMS: usize = 256;
@@ -60,14 +65,14 @@ impl CheckOptions {
 /// One of the two stores a check compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Side {
+pub enum CopySide {
     /// The copy.
     Copy,
     /// The store it was made from.
     Source,
 }
 
-impl core::fmt::Display for Side {
+impl core::fmt::Display for CopySide {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::Copy => "copy",
@@ -78,9 +83,9 @@ impl core::fmt::Display for Side {
 
 /// Why a store cannot be taken as whole, from what its open found
 /// ([`MetadataReport`](crate::MetadataReport) has the detail).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Doubt {
+pub enum CopyDoubt {
     /// Its last writer did not close it (killed, or the power cut): a lost
     /// write then looks like one the crash cut short. Open it for writing,
     /// close it, and check again (a copy opened for writing can no longer
@@ -101,7 +106,7 @@ pub enum Doubt {
     ShadowRollbacks,
 }
 
-impl core::fmt::Display for Doubt {
+impl core::fmt::Display for CopyDoubt {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::NotClosed => "it was not closed cleanly",
@@ -116,9 +121,9 @@ impl core::fmt::Display for Doubt {
 }
 
 /// What a region of the copy has otherwise than the source's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Attribute {
+pub enum CopyAttribute {
     /// Its kind.
     Kind,
     /// Its generation.
@@ -133,7 +138,7 @@ pub enum Attribute {
     Fill,
 }
 
-impl core::fmt::Display for Attribute {
+impl core::fmt::Display for CopyAttribute {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::Kind => "kind",
@@ -154,6 +159,9 @@ pub enum CopyProblem {
     /// made durable: it failed there, or was stopped before the end. Copy
     /// again into another, empty directory: after a failed sync a later one
     /// can succeed with nothing left to write, so nothing proves this one.
+    /// Told by a mark only 0.8 and later leave: a copy made by an older
+    /// release whose call returned `DurabilityUnknown` has none, and is to
+    /// be made again whatever the check says.
     Unproved,
     /// The copy left something out when it was made, by its stamp.
     #[non_exhaustive]
@@ -165,15 +173,15 @@ pub enum CopyProblem {
     #[non_exhaustive]
     NotWhole {
         /// Which store.
-        side: Side,
+        side: CopySide,
         /// Why.
-        why: Doubt,
+        why: CopyDoubt,
     },
     /// A region one store has and the other has not.
     #[non_exhaustive]
     Missing {
         /// The store without it.
-        side: Side,
+        side: CopySide,
         /// The region's name.
         name: String,
     },
@@ -184,7 +192,7 @@ pub enum CopyProblem {
         /// The region's name.
         name: String,
         /// What differs.
-        what: Attribute,
+        what: CopyAttribute,
     },
     /// An append or page region's bytes differ.
     #[non_exhaustive]
@@ -200,7 +208,8 @@ pub enum CopyProblem {
         /// The slot's name.
         name: String,
     },
-    /// A shadow region differs, or a page of it fails its checksum.
+    /// A shadow region differs, or a page of it fails its checksum (in
+    /// either store: the source's own damage, copied, is told too).
     #[non_exhaustive]
     Shadow {
         /// The region's name.
@@ -255,7 +264,7 @@ impl core::fmt::Display for CopyProblem {
 
 /// Something the check could not show ([`CopyCheck::limits`]), whatever its
 /// answer: not a sign that anything is wrong.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CheckLimit {
     /// The store is of format 1, which records neither a clean close nor
@@ -264,7 +273,7 @@ pub enum CheckLimit {
     #[non_exhaustive]
     Format1 {
         /// Which store.
-        side: Side,
+        side: CopySide,
     },
     /// The copy shares blocks with another file, its source or a third:
     /// bytes compared may have been read from one place twice, and a device
@@ -280,8 +289,14 @@ pub enum CheckLimit {
     /// [`Self::NoStamp`] otherwise).
     StampDamaged,
     /// The copy was opened for writing since it was made: somebody used it.
-    /// It cannot be swapped in.
+    /// It cannot be swapped in. Without a stamp, also a plain file copy of a
+    /// store that was itself opened again after it was created.
     OpenedSince,
+    /// Both stores have the same volume id, which a copy made by
+    /// [`copy_store`](crate::copy_store) or an import never has: a plain
+    /// file copy, or one store reached by two paths (two mounts of one file
+    /// system), which is no copy at all.
+    SameVolume,
 }
 
 impl core::fmt::Display for CheckLimit {
@@ -309,6 +324,10 @@ impl core::fmt::Display for CheckLimit {
             Self::OpenedSince => write!(
                 f,
                 "the copy was opened for writing since it was made: it cannot be swapped in"
+            ),
+            Self::SameVolume => write!(
+                f,
+                "both stores have one volume id: a plain file copy, or one store reached by two paths, which is no copy"
             ),
         }
     }
@@ -360,18 +379,23 @@ impl CopyCheck {
 ///
 /// Holds both stores against writers while it runs, and the copy's
 /// directory against another copy, import or swap (its lock file,
-/// `store.sio.copy-lock`, is created there if missing). Every data byte is
-/// read once from each store, in the background class: commits on the same
-/// devices go first.
+/// `store.sio.copy-lock`, is created there if missing), which must be
+/// writable. Every data byte is read once from each store, in the background
+/// class: commits on the same devices go first. Beside that a shadow
+/// region's tree pages are read once more, and one whose bytes or checksums
+/// differ is read again page by page, neither of them paced.
 ///
 /// # What a yes means
 ///
-/// Both stores read the same, both are whole by their own reports, and the
-/// copy's name is durable. It does not say that the source is right (append
-/// and page regions carry no checksum of store-io's: check your own), nor
-/// anything about what happens after the call: its locks end with it, so
-/// keep every writer of the source stopped until the source is gone.
-/// [`CopyCheck::limits`] lists what could not be shown for these two.
+/// Both stores read the same, both are whole by their own reports, every
+/// shadow page in use passes its checksum, and the copy's name is durable
+/// in its directory. It does not say that the source is right (append and
+/// page regions carry no checksum of store-io's: check your own), that the
+/// copy lies outside the source's directory, that a directory moved by hand
+/// since the copy has a durable name itself, nor anything about what happens
+/// after the call: its locks end with it, so keep every writer of the source
+/// stopped until the source is gone. [`CopyCheck::limits`] lists what could
+/// not be shown for these two: read it before acting on a yes.
 ///
 /// # Errors
 ///
@@ -383,11 +407,12 @@ impl CopyCheck {
 /// directory; `NotWritten(InvalidOptions)` if the two are one container;
 /// `Corruption` for a store that does not open, or bytes its device cannot
 /// read (`MediaError`); `NotWritten(SourceChanged)` if either container was
-/// renamed away meanwhile; `Io`; `Unsupported { what: DirectoryFlush }`
-/// where a directory cannot be synced; `DurabilityUnknown` if the copy's
-/// directory could not be: that copy is never proved after it (the next
-/// check says [`CopyProblem::Unproved`]), so copy again into another
-/// directory.
+/// renamed away meanwhile; `Io`, also where the copy's directory cannot be
+/// written (a read-only mount); `Unsupported { what: DirectoryFlush }` where
+/// a directory cannot be synced; `DurabilityUnknown` if the copy's directory
+/// could not be: that copy is never proved after it (the next check says
+/// [`CopyProblem::Unproved`]), so copy again into another directory. A check
+/// killed or cut off during that last sync leaves the copy `Unproved` too.
 pub fn check_copy<P: Platform + Clone>(
     platform: P,
     copy: &Path,
@@ -424,9 +449,12 @@ where
     if identity_at(p, dir, &name(COPY_UNPROVED)?)?.is_some() {
         check.found(CopyProblem::Unproved);
     }
+    if src.volume() == dst.volume() {
+        check.limits.push(CheckLimit::SameVolume);
+    }
     check.stamp(p, &dst)?;
-    check.whole(Side::Copy, &dst);
-    check.whole(Side::Source, &src);
+    check.whole(CopySide::Copy, &dst);
+    check.whole(CopySide::Source, &src);
     check.sharing(p, &dst);
     check.contents(&dst, &src)?;
 
@@ -439,19 +467,23 @@ where
         }
     }
     if check.is_complete() {
-        p.sync_dir(dir).map_err(|raw| {
+        // The mark before the sync, not after it failed: a check killed in
+        // between, or one that could not make it then, would leave a name
+        // the next check's sync seems to prove. And the sync has something
+        // to write, so it is one the device sees.
+        mark_unproved(p, dir)?;
+        if let Err(raw) = p.sync_dir(dir) {
             if store_io_core::errno::is_unsupported(raw) {
-                return Error::unsupported(Capability::DirectoryFlush);
+                unmark_proved(p, dir)?;
+                return Err(Error::unsupported(Capability::DirectoryFlush));
             }
-            // Never proved by a later sync. If the mark cannot be made
-            // either, this error alone says it.
-            let _made = mark_unproved(p, dir);
-            Error::DurabilityUnknown {
+            return Err(Error::DurabilityUnknown {
                 op: Op::SyncDir,
                 raw: Some(raw),
                 ctx: ErrorContext::default(),
-            }
-        })?;
+            });
+        }
+        unmark_proved(p, dir)?;
     }
     Ok(check)
 }
@@ -505,7 +537,7 @@ impl CopyCheck {
     }
 
     /// What `s` reports of itself.
-    fn whole<P: Platform>(&mut self, side: Side, s: &Store<P>)
+    fn whole<P: Platform>(&mut self, side: CopySide, s: &Store<P>)
     where
         P::Queue: Send,
     {
@@ -523,16 +555,19 @@ impl CopyCheck {
                 .any(|r| r.superseded || Store::<P>::at_risk(&meta, r))
         };
         for (why, so) in [
-            (Doubt::NotClosed, !m.clean_close && !format_1),
-            (Doubt::Frozen, s.frozen()),
+            (CopyDoubt::NotClosed, !m.clean_close && !format_1),
+            (CopyDoubt::Frozen, s.frozen()),
             (
-                Doubt::UnavailableRegions,
+                CopyDoubt::UnavailableRegions,
                 !s.unavailable_regions().is_empty(),
             ),
-            (Doubt::UnreadableEntries, !m.invalid_entries.is_empty()),
-            (Doubt::LostHeaderWrites, !m.lost_header_writes.is_empty()),
-            (Doubt::Superseded, superseded),
-            (Doubt::ShadowRollbacks, !m.shadow_rollbacks.is_empty()),
+            (CopyDoubt::UnreadableEntries, !m.invalid_entries.is_empty()),
+            (
+                CopyDoubt::LostHeaderWrites,
+                !m.lost_header_writes.is_empty(),
+            ),
+            (CopyDoubt::Superseded, superseded),
+            (CopyDoubt::ShadowRollbacks, !m.shadow_rollbacks.is_empty()),
         ] {
             if so {
                 self.found(CopyProblem::NotWhole { side, why });
@@ -587,8 +622,8 @@ impl CopyCheck {
                         Then::Nothing => {}
                     }
                 }
-                (Some(x), None) => self.missing(Side::Source, &x),
-                (None, Some(y)) => self.missing(Side::Copy, &y),
+                (Some(x), None) => self.missing(CopySide::Source, &x),
+                (None, Some(y)) => self.missing(CopySide::Copy, &y),
                 (None, None) => {}
             }
         }
@@ -600,7 +635,7 @@ impl CopyCheck {
         self.streams(copy, source, &stream)
     }
 
-    fn missing(&mut self, side: Side, s: &Seen) {
+    fn missing(&mut self, side: CopySide, s: &Seen) {
         self.found(CopyProblem::Missing {
             side,
             name: s.name().to_owned(),
@@ -614,7 +649,7 @@ impl CopyCheck {
         if x.r.kind != y.r.kind {
             self.found(CopyProblem::Attributes {
                 name: name(),
-                what: Attribute::Kind,
+                what: CopyAttribute::Kind,
             });
             return Then::Nothing;
         }
@@ -632,11 +667,11 @@ impl CopyCheck {
         let geometry = |s: &Seen| crate::shadow_state::of(&s.r).map(|st| st.geometry);
         let same_size = x.r.map.len() == y.r.map.len() && geometry(x) == geometry(y);
         for (what, so) in [
-            (Attribute::Generation, x.generation != y.generation),
-            (Attribute::Size, !same_size),
-            (Attribute::Tag, x.tag != y.tag),
-            (Attribute::Cap, cap(x) != cap(y)),
-            (Attribute::Fill, differ(|h| (h.fill as u8, h.fill_key))),
+            (CopyAttribute::Generation, x.generation != y.generation),
+            (CopyAttribute::Size, !same_size),
+            (CopyAttribute::Tag, x.tag != y.tag),
+            (CopyAttribute::Cap, cap(x) != cap(y)),
+            (CopyAttribute::Fill, differ(|h| (h.fill as u8, h.fill_key))),
         ] {
             if so {
                 self.found(CopyProblem::Attributes { name: name(), what });
@@ -692,10 +727,22 @@ impl CopyCheck {
         } else {
             source.inner.domain.new_pace()
         };
+        // Before the streams, whose buffers these reads would wait for.
+        let (mut sums, mut again) = (Vec::new(), Vec::new());
+        for (i, pair) in pairs.iter().enumerate() {
+            let s = match pair[0].r.kind {
+                RegionKind::Shadow => page_sums(copy, &pair[0])?,
+                _ => None,
+            };
+            if s.is_none() && pair[0].r.kind == RegionKind::Shadow {
+                again.push(i);
+            }
+            sums.push(s);
+        }
         let opts = StreamOptions::default;
         let mut a = Reader::new(copy.stream_of(parts(0), opts(), first, false)?);
         let mut b = Reader::new(source.stream_of(parts(1), opts(), second, false)?);
-        let (mut differs, mut again) = (None, Vec::new());
+        let mut differs = None;
         loop {
             let (x, y) = match (a.rest()?, b.rest()?) {
                 (Some(x), Some(y)) => (x, y),
@@ -707,12 +754,15 @@ impl CopyCheck {
                 return Err(corrupt());
             }
             let n = x.bytes.len().min(y.bytes.len());
+            let sum = sums.get_mut(x.region).ok_or_else(corrupt)?;
             if differs != Some(x.region) && x.bytes[..n] != y.bytes[..n] {
                 differs = Some(x.region);
                 let pair = pairs.get(x.region).ok_or_else(corrupt)?;
                 if pair[0].r.kind == RegionKind::Shadow {
                     // Maybe only a page no root names.
-                    again.push(x.region);
+                    if sum.take().is_some() {
+                        again.push(x.region);
+                    }
                 } else {
                     let same = x.bytes.iter().zip(y.bytes).take_while(|(p, q)| p == q);
                     self.found(CopyProblem::Bytes {
@@ -721,11 +771,21 @@ impl CopyCheck {
                     });
                 }
             }
+            // The bytes are the same: either store's do.
+            if let Some(sum) = sum {
+                sum.feed(x.at, &x.bytes[..n]);
+            }
             self.bytes += n as u64;
             a.take(n);
             b.take(n);
         }
         drop((a, b));
+        for (i, sum) in sums.iter().enumerate() {
+            if sum.as_ref().is_some_and(|s| s.named != s.read) {
+                again.push(i);
+            }
+        }
+        again.sort_unstable();
         for i in again {
             self.shadow(copy, source, pairs.get(i).ok_or_else(corrupt)?)?;
         }
@@ -743,16 +803,6 @@ impl CopyCheck {
     where
         P::Queue: Send,
     {
-        let snapshot = |s: &Store<P>, seen: &Seen| -> Result<ShadowSnapshot<P>, Error> {
-            ShadowRegion {
-                store: s.clone(),
-                state: Arc::clone(&seen.r),
-                geometry: crate::shadow_state::of(&seen.r)
-                    .ok_or_else(corrupt)?
-                    .geometry,
-            }
-            .snapshot()
-        };
         let (x, y) = (snapshot(copy, &pair[0])?, snapshot(source, &pair[1])?);
         let differs = |page| CopyProblem::Shadow {
             name: pair[0].name().to_owned(),
@@ -762,9 +812,7 @@ impl CopyCheck {
             self.found(differs(None));
             return Ok(());
         }
-        let g = crate::shadow_state::of(&pair[0].r)
-            .ok_or_else(corrupt)?
-            .geometry;
+        let g = geometry_of(&pair[0])?;
         let (mut p, mut q) = (vec![0; g.page_size()], vec![0; g.page_size()]);
         for page in 0..g.pages() {
             let checked = |r: Result<(), Error>| match r {
@@ -781,6 +829,116 @@ impl CopyCheck {
             }
         }
         Ok(())
+    }
+}
+
+fn geometry_of(seen: &Seen) -> Result<Geometry, Error> {
+    Ok(crate::shadow_state::of(&seen.r)
+        .ok_or_else(corrupt)?
+        .geometry)
+}
+
+/// The root used of `s`'s shadow region `seen`, held for reading.
+fn snapshot<P: Platform>(s: &Store<P>, seen: &Seen) -> Result<ShadowSnapshot<P>, Error>
+where
+    P::Queue: Send,
+{
+    ShadowRegion {
+        store: s.clone(),
+        state: Arc::clone(&seen.r),
+        geometry: geometry_of(seen)?,
+    }
+    .snapshot()
+}
+
+/// The checksums a shadow region's pages are named by, against those of the
+/// bytes that lie there, for a region read in physical order: the tree names
+/// its pages in logical order, so both sides are summed, page by page, as
+/// numbers that depend on the place and the checksum. Equal sums: every page
+/// the root reaches passes (a chance of about 2^-64 otherwise). They take a
+/// bit of memory a page.
+struct PageSums {
+    page: u64,
+    /// The physical pages the root reaches.
+    reached: Vec<u64>,
+    named: u64,
+    read: u64,
+    /// Of the page being read, up to where it was read.
+    crc: u32,
+}
+
+impl PageSums {
+    /// One page's part of a sum (splitmix64's last steps).
+    fn part(physical: u32, crc: u32) -> u64 {
+        let mut z =
+            (u64::from(physical) << 32 | u64::from(crc)).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn name(&mut self, e: Entry) {
+        if let Some(word) = self.reached.get_mut(e.physical as usize / 64) {
+            *word |= 1 << (e.physical % 64);
+        }
+        self.named = self.named.wrapping_add(Self::part(e.physical, e.crc32c));
+    }
+
+    /// The region's next bytes, at `at`.
+    fn feed(&mut self, mut at: u64, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let left = self.page - at % self.page;
+            let n = usize::try_from(left).map_or(bytes.len(), |l| l.min(bytes.len()));
+            let (now, rest) = bytes.split_at(n);
+            let physical = at / self.page;
+            let reached = self
+                .reached
+                .get((physical / 64) as usize)
+                .is_some_and(|w| w >> (physical % 64) & 1 == 1);
+            if reached {
+                let before = if at % self.page == 0 { 0 } else { self.crc };
+                self.crc = crc32c_append(before, now);
+                if n as u64 == left {
+                    self.read = self
+                        .read
+                        .wrapping_add(Self::part(physical as u32, self.crc));
+                }
+            }
+            (at, bytes) = (at + n as u64, rest);
+        }
+    }
+}
+
+/// What the tree of `s`'s shadow region `seen` names; `None` if a tree page
+/// fails its checks (the page walk then says where).
+fn page_sums<P: Platform>(s: &Store<P>, seen: &Seen) -> Result<Option<PageSums>, Error>
+where
+    P::Queue: Send,
+{
+    let g = geometry_of(seen)?;
+    let words = g.physical().div_ceil(64) as usize;
+    let mut reached = Vec::new();
+    reached
+        .try_reserve_exact(words)
+        .map_err(|_| Error::NotWritten {
+            cause: NotWrittenCause::PoolExhausted,
+            ctx: ErrorContext::default(),
+        })?;
+    reached.resize(words, 0);
+    let mut sums = PageSums {
+        page: g.page_size() as u64,
+        reached,
+        named: 0,
+        read: 0,
+        crc: 0,
+    };
+    match snapshot(s, seen)?.each_named(|e| sums.name(e)) {
+        Ok(()) => Ok(Some(sums)),
+        Err(Error::Corruption {
+            kind: CorruptionKind::Metadata,
+            ..
+        }) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 

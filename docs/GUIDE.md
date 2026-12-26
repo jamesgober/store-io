@@ -483,7 +483,7 @@ for limit in &check.limits {
         // An import, say: check what it may have left out.
         CheckLimit::NoStamp => false,
         // Look at it yourself: format 1, a copy somebody opened for
-        // writing, and whatever a later release adds.
+        // writing, one volume id in both, and whatever a later release adds.
         _ => false,
     };
 }
@@ -492,22 +492,23 @@ if check.is_complete() && decided {
 }
 ```
 
-- **What it does.** Both stores are opened read-only and compared: every region's name, kind, generation, size, tag, cap, fill pattern and key, every byte of its data, a slot's object, and a shadow region's root, log position and pages. If nothing differs, the copy's directory is synced, so that a power cut cannot take the copy's name back. No byte of either store changes, so the copy can still be swapped in afterwards (next).
-- **What it holds.** No writer can open either store while it runs, and no other copy, import or swap can work in the copy's directory (`Locked`). The locks end with the call.
-- **What it costs.** Every data byte is read once from each store, in the background class: commits on the same devices go first.
-- **An error is not an answer.** The check did not finish (a store in use, bytes a device cannot read). Keep the source. After `DurabilityUnknown` that copy is never proved: copy again into another directory.
-- **`store-io check`** exits with 0 for a complete copy, 3 for one that is not (each reason on a line), and 1 if it could not finish. It lists the limits either way.
+- **What it does.** Both stores are opened read-only and compared: every region's name, kind, generation, size, tag, cap, fill pattern and key, every byte of its data, a slot's object, and a shadow region's root, log position and pages, each page in use held to its checksum. If nothing differs, the copy's directory is synced, so that a power cut cannot take the copy's name back. No byte of either store changes, so the copy can still be swapped in afterwards (next).
+- **What it holds.** No writer can open either store while it runs, and no other copy, import or swap can work in the copy's directory (`Locked`). The locks end with the call. The copy's directory must be writable: the lock file lies there.
+- **What it costs.** Every data byte is read once from each store, in the background class: commits on the same devices go first. A shadow region that differs, or holds a damaged page, is then read again page by page, unpaced.
+- **An error is not an answer.** The check did not finish (a store in use, bytes a device cannot read). Keep the source. After `DurabilityUnknown` that copy is never proved: copy again into another directory. The same goes for a copy whose check was killed or cut off in its very last step: the next check says `Unproved`.
+- **`store-io check`** exits with 0 for a complete copy, 3 for one that is not (each reason on a line), and 1 if it could not finish. It lists the limits either way, **also with exit status 0**: read them before you remove anything, and never chain the removal to the command (`check ... && rm`).
 
 The problems, and what to do:
 
 | `CopyProblem` | Meaning, and what to do |
 |---|---|
-| `Unproved` | The copy's call failed or was stopped after it put the copy in place, before its name was proved durable. A mark, `store.sio.unproved`, says so. Copy again into another, empty directory, whatever the copy holds. |
+| `Unproved` | The copy's call failed or was stopped after it put the copy in place, before its name was proved durable (or a check was, in its last step). A mark, `store.sio.unproved`, says so. Copy again into another, empty directory, whatever the copy holds. A power cut just after a good copy can bring the mark back: that copy is made again for nothing, and no bad one is ever taken for good. Only 0.8 and later leave the mark: a copy an older release made, whose call returned `DurabilityUnknown`, has none, and must be made again although the check may say yes. |
 | `Lossy` | The copy left something out when it was made (`accept_stale_pages`), by its stamp. Never remove the source on this check. |
 | `NotWhole { why: NotClosed }` | The store was not closed cleanly, its process killed or the power cut: a slot's newer version whose header no longer reads then looks like a write the crash cut short, and is not reported until the store was opened for writing and closed. First, if its `report().metadata.damaged_slots` is not empty, compare its regions' names and sizes with your own records: a provision, growth or release may have been lost, and the next open for writing repairs a page listed as `InFlight` and reports it for the last time. Then open the store for writing, close it, and check again; the copy need not be made again. |
 | `NotWhole { why: LostHeaderWrites }` | A header write cut short and never acknowledged, or a slot commit, recycle or growth that was lost, or an older version that was damaged, with nothing lost: check the regions in `report().metadata.lost_header_writes` against your own records. |
 | `NotWhole`, any other reason | The store has damage its open reports ([section 15](#15-a-damaged-region-table-the-three-ways-out)). |
-| `Missing`, `Attributes`, `Bytes`, `Object`, `Shadow` | The stores differ there. Right for an import whose append region was exported from its writer's handle, or after `resume_at`: it is restored without the bytes past its durable length, so compare its records up to that length. |
+| `Shadow` | The shadow region differs there, or the page fails its checksum in either store: the source's own damage, copied, is told too. Read the page in the source: a source that cannot serve it has lost it already. |
+| `Missing`, `Attributes`, `Bytes`, `Object` | The stores differ there. Right for an import whose append region was exported from its writer's handle, or after `resume_at`: it is restored without the bytes past its durable length, so compare its records up to that length. |
 
 The limits, none of them a sign that anything is wrong:
 
@@ -516,7 +517,8 @@ The limits, none of them a sign that anything is wrong:
 | `Format1` | A format-1 store does not say when it serves an older copy of its table, of a slot or of a region's header because the newer one is damaged. The copy then holds the older version too, and the two compare the same. Check what matters in it against your own records. |
 | `SharedBlocks`, `SharingUnknown` | The copy shares blocks with another file, or whether it does could not be read: both stores may have read the same blocks, and a device that loses them loses them for both. |
 | `NoStamp`, `StampDamaged` | No source stamp that reads: an import, or a copy made before 0.6.3. What it left out is not known. |
-| `OpenedSince` | The copy was opened for writing since it was made: somebody used it. |
+| `OpenedSince` | The copy was opened for writing since it was made: somebody used it. Without a stamp, also a plain file copy of a store that was reopened after its creation. |
+| `SameVolume` | Both stores have one volume id, which a copy or an import never has: a plain file copy, or one store reached by two paths (two mounts of one file system). Make sure it is not the second before you remove anything. |
 
 **What a yes cannot tell.** That the source itself is right: the check finds what differs, and what each store reports as damaged. Both can hold the same older or wrong bytes, and compare the same, when:
 
@@ -524,11 +526,16 @@ The limits, none of them a sign that anything is wrong:
 - the second version of a slot, of a region's header (its first recycle) or of a table page reads as zeros: it looks like one never written;
 - the store crashed, a table write acknowledged before that was damaged, and an open for writing has repaired the page since.
 
+Nor does it see where the copy lies or how it came there:
+
+- a copy inside the source's directory (`data/orders/backup`) goes with it when that directory is removed;
+- a copy moved or renamed by hand leaves its mark behind if only `store.sio` is moved, so do not move one before it is checked; and a directory renamed by hand is proved to hold the copy, not to keep its own name through a power cut.
+
 So check your own records in the copy, and that every region you expect is there, before you remove the source. A yes covers the moment of the check: a writer let in after it can acknowledge writes the copy does not hold.
 
 **Swapping the copy in.** To put the copy where the old store was, in one rename, run `store-io swap data/orders-2 data/orders` (or `store_io::swap_into("data/orders-2", "data/orders", SwapOptions::default().with_expect(report))`):
 
-- **Only if nothing changed.** The swap compares both stores with the copy's stamp: if the old store was opened for writing since the copy (a writer may have acknowledged writes the copy does not hold), another file is under its name, or the copy itself was opened for writing, it is refused with `NotWritten(SourceChanged)` and nothing moves. Remove the copy and its stamp (`store.sio` and `store.sio.source` in the copy's directory) and copy again. A source whose other volume slot is damaged is refused too, as the stamp cannot show a writer there ([FORMAT Part IV](FORMAT.md#part-iv-the-source-stamp-storesiosource)): open it for writing once, which heals the slot, then remove the copy and its stamp and copy again. The two directories must differ (`NotWritten(InvalidOptions)`).
+- **Only if nothing changed.** The swap compares both stores with the copy's stamp: if the old store was opened for writing since the copy (a writer may have acknowledged writes the copy does not hold), another file is under its name, or the copy itself was opened for writing, it is refused with `NotWritten(SourceChanged)` and nothing moves. Remove the copy and its stamp (`store.sio` and `store.sio.source` in the copy's directory, and `store.sio.unproved` if it is there) and copy again. A source whose other volume slot is damaged is refused too, as the stamp cannot show a writer there ([FORMAT Part IV](FORMAT.md#part-iv-the-source-stamp-storesiosource)): open it for writing once, which heals the slot, then remove the copy and its stamp and copy again. The two directories must differ (`NotWritten(InvalidOptions)`).
 - **Who holds what.** A writer of the old store, any handle of the copy, another swap into the old store's directory, or a copy into the copy's directory makes it `Locked`. Readers of the old store are left alone: they keep reading the old store until they close. A writer that tries to open the old path while the swap runs gets `Locked`; one that opened it just before the swap and took its lock after the swap returned ends up on the new store (its open checks the file it locked).
 - **The new store is a different store.** It has the copy's volume id: receipts and tickets of the old store cover nothing in it.
 - **Losses.** A copy that left anything out (`accept_stale_pages`) is swapped in only with `SwapOptions::accept_losses` (`--accept-losses`), else `NotWritten(LossyCopy)`; the counts come back in `SwapReport::losses`. Pass the copy's report as `SwapOptions::expect` where you have it: it holds the stamp of the copy it reports, so the report of any other copy, one of the same source too, is `SourceChanged`.

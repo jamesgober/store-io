@@ -107,7 +107,8 @@ mod v2;
 
 pub use batch::{AppendBatch, PageBatch};
 pub use check::{
-    Attribute, CheckLimit, CheckOptions, CopyCheck, CopyProblem, Doubt, Side, check_copy,
+    CheckLimit, CheckOptions, CopyAttribute, CopyCheck, CopyDoubt, CopyProblem, CopySide,
+    check_copy,
 };
 pub use combine::{CombiningRegion, Packed};
 pub use completion::{SubmitterConfig, WriteMode};

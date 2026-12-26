@@ -47,19 +47,38 @@ pub(crate) fn lock_file<P: Platform>(
 }
 
 /// Leaves the mark of a name not proved durable in `dir`
-/// ([`COPY_UNPROVED`]); one there already is taken over. It needs no sync of
-/// its own: a power cut may take it, but a name found after one was read
-/// from the media, so it is durable.
+/// ([`COPY_UNPROVED`]). One there already is made anew: it may be one whose
+/// own sync failed, which a later sync need not write again. The caller
+/// syncs `dir` next.
 ///
 /// # Errors
 ///
-/// `Io` if it cannot be created.
+/// `Io` if it cannot be created, or one there not removed.
 pub(crate) fn mark_unproved<P: Platform>(platform: &P, dir: &P::Dir) -> Result<(), Error> {
-    match platform.create_file(dir, &name(COPY_UNPROVED)?) {
-        Ok(_) => Ok(()),
-        Err(raw) if is_already_exists(raw) => Ok(()),
-        Err(raw) => Err(io(Op::Create, raw)),
+    let mark = name(COPY_UNPROVED)?;
+    match platform.unlink(dir, &mark) {
+        Ok(()) => {}
+        Err(raw) if is_not_found(raw) => {}
+        Err(raw) => return Err(io(Op::Unlink, raw)),
     }
+    platform
+        .create_file(dir, &mark)
+        .map(drop)
+        .map_err(|raw| io(Op::Create, raw))
+}
+
+/// Removes the mark once the name it doubts is durable, best effort: one
+/// that stays, or that a power cut brings back, only has a good copy made
+/// again.
+///
+/// # Errors
+///
+/// None but a name the platform does not take (never).
+pub(crate) fn unmark_proved<P: Platform>(platform: &P, dir: &P::Dir) -> Result<(), Error> {
+    if platform.unlink(dir, &name(COPY_UNPROVED)?).is_ok() {
+        let _synced = platform.sync_dir(dir);
+    }
+    Ok(())
 }
 
 fn name(s: &str) -> Result<FileName, Error> {
@@ -235,13 +254,14 @@ impl<P: Platform> TargetDir<P> {
     /// Renames the closed temporary store into place (never replacing one
     /// another process created meanwhile) and syncs the directory: the
     /// commit of the call. The mark [`COPY_UNPROVED`] lies beside it from
-    /// before the rename until that sync succeeded, so a store whose name
+    /// before the rename (durably) until that sync succeeded, so a store whose name
     /// may not be durable says so to whoever looks later
     /// ([`check_copy`](crate::check_copy)).
     ///
     /// # Errors
     ///
-    /// `Io` if the temporary cannot be opened or the mark made; `AlreadyExists` if a store
+    /// `Io` if the temporary cannot be opened, or the mark made or its
+    /// directory entry synced (nothing renamed); `AlreadyExists` if a store
     /// appeared under the target name, or an old one there is still being
     /// deleted (Windows) (the stamp and the temporary removed, best effort);
     /// `DurabilityUnknown` if the rename or the directory sync after it
@@ -250,7 +270,13 @@ impl<P: Platform> TargetDir<P> {
         let file = platform
             .open_file(&self.dir, &self.temp, FileMode::ReadWrite)
             .map_err(|raw| io(Op::Open, raw))?;
+        // Durable before the name it doubts can exist: after a crash that is
+        // not a power cut a name may lie in the device's cache alone, and
+        // the mark must not be the one of the two that is missing.
         mark_unproved(platform, &self.dir)?;
+        platform
+            .sync_dir(&self.dir)
+            .map_err(|raw| io(Op::SyncDir, raw))?;
         let mark = name(COPY_UNPROVED)?;
         match platform.rename_noreplace(&self.dir, &self.temp, &self.final_name, &file) {
             Ok(()) => {}
@@ -283,11 +309,6 @@ impl<P: Platform> TargetDir<P> {
                 raw: Some(raw),
                 ctx: ErrorContext::default(),
             })?;
-        // The name is durable whatever becomes of the mark: one that stays,
-        // or that a power cut brings back, only has a good copy made again.
-        if platform.unlink(&self.dir, &mark).is_ok() {
-            let _synced = platform.sync_dir(&self.dir);
-        }
-        Ok(())
+        unmark_proved(platform, &self.dir)
     }
 }

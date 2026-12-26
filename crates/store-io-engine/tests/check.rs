@@ -21,8 +21,8 @@ use format2_util::craft::{write_shadow_entries, write_tree};
 use format2_util::*;
 use store_io_core::error::{Capability, CorruptionKind, Error, NotWrittenCause, Op};
 use store_io_engine::{
-    Attribute, CONTAINER, COPY_LOCK, COPY_UNPROVED, CheckLimit, CheckOptions, CopyCheck,
-    CopyOptions, CopyProblem, Doubt, RegionOptions, ShareBlocks, Side, Store, StoreOptions,
+    CONTAINER, COPY_LOCK, COPY_UNPROVED, CheckLimit, CheckOptions, CopyAttribute, CopyCheck,
+    CopyDoubt, CopyOptions, CopyProblem, CopySide, RegionOptions, ShareBlocks, Store, StoreOptions,
     SwapOptions, check_copy, copy_store, swap_into,
 };
 use store_io_format::meta::{RegionKind, RegionState};
@@ -126,19 +126,32 @@ fn unlink(p: &SimPlatform, dir: &str, name: &str) {
     p.sync_dir(&d).unwrap();
 }
 
-/// Where `needle` first lies on the copy's media, from `from` on.
+/// The first block on the copy's media, from `from` on, that starts with
+/// `needle` (a keyed fill before it may end in the same byte).
 fn find(p: &SimPlatform, needle: &[u8], from: usize) -> usize {
-    let m = media(p);
-    let at = m[from..].windows(needle.len()).position(|w| w == needle);
-    from + at.expect("on the media")
+    find_in(p, DIR, needle, from)
+}
+
+/// [`find`] in the store in `dir`.
+fn find_in(p: &SimPlatform, dir: &str, needle: &[u8], from: usize) -> usize {
+    let m = file(p, dir, CONTAINER).unwrap();
+    (from..m.len())
+        .step_by(B as usize)
+        .find(|&at| m[at..].starts_with(needle))
+        .expect("on the media")
 }
 
 /// Flips a bit of the copy's byte at `at`.
 fn flip(p: &SimPlatform, at: usize) {
+    flip_in(p, DIR, at);
+}
+
+/// [`flip`] in the store in `dir`.
+fn flip_in(p: &SimPlatform, dir: &str, at: usize) {
     let block = at / CHUNK * CHUNK;
-    let mut b = media(p)[block..block + CHUNK].to_vec();
+    let mut b = file(p, dir, CONTAINER).unwrap()[block..block + CHUNK].to_vec();
     b[at - block] ^= 1;
-    put(p, block as u64, &b);
+    put_in(p, dir, block as u64, &b);
 }
 
 /// A copy of each format's source is complete, every region and byte
@@ -271,6 +284,93 @@ fn test_a_shadow_region_is_compared_by_what_it_serves() {
     assert!(problems(&p).is_empty());
 }
 
+/// A page the source's device spoilt before the copy: the same bytes in
+/// both, and no complete copy, whichever of its pages in use it is.
+#[test]
+fn test_a_shadow_page_damaged_in_both_stores_is_a_problem() {
+    let p = sim(9025);
+    let s = source_of(&p, 2);
+    let tree = s.shadow_region("tree").unwrap();
+    let mut t = tree.begin().unwrap();
+    for (page, b) in [(0, 0x51), (1, 0x52), (599, 0x53)] {
+        t.write(page, &[b; B as usize]).unwrap();
+    }
+    t.commit_at(b"root", 5).unwrap();
+    drop((tree, s));
+    copy(&p).unwrap();
+    assert!(problems(&p).is_empty());
+    for (byte, page) in [(0x51u8, 0), (0x52, 1), (0x53, 599), (2, 300)] {
+        // Its last byte, in both.
+        let at = |dir| find_in(&p, dir, &[byte; B as usize], BASE as usize) + B as usize - 1;
+        let (a, b) = (at(DIR), at(FROM));
+        let both = |p: &SimPlatform| {
+            flip(p, a);
+            flip_in(p, FROM, b);
+        };
+        both(&p);
+        assert_eq!(
+            said(&p),
+            [format!("tree: page {page} differs, or fails its checksum")]
+        );
+        both(&p);
+        assert!(problems(&p).is_empty());
+    }
+}
+
+/// A source region grown past its capacity lies in several runs, the copy's
+/// in one, so the two streams' chunks end in different places: whole it is
+/// complete, and a byte past the first run is named where it is.
+#[test]
+fn test_a_region_in_several_runs_is_compared_with_one_run() {
+    let p = sim(9026);
+    let s = store(&p, FROM);
+    let grown = s.provision_page_region("grown", 3 * B).unwrap();
+    s.provision_page_region("between", B).unwrap();
+    grown.grow(9 * B).unwrap();
+    s.provision_page_region("more", B).unwrap();
+    grown.grow(200 * B).unwrap();
+    for i in 0..200u64 {
+        let page = [i as u8 | 0x80; B as usize];
+        grown
+            .write_durable(grown.pos(i * B).unwrap(), &page)
+            .unwrap();
+    }
+    drop((grown, s));
+    copy(&p).unwrap();
+    let c = check(&p).unwrap();
+    assert!(c.is_complete(), "{:?}", c.problems);
+    assert!(c.bytes >= 202 * B, "{}", c.bytes);
+    // The last bytes of the first and second runs and of the region too.
+    let start = find(&p, &[0x80; B as usize], BASE as usize);
+    for (page, byte) in [
+        (2u64, B - 1),
+        (3, 0),
+        (8, B - 1),
+        (9, 77),
+        (127, 5),
+        (199, B - 1),
+    ] {
+        let at = page * B + byte;
+        flip(&p, start + at as usize);
+        assert_eq!(said(&p), [format!("grown: differs from byte {at}")]);
+        flip(&p, start + at as usize);
+    }
+}
+
+/// A file copied by other means has its original's volume id: said, since
+/// one store reached by two paths looks the same.
+#[test]
+fn test_one_volume_id_in_both_is_a_limit() {
+    let p = copied(9027);
+    let from = file(&p, FROM, CONTAINER).unwrap();
+    for (i, b) in from.chunks(CHUNK).enumerate() {
+        put(&p, (i * CHUNK) as u64, b);
+    }
+    let c = check(&p).unwrap();
+    assert!(c.is_complete(), "{:?}", c.problems);
+    assert!(c.limits.contains(&CheckLimit::SameVolume), "{:?}", c.limits);
+}
+
 /// Regions that differ by what their records say, two stores made by hand:
 /// each attribute, a slot's object, and a region in one store only.
 #[test]
@@ -322,7 +422,7 @@ fn test_every_attribute_and_object_is_compared() {
             let fill = matches!(
                 p,
                 CopyProblem::Attributes {
-                    what: Attribute::Fill,
+                    what: CopyAttribute::Fill,
                     ..
                 } | CopyProblem::Bytes { .. }
             );
@@ -365,7 +465,7 @@ fn test_the_problems_listed_are_bounded() {
     assert!(!c.is_complete());
 }
 
-fn not_whole(side: Side, why: Doubt) -> String {
+fn not_whole(side: CopySide, why: CopyDoubt) -> String {
     format!("the {side} is not whole: {why}")
 }
 
@@ -376,13 +476,19 @@ fn test_a_store_that_is_not_whole_is_told() {
     let p = sim(9050);
     crash_open(&p, source_of(&p, 2));
     copy(&p).unwrap();
-    assert_eq!(said(&p), [not_whole(Side::Source, Doubt::NotClosed)]);
+    assert_eq!(
+        said(&p),
+        [not_whole(CopySide::Source, CopyDoubt::NotClosed)]
+    );
     let p = copied(9051);
     crash_open(&p, open(&p));
     let c = check(&p).unwrap();
     let said_of =
         |c: &CopyCheck| -> Vec<String> { c.problems.iter().map(ToString::to_string).collect() };
-    assert_eq!(said_of(&c), [not_whole(Side::Copy, Doubt::NotClosed)]);
+    assert_eq!(
+        said_of(&c),
+        [not_whole(CopySide::Copy, CopyDoubt::NotClosed)]
+    );
     assert_eq!(c.limits, [CheckLimit::OpenedSince]);
 
     // A lost header write.
@@ -393,11 +499,13 @@ fn test_a_store_that_is_not_whole_is_told() {
     slot.commit(b"m").unwrap();
     slot.commit(b"a last manifest").unwrap();
     drop((slot, s));
-    let at = find(&p, b"a last manifest", 0);
+    let text = b"a last manifest";
+    let at = media(&p).windows(text.len()).position(|w| w == text);
+    let at = at.unwrap();
     flip(&p, at / CHUNK * CHUNK + 100);
     let got = said(&p);
     assert!(
-        got.contains(&not_whole(Side::Copy, Doubt::LostHeaderWrites)),
+        got.contains(&not_whole(CopySide::Copy, CopyDoubt::LostHeaderWrites)),
         "{got:?}"
     );
 
@@ -412,7 +520,7 @@ fn test_a_store_that_is_not_whole_is_told() {
     put(&p, page_at(&p, 0, 1), &slot);
     let got = said(&p);
     assert!(
-        got.contains(&not_whole(Side::Copy, Doubt::UnreadableEntries)),
+        got.contains(&not_whole(CopySide::Copy, CopyDoubt::UnreadableEntries)),
         "{got:?}"
     );
 
@@ -424,7 +532,7 @@ fn test_a_store_that_is_not_whole_is_told() {
     put(&p, page_at(&p, 0, 1), &slot);
     let got = said(&p);
     assert!(
-        got.contains(&not_whole(Side::Copy, Doubt::Frozen)),
+        got.contains(&not_whole(CopySide::Copy, CopyDoubt::Frozen)),
         "{got:?}"
     );
 
@@ -441,8 +549,8 @@ fn test_a_store_that_is_not_whole_is_told() {
     gone.header.state = RegionState::Released;
     write_regions(&p, 0, &[old, gone]);
     let got = said(&p);
-    for why in [Doubt::UnavailableRegions, Doubt::Superseded] {
-        assert!(got.contains(&not_whole(Side::Copy, why)), "{got:?}");
+    for why in [CopyDoubt::UnavailableRegions, CopyDoubt::Superseded] {
+        assert!(got.contains(&not_whole(CopySide::Copy, why)), "{got:?}");
     }
 }
 
@@ -477,7 +585,7 @@ fn test_a_shadow_rollback_is_told() {
     drop(s);
     let got = said(&p);
     assert!(
-        got.contains(&not_whole(Side::Copy, Doubt::ShadowRollbacks)),
+        got.contains(&not_whole(CopySide::Copy, CopyDoubt::ShadowRollbacks)),
         "{got:?}"
     );
 }
@@ -582,7 +690,7 @@ fn test_shared_blocks_are_a_limit() {
 fn test_a_copy_whose_name_was_never_proved_is_a_problem() {
     let p = sim(9100);
     drop(source_of(&p, 2));
-    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 3));
+    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 4));
     let e = copy(&p).unwrap_err();
     p.with_world(|w| w.faults_mut().fail_dir_sync = None);
     assert!(matches!(e, Error::DurabilityUnknown { .. }), "{e:?}");
@@ -777,9 +885,11 @@ fn test_the_stores_are_held_and_the_source_s_name_kept() {
 }
 
 /// The power cut at every step of a check: both stores are as they were,
-/// byte for byte, the next check says yes, and the same copy is swapped in.
+/// byte for byte, the next check says yes (or, cut during the last sync,
+/// that the name was never proved), and the same copy is swapped in.
 #[test]
 fn test_a_power_cut_at_any_step_leaves_both_stores_and_the_swap() {
+    let mut unproved = 0;
     let mut k = 1u64;
     loop {
         let p = copied(9200 + k);
@@ -801,8 +911,13 @@ fn test_a_power_cut_at_any_step_leaves_both_stores_and_the_swap() {
         if let Ok(c) = &r {
             assert!(c.is_complete(), "step {k}: {:?}", c.problems);
         }
+        // Cut during the last sync: the mark, never a yes for a name whose
+        // sync nobody saw succeed.
         let c = check(&p).unwrap();
-        assert!(c.is_complete(), "step {k}: {:?}", c.problems);
+        if !c.is_complete() {
+            assert_eq!(c.problems, [CopyProblem::Unproved], "step {k}");
+            unproved += 1;
+        }
         assert_eq!(c.limits, [], "step {k}");
         let (c, s) = (Path::new(DIR), Path::new(FROM));
         swap_into(p.clone(), c, s, SwapOptions::default()).unwrap();
@@ -813,6 +928,98 @@ fn test_a_power_cut_at_any_step_leaves_both_stores_and_the_swap() {
         assert!(k < 2000, "a check never finished");
     }
     assert!(k > 30, "{k} steps");
+    assert_eq!(unproved, 2, "cut before the mark's removal, and its sync");
+}
+
+/// The power cut at every step of a copy. While the store's new name is not
+/// durable the mark is, so whichever of the two a crash keeps, no name
+/// passes for proved: afterwards there is no copy, one the check calls
+/// complete whose name is durable, or one with the mark. Looked at twice:
+/// with every name not synced lost, and with every one kept.
+#[test]
+fn test_a_power_cut_at_any_step_of_a_copy_leaves_no_unproved_name_unmarked() {
+    let base = sim(9300);
+    drop(source_of(&base, 2));
+    let dir = PathBuf::from(DIR);
+    let (mut none, mut marked, mut proved) = (0, 0, 0);
+    let mut k = 1u64;
+    loop {
+        let p = base.fork();
+        let steps = Arc::new(AtomicU64::new(0));
+        let s2 = steps.clone();
+        p.with_world(|w| {
+            w.set_step_probe(Some(Arc::new(move || {
+                s2.fetch_add(1, Ordering::SeqCst) + 1 == k
+            })));
+        });
+        let r = copy(&p);
+        let (seen, durable) = p.with_world(|w| {
+            w.set_step_probe(None);
+            (
+                [CONTAINER, COPY_UNPROVED].map(|n| w.file_id(&dir, n).is_some()),
+                [CONTAINER, COPY_UNPROVED].map(|n| w.media_of(&dir, n).is_some()),
+            )
+        });
+        if seen[0] && !durable[0] {
+            assert!(seen[1] && durable[1], "step {k}: {seen:?} {durable:?}");
+        }
+        for kept in [false, true] {
+            let q = p.fork();
+            q.with_world(|w| {
+                if kept {
+                    w.settle_metadata();
+                }
+                w.crash(&CrashMode::LoseAll);
+            });
+            let there = if kept { seen } else { durable };
+            if !there[0] {
+                none += 1;
+                assert!(r.is_err(), "step {k}: a copy that returned Ok is not there");
+                copy(&q).unwrap();
+                assert!(check(&q).unwrap().is_complete(), "step {k}: copied again");
+            } else if there[1] {
+                marked += 1;
+                assert_eq!(problems(&q), [CopyProblem::Unproved], "step {k}");
+            } else {
+                proved += 1;
+                assert!(durable[0], "step {k}: a yes for a name not durable");
+                assert_eq!(problems(&q), [], "step {k}");
+            }
+        }
+        if r.is_ok() && steps.load(Ordering::SeqCst) < k {
+            break;
+        }
+        k += 1;
+        assert!(k < 5000, "a copy never finished");
+    }
+    assert!(
+        none > 30 && marked > 1 && proved > 1,
+        "{none} {marked} {proved}"
+    );
+}
+
+/// The mark cannot be made durable: the copy stops there with an error, and
+/// nothing is renamed.
+#[test]
+fn test_a_mark_that_cannot_be_synced_stops_the_copy() {
+    let p = sim(9310);
+    drop(source_of(&p, 2));
+    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 3));
+    let e = copy(&p).unwrap_err();
+    p.with_world(|w| w.faults_mut().fail_dir_sync = None);
+    assert!(
+        matches!(
+            e,
+            Error::Io {
+                op: Op::SyncDir,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert!(!has(&p, DIR, CONTAINER));
+    copy(&p).unwrap();
+    assert!(check(&p).unwrap().is_complete());
 }
 
 /// The default options serve too.

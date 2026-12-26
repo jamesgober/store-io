@@ -599,8 +599,8 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// check as the open checks it (a tree page decayed since the source's
 /// open: the region is never committed in the copy);
 /// then any error of provisioning, reading or writing, of the copy's
-/// clean close or of writing its source stamp (the target left under its
-/// temporary name, removed with any stamp by the next copy into `to`; a
+/// clean close, of writing its source stamp or of making the mark
+/// ([`COPY_UNPROVED`]) durable (the target left under its temporary name, removed with any stamp by the next copy into `to`; a
 /// short write's `DurabilityUnknown` among them, the copy not in place);
 /// `NotWritten(SwapPending)` if `to` holds a source stamp and no
 /// temporary store (a swap out of `to` not finished, or a copy moved away

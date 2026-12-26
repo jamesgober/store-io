@@ -546,6 +546,11 @@ fn test_a_store_created_meanwhile_is_kept() {
             .is_some()
     });
     assert!(!stamp, "the copy's stamp removed");
+    let mark = p.with_world(|w| {
+        w.media_of(&PathBuf::from(DIR), store_io_engine::COPY_UNPROVED)
+            .is_some()
+    });
+    assert!(!mark, "the mark removed: it doubts no store there");
     let s = open(&p);
     assert_eq!(s.regions().len(), 1);
     let v = s.page_region("victim").unwrap();
@@ -597,7 +602,7 @@ fn test_a_power_failure_at_any_point_of_a_copy() {
     // The directory flush after the rename fails: the rename may be lost.
     let p = SimPlatform::new(SimConfig::volatile(1006));
     drop(source(&p, 1));
-    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 3));
+    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 4));
     let e = copy(&p, OTHER, DIR);
     p.with_world(|w| w.faults_mut().fail_dir_sync = None);
     assert!(matches!(e, Err(Error::DurabilityUnknown { .. })), "{e:?}");
@@ -616,7 +621,7 @@ fn test_a_power_failure_at_any_point_of_a_copy() {
 fn test_a_writer_after_an_unflushed_rename_keeps_what_it_commits() {
     let p = SimPlatform::new(SimConfig::volatile(1031));
     drop(source(&p, 1));
-    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 3));
+    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 4));
     let e = copy(&p, OTHER, DIR);
     p.with_world(|w| w.faults_mut().fail_dir_sync = None);
     assert!(matches!(e, Err(Error::DurabilityUnknown { .. })), "{e:?}");
@@ -642,7 +647,7 @@ fn test_a_writer_after_an_unflushed_rename_keeps_what_it_commits() {
 fn test_an_open_whose_directory_flush_fails_writes_nothing() {
     let p = SimPlatform::new(SimConfig::volatile(1032));
     drop(source(&p, 1));
-    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 3));
+    p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 4));
     let e = copy(&p, OTHER, DIR);
     assert!(matches!(e, Err(Error::DurabilityUnknown { .. })), "{e:?}");
     p.with_world(|w| w.faults_mut().fail_dir_sync = Some(w.dir_syncs() + 1));

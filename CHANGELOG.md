@@ -22,11 +22,18 @@
   that was checked can still be swapped in. It replaces the comparison
   code of the guide's section 14.
 - Engine: a copy or an import leaves an empty file, `store.sio.unproved`
-  (`COPY_UNPROVED`), beside the store from before its rename into place
-  until the directory sync after it succeeded. After a
+  (`COPY_UNPROVED`), durably, beside the store from before its rename into
+  place until the directory sync after it succeeded. After a
   `DurabilityUnknown` there, `check_copy` never calls that copy complete.
-  A copy or import that succeeds removes it, at the cost of one more
-  directory sync.
+  A copy or import that succeeds removes it. The cost: two more directory
+  syncs a call. If the mark cannot be made durable the call ends with
+  `Io` and nothing is renamed.
+
+### Fixed
+
+- CLI: `store-io copy` exited with 0 instead of 3 when its output was a
+  pipe closed early (`| head`) and the copy had left something out. A
+  closed pipe no longer ends a command or changes its exit status.
 
 ## [0.7.0] - 2026-12-26
 

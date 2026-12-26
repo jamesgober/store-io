@@ -33,7 +33,8 @@ const USAGE: &str = "usage:
                           it was made from, every byte, changing neither:
                           exit status 0 if it is complete, 3 if not (each
                           reason on a line), 1 if the check could not finish;
-                          what it cannot show is listed either way
+                          what it cannot show is listed either way, also with
+                          exit status 0: read it before removing the source
   store-io swap [--accept-losses] <copy> <store>
                           put the copy in <copy> (made by `store-io copy <store>
                           <copy>`) in <store>'s place, in one rename, only if
@@ -43,18 +44,18 @@ const USAGE: &str = "usage:
                           stopped; --accept-losses swaps in a copy that left
                           something out";
 
-/// `println!` that ends the program when stdout is gone instead of
-/// panicking: quietly for a closed pipe (output piped into `head`), with a
-/// message and exit status 1 for any other failure.
+/// `println!` that does not panic when stdout is gone: a closed pipe
+/// (output piped into `head`) is ignored and the command goes on, so that
+/// its exit status is still its answer (a check that says no never ends
+/// with 0); any other failure is told and ends it with exit status 1.
 macro_rules! out {
     ($($t:tt)*) => {{
         use std::io::Write as _;
         if let Err(e) = writeln!(std::io::stdout().lock(), $($t)*) {
-            if e.kind() == std::io::ErrorKind::BrokenPipe {
-                std::process::exit(0);
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                eprintln!("store-io: writing the output failed: {e}");
+                std::process::exit(1);
             }
-            eprintln!("store-io: writing the output failed: {e}");
-            std::process::exit(1);
         }
     }};
 }

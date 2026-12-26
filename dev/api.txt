@@ -51,12 +51,13 @@ const store_io::REGIONS_INFO: &str
 const store_io::SWAP_LOCK: &str
 const store_io::observe::SAMPLE: u32
 const store_io::submit::MAX_DEPTH: u32
-enum store_io::Attribute  (can grow)
 enum store_io::Capability  (can grow)
 enum store_io::CheckLimit  (can grow)
+enum store_io::CopyAttribute  (can grow)
+enum store_io::CopyDoubt  (can grow)
 enum store_io::CopyProblem  (can grow)
+enum store_io::CopySide  (can grow)
 enum store_io::CorruptionKind  (can grow)
-enum store_io::Doubt  (can grow)
 enum store_io::DurabilityClass  (can grow)
 enum store_io::DurableOpen  (can grow)
 enum store_io::Error  (can grow)
@@ -81,7 +82,6 @@ enum store_io::ScanItem<'a>
 enum store_io::ShadowCause  (can grow)
 enum store_io::ShadowLoss  (can grow)
 enum store_io::ShareBlocks  (can grow)
-enum store_io::Side  (can grow)
 enum store_io::SinkError  (can grow)
 enum store_io::SlotDamage  (can grow)
 enum store_io::Unavailable  (can grow)
@@ -439,7 +439,6 @@ impl !Sync for store_io::ReadStream<P>
 impl !Sync for store_io::StoreSink<P>
 impl !Sync for store_io::Submitter<P>
 impl Clone for store_io::AppendRegion<P>
-impl Clone for store_io::Attribute
 impl Clone for store_io::ByteRange
 impl Clone for store_io::Capability
 impl Clone for store_io::CertId
@@ -447,16 +446,18 @@ impl Clone for store_io::CheckLimit
 impl Clone for store_io::CheckOptions
 impl Clone for store_io::ClassDecision
 impl Clone for store_io::CombiningRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Clone for store_io::CopyAttribute
 impl Clone for store_io::CopyCheck
+impl Clone for store_io::CopyDoubt
 impl Clone for store_io::CopyLosses
 impl Clone for store_io::CopyOptions
 impl Clone for store_io::CopyProblem
 impl Clone for store_io::CopyReport
+impl Clone for store_io::CopySide
 impl Clone for store_io::CorruptionKind
 impl Clone for store_io::DamagedSlot
 impl Clone for store_io::DirectoryOptions
 impl Clone for store_io::DomainStats
-impl Clone for store_io::Doubt
 impl Clone for store_io::DurabilityClass
 impl Clone for store_io::DurableOpen
 impl Clone for store_io::DurableReceipt
@@ -515,7 +516,6 @@ impl Clone for store_io::ShadowOptions
 impl Clone for store_io::ShadowRegion<P>
 impl Clone for store_io::ShadowRollback
 impl Clone for store_io::ShareBlocks
-impl Clone for store_io::Side
 impl Clone for store_io::SinkError
 impl Clone for store_io::Slot<P>
 impl Clone for store_io::SlotDamage
@@ -559,17 +559,15 @@ impl Clone for store_io::observe::Stage
 impl Clone for store_io::submit::SubmitterConfig
 impl Clone for store_io::submit::Waker<W>
 impl Clone for store_io::submit::WriteMode
-impl Copy for store_io::Attribute
 impl Copy for store_io::ByteRange
 impl Copy for store_io::Capability
 impl Copy for store_io::CertId
-impl Copy for store_io::CheckLimit
 impl Copy for store_io::ClassDecision
 impl Copy for store_io::CopyLosses
+impl Copy for store_io::CopySide
 impl Copy for store_io::CorruptionKind
 impl Copy for store_io::DamagedSlot
 impl Copy for store_io::DomainStats
-impl Copy for store_io::Doubt
 impl Copy for store_io::DurabilityClass
 impl Copy for store_io::DurableOpen
 impl Copy for store_io::DurableReceipt
@@ -605,7 +603,6 @@ impl Copy for store_io::ShadowCause
 impl Copy for store_io::ShadowCommit
 impl Copy for store_io::ShadowLoss
 impl Copy for store_io::ShareBlocks
-impl Copy for store_io::Side
 impl Copy for store_io::SlotDamage
 impl Copy for store_io::SwapReport
 impl Copy for store_io::TagSpace
@@ -630,7 +627,6 @@ impl Copy for store_io::observe::Stage
 impl Copy for store_io::submit::WriteMode
 impl Debug for store_io::AppendBatch<P>
 impl Debug for store_io::AppendRegion<P>
-impl Debug for store_io::Attribute
 impl Debug for store_io::BatchError
 impl Debug for store_io::ByteRange
 impl Debug for store_io::Capability
@@ -641,17 +637,19 @@ impl Debug for store_io::Chunk
 impl Debug for store_io::ClassDecision
 impl Debug for store_io::CombiningRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Debug for store_io::CommitHold
+impl Debug for store_io::CopyAttribute
 impl Debug for store_io::CopyCheck
+impl Debug for store_io::CopyDoubt
 impl Debug for store_io::CopyLosses
 impl Debug for store_io::CopyOptions
 impl Debug for store_io::CopyProblem
 impl Debug for store_io::CopyReport
+impl Debug for store_io::CopySide
 impl Debug for store_io::CorruptionKind
 impl Debug for store_io::DamagedSlot
 impl Debug for store_io::Directory
 impl Debug for store_io::DirectoryOptions
 impl Debug for store_io::DomainStats
-impl Debug for store_io::Doubt
 impl Debug for store_io::DurabilityClass
 impl Debug for store_io::DurableOpen
 impl Debug for store_io::DurableReceipt
@@ -718,7 +716,6 @@ impl Debug for store_io::ShadowRollback
 impl Debug for store_io::ShadowSnapshot<P>
 impl Debug for store_io::ShadowTransaction<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Debug for store_io::ShareBlocks
-impl Debug for store_io::Side
 impl Debug for store_io::SinkError
 impl Debug for store_io::Slot<P>
 impl Debug for store_io::SlotDamage
@@ -818,11 +815,12 @@ impl Default for store_io::observe::Histogram
 impl Default for store_io::observe::Snapshot
 impl Default for store_io::submit::SubmitterConfig
 impl Default for store_io::submit::WriteMode
-impl Display for store_io::Attribute
 impl Display for store_io::BatchError
 impl Display for store_io::CheckLimit
+impl Display for store_io::CopyAttribute
+impl Display for store_io::CopyDoubt
 impl Display for store_io::CopyProblem
-impl Display for store_io::Doubt
+impl Display for store_io::CopySide
 impl Display for store_io::DurabilityClass
 impl Display for store_io::Error
 impl Display for store_io::ErrorContext
@@ -843,7 +841,6 @@ impl Display for store_io::RegionId
 impl Display for store_io::ShadowCause
 impl Display for store_io::ShadowLoss
 impl Display for store_io::ShadowRollback
-impl Display for store_io::Side
 impl Display for store_io::SinkError
 impl Display for store_io::StoreReport
 impl Display for store_io::Unavailable
@@ -859,21 +856,22 @@ impl Drop for store_io::ShadowTransaction<P> where <P as store_io_platform::Plat
 impl Drop for store_io::StoreSink<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Drop for store_io::Submitter<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Drop for store_io::submit::IoBuf
-impl Eq for store_io::Attribute
 impl Eq for store_io::ByteRange
 impl Eq for store_io::Capability
 impl Eq for store_io::CertId
 impl Eq for store_io::CheckLimit
 impl Eq for store_io::ClassDecision
+impl Eq for store_io::CopyAttribute
 impl Eq for store_io::CopyCheck
+impl Eq for store_io::CopyDoubt
 impl Eq for store_io::CopyLosses
 impl Eq for store_io::CopyProblem
 impl Eq for store_io::CopyReport
+impl Eq for store_io::CopySide
 impl Eq for store_io::CorruptionKind
 impl Eq for store_io::DamagedSlot
 impl Eq for store_io::DirectoryOptions
 impl Eq for store_io::DomainStats
-impl Eq for store_io::Doubt
 impl Eq for store_io::DurabilityClass
 impl Eq for store_io::DurableOpen
 impl Eq for store_io::DurableReceipt
@@ -921,7 +919,6 @@ impl Eq for store_io::ShadowLoss
 impl Eq for store_io::ShadowOptions
 impl Eq for store_io::ShadowRollback
 impl Eq for store_io::ShareBlocks
-impl Eq for store_io::Side
 impl Eq for store_io::SinkError
 impl Eq for store_io::SlotDamage
 impl Eq for store_io::SpaceReport
@@ -998,21 +995,22 @@ impl Iterator for store_io::submit::Completions<'_>
 impl Ord for store_io::Generation
 impl Ord for store_io::RegionId
 impl Ord for store_io::VolumeId
-impl PartialEq for store_io::Attribute
 impl PartialEq for store_io::ByteRange
 impl PartialEq for store_io::Capability
 impl PartialEq for store_io::CertId
 impl PartialEq for store_io::CheckLimit
 impl PartialEq for store_io::ClassDecision
+impl PartialEq for store_io::CopyAttribute
 impl PartialEq for store_io::CopyCheck
+impl PartialEq for store_io::CopyDoubt
 impl PartialEq for store_io::CopyLosses
 impl PartialEq for store_io::CopyProblem
 impl PartialEq for store_io::CopyReport
+impl PartialEq for store_io::CopySide
 impl PartialEq for store_io::CorruptionKind
 impl PartialEq for store_io::DamagedSlot
 impl PartialEq for store_io::DirectoryOptions
 impl PartialEq for store_io::DomainStats
-impl PartialEq for store_io::Doubt
 impl PartialEq for store_io::DurabilityClass
 impl PartialEq for store_io::DurableOpen
 impl PartialEq for store_io::DurableReceipt
@@ -1060,7 +1058,6 @@ impl PartialEq for store_io::ShadowLoss
 impl PartialEq for store_io::ShadowOptions
 impl PartialEq for store_io::ShadowRollback
 impl PartialEq for store_io::ShareBlocks
-impl PartialEq for store_io::Side
 impl PartialEq for store_io::SinkError
 impl PartialEq for store_io::SlotDamage
 impl PartialEq for store_io::SpaceReport
@@ -1106,7 +1103,6 @@ impl PartialOrd for store_io::RegionId
 impl PartialOrd for store_io::VolumeId
 impl Send for store_io::AppendBatch<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::AppendRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
-impl Send for store_io::Attribute
 impl Send for store_io::BatchError
 impl Send for store_io::ByteRange
 impl Send for store_io::Capability
@@ -1117,17 +1113,19 @@ impl Send for store_io::Chunk
 impl Send for store_io::ClassDecision
 impl Send for store_io::CombiningRegion<P>
 impl Send for store_io::CommitHold
+impl Send for store_io::CopyAttribute
 impl Send for store_io::CopyCheck
+impl Send for store_io::CopyDoubt
 impl Send for store_io::CopyLosses
 impl Send for store_io::CopyOptions
 impl Send for store_io::CopyProblem
 impl Send for store_io::CopyReport
+impl Send for store_io::CopySide
 impl Send for store_io::CorruptionKind
 impl Send for store_io::DamagedSlot
 impl Send for store_io::Directory
 impl Send for store_io::DirectoryOptions
 impl Send for store_io::DomainStats
-impl Send for store_io::Doubt
 impl Send for store_io::DurabilityClass
 impl Send for store_io::DurableOpen
 impl Send for store_io::DurableReceipt
@@ -1191,7 +1189,6 @@ impl Send for store_io::ShadowRollback
 impl Send for store_io::ShadowSnapshot<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::ShadowTransaction<P>
 impl Send for store_io::ShareBlocks
-impl Send for store_io::Side
 impl Send for store_io::SinkError
 impl Send for store_io::Slot<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::SlotDamage
@@ -1246,7 +1243,6 @@ impl Send for store_io::submit::WriteMode
 impl Send for store_io::submit::Written
 impl Sync for store_io::AppendBatch<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::AppendRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
-impl Sync for store_io::Attribute
 impl Sync for store_io::BatchError
 impl Sync for store_io::ByteRange
 impl Sync for store_io::Capability
@@ -1257,17 +1253,19 @@ impl Sync for store_io::Chunk
 impl Sync for store_io::ClassDecision
 impl Sync for store_io::CombiningRegion<P>
 impl Sync for store_io::CommitHold
+impl Sync for store_io::CopyAttribute
 impl Sync for store_io::CopyCheck
+impl Sync for store_io::CopyDoubt
 impl Sync for store_io::CopyLosses
 impl Sync for store_io::CopyOptions
 impl Sync for store_io::CopyProblem
 impl Sync for store_io::CopyReport
+impl Sync for store_io::CopySide
 impl Sync for store_io::CorruptionKind
 impl Sync for store_io::DamagedSlot
 impl Sync for store_io::Directory
 impl Sync for store_io::DirectoryOptions
 impl Sync for store_io::DomainStats
-impl Sync for store_io::Doubt
 impl Sync for store_io::DurabilityClass
 impl Sync for store_io::DurableOpen
 impl Sync for store_io::DurableReceipt
@@ -1331,7 +1329,6 @@ impl Sync for store_io::ShadowRollback
 impl Sync for store_io::ShadowSnapshot<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::ShadowTransaction<P>
 impl Sync for store_io::ShareBlocks
-impl Sync for store_io::Side
 impl Sync for store_io::SinkError
 impl Sync for store_io::Slot<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::SlotDamage
@@ -1386,7 +1383,6 @@ impl Sync for store_io::submit::WriteMode
 impl Sync for store_io::submit::Written
 impl Unpin for store_io::AppendBatch<P>
 impl Unpin for store_io::AppendRegion<P>
-impl Unpin for store_io::Attribute
 impl Unpin for store_io::BatchError
 impl Unpin for store_io::ByteRange
 impl Unpin for store_io::Capability
@@ -1397,17 +1393,19 @@ impl Unpin for store_io::Chunk
 impl Unpin for store_io::ClassDecision
 impl Unpin for store_io::CombiningRegion<P>
 impl Unpin for store_io::CommitHold
+impl Unpin for store_io::CopyAttribute
 impl Unpin for store_io::CopyCheck
+impl Unpin for store_io::CopyDoubt
 impl Unpin for store_io::CopyLosses
 impl Unpin for store_io::CopyOptions
 impl Unpin for store_io::CopyProblem
 impl Unpin for store_io::CopyReport
+impl Unpin for store_io::CopySide
 impl Unpin for store_io::CorruptionKind
 impl Unpin for store_io::DamagedSlot
 impl Unpin for store_io::Directory
 impl Unpin for store_io::DirectoryOptions
 impl Unpin for store_io::DomainStats
-impl Unpin for store_io::Doubt
 impl Unpin for store_io::DurabilityClass
 impl Unpin for store_io::DurableOpen
 impl Unpin for store_io::DurableReceipt
@@ -1474,7 +1472,6 @@ impl Unpin for store_io::ShadowRollback
 impl Unpin for store_io::ShadowSnapshot<P>
 impl Unpin for store_io::ShadowTransaction<P>
 impl Unpin for store_io::ShareBlocks
-impl Unpin for store_io::Side
 impl Unpin for store_io::SinkError
 impl Unpin for store_io::Slot<P>
 impl Unpin for store_io::SlotDamage
@@ -1530,12 +1527,6 @@ impl Unpin for store_io::submit::Waker<W>
 impl Unpin for store_io::submit::WriteMode
 impl Unpin for store_io::submit::Written
 impl Wake for store_io::submit::Waker<W>
-store_io::Attribute::Cap
-store_io::Attribute::Fill
-store_io::Attribute::Generation
-store_io::Attribute::Kind
-store_io::Attribute::Size
-store_io::Attribute::Tag
 store_io::BatchError.error: store_io::Error
 store_io::BatchError.renamed: usize
 store_io::ByteRange.end: u64
@@ -1548,9 +1539,10 @@ store_io::Capability::Platform
 store_io::Capability::TrimInPlace
 store_io::Capability::Unshare
 store_io::CertId.0: u64
-store_io::CheckLimit::Format1 { side: store_io::Side }  (can grow)
+store_io::CheckLimit::Format1 { side: store_io::CopySide }  (can grow)
 store_io::CheckLimit::NoStamp
 store_io::CheckLimit::OpenedSince
+store_io::CheckLimit::SameVolume
 store_io::CheckLimit::SharedBlocks
 store_io::CheckLimit::SharingUnknown
 store_io::CheckLimit::StampDamaged
@@ -1561,11 +1553,24 @@ store_io::ClassDecision.label: store_io::ReceiptLabel
 store_io::ClassDecision.missing: store_io::MissingSet
 store_io::ClassDecision.power_safe_candidate: bool
 store_io::ClassDecision.reasons: store_io::ReasonSet
+store_io::CopyAttribute::Cap
+store_io::CopyAttribute::Fill
+store_io::CopyAttribute::Generation
+store_io::CopyAttribute::Kind
+store_io::CopyAttribute::Size
+store_io::CopyAttribute::Tag
 store_io::CopyCheck.bytes: u64
 store_io::CopyCheck.limits: alloc::vec::Vec<store_io::CheckLimit>
 store_io::CopyCheck.more_problems: u64
 store_io::CopyCheck.problems: alloc::vec::Vec<store_io::CopyProblem>
 store_io::CopyCheck.regions: usize
+store_io::CopyDoubt::Frozen
+store_io::CopyDoubt::LostHeaderWrites
+store_io::CopyDoubt::NotClosed
+store_io::CopyDoubt::ShadowRollbacks
+store_io::CopyDoubt::Superseded
+store_io::CopyDoubt::UnavailableRegions
+store_io::CopyDoubt::UnreadableEntries
 store_io::CopyLosses.full_copies: u32
 store_io::CopyLosses.lost_pages: u32
 store_io::CopyLosses.omitted: u32
@@ -1575,12 +1580,12 @@ store_io::CopyLosses.superseded: u32
 store_io::CopyOptions.accept_stale_pages: bool
 store_io::CopyOptions.share: store_io::ShareBlocks
 store_io::CopyOptions.store: store_io::StoreOptions
-store_io::CopyProblem::Attributes { name: alloc::string::String, what: store_io::Attribute }  (can grow)
+store_io::CopyProblem::Attributes { name: alloc::string::String, what: store_io::CopyAttribute }  (can grow)
 store_io::CopyProblem::Bytes { name: alloc::string::String, at: u64 }  (can grow)
 store_io::CopyProblem::Lossy { losses: store_io::CopyLosses }  (can grow)
-store_io::CopyProblem::Missing { side: store_io::Side, name: alloc::string::String }  (can grow)
+store_io::CopyProblem::Missing { side: store_io::CopySide, name: alloc::string::String }  (can grow)
 store_io::CopyProblem::NotCompared { name: alloc::string::String }  (can grow)
-store_io::CopyProblem::NotWhole { side: store_io::Side, why: store_io::Doubt }  (can grow)
+store_io::CopyProblem::NotWhole { side: store_io::CopySide, why: store_io::CopyDoubt }  (can grow)
 store_io::CopyProblem::Object { name: alloc::string::String }  (can grow)
 store_io::CopyProblem::Shadow { name: alloc::string::String, page: core::option::Option<u32> }  (can grow)
 store_io::CopyProblem::Unproved
@@ -1593,6 +1598,8 @@ store_io::CopyReport.source_format: u16
 store_io::CopyReport.stale_pages: alloc::vec::Vec<u32>
 store_io::CopyReport.superseded: alloc::vec::Vec<alloc::string::String>
 store_io::CopyReport.verified_up_to: alloc::vec::Vec<store_io::VerifiedUpTo>
+store_io::CopySide::Copy
+store_io::CopySide::Source
 store_io::CorruptionKind::Fork
 store_io::CorruptionKind::HeaderCrc
 store_io::CorruptionKind::IdentityMismatch
@@ -1612,13 +1619,6 @@ store_io::DomainStats.joined: u64
 store_io::DomainStats.led: u64
 store_io::DomainStats.out_of_order: u64
 store_io::DomainStats.peak_in_flight: u64
-store_io::Doubt::Frozen
-store_io::Doubt::LostHeaderWrites
-store_io::Doubt::NotClosed
-store_io::Doubt::ShadowRollbacks
-store_io::Doubt::Superseded
-store_io::Doubt::UnavailableRegions
-store_io::Doubt::UnreadableEntries
 store_io::DurabilityClass::FlushRequired
 store_io::DurabilityClass::PowerSafe
 store_io::DurabilityClass::Unsafe
@@ -1882,8 +1882,6 @@ store_io::ShadowRollback.version: u64
 store_io::ShareBlocks::Never
 store_io::ShareBlocks::Prefer
 store_io::ShareBlocks::Require
-store_io::Side::Copy
-store_io::Side::Source
 store_io::SinkError::Io(store_io::OsError)
 store_io::SinkError::Other(u32)
 store_io::SinkError::Refused

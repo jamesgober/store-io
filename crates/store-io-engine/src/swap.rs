@@ -252,8 +252,11 @@ fn finish<P: Platform>(
 ) -> Result<(), Error> {
     p.sync_dir(sdir).map_err(|raw| unknown(Op::SyncDir, raw))?;
     p.sync_dir(cdir).map_err(|raw| unknown(Op::SyncDir, raw))?;
-    // A mark a stopped copy left doubts the name just let go, and nothing
-    // here any more. Left behind, the next copy here takes it over.
+    // Why a marked copy is swapped in, not refused: the mark doubts one
+    // thing, that the copy's name in its own directory is durable, and the
+    // rename has just given that name up. The store's bytes were flushed
+    // before it ever had the name, and its new name is durable by the sync
+    // above. Left behind, the next copy here takes the mark over.
     let _none = p.unlink(cdir, &name(COPY_UNPROVED)?);
     p.unlink(cdir, stamp_name)
         .map_err(|raw| io(Op::Unlink, raw))?;

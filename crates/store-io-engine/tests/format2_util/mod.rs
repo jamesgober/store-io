@@ -130,7 +130,12 @@ pub(crate) fn media_in(p: &SimPlatform, dir: &str) -> Vec<u8> {
 
 /// Writes `data` (whole 4 KiB blocks) at `at`, durably.
 pub(crate) fn put(p: &SimPlatform, at: u64, data: &[u8]) {
-    let dir = p.open_dir(Path::new(DIR), false).unwrap();
+    put_in(p, DIR, at, data);
+}
+
+/// [`put`] into the store in `dir`.
+pub(crate) fn put_in(p: &SimPlatform, dir: &str, at: u64, data: &[u8]) {
+    let dir = p.open_dir(Path::new(dir), false).unwrap();
     let file = p
         .open_file(
             &dir,

@@ -286,6 +286,15 @@ fn test_check_compares_a_copy_with_its_source() {
         stdout.contains("\n  manifest: another object\n"),
         "{stdout}"
     );
+    // Its output gone (`| head`): the exit status is still the answer.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_store-io"))
+        .args(["check", new_s, old_s])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    assert_eq!(child.wait().unwrap().code(), Some(3), "a closed pipe");
     // Not finished.
     let writer = Store::open_with(&old, opts).unwrap();
     let (code, _, stderr) = run(&["check", new_s, old_s]);

@@ -13,7 +13,8 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_IO_PENDING, FALSE, GetLastError, HANDLE, STATUS_PENDING, TRUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, FlushFileBuffers, WriteFile,
+    FILE_ALLOCATION_INFO, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, FileAllocationInfo,
+    FlushFileBuffers, SetFileInformationByHandle, WriteFile,
 };
 use windows_sys::Win32::System::IO::{GetOverlappedResult, IO_STATUS_BLOCK, OVERLAPPED};
 use windows_sys::Win32::System::SystemServices::FLUSH_FLAGS_FILE_DATA_SYNC_ONLY;
@@ -117,6 +118,43 @@ impl RawFile {
             .custom_flags(FILE_FLAG_NO_BUFFERING)
             .open(path)?;
         Ok(Self { file })
+    }
+
+    /// Allocates `len` bytes of clusters (`FileAllocationInfo`): neither the
+    /// file's length nor its valid data length moves.
+    ///
+    /// # Errors
+    ///
+    /// The Win32 error.
+    pub fn allocate(&self, len: u64) -> io::Result<()> {
+        let info = FILE_ALLOCATION_INFO {
+            AllocationSize: i64::try_from(len).map_err(io::Error::other)?,
+        };
+        // SAFETY: the handle is live for the life of `self.file`; `info` is
+        // the record `FileAllocationInfo` names, passed with its size, and
+        // outlives the call, which only reads it.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                handle(&self.file),
+                FileAllocationInfo,
+                (&raw const info).cast(),
+                size_of::<FILE_ALLOCATION_INFO>() as u32,
+            )
+        };
+        if ok != FALSE {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    /// Sets the file's length.
+    ///
+    /// # Errors
+    ///
+    /// The OS error.
+    pub fn set_len(&self, len: u64) -> io::Result<()> {
+        self.file.set_len(len)
     }
 
     /// One positioned `WriteFile` of the whole of `buf` (sector aligned).

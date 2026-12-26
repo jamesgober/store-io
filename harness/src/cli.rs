@@ -21,6 +21,8 @@ COMMANDS:
                    G17 and G18 too with --devices, else NOT RUN)
     multi-gates    the gates that need several devices (G17, G18), on --devices
     g19            G19 (commits beside a background Submitter), on --g19-dir
+    fresh-files    Windows: new files written 1, 2, 4 and 8 at once beside fio
+                   and an export (no gate; under 10 minutes; needs fio)
     probe          create a store, print the device report and exit
     observe-cost   what the observer adds per durable write (build with
                    --features observe; without it, the compiled-out cost)
@@ -74,6 +76,8 @@ pub enum Command {
     MultiGates,
     /// G19 alone.
     G19,
+    /// New files written several at once (Windows).
+    FreshFiles,
     /// Device report only.
     Probe,
     /// The observer's cost per durable write.
@@ -97,6 +101,7 @@ impl Command {
             Self::Gates => "gates",
             Self::MultiGates => "multi-gates",
             Self::G19 => "g19",
+            Self::FreshFiles => "fresh-files",
             Self::Probe => "probe",
             Self::ObserveCost => "observe-cost",
             Self::Help => "help",
@@ -115,6 +120,7 @@ impl Command {
             Self::Gates,
             Self::MultiGates,
             Self::G19,
+            Self::FreshFiles,
             Self::Probe,
             Self::ObserveCost,
             Self::Help,
@@ -258,6 +264,9 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if a.command == Command::MultiGates && a.devices.is_empty() {
         return Err("`multi-gates` needs --devices (two or more directories)".to_owned());
+    }
+    if a.command == Command::FreshFiles && !cfg!(windows) {
+        return Err("`fresh-files` measures NTFS: Windows only".to_owned());
     }
     if a.command == Command::G19 && a.g19_dir.is_none() {
         return Err("`g19` needs --g19-dir (a directory on G19's device)".to_owned());

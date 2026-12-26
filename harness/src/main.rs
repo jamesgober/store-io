@@ -54,7 +54,7 @@ struct Workload {
     fixed_secs: f64,
 }
 
-const WORKLOADS: [Workload; 9] = [
+const WORKLOADS: &[Workload] = &[
     Workload {
         command: Command::Lone,
         run: workloads::lone::run,
@@ -112,6 +112,16 @@ const WORKLOADS: [Workload; 9] = [
         // reruns (at most 4, on Windows).
         settles: 9,
         fixed_secs: 0.0,
+    },
+    #[cfg(windows)]
+    Workload {
+        command: Command::FreshFiles,
+        run: workloads::fresh_files::run,
+        // Up to ten rounds of 14 shapes, for the hang limit: the workload
+        // ends itself after nine minutes.
+        points: 140,
+        settles: 0,
+        fixed_secs: 540.0,
     },
     Workload {
         command: Command::MultiGates,
@@ -299,11 +309,13 @@ fn run_in(args: &Args, base: &Path, started: Instant) -> Result<(), String> {
     let selected: Vec<&Workload> = WORKLOADS
         .iter()
         // `gates` reruns the workloads itself, and `multi-gates` and `g19`
-        // need devices: none is part of `all`.
+        // need devices, and `fresh-files` answers one question: none is
+        // part of `all`.
         .filter(|w| {
             (args.command == Command::All
                 && w.command != Command::Gates
                 && w.command != Command::MultiGates
+                && w.command != Command::FreshFiles
                 && w.command != Command::G19)
                 || w.command == args.command
         })

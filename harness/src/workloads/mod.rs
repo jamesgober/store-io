@@ -4,6 +4,8 @@
 
 pub mod caller_batch;
 pub mod concurrent;
+#[cfg(windows)]
+pub mod fresh_files;
 pub mod gates;
 pub mod gates_extra;
 pub mod gates_g1;

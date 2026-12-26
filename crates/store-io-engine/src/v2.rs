@@ -114,7 +114,9 @@ pub struct MetadataReport {
     /// later write of the pair replaced (listed until the region's next
     /// header write). Either way the served version may not be the newest
     /// written (a slot's last commit); a damaged older copy whose header CRC
-    /// cannot be read is listed too.
+    /// cannot be read is listed too. After any close, a pair whose other
+    /// copy is blank though it was written: the header in use says so,
+    /// unless it is the pair's first.
     pub lost_header_writes: Vec<RegionId>,
     /// Shadow regions served from an older root than their newest
     /// (`docs/FORMAT.md` section 22): each refuses commits until its

@@ -329,10 +329,13 @@ fn guide_19() -> Tried {
             r.sort_by(|x, y| x.0.cmp(&y.0));
             r
         };
-        // Nothing damaged, lost or given up: such a region is not listed.
+        // Closed cleanly (format 1 does not say), and nothing damaged, lost or
+        // given up. The list above leaves out only what the open could not use:
+        // each check counts.
         let whole = |s: &Store| {
             let table = &s.report().metadata;
-            !s.frozen()
+            (table.clean_close || s.report().format == 1)
+                && !s.frozen()
                 && s.unavailable_regions().is_empty()
                 && table.invalid_entries.is_empty()
                 && table.lost_header_writes.is_empty()

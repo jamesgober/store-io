@@ -118,6 +118,38 @@ fn test_a_torn_newest_slot_payload_after_a_crash_is_reported() {
     assert_eq!(lost, vec![0]);
 }
 
+/// The newest copy read back as zeros: a pair that got past its first
+/// version has no blank slot, so the erased copy is reported, after a crash
+/// too. A pair never written again has one, and nothing is reported.
+#[test]
+fn test_an_erased_newest_slot_copy_is_reported() {
+    for clean in [true, false] {
+        let p = two_commits(u64::from(clean) + 905, clean);
+        put(&p, copy_holding(&p, V2) as u64, &[0; B]);
+        let (read, lost, was_clean) = reported(&p);
+        assert_eq!(was_clean, clean);
+        assert_eq!(read.as_deref(), Some(V1));
+        assert_eq!(lost, vec![0], "clean: {clean}");
+    }
+    // The other slot of the pair: the newest version one commit later.
+    let p = two_commits(908, true);
+    let s = open(&p);
+    let v3 = b"manifest version three: wal at 16384";
+    let _r3 = s.slot("manifest").unwrap().commit(v3).unwrap();
+    drop(s);
+    put(&p, copy_holding(&p, v3) as u64, &[0; B]);
+    let (read, lost, _) = reported(&p);
+    assert_eq!(read.as_deref(), Some(V2));
+    assert_eq!(lost, vec![0]);
+    let p = SimPlatform::new(SimConfig::volatile(907));
+    let s = create(&p);
+    drop(s.provision_slot("manifest").unwrap());
+    drop(s);
+    let (read, lost, _) = reported(&p);
+    assert_eq!(read, None);
+    assert!(lost.is_empty(), "{lost:?}");
+}
+
 /// The comparison `docs/GUIDE.md` section 14 gives for a source's removal.
 mod guide {
     use store_io_core::error::Error;
@@ -172,10 +204,7 @@ fn test_the_guide_s_comparison_refuses_a_source_that_crashed() {
             damage_header(&p, copy_holding(&p, V2));
         }
         let to = Path::new("/copy");
-        let o = CopyOptions {
-            store: opts(),
-            ..CopyOptions::default()
-        };
+        let o = CopyOptions::default().with_store(opts());
         copy_store(p.clone(), Path::new(DIR), to, o).unwrap();
         let same = || {
             let src = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();

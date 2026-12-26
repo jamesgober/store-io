@@ -908,7 +908,7 @@ M = [
  ('crates/store-io-engine/src/open.rs', 'platform.queue(cfg).ok().map(|q| (q, cfg.depth as usize))', '(cfg.depth == 0).then(|| platform.queue(cfg).ok()).flatten().map(|q| (q, cfg.depth as usize))', F2O),
  # E2b/E3 C7 review: a header version newer than the winner's that does
  # not read is reported as a possibly lost recycle or slot commit
- ('crates/store-io-engine/src/open2.rs', '                if newer || damaged {', '                if (newer && false) || damaged {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if newer || damaged || erased {', '                if (newer && false) || damaged || erased {', SLOT_DAMAGE_T),
  # E2b/E3 C7: recycle in format 2 moves the region generation on and
  # writes the entry's extents only; a slot commit in format 2 carries
  # the object after the fixed part; neither takes format 1's path
@@ -3294,6 +3294,13 @@ M = [
  (FILE_SINK_SRC, '                self.limit = self.next_len();', '                self.limit = self.base;', FILE_SINK_LIB),
  (FILE_SINK_SRC, '                self.stage_cut = span_cut(self.at, self.limit);', '                self.stage_cut = span_cut(self.at, self.base);', FILE_SINK_LIB),
  (FILE_SINK_SRC, '        // What is staged first (whole blocks: no padding written).\n        self.drain_stage(false)?;', '        // What is staged first (whole blocks: no padding written).', FILE_SINK_LIB),
+ # An erased header copy is reported, a never written one is not.
+ ('crates/store-io-engine/src/open2.rs', '                if newer || damaged || erased {', '                if newer || damaged || (erased && false) {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if newer || damaged || erased {', '                if newer || damaged || (erased && report.clean_close) {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && !(other == 1 && info.generation == 1 && false);', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && other != 1;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && info.generation == 1;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                let erased = status == store_io_format::slot::SlotStatus::Blank', '                let erased = (status == store_io_format::slot::SlotStatus::Blank || true)', SLOT_DAMAGE_T),
 ]
 
 def kill_stuck_tests():

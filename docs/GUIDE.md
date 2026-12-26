@@ -577,7 +577,7 @@ if same {
 - **`false` that stays, with `report().metadata.lost_header_writes` not empty**, is a header write cut short and never acknowledged, or a slot commit, recycle or growth that was lost: check the regions it names against your own records.
 - **What this check cannot tell.** That the source itself is right: it finds what differs, and what the source reports as damaged. Both stores can hold the same older or wrong bytes, and compare the same, when:
   - the device returned wrong bytes for an append or page region without an error: store-io keeps no checksum of them (yours may tell);
-  - the newer copy of a slot or of a region's header (a recycle) reads as zeros, or that of a table page changed once does: it looks like one never written;
+  - the second version of a slot, of a region's header (its first recycle) or of a table page reads as zeros: it looks like one never written;
   - the store crashed, a table write acknowledged before that was damaged, and an open for writing has repaired the page since.
 
   So check your own records in the copy, and that every region you expect is there, before you remove the source.

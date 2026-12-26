@@ -94,6 +94,14 @@
   is taken to behave the same and was not measured. Beside paced
   commits, and on every other file system, nothing changes.
 
+### Fixed
+
+- Engine: **a slot's or region header's newest copy that reads as zeros is
+  reported** in `MetadataReport::lost_header_writes`, after a crash too,
+  unless it was the pair's second version, which cannot be told from one
+  never written. The older version was served and nothing said so, in 0.5
+  and 0.6.
+
 ### Removed
 
 - Core: **`Error::Fenced`**, which nothing ever returned: ownership is

@@ -496,7 +496,13 @@ pub(crate) fn check_regions<Q: Queue>(
                         || f.numbered.is_some_and(|n| n.generation < info.generation)
                 });
                 let damaged = report.clean_close && damaged_copy(status) && !predecessor;
-                if newer || damaged {
+                // Every pair starts in slot A at generation 1 and alternates:
+                // no history leaves the other slot blank, but for slot B
+                // before its first write (as for the metadata pairs, spec
+                // section 9). An erased copy may have held the newest version.
+                let erased = status == store_io_format::slot::SlotStatus::Blank
+                    && !(other == 1 && info.generation == 1);
+                if newer || damaged || erased {
                     pushed(
                         &mut report.lost_header_writes,
                         RegionId::from_raw(id),
@@ -893,8 +899,8 @@ pub(crate) fn check_regions<Q: Queue>(
 }
 
 /// Whether a slot of a region header pair was written and no longer
-/// verifies: damage after a clean close (D-162). A blank slot was never
-/// written; a newer format's or a wrongly sized one is refused elsewhere.
+/// verifies: damage after a clean close (D-162). A blank slot is judged by
+/// the caller; a newer format's or a wrongly sized one is refused elsewhere.
 fn damaged_copy(status: store_io_format::slot::SlotStatus) -> bool {
     use store_io_format::slot::SlotStatus as S;
     matches!(

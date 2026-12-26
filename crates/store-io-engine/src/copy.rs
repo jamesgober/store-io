@@ -551,7 +551,8 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// into `to` runs;
 /// `AlreadyExists` if `to` holds a container file (any `store.sio`, even
 /// one a crashed create left empty, which [`Store::create`] would take
-/// over: remove it to copy there), or one appears there during the copy
+/// over: remove it to copy there), or one appears there during the copy,
+/// or an old one is still being deleted when the copy is renamed (Windows)
 /// (kept: the copy's temporary store is removed); `NotWritten(NotReady)`
 /// for a source with unavailable regions or table entries that do not
 /// decode (the first in the error's context; the source's report lists
@@ -589,7 +590,9 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// copy lock's file is created;
 /// `DurabilityUnknown` if the rename or the directory flush after it
 /// failed: the copy, whole, may or may not be in place under the target
-/// name (open it, or copy again: `AlreadyExists` means it is).
+/// name. Open it there to know: an `AlreadyExists` from another copy does
+/// not say so, as a container file of any kind gives it, one another
+/// process is deleting (Windows) included. Keep the source until then.
 pub fn copy_store<P: Platform + Clone>(
     platform: P,
     from: &Path,

@@ -75,8 +75,16 @@
   `ERROR_FILE_NOT_FOUND`, so a read racing a remove of the same name
   returns the old bytes whole or `NotFound`, never `Io(Open, 5)`; a
   create, a new directory or a rename over the name gives
-  `ERROR_DELETE_PENDING`. A real refusal (a read-only file opened for
-  writing, a directory opened as a file) stays `ERROR_ACCESS_DENIED`.
+  `ERROR_DELETE_PENDING`. A rename that may not replace (a copy or an
+  import putting its store in place) finds the name taken,
+  `AlreadyExists`: Server 2025 says so itself, and a newer Windows 11
+  names the deletion, which was `DurabilityUnknown`. A real refusal (a
+  read-only file opened for writing, a directory opened as a file) stays
+  `ERROR_ACCESS_DENIED`.
+- Docs: after a `copy_store` or an `import` that ended
+  `DurabilityUnknown`, **open the store to know it is in place**. The
+  docs said an `AlreadyExists` from a second call proves it; a container
+  file of any kind gives that error, one still being deleted included.
 - Engine: **a `Directory` replace racing a remove of its name on Windows
   is refused, not unknown**: its rename over the delete-pending name
   changed nothing, so it fails `NotWritten(NameBusy)` with its temporary

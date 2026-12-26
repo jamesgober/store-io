@@ -226,8 +226,8 @@ impl<P: Platform> TargetDir<P> {
     /// # Errors
     ///
     /// `Io` if the temporary cannot be opened; `AlreadyExists` if a store
-    /// appeared under the target name (the stamp and the temporary removed,
-    /// best effort);
+    /// appeared under the target name, or an old one there is still being
+    /// deleted (Windows) (the stamp and the temporary removed, best effort);
     /// `DurabilityUnknown` if the rename or the directory sync after it
     /// failed (the store may or may not be in place).
     pub(crate) fn commit(&self, platform: &P) -> Result<(), Error> {

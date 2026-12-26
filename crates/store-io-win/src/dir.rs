@@ -5,11 +5,12 @@ use core::mem::offset_of;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use store_io_core::errno::is_unsupported;
+use store_io_core::errno::{is_delete_pending, is_unsupported};
+use store_io_core::error::OsError;
 use store_io_platform::{FileMode, FileName, RawResult};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_CANT_ACCESS_FILE, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND,
-    ERROR_NO_MORE_FILES, ERROR_WRITE_PROTECT, INVALID_HANDLE_VALUE,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANT_ACCESS_FILE, ERROR_DIRECTORY,
+    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_WRITE_PROTECT, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY,
@@ -222,8 +223,17 @@ impl WinDir {
     }
 
     /// Renames the open `file` to `to` in this directory, refusing if `to`
-    /// exists (`ERROR_ALREADY_EXISTS`).
+    /// exists (`ERROR_ALREADY_EXISTS`), a file being deleted included: it
+    /// holds its name until its last handle closes. Windows versions differ
+    /// there (Server 2025 says the name exists, a newer Windows 11 that it
+    /// is being deleted), so the second is reported as the first
+    /// ([`name_taken`]).
     pub(crate) fn rename_noreplace(&self, to: &FileName, file: &WinFile) -> RawResult<()> {
+        self.rename_to_free(to, file).map_err(name_taken)
+    }
+
+    /// [`Self::rename_noreplace`]'s rename, its refusal as Windows gives it.
+    fn rename_to_free(&self, to: &FileName, file: &WinFile) -> RawResult<()> {
         let target = self.child(to);
         let ex = rename_record(&target, FILE_RENAME_FLAG_POSIX_SEMANTICS);
         match sys::set_file_info(file.handle(), FileRenameInfoEx, &ex) {
@@ -305,6 +315,18 @@ impl WinDir {
     /// `FlushFileBuffers` on the directory handle.
     pub(crate) fn sync(&self) -> RawResult<()> {
         sys::flush_file_buffers(&self.handle)
+    }
+}
+
+/// The error a no-replace rename reports: a target name whose file is being
+/// deleted is taken (`ERROR_ALREADY_EXISTS`); every other failure as it is.
+/// The renamed file being deleted itself is another error,
+/// `ERROR_ACCESS_DENIED` (measured on Windows 11, 10.0.26300).
+fn name_taken(e: OsError) -> OsError {
+    if is_delete_pending(e) {
+        sys::win32(ERROR_ALREADY_EXISTS)
+    } else {
+        e
     }
 }
 
@@ -439,8 +461,10 @@ mod tests {
     /// the remove's handle is open) is gone to every open of an existing
     /// file, for reading or writing, to the identity read and to an unlink
     /// (POSIX or legacy); a create there or a rename over it fails
-    /// `ERROR_DELETE_PENDING`, never `ERROR_ACCESS_DENIED`. Once the last
-    /// handle closes the name is free.
+    /// `ERROR_DELETE_PENDING`, never `ERROR_ACCESS_DENIED`, and a rename
+    /// that may not replace finds the name taken (`ERROR_ALREADY_EXISTS`),
+    /// whichever of the two this Windows says. Once the last handle closes
+    /// the name is free.
     /// A real refusal stays `ERROR_ACCESS_DENIED`: a read-only file opened
     /// for writing, a directory opened as a file.
     #[test]
@@ -465,7 +489,8 @@ mod tests {
         // closes, and says why.
         let t = dir.create_file(&FileName::new("t").unwrap()).unwrap();
         assert_eq!(dir.rename_replace(&n, &t).err(), Some(pending));
-        assert_eq!(dir.rename_noreplace(&n, &t).err(), Some(pending));
+        let taken = sys::win32(ERROR_ALREADY_EXISTS);
+        assert_eq!(dir.rename_noreplace(&n, &t).err(), Some(taken));
         if let Some(r) = dir.rename_into(&n, &t) {
             assert_eq!(r.err(), Some(pending));
         }
@@ -488,6 +513,18 @@ mod tests {
         std::fs::set_permissions(dir.child(&ro), perm).unwrap();
         drop(dir);
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The no-replace rename's error, whichever of the two this Windows
+    /// gives for a name being deleted: taken; a refusal stays one.
+    #[test]
+    fn test_a_name_being_deleted_is_taken_to_a_no_replace_rename() {
+        use windows_sys::Win32::Foundation::ERROR_DELETE_PENDING;
+        let taken = sys::win32(ERROR_ALREADY_EXISTS);
+        assert_eq!(name_taken(sys::win32(ERROR_DELETE_PENDING)), taken);
+        assert_eq!(name_taken(taken), taken);
+        let refused = sys::win32(ERROR_ACCESS_DENIED);
+        assert_eq!(name_taken(refused), refused);
     }
 
     /// A reopen of a file held delete-pending goes through the handle, not

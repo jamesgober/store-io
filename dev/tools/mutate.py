@@ -3241,6 +3241,7 @@ M = [
  ('crates/store-io-win/src/sys.rs', '        Err(handle_failure())\n    }\n}', '        Err(last_error())\n    }\n}', WIN_LIB),
  ('crates/store-io-win/src/sys.rs', '    win32(handle_error(code, status))', '    win32(handle_error(code, status & 0))', WIN_LIB),
  ('crates/store-io-win/src/sys.rs', '        Err(win32(open_error(code, status, CREATE_NEW)))', '        Err(win32(open_error(code, status & 0, CREATE_NEW)))', WIN_LIB),
+ ('crates/store-io-win/src/dir.rs', '    if is_delete_pending(e) {\n        sys::win32(ERROR_ALREADY_EXISTS)', '    if is_delete_pending(e) && false {\n        sys::win32(ERROR_ALREADY_EXISTS)', WIN_LIB),
  ('crates/store-io-win/src/dir.rs', '            Err(e) if deleted_meanwhile(e) => Ok(()),', '            Err(e) if deleted_meanwhile(e) && false => Ok(()),', WIN_LIB),
  ('crates/store-io-core/src/errno.rs', '        OsErrorSource::Win32 => raw.code == 303,', '        OsErrorSource::Win32 => raw.code == 5,', ERRNO_T),
  ('crates/store-io-core/src/errno.rs', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0056,', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0022,', ERRNO_T),

@@ -198,6 +198,8 @@ Exit criteria:
 
 Also ReFS block cloning on Windows (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`: Windows `clone_range`, its sharing read and unshare), moved here from 0.6.2.
 
+Also an export that writes the files of several regions at once, their pieces interleaved, where 0.7 writes one file at a time.
+
 Exit criteria:
 - [ ] Same conformance suite.
 - [ ] Passthrough performance published.

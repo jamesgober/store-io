@@ -8,6 +8,7 @@
 // does not inspect.
 #![allow(clippy::unwrap_used, clippy::expect_used, unused_results)]
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -760,6 +761,70 @@ fn unclassified_dm(dev: u64) -> bool {
     }
 }
 
+/// The vendor and model sysfs gives each disk under the block node `node`
+/// (its slaves followed down to the disks), a disk without one as empty.
+fn disk_models(node: &Path, depth: usize, out: &mut BTreeSet<String>) {
+    let node = match node.parent() {
+        Some(p) if node.join("partition").is_file() => p,
+        _ => node,
+    };
+    let below: Vec<_> = std::fs::read_dir(node.join("slaves"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|e| std::fs::canonicalize(e.path()).ok())
+        .collect();
+    if below.is_empty() {
+        let read = |f: &str| std::fs::read_to_string(node.join("device").join(f));
+        let of = |f| read(f).unwrap_or_default().trim().to_owned();
+        let name = format!("{} {}", of("vendor"), of("model"));
+        out.insert(name.trim().to_owned());
+    } else if depth < 16 {
+        for s in below {
+            disk_models(&s, depth + 1, out);
+        }
+    }
+}
+
+/// Two disks of one model under a volume are one model, two of different
+/// ones are two, a partition is its disk, and a disk that names no model
+/// counts as a kind of its own.
+#[test]
+fn test_disk_models_tells_disks_apart() {
+    let t = TempDir::new();
+    let disk = |name: &str, model: &str| {
+        let d = t.path().join(name);
+        std::fs::create_dir_all(d.join("device")).unwrap();
+        std::fs::create_dir_all(d.join("p1")).unwrap();
+        std::fs::write(d.join("p1/partition"), "1").unwrap();
+        std::fs::write(d.join("device/model"), model).unwrap();
+        d
+    };
+    let (a, b, c) = (disk("a", "one\n"), disk("b", "one"), disk("c", "two"));
+    let volume = |name: &str, on: &[&Path]| {
+        let v = t.path().join(name);
+        std::fs::create_dir_all(v.join("slaves")).unwrap();
+        for (i, s) in on.iter().enumerate() {
+            std::os::unix::fs::symlink(s, v.join("slaves").join(i.to_string())).unwrap();
+        }
+        v
+    };
+    let models = |node: &Path| {
+        let mut m = BTreeSet::new();
+        disk_models(node, 0, &mut m);
+        m.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(models(&a.join("p1")), ["one"]);
+    assert_eq!(models(&volume("same", &[&a.join("p1"), &b])), ["one"]);
+    let mixed = volume("mixed", &[&a, &c.join("p1")]);
+    assert_eq!(models(&mixed), ["one", "two"]);
+    assert_eq!(models(&volume("over", &[&mixed])), ["one", "two"]);
+    let bare = t.path().join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    assert_eq!(models(&bare), [""]);
+    assert_eq!(models(&volume("part", &[&a, &bare])), ["", "one"]);
+}
+
 #[test]
 fn test_probe_on_ext4_reports_filesystem_alignment_stack_and_device() {
     let (t, p, dir, file, _pool, _q) = setup();
@@ -791,7 +856,22 @@ fn test_probe_on_ext4_reports_filesystem_alignment_stack_and_device() {
         "{ev:?}"
     );
     assert!(ev.device.max_transfer > 0);
-    assert!(ev.device.model.is_some(), "{ev:?}");
+    // The disks' model if they have one and share it. A file system on
+    // disks of different ones (a runner's volume over two disks) has none:
+    // neither stands for both.
+    let mut models = BTreeSet::new();
+    let dev = ev.fs.device.unwrap();
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+    let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+    let node = std::fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).unwrap();
+    disk_models(&node, 0, &mut models);
+    let shared = models
+        .first()
+        .filter(|m| models.len() == 1 && !m.is_empty());
+    match (&ev.device.model, shared) {
+        (Some(got), Some(m)) => assert!(m.contains(got.as_str()), "{models:?} {ev:?}"),
+        (got, want) => assert!(got.is_none() && want.is_none(), "{models:?} {ev:?}"),
+    }
     assert_ne!(ev.fs.direct_io, Tri::No);
     assert_eq!(ev.fs.cow, Tri::No);
     assert_eq!(ev.fs.full_flush, Tri::Yes);

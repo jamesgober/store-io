@@ -25,7 +25,7 @@
 | Barrier | `NtFlushBuffersFileEx` data-sync on NTFS, `FlushFileBuffers` elsewhere | `fdatasync` | `F_FULLFSYNC` | Flush of the writes completed before it |
 | Ownership lock | `LockFileEx` on a sentinel byte | Open-file-description lock | Open-file-description lock (macOS 14 and later), `flock` before | Per-file flag |
 
-The `store-io` crate's `NativePlatform` is the Windows backend on Windows and `store-io-posix`'s `PosixPlatform` on Linux and macOS. On other targets the engine and the simulator build, but there is no native backend. Both native crates compile to empty shells on the operating systems they do not serve.
+The `store-io` crate's native backend (`NativePlatform`, with the feature `engine`) is the Windows backend on Windows and `store-io-posix`'s `PosixPlatform` on Linux and macOS. On other targets the engine and the simulator build, but there is no native backend. Both native crates compile to empty shells on the operating systems they do not serve.
 
 The engine above every backend is the same: it issues only block-aligned transfers from aligned pooled buffers, decides the durability class from the evidence a backend reports ([Durability](./DURABILITY.md)), and never retries a failed write or flush.
 

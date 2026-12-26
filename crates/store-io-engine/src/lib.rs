@@ -114,8 +114,8 @@ pub use export::{
     ExportError, ExportHeader, ExportOptions, ExportReport, ExportSink, ImportSource, RegionInfo,
     SinkError, VolumeFacts,
 };
-pub use file_sink::{FileSink, FileSinkOptions, REGIONS_INFO};
-pub use file_source::{FileSource, FileSourceOptions};
+pub use file_sink::{FileSink, FileSinkOptions, REGIONS_INFO, file_sink};
+pub use file_source::{FileSource, FileSourceOptions, file_source};
 pub use flusher::SubmitterWaker;
 pub use import::{ImportError, ImportOptions, ImportReport, import};
 pub use multi::{MAX_SET_STORES, SetStats, StoreSet};
@@ -137,7 +137,7 @@ pub use store::{
 pub use store_io_buf::Registrar;
 pub use store_io_format::meta::{FillPattern, RegionKind};
 pub use store_io_format::stamp::Losses as CopyLosses;
-pub use store_sink::{StoreSink, StoreSinkOptions};
+pub use store_sink::{StoreSink, StoreSinkOptions, store_sink};
 pub use stream::{Chunk, ReadStream, StreamOptions, StreamRange};
 pub use submitter::{MAX_DEPTH, Submitter};
 pub use swap::{SWAP_LOCK, SwapOptions, SwapReport, swap_into};

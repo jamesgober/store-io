@@ -178,10 +178,8 @@ fn store_io::ExportSink::end_region(self: &mut Self) -> core::result::Result<(),
 fn store_io::ExportSink::finish(self: &mut Self) -> core::result::Result<(), store_io::SinkError>  (required)
 fn store_io::ExportSink::region(self: &mut Self, info: &store_io::RegionInfo) -> core::result::Result<(), store_io::SinkError>  (required)
 fn store_io::ExportSink::settle(self: &mut Self) -> core::result::Result<(), store_io::SinkError>  (has a default)
-fn store_io::FileSink::create(platform: P, dir: &std::path::Path, opts: store_io::FileSinkOptions) -> core::result::Result<Self, store_io::Error>
 fn store_io::FileSinkOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
 fn store_io::FileSinkOptions::with_sync_batch(self: Self, sync_batch: usize) -> Self
-fn store_io::FileSource::open(platform: P, dir: &std::path::Path, opts: store_io::FileSourceOptions) -> core::result::Result<Self, store_io::Error>
 fn store_io::FileSourceOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
 fn store_io::FillPattern::to_u8(self: Self) -> u8
 fn store_io::ImportError::from_error(error: store_io::Error) -> Self
@@ -359,7 +357,6 @@ fn store_io::StoreSet::stats(self: &Self) -> store_io::SetStats
 fn store_io::StoreSet::submit_append_after(self: &Self, submitter: &mut store_io::Submitter, region: &store_io::AppendRegion, deps: &[store_io::DurableReceipt], buf: store_io::submit::IoBuf, mode: store_io::submit::WriteMode, tag: u64) -> core::result::Result<store_io::RegionPos, store_io::submit::Rejected>
 fn store_io::StoreSet::submit_write_after(self: &Self, submitter: &mut store_io::Submitter, region: &store_io::PageRegion, deps: &[store_io::DurableReceipt], pos: store_io::RegionPos, buf: store_io::submit::IoBuf, mode: store_io::submit::WriteMode, tag: u64) -> core::result::Result<(), store_io::submit::Rejected>
 fn store_io::StoreSet::write_after(self: &Self, region: &store_io::PageRegion, deps: &[store_io::DurableReceipt], pos: store_io::RegionPos, bytes: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
-fn store_io::StoreSink::create(platform: P, dir: &std::path::Path, opts: store_io::StoreSinkOptions) -> core::result::Result<Self, store_io::Error>
 fn store_io::StoreSink::header(self: &Self) -> core::option::Option<&store_io::ExportHeader>
 fn store_io::StoreSink::is_complete(self: &Self) -> bool
 fn store_io::StoreSink::restored(self: &Self) -> &[store_io::RegionInfo]
@@ -422,6 +419,24 @@ fn store_io::submit::SubmitterConfig::with_class(self: Self, class: store_io::Io
 fn store_io::submit::SubmitterConfig::with_depth(self: Self, depth: u32) -> Self
 fn store_io::submit::Waker::wake(self: &Self)
 fn store_io::swap_into(copy_dir: impl core::convert::AsRef<std::path::Path>, source_dir: impl core::convert::AsRef<std::path::Path>, opts: store_io::SwapOptions) -> core::result::Result<store_io::SwapReport, store_io::Error>
+impl !RefUnwindSafe for store_io::AppendBatch<P>
+impl !RefUnwindSafe for store_io::AppendRegion<P>
+impl !RefUnwindSafe for store_io::CombiningRegion<P>
+impl !RefUnwindSafe for store_io::FileSink<P>
+impl !RefUnwindSafe for store_io::FileSource<P>
+impl !RefUnwindSafe for store_io::PageBatch<P>
+impl !RefUnwindSafe for store_io::PageRegion<P>
+impl !RefUnwindSafe for store_io::ReadStream<P>
+impl !RefUnwindSafe for store_io::Reservation<P>
+impl !RefUnwindSafe for store_io::ShadowRegion<P>
+impl !RefUnwindSafe for store_io::ShadowSnapshot<P>
+impl !RefUnwindSafe for store_io::ShadowTransaction<P>
+impl !RefUnwindSafe for store_io::Slot<P>
+impl !RefUnwindSafe for store_io::Store
+impl !RefUnwindSafe for store_io::StoreSet
+impl !RefUnwindSafe for store_io::StoreSink<P>
+impl !RefUnwindSafe for store_io::StreamRange<'a, P>
+impl !RefUnwindSafe for store_io::Submitter<P>
 impl !Send for store_io::FileSink<P>
 impl !Send for store_io::FileSource<P>
 impl !Send for store_io::ReadStream<P>
@@ -432,6 +447,25 @@ impl !Sync for store_io::FileSource<P>
 impl !Sync for store_io::ReadStream<P>
 impl !Sync for store_io::StoreSink<P>
 impl !Sync for store_io::Submitter<P>
+impl !UnwindSafe for store_io::AppendBatch<P>
+impl !UnwindSafe for store_io::AppendRegion<P>
+impl !UnwindSafe for store_io::CombiningRegion<P>
+impl !UnwindSafe for store_io::FileSink<P>
+impl !UnwindSafe for store_io::FileSource<P>
+impl !UnwindSafe for store_io::PageBatch<P>
+impl !UnwindSafe for store_io::PageRegion<P>
+impl !UnwindSafe for store_io::ReadStream<P>
+impl !UnwindSafe for store_io::Reservation<P>
+impl !UnwindSafe for store_io::ShadowRegion<P>
+impl !UnwindSafe for store_io::ShadowSnapshot<P>
+impl !UnwindSafe for store_io::ShadowTransaction<P>
+impl !UnwindSafe for store_io::Slot<P>
+impl !UnwindSafe for store_io::Store
+impl !UnwindSafe for store_io::StoreSet
+impl !UnwindSafe for store_io::StoreSink<P>
+impl !UnwindSafe for store_io::StreamRange<'a, P>
+impl !UnwindSafe for store_io::Submitter<P>
+impl !UnwindSafe for store_io::submit::Completions<'a>
 impl Clone for store_io::AppendRegion<P>
 impl Clone for store_io::ByteRange
 impl Clone for store_io::Capability
@@ -1062,8 +1096,128 @@ impl PartialEq for store_io::submit::Written
 impl PartialOrd for store_io::Generation
 impl PartialOrd for store_io::RegionId
 impl PartialOrd for store_io::VolumeId
-impl Send for store_io::AppendBatch<P>
-impl Send for store_io::AppendRegion<P>
+impl RefUnwindSafe for store_io::BatchError
+impl RefUnwindSafe for store_io::ByteRange
+impl RefUnwindSafe for store_io::Capability
+impl RefUnwindSafe for store_io::CertId
+impl RefUnwindSafe for store_io::Chunk
+impl RefUnwindSafe for store_io::ClassDecision
+impl RefUnwindSafe for store_io::CommitHold
+impl RefUnwindSafe for store_io::CopyLosses
+impl RefUnwindSafe for store_io::CopyOptions
+impl RefUnwindSafe for store_io::CopyReport
+impl RefUnwindSafe for store_io::CorruptionKind
+impl RefUnwindSafe for store_io::DamagedSlot
+impl RefUnwindSafe for store_io::Directory
+impl RefUnwindSafe for store_io::DirectoryOptions
+impl RefUnwindSafe for store_io::DomainStats
+impl RefUnwindSafe for store_io::DurabilityClass
+impl RefUnwindSafe for store_io::DurableOpen
+impl RefUnwindSafe for store_io::DurableReceipt
+impl RefUnwindSafe for store_io::Error
+impl RefUnwindSafe for store_io::ErrorContext
+impl RefUnwindSafe for store_io::ExportError
+impl RefUnwindSafe for store_io::ExportHeader
+impl RefUnwindSafe for store_io::ExportOptions
+impl RefUnwindSafe for store_io::ExportReport
+impl RefUnwindSafe for store_io::FileSinkOptions
+impl RefUnwindSafe for store_io::FileSourceOptions
+impl RefUnwindSafe for store_io::FillPattern
+impl RefUnwindSafe for store_io::FirstCause
+impl RefUnwindSafe for store_io::Generation
+impl RefUnwindSafe for store_io::Healed
+impl RefUnwindSafe for store_io::ImportError
+impl RefUnwindSafe for store_io::ImportOptions
+impl RefUnwindSafe for store_io::ImportReport
+impl RefUnwindSafe for store_io::IoClass
+impl RefUnwindSafe for store_io::IoInterface
+impl RefUnwindSafe for store_io::IoPath
+impl RefUnwindSafe for store_io::LinuxTier
+impl RefUnwindSafe for store_io::MetadataReport
+impl RefUnwindSafe for store_io::Missing
+impl RefUnwindSafe for store_io::MissingSet<T> where T: core::panic::unwind_safe::RefUnwindSafe
+impl RefUnwindSafe for store_io::Named
+impl RefUnwindSafe for store_io::NodePlacement
+impl RefUnwindSafe for store_io::NotWrittenCause
+impl RefUnwindSafe for store_io::NumaPolicy
+impl RefUnwindSafe for store_io::NumaReport
+impl RefUnwindSafe for store_io::Op
+impl RefUnwindSafe for store_io::OsError
+impl RefUnwindSafe for store_io::OsErrorSource
+impl RefUnwindSafe for store_io::Outstanding
+impl RefUnwindSafe for store_io::Packed
+impl RefUnwindSafe for store_io::Probe
+impl RefUnwindSafe for store_io::QosReport
+impl RefUnwindSafe for store_io::Reason
+impl RefUnwindSafe for store_io::ReceiptLabel
+impl RefUnwindSafe for store_io::RegionEntry
+impl RefUnwindSafe for store_io::RegionId
+impl RefUnwindSafe for store_io::RegionInfo
+impl RefUnwindSafe for store_io::RegionKind
+impl RefUnwindSafe for store_io::RegionOptions
+impl RefUnwindSafe for store_io::RegionPos
+impl RefUnwindSafe for store_io::Repair
+impl RefUnwindSafe for store_io::ReserveTag
+impl RefUnwindSafe for store_io::ScanItem<'a>
+impl RefUnwindSafe for store_io::ScanOptions
+impl RefUnwindSafe for store_io::ScanSummary
+impl RefUnwindSafe for store_io::SetStats
+impl RefUnwindSafe for store_io::ShadowCause
+impl RefUnwindSafe for store_io::ShadowCommit
+impl RefUnwindSafe for store_io::ShadowLoss
+impl RefUnwindSafe for store_io::ShadowOptions
+impl RefUnwindSafe for store_io::ShadowRollback
+impl RefUnwindSafe for store_io::ShareBlocks
+impl RefUnwindSafe for store_io::SinkError
+impl RefUnwindSafe for store_io::SlotDamage
+impl RefUnwindSafe for store_io::SpaceReport
+impl RefUnwindSafe for store_io::StoreOptions
+impl RefUnwindSafe for store_io::StoreReport
+impl RefUnwindSafe for store_io::StoreSinkOptions
+impl RefUnwindSafe for store_io::StreamOptions
+impl RefUnwindSafe for store_io::SwapOptions
+impl RefUnwindSafe for store_io::SwapReport
+impl RefUnwindSafe for store_io::TagSpace
+impl RefUnwindSafe for store_io::Trust
+impl RefUnwindSafe for store_io::Unavailable
+impl RefUnwindSafe for store_io::UnavailableRegion
+impl RefUnwindSafe for store_io::UnshareReport
+impl RefUnwindSafe for store_io::VerifiedUpTo
+impl RefUnwindSafe for store_io::VolumeFacts
+impl RefUnwindSafe for store_io::VolumeId
+impl RefUnwindSafe for store_io::WriteTicket
+impl RefUnwindSafe for store_io::evidence::AtomicFields
+impl RefUnwindSafe for store_io::evidence::Bus
+impl RefUnwindSafe for store_io::evidence::DeviceFacts
+impl RefUnwindSafe for store_io::evidence::DeviceId
+impl RefUnwindSafe for store_io::evidence::DeviceIdentity
+impl RefUnwindSafe for store_io::evidence::DeviceNode
+impl RefUnwindSafe for store_io::evidence::Evidence
+impl RefUnwindSafe for store_io::evidence::FsFacts
+impl RefUnwindSafe for store_io::evidence::FsKind
+impl RefUnwindSafe for store_io::evidence::Hypervisor
+impl RefUnwindSafe for store_io::evidence::OsCacheMode
+impl RefUnwindSafe for store_io::evidence::PlatformKind
+impl RefUnwindSafe for store_io::evidence::Privilege
+impl RefUnwindSafe for store_io::evidence::SharedExtents
+impl RefUnwindSafe for store_io::evidence::StackLayer
+impl RefUnwindSafe for store_io::evidence::Timings
+impl RefUnwindSafe for store_io::evidence::Tri
+impl RefUnwindSafe for store_io::observe::Counter
+impl RefUnwindSafe for store_io::observe::Histogram
+impl RefUnwindSafe for store_io::observe::Snapshot
+impl RefUnwindSafe for store_io::observe::Stage
+impl RefUnwindSafe for store_io::submit::Completion
+impl RefUnwindSafe for store_io::submit::Completions<'a>
+impl RefUnwindSafe for store_io::submit::Done
+impl RefUnwindSafe for store_io::submit::IoBuf
+impl RefUnwindSafe for store_io::submit::Rejected
+impl RefUnwindSafe for store_io::submit::SubmitterConfig
+impl RefUnwindSafe for store_io::submit::Waker<W> where W: core::panic::unwind_safe::RefUnwindSafe
+impl RefUnwindSafe for store_io::submit::WriteMode
+impl RefUnwindSafe for store_io::submit::Written
+impl Send for store_io::AppendBatch<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Send for store_io::AppendRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::BatchError
 impl Send for store_io::ByteRange
 impl Send for store_io::Capability
@@ -1104,7 +1258,7 @@ impl Send for store_io::IoPath
 impl Send for store_io::LinuxTier
 impl Send for store_io::MetadataReport
 impl Send for store_io::Missing
-impl Send for store_io::MissingSet<T>
+impl Send for store_io::MissingSet<T> where T: core::marker::Send
 impl Send for store_io::Named
 impl Send for store_io::NodePlacement
 impl Send for store_io::NotWrittenCause
@@ -1115,8 +1269,8 @@ impl Send for store_io::OsError
 impl Send for store_io::OsErrorSource
 impl Send for store_io::Outstanding
 impl Send for store_io::Packed
-impl Send for store_io::PageBatch<P>
-impl Send for store_io::PageRegion<P>
+impl Send for store_io::PageBatch<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Send for store_io::PageRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::Probe
 impl Send for store_io::QosReport
 impl Send for store_io::Reason
@@ -1138,13 +1292,13 @@ impl Send for store_io::ShadowCause
 impl Send for store_io::ShadowCommit
 impl Send for store_io::ShadowLoss
 impl Send for store_io::ShadowOptions
-impl Send for store_io::ShadowRegion<P>
+impl Send for store_io::ShadowRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::ShadowRollback
-impl Send for store_io::ShadowSnapshot<P>
+impl Send for store_io::ShadowSnapshot<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::ShadowTransaction<P>
 impl Send for store_io::ShareBlocks
 impl Send for store_io::SinkError
-impl Send for store_io::Slot<P>
+impl Send for store_io::Slot<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::SlotDamage
 impl Send for store_io::SpaceReport
 impl Send for store_io::Store
@@ -1153,7 +1307,7 @@ impl Send for store_io::StoreReport
 impl Send for store_io::StoreSet
 impl Send for store_io::StoreSinkOptions
 impl Send for store_io::StreamOptions
-impl Send for store_io::StreamRange<'a, P>
+impl Send for store_io::StreamRange<'a, P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::SwapOptions
 impl Send for store_io::SwapReport
 impl Send for store_io::TagSpace
@@ -1192,11 +1346,11 @@ impl Send for store_io::submit::Done
 impl Send for store_io::submit::IoBuf
 impl Send for store_io::submit::Rejected
 impl Send for store_io::submit::SubmitterConfig
-impl Send for store_io::submit::Waker<W>
+impl Send for store_io::submit::Waker<W> where W: core::marker::Sync + core::marker::Send
 impl Send for store_io::submit::WriteMode
 impl Send for store_io::submit::Written
-impl Sync for store_io::AppendBatch<P>
-impl Sync for store_io::AppendRegion<P>
+impl Sync for store_io::AppendBatch<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Sync for store_io::AppendRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::BatchError
 impl Sync for store_io::ByteRange
 impl Sync for store_io::Capability
@@ -1237,7 +1391,7 @@ impl Sync for store_io::IoPath
 impl Sync for store_io::LinuxTier
 impl Sync for store_io::MetadataReport
 impl Sync for store_io::Missing
-impl Sync for store_io::MissingSet<T>
+impl Sync for store_io::MissingSet<T> where T: core::marker::Sync
 impl Sync for store_io::Named
 impl Sync for store_io::NodePlacement
 impl Sync for store_io::NotWrittenCause
@@ -1248,8 +1402,8 @@ impl Sync for store_io::OsError
 impl Sync for store_io::OsErrorSource
 impl Sync for store_io::Outstanding
 impl Sync for store_io::Packed
-impl Sync for store_io::PageBatch<P>
-impl Sync for store_io::PageRegion<P>
+impl Sync for store_io::PageBatch<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Sync for store_io::PageRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::Probe
 impl Sync for store_io::QosReport
 impl Sync for store_io::Reason
@@ -1271,13 +1425,13 @@ impl Sync for store_io::ShadowCause
 impl Sync for store_io::ShadowCommit
 impl Sync for store_io::ShadowLoss
 impl Sync for store_io::ShadowOptions
-impl Sync for store_io::ShadowRegion<P>
+impl Sync for store_io::ShadowRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::ShadowRollback
-impl Sync for store_io::ShadowSnapshot<P>
+impl Sync for store_io::ShadowSnapshot<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::ShadowTransaction<P>
 impl Sync for store_io::ShareBlocks
 impl Sync for store_io::SinkError
-impl Sync for store_io::Slot<P>
+impl Sync for store_io::Slot<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::SlotDamage
 impl Sync for store_io::SpaceReport
 impl Sync for store_io::Store
@@ -1286,7 +1440,7 @@ impl Sync for store_io::StoreReport
 impl Sync for store_io::StoreSet
 impl Sync for store_io::StoreSinkOptions
 impl Sync for store_io::StreamOptions
-impl Sync for store_io::StreamRange<'a, P>
+impl Sync for store_io::StreamRange<'a, P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::SwapOptions
 impl Sync for store_io::SwapReport
 impl Sync for store_io::TagSpace
@@ -1325,7 +1479,7 @@ impl Sync for store_io::submit::Done
 impl Sync for store_io::submit::IoBuf
 impl Sync for store_io::submit::Rejected
 impl Sync for store_io::submit::SubmitterConfig
-impl Sync for store_io::submit::Waker<W>
+impl Sync for store_io::submit::Waker<W> where W: core::marker::Sync + core::marker::Send
 impl Sync for store_io::submit::WriteMode
 impl Sync for store_io::submit::Written
 impl Unpin for store_io::AppendBatch<P>
@@ -1355,9 +1509,9 @@ impl Unpin for store_io::ExportError
 impl Unpin for store_io::ExportHeader
 impl Unpin for store_io::ExportOptions
 impl Unpin for store_io::ExportReport
-impl Unpin for store_io::FileSink<P>
+impl Unpin for store_io::FileSink<P> where P: core::marker::Unpin, <P as store_io_platform::Platform>::Dir: core::marker::Unpin, <P as store_io_platform::Platform>::File: core::marker::Unpin
 impl Unpin for store_io::FileSinkOptions
-impl Unpin for store_io::FileSource<P>
+impl Unpin for store_io::FileSource<P> where P: core::marker::Unpin, <P as store_io_platform::Platform>::Dir: core::marker::Unpin, <P as store_io_platform::Platform>::File: core::marker::Unpin
 impl Unpin for store_io::FileSourceOptions
 impl Unpin for store_io::FillPattern
 impl Unpin for store_io::FirstCause
@@ -1372,7 +1526,7 @@ impl Unpin for store_io::IoPath
 impl Unpin for store_io::LinuxTier
 impl Unpin for store_io::MetadataReport
 impl Unpin for store_io::Missing
-impl Unpin for store_io::MissingSet<T>
+impl Unpin for store_io::MissingSet<T> where T: core::marker::Unpin
 impl Unpin for store_io::Named
 impl Unpin for store_io::NodePlacement
 impl Unpin for store_io::NotWrittenCause
@@ -1420,11 +1574,11 @@ impl Unpin for store_io::Store
 impl Unpin for store_io::StoreOptions
 impl Unpin for store_io::StoreReport
 impl Unpin for store_io::StoreSet
-impl Unpin for store_io::StoreSink<P>
+impl Unpin for store_io::StoreSink<P> where P: core::marker::Unpin, <P as store_io_platform::Platform>::Dir: core::marker::Unpin, <P as store_io_platform::Platform>::File: core::marker::Unpin, <P as store_io_platform::Platform>::Lock: core::marker::Unpin
 impl Unpin for store_io::StoreSinkOptions
 impl Unpin for store_io::StreamOptions
 impl Unpin for store_io::StreamRange<'a, P>
-impl Unpin for store_io::Submitter<P>
+impl Unpin for store_io::Submitter<P> where <P as store_io_platform::Platform>::Queue: core::marker::Unpin
 impl Unpin for store_io::SwapOptions
 impl Unpin for store_io::SwapReport
 impl Unpin for store_io::TagSpace
@@ -1466,6 +1620,125 @@ impl Unpin for store_io::submit::SubmitterConfig
 impl Unpin for store_io::submit::Waker<W>
 impl Unpin for store_io::submit::WriteMode
 impl Unpin for store_io::submit::Written
+impl UnwindSafe for store_io::BatchError
+impl UnwindSafe for store_io::ByteRange
+impl UnwindSafe for store_io::Capability
+impl UnwindSafe for store_io::CertId
+impl UnwindSafe for store_io::Chunk
+impl UnwindSafe for store_io::ClassDecision
+impl UnwindSafe for store_io::CommitHold
+impl UnwindSafe for store_io::CopyLosses
+impl UnwindSafe for store_io::CopyOptions
+impl UnwindSafe for store_io::CopyReport
+impl UnwindSafe for store_io::CorruptionKind
+impl UnwindSafe for store_io::DamagedSlot
+impl UnwindSafe for store_io::Directory
+impl UnwindSafe for store_io::DirectoryOptions
+impl UnwindSafe for store_io::DomainStats
+impl UnwindSafe for store_io::DurabilityClass
+impl UnwindSafe for store_io::DurableOpen
+impl UnwindSafe for store_io::DurableReceipt
+impl UnwindSafe for store_io::Error
+impl UnwindSafe for store_io::ErrorContext
+impl UnwindSafe for store_io::ExportError
+impl UnwindSafe for store_io::ExportHeader
+impl UnwindSafe for store_io::ExportOptions
+impl UnwindSafe for store_io::ExportReport
+impl UnwindSafe for store_io::FileSinkOptions
+impl UnwindSafe for store_io::FileSourceOptions
+impl UnwindSafe for store_io::FillPattern
+impl UnwindSafe for store_io::FirstCause
+impl UnwindSafe for store_io::Generation
+impl UnwindSafe for store_io::Healed
+impl UnwindSafe for store_io::ImportError
+impl UnwindSafe for store_io::ImportOptions
+impl UnwindSafe for store_io::ImportReport
+impl UnwindSafe for store_io::IoClass
+impl UnwindSafe for store_io::IoInterface
+impl UnwindSafe for store_io::IoPath
+impl UnwindSafe for store_io::LinuxTier
+impl UnwindSafe for store_io::MetadataReport
+impl UnwindSafe for store_io::Missing
+impl UnwindSafe for store_io::MissingSet<T> where T: core::panic::unwind_safe::UnwindSafe
+impl UnwindSafe for store_io::Named
+impl UnwindSafe for store_io::NodePlacement
+impl UnwindSafe for store_io::NotWrittenCause
+impl UnwindSafe for store_io::NumaPolicy
+impl UnwindSafe for store_io::NumaReport
+impl UnwindSafe for store_io::Op
+impl UnwindSafe for store_io::OsError
+impl UnwindSafe for store_io::OsErrorSource
+impl UnwindSafe for store_io::Outstanding
+impl UnwindSafe for store_io::Packed
+impl UnwindSafe for store_io::Probe
+impl UnwindSafe for store_io::QosReport
+impl UnwindSafe for store_io::Reason
+impl UnwindSafe for store_io::ReceiptLabel
+impl UnwindSafe for store_io::RegionEntry
+impl UnwindSafe for store_io::RegionId
+impl UnwindSafe for store_io::RegionInfo
+impl UnwindSafe for store_io::RegionKind
+impl UnwindSafe for store_io::RegionOptions
+impl UnwindSafe for store_io::RegionPos
+impl UnwindSafe for store_io::Repair
+impl UnwindSafe for store_io::ReserveTag
+impl UnwindSafe for store_io::ScanItem<'a>
+impl UnwindSafe for store_io::ScanOptions
+impl UnwindSafe for store_io::ScanSummary
+impl UnwindSafe for store_io::SetStats
+impl UnwindSafe for store_io::ShadowCause
+impl UnwindSafe for store_io::ShadowCommit
+impl UnwindSafe for store_io::ShadowLoss
+impl UnwindSafe for store_io::ShadowOptions
+impl UnwindSafe for store_io::ShadowRollback
+impl UnwindSafe for store_io::ShareBlocks
+impl UnwindSafe for store_io::SinkError
+impl UnwindSafe for store_io::SlotDamage
+impl UnwindSafe for store_io::SpaceReport
+impl UnwindSafe for store_io::StoreOptions
+impl UnwindSafe for store_io::StoreReport
+impl UnwindSafe for store_io::StoreSinkOptions
+impl UnwindSafe for store_io::StreamOptions
+impl UnwindSafe for store_io::SwapOptions
+impl UnwindSafe for store_io::SwapReport
+impl UnwindSafe for store_io::TagSpace
+impl UnwindSafe for store_io::Trust
+impl UnwindSafe for store_io::Unavailable
+impl UnwindSafe for store_io::UnavailableRegion
+impl UnwindSafe for store_io::UnshareReport
+impl UnwindSafe for store_io::VerifiedUpTo
+impl UnwindSafe for store_io::VolumeFacts
+impl UnwindSafe for store_io::VolumeId
+impl UnwindSafe for store_io::WriteTicket
+impl UnwindSafe for store_io::evidence::AtomicFields
+impl UnwindSafe for store_io::evidence::Bus
+impl UnwindSafe for store_io::evidence::DeviceFacts
+impl UnwindSafe for store_io::evidence::DeviceId
+impl UnwindSafe for store_io::evidence::DeviceIdentity
+impl UnwindSafe for store_io::evidence::DeviceNode
+impl UnwindSafe for store_io::evidence::Evidence
+impl UnwindSafe for store_io::evidence::FsFacts
+impl UnwindSafe for store_io::evidence::FsKind
+impl UnwindSafe for store_io::evidence::Hypervisor
+impl UnwindSafe for store_io::evidence::OsCacheMode
+impl UnwindSafe for store_io::evidence::PlatformKind
+impl UnwindSafe for store_io::evidence::Privilege
+impl UnwindSafe for store_io::evidence::SharedExtents
+impl UnwindSafe for store_io::evidence::StackLayer
+impl UnwindSafe for store_io::evidence::Timings
+impl UnwindSafe for store_io::evidence::Tri
+impl UnwindSafe for store_io::observe::Counter
+impl UnwindSafe for store_io::observe::Histogram
+impl UnwindSafe for store_io::observe::Snapshot
+impl UnwindSafe for store_io::observe::Stage
+impl UnwindSafe for store_io::submit::Completion
+impl UnwindSafe for store_io::submit::Done
+impl UnwindSafe for store_io::submit::IoBuf
+impl UnwindSafe for store_io::submit::Rejected
+impl UnwindSafe for store_io::submit::SubmitterConfig
+impl UnwindSafe for store_io::submit::Waker<W> where W: core::panic::unwind_safe::RefUnwindSafe
+impl UnwindSafe for store_io::submit::WriteMode
+impl UnwindSafe for store_io::submit::Written
 impl Wake for store_io::submit::Waker<W>
 store_io::BatchError.error: store_io::Error
 store_io::BatchError.renamed: usize

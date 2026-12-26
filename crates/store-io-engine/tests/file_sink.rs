@@ -71,7 +71,7 @@ fn sink(p: &SimPlatform) -> FileSink<SimPlatform> {
 fn batched(p: &SimPlatform, n: usize) -> FileSink<SimPlatform> {
     let mut o = FileSinkOptions::default();
     o.sync_batch = n;
-    FileSink::create(p.clone(), Path::new(OUT), o).unwrap()
+    store_io_engine::file_sink(p.clone(), Path::new(OUT), o).unwrap()
 }
 
 /// A sink syncing each region at its `end_region`: its progress exact.
@@ -1008,7 +1008,8 @@ fn test_a_region_counts_once_every_bound_file_sink_ended_it() {
     drop(p.open_dir(Path::new(OUT2), true).unwrap());
     let mut spare = Spare {
         a: each(&p),
-        b: FileSink::create(p.clone(), Path::new(OUT2), FileSinkOptions::default()).unwrap(),
+        b: store_io_engine::file_sink(p.clone(), Path::new(OUT2), FileSinkOptions::default())
+            .unwrap(),
         ends: 0,
     };
     let e = export(&s, &mut spare).unwrap_err();
@@ -1056,14 +1057,16 @@ fn test_no_region_writes_only_the_record() {
 #[test]
 fn test_the_directory_must_exist_and_be_empty() {
     let p = SimPlatform::new(SimConfig::volatile(3002));
-    let e = FileSink::create(p.clone(), Path::new(OUT), FileSinkOptions::default()).unwrap_err();
+    let e = store_io_engine::file_sink(p.clone(), Path::new(OUT), FileSinkOptions::default())
+        .unwrap_err();
     assert!(matches!(e, Error::NotFound { .. }), "{e:?}");
     out_dir(&p);
     let d = p.open_dir(Path::new(OUT), false).unwrap();
     let _f = p
         .create_file(&d, &store_io_platform::FileName::new("x").unwrap())
         .unwrap();
-    let e = FileSink::create(p.clone(), Path::new(OUT), FileSinkOptions::default()).unwrap_err();
+    let e = store_io_engine::file_sink(p.clone(), Path::new(OUT), FileSinkOptions::default())
+        .unwrap_err();
     assert_eq!(cause(&e), Some(NotWrittenCause::InvalidOptions));
 }
 
@@ -1655,7 +1658,7 @@ fn random_shapes(gathered: bool) {
         let mut so = FileSinkOptions::default();
         so.store.max_io = 8 << 20;
         so.store.background_io = [4096u32, 64 << 10, 1 << 20, 4 << 20][next(4) as usize];
-        let mut fs = FileSink::create(p.clone(), Path::new(OUT), so).unwrap();
+        let mut fs = store_io_engine::file_sink(p.clone(), Path::new(OUT), so).unwrap();
         let r = export(&s, &mut fs).unwrap();
         assert!(r.complete, "seed {seed}");
         drop(fs);

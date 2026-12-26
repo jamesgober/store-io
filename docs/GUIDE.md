@@ -356,7 +356,7 @@ These run only when you call them; store-io never reclaims space on its own.
 | `linux_tier` | `Auto` | Linux only: `Auto` uses io_uring where the kernel accepts store-io's rings, else the synchronous tier; `Uring` requires io_uring; `Sync` never uses it. `store.report().io` names the interface chosen and why ([PLATFORMS](PLATFORMS.md#the-io-queue)). |
 | `background_io`, `background_unpaced`, `background_pacing`, `commit_quiet`, `background_autotune`, `background_depth_max` | 256 KiB, 16, on, 5 s, off, 8 | How background work (scans, read streams, export, import, copies) is split and paced against commits on the same device ([section 19](#19-background-work-pacing-read-streams-export-and-import)). |
 
-The engine layer, a per-thread submitter with owned buffers and completion tags for full asynchronous control, is `Store::submitter` ([section 13](#13-many-operations-from-one-thread-the-submitter)).
+A per-thread submitter with owned buffers and completion tags, for full asynchronous control, is `Store::submitter` ([section 13](#13-many-operations-from-one-thread-the-submitter)).
 
 **NUMA placement.** On a machine with several NUMA nodes (two-socket servers, some large single-socket parts), every byte a commit moves is copied through the store's buffer pool, and a pool on the far node sends that traffic across the link between nodes. `StoreOptions::default().with_numa(NumaPolicy::DeviceNode)` puts the pool on the node the device reports, before anything touches it, and restricts the store's flush thread to that node's CPUs:
 

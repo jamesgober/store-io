@@ -64,8 +64,7 @@ use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use store_io::engine::completion::Done;
-use store_io::engine::{SubmitterConfig, WriteMode};
+use store_io::submit::{Done, SubmitterConfig, WriteMode};
 use store_io::{Error, RegionOptions, Store, StoreOptions, Trust};
 
 // ----- the dm-log-writes log ---------------------------------------------------

@@ -154,6 +154,7 @@ fn standing(d: &DeviceFacts) -> u8 {
 fn bus_standing(b: Bus) -> u8 {
     match b {
         Bus::Ram => 0,
+        Bus::Usb | Bus::Virtual | Bus::Remote => 1,
         Bus::Nvme | Bus::Sata | Bus::Scsi | Bus::Unknown => 3,
         _ => 2,
     }

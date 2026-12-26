@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use store_io_buf::{BufPool, PoolConfig};
 use store_io_core::error::{CorruptionKind, Error, Named, NotWrittenCause, ReserveTag};
 use store_io_engine::{
-    Chunk, ExportHeader, ExportSink, FileSink, FileSinkOptions, FileSource, FileSourceOptions,
-    ImportOptions, ImportReport, ImportSource, REGIONS_INFO, RegionInfo, RegionOptions, SinkError,
-    Store, StoreOptions, import,
+    Chunk, ExportHeader, ExportSink, FileSinkOptions, FileSource, FileSourceOptions, ImportOptions,
+    ImportReport, ImportSource, REGIONS_INFO, RegionInfo, RegionOptions, SinkError, Store,
+    StoreOptions, import,
 };
 use store_io_format::crc32c::crc32c;
 use store_io_format::exportinfo::{self, InfoHeader, RegionRecord};
@@ -145,13 +145,14 @@ fn kept(s: &Store<SimPlatform>) -> Keep {
 /// `s` exported through a `FileSink` into `OUT`.
 fn to_files(p: &SimPlatform, s: &Store<SimPlatform>) {
     drop(p.open_dir(Path::new(OUT), true).unwrap());
-    let mut fs = FileSink::create(p.clone(), Path::new(OUT), FileSinkOptions::default()).unwrap();
+    let mut fs =
+        store_io_engine::file_sink(p.clone(), Path::new(OUT), FileSinkOptions::default()).unwrap();
     let r = s.export(&mut fs).unwrap();
     assert!(r.complete);
 }
 
 fn source(p: &SimPlatform) -> FileSource<SimPlatform> {
-    FileSource::open(p.clone(), Path::new(OUT), FileSourceOptions::default()).unwrap()
+    store_io_engine::file_source(p.clone(), Path::new(OUT), FileSourceOptions::default()).unwrap()
 }
 
 fn import_files(p: &SimPlatform) -> Result<ImportReport, Box<store_io_engine::ImportError>> {
@@ -598,10 +599,12 @@ fn test_the_header_and_infos_round_trip_as_bytes() {
 #[test]
 fn test_directories_are_checked() {
     let p = SimPlatform::new(SimConfig::volatile(4005));
-    let e = FileSource::open(p.clone(), Path::new(OUT), FileSourceOptions::default()).unwrap_err();
+    let e = store_io_engine::file_source(p.clone(), Path::new(OUT), FileSourceOptions::default())
+        .unwrap_err();
     assert!(matches!(e, Error::NotFound { .. }), "{e:?}");
     drop(p.open_dir(Path::new(OUT), true).unwrap());
-    let e = FileSource::open(p.clone(), Path::new(OUT), FileSourceOptions::default()).unwrap_err();
+    let e = store_io_engine::file_source(p.clone(), Path::new(OUT), FileSourceOptions::default())
+        .unwrap_err();
     assert!(matches!(e, Error::Corruption { .. }), "{e:?}");
     let s = every_kind(&p);
     to_files(&p, &s);
@@ -1233,7 +1236,7 @@ fn blocks_against_pieces(seed: u64, block: u64) {
     };
     let mut so = FileSourceOptions::default();
     so.store.background_io = 20 << 10;
-    let mut src = FileSource::open(p.clone(), Path::new(OUT), so).unwrap();
+    let mut src = store_io_engine::file_source(p.clone(), Path::new(OUT), so).unwrap();
     let mut io = ImportOptions::default();
     io.store = big.clone();
     let r = import(p.clone(), Path::new(TO), &mut src, io).unwrap();
@@ -1458,7 +1461,8 @@ fn test_a_wrong_digest_from_a_backend_is_caught_by_the_import() {
     let s = every_kind(&p);
     p.with_world(|w| w.set_digest_fault(true));
     drop(p.open_dir(Path::new(OUT), true).unwrap());
-    let mut fs = FileSink::create(p.clone(), Path::new(OUT), FileSinkOptions::default()).unwrap();
+    let mut fs =
+        store_io_engine::file_sink(p.clone(), Path::new(OUT), FileSinkOptions::default()).unwrap();
     let r = s.export(&mut fs);
     drop(fs);
     assert!(p.with_world(|w| w.digests()) > 0, "some writes digested");

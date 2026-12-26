@@ -18,8 +18,8 @@ use store_io_core::error::CorruptionKind;
 use store_io_core::error::{Error, Named, NotWrittenCause, ReserveTag};
 use store_io_engine::{
     CONTAINER, COPYING, Chunk, ExportError, ExportHeader, ExportOptions, ExportReport, ExportSink,
-    FileSink, FileSinkOptions, PageRegion, REGIONS_INFO, RegionInfo, RegionOptions, SinkError,
-    Store, StoreOptions, StoreSink, StoreSinkOptions,
+    FileSinkOptions, PageRegion, REGIONS_INFO, RegionInfo, RegionOptions, SinkError, Store,
+    StoreOptions, StoreSink, StoreSinkOptions,
 };
 use store_io_format::fill::fill_keyed_v1;
 use store_io_format::meta::FillPattern;
@@ -49,7 +49,7 @@ fn sink_opts() -> StoreSinkOptions {
 }
 
 fn sink(p: &SimPlatform) -> StoreSink<SimPlatform> {
-    StoreSink::create(p.clone(), Path::new(TO), sink_opts()).unwrap()
+    store_io_engine::store_sink(p.clone(), Path::new(TO), sink_opts()).unwrap()
 }
 
 /// Each 8-byte word holds its own offset plus `salt`.
@@ -305,7 +305,7 @@ fn test_a_store_already_there_is_refused() {
     let s = small(&p);
     drop(Store::create(p.clone(), Path::new(TO), opts()).unwrap());
     let before = p.with_world(|w| w.write_submits());
-    let e = StoreSink::create(p.clone(), Path::new(TO), sink_opts()).unwrap_err();
+    let e = store_io_engine::store_sink(p.clone(), Path::new(TO), sink_opts()).unwrap_err();
     assert!(
         matches!(
             e,
@@ -328,7 +328,7 @@ fn test_a_store_already_there_is_refused() {
 fn test_a_second_sink_into_the_directory_is_locked_out() {
     let p = SimPlatform::new(SimConfig::volatile(5004));
     let first = sink(&p);
-    let e = StoreSink::create(p.clone(), Path::new(TO), sink_opts()).unwrap_err();
+    let e = store_io_engine::store_sink(p.clone(), Path::new(TO), sink_opts()).unwrap_err();
     assert!(matches!(e, Error::Locked), "{e:?}");
     drop(first);
     drop(sink(&p));
@@ -713,7 +713,7 @@ impl Arm {
         swallow: bool,
     ) -> Self {
         Self {
-            inner: StoreSink::create(p.clone(), Path::new(TO), so).unwrap(),
+            inner: store_io_engine::store_sink(p.clone(), Path::new(TO), so).unwrap(),
             p: p.clone(),
             k,
             in_pages,
@@ -995,7 +995,7 @@ fn test_a_power_cut_at_any_step_leaves_no_store_or_the_whole_one() {
     each_cut(all, |cut| {
         let (p, s, want) = fixture(Some(cut));
         let _steps = probe(&p, cut);
-        let done = match StoreSink::create(p.clone(), Path::new(TO), sink_opts()) {
+        let done = match store_io_engine::store_sink(p.clone(), Path::new(TO), sink_opts()) {
             Ok(mut ss) => export_into(&s, &mut ss).is_ok(),
             Err(_) => false,
         };
@@ -1153,7 +1153,7 @@ fn test_a_cap_full_of_reads_collects_for_the_sink_and_completes() {
         } else {
             let mut so = sink_opts();
             so.store.background_unpaced = 8;
-            let mut ss = StoreSink::create(p.clone(), Path::new(TO), so).unwrap();
+            let mut ss = store_io_engine::store_sink(p.clone(), Path::new(TO), so).unwrap();
             s.export_with(&mut ss, o)
         };
         p.with_world(|w| w.hold_reaps(0));
@@ -1221,7 +1221,7 @@ fn blocks_against_pieces(seed: u64, block: u64, max_io: usize) {
     so.store.block_size = Some(block as u32);
     so.store.max_io = max_io;
     let hold = s.commit_hold();
-    let mut ss = StoreSink::create(p.clone(), Path::new(TO), so).unwrap();
+    let mut ss = store_io_engine::store_sink(p.clone(), Path::new(TO), so).unwrap();
     assert!(export_into(&s, &mut ss).unwrap().complete);
     drop(hold);
     drop(ss);
@@ -1405,7 +1405,8 @@ fn test_an_export_side_stop_counts_only_the_sink_s_writes() {
     arm(&p, base);
     drop(p.open_dir(Path::new("/backup"), true).unwrap());
     let mut fs =
-        FileSink::create(p.clone(), Path::new("/backup"), FileSinkOptions::default()).unwrap();
+        store_io_engine::file_sink(p.clone(), Path::new("/backup"), FileSinkOptions::default())
+            .unwrap();
     let e = export_into(&s, &mut fs).unwrap_err();
     assert!(media(&e), "{:?}", e.error);
     assert_eq!(e.report.region.as_deref(), Some("pages"));
@@ -1418,7 +1419,8 @@ fn test_an_export_side_stop_counts_only_the_sink_s_writes() {
     arm(&p2, base2);
     drop(p2.open_dir(Path::new("/backup"), true).unwrap());
     let mut fs2 =
-        FileSink::create(p2.clone(), Path::new("/backup"), FileSinkOptions::default()).unwrap();
+        store_io_engine::file_sink(p2.clone(), Path::new("/backup"), FileSinkOptions::default())
+            .unwrap();
     let mut o = ExportOptions::default();
     o.depth = Some(1);
     let e2 = s2.export_with(&mut fs2, o).unwrap_err();
@@ -1497,7 +1499,7 @@ fn test_the_sink_keeps_the_export_s_header_and_its_facts() {
     }
     let q = SimPlatform::new(SimConfig::volatile(5631));
     let t = small(&q);
-    let mut f = Facts(StoreSink::create(q.clone(), Path::new(TO), sink_opts()).unwrap());
+    let mut f = Facts(store_io_engine::store_sink(q.clone(), Path::new(TO), sink_opts()).unwrap());
     assert!(export_into(&t, &mut f).unwrap().complete);
     let h = f.0.header().unwrap();
     assert_eq!(h.facts.lost_pages, vec![3]);
@@ -1691,7 +1693,7 @@ fn test_a_restored_capped_region_keeps_its_slack_written_on_windows() {
     drop(r);
     let mut so = sink_opts();
     so.store = o;
-    let mut ss = StoreSink::create(p.clone(), Path::new(TO), so).unwrap();
+    let mut ss = store_io_engine::store_sink(p.clone(), Path::new(TO), so).unwrap();
     assert!(export_into(&s, &mut ss).unwrap().complete);
     drop(ss);
     drop(s);

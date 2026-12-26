@@ -2,7 +2,7 @@
 //! export straight into a new store, with no files between.
 //!
 //! **As [`import`](crate::import) builds its store**, and through the same
-//! code (`restore.rs`): at [`StoreSink::create`] the target directory
+//! code (`restore.rs`): at [`store_sink`] the target directory
 //! made, its copy lock taken, a store already there refused
 //! (`AlreadyExists`) and a crashed copy's or import's temporary removed;
 //! at `begin` the header checked, the free space against its total
@@ -221,20 +221,32 @@ where
     }
 }
 
+/// A sink restoring into a new store in `dir` (made if missing), which
+/// must hold no store: its copy lock is held from here until the sink
+/// drops.
+///
+/// # Errors
+///
+/// As `copy_store` for its target directory: `AlreadyExists` if a
+/// store is there, `Locked` while another copy, import or sink into it
+/// runs, `Io` if it cannot be made or opened.
+pub fn store_sink<P: Platform + Clone>(
+    platform: P,
+    dir: &Path,
+    opts: StoreSinkOptions,
+) -> Result<StoreSink<P>, Error>
+where
+    P::Queue: Send,
+{
+    StoreSink::create(platform, dir, opts)
+}
+
 impl<P: Platform + Clone> StoreSink<P>
 where
     P::Queue: Send,
 {
-    /// A sink restoring into a new store in `dir` (made if missing), which
-    /// must hold no store: its copy lock is held from here until the sink
-    /// drops.
-    ///
-    /// # Errors
-    ///
-    /// As `copy_store` for its target directory: `AlreadyExists` if a
-    /// store is there, `Locked` while another copy, import or sink into it
-    /// runs, `Io` if it cannot be made or opened.
-    pub fn create(platform: P, dir: &Path, opts: StoreSinkOptions) -> Result<Self, Error> {
+    /// See [`store_sink`].
+    fn create(platform: P, dir: &Path, opts: StoreSinkOptions) -> Result<Self, Error> {
         let target = TargetDir::open(&platform, dir)?;
         Ok(Self {
             platform,
@@ -1624,7 +1636,7 @@ mod tests {
             let inner: Box<dyn ExportSink> = if file {
                 drop(p.open_dir(Path::new("/out"), true).unwrap());
                 Box::new(
-                    crate::FileSink::create(
+                    crate::file_sink(
                         p.clone(),
                         Path::new("/out"),
                         crate::FileSinkOptions::default(),

@@ -363,7 +363,7 @@ The variants' payloads: `NotWrittenCause` (above); `CorruptionKind` (the `Corrup
 
 - With the feature `engine` (off by default, and outside the promise of section 20): `store_io::engine` is the generic engine (`engine::Store<P>` and friends) over any `Platform`, including the deterministic simulator used by store-io's own tests; `NativePlatform` names the backend; `store.engine()`, `Store::from` and `engine::Store::from` go between a `Store` and the engine's.
 - The native backend is `store_io_win::WinPlatform` on Windows and `store_io_posix::PosixPlatform` on Linux and macOS. On macOS the store's class needs an internal device (DiskArbitration and IOKit; `DeviceNotInternal` otherwise), every flush is `F_FULLFSYNC`, and nothing is power-safe ([Platforms](./PLATFORMS.md), section 5). On other targets only the shared types compile.
-- The engine layer: `Store::submitter(SubmitterConfig)` returns a `Submitter`, which keeps many operations in flight from one thread with owned buffers and completion tags ([GUIDE section 13](GUIDE.md#13-many-operations-from-one-thread-the-submitter)). Its types are in `store_io::submit`:
+- The submitter: `Store::submitter(SubmitterConfig)` returns a `Submitter`, which keeps many operations in flight from one thread with owned buffers and completion tags ([GUIDE section 13](GUIDE.md#13-many-operations-from-one-thread-the-submitter)). Its types are in `store_io::submit`:
   - `SubmitterConfig`, `MAX_DEPTH`;
   - `WriteMode` (`Plain`, `Durable`);
   - `Completion` (tag, buffer, outcome), `Completions`, `Done` (`Written`, `Read`, `Synced`, `Flushed`), `Written` (ticket and receipt), `Rejected` (error and buffer; end a pattern on it with `..`);
@@ -585,7 +585,7 @@ Outside it too is all that the feature `engine` adds: `store_io::engine`, `Nativ
 
 A type of those crates that `store-io` exports is covered as exported there, with every method it gives you: `AppendRegion`, `Submitter` and `StoreOptions` are the engine's own types under `store-io`'s name.
 
-`dev/api.txt` lists all that is covered, every item with its signature, on Windows, Linux and macOS. `dev/tools/api_names.py` writes it from the compiler's own output, and CI fails when the code and the file differ, or when a signature names a type of ours you could not name. What it names and you never do: the platform layer's traits, as bounds on the parameter that names like `AppendRegion` fix.
+`dev/api.txt` lists all that is covered, every item with its signature, on Windows, Linux and macOS. `dev/tools/api_names.py` writes it from the compiler's own output, and CI fails when the code and the file differ, or when a signature names a type of ours you could not name. What it names and you never do: the bounds on the parameters that names like `AppendRegion` and `ReasonSet` fix. What is hidden from the documentation (`#[doc(hidden)]`: a few hooks for store-io's own tests) is in neither the list nor the promise.
 
 ### Types that may gain members
 

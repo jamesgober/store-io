@@ -18,8 +18,8 @@ use crate::{
     WriteTicket,
 };
 
-/// The native platform on the kernel interface `tier` asks for (D-082;
-/// only Linux has a choice).
+/// The native platform on the kernel interface `tier` asks for (only
+/// Linux has a choice).
 fn platform(tier: LinuxTier) -> Result<NativePlatform, Error> {
     #[cfg(target_os = "linux")]
     {
@@ -62,7 +62,7 @@ pub type PageBatch = store_io_engine::PageBatch<NativePlatform>;
 /// Space set aside for provisioning (see [`store_io_engine::Reservation`]).
 pub type Reservation = store_io_engine::Reservation<NativePlatform>;
 /// Many reads and writes in flight from one thread, without blocking (see
-/// [`store_io_engine::Submitter`]); from [`Store::submitter`](store_io_engine::Store::submitter).
+/// [`store_io_engine::Submitter`]); from [`Store::submitter`].
 pub type Submitter = store_io_engine::Submitter<NativePlatform>;
 /// A region's bytes in order as owned chunks (`read_stream` on a region).
 pub type ReadStream = store_io_engine::ReadStream<NativePlatform>;
@@ -340,13 +340,13 @@ impl Store {
     ///
     /// `NotFound(Region)` if `id` names no unavailable entry (a usable
     /// region is released with `release`); `NotWritten(Overlap)`, naming a
-    /// region whose open-time verdict rests on this entry (spec §9 step 4:
+    /// region whose open-time verdict rests on this entry (section 15 of `docs/FORMAT.md`:
     /// a live region it supersedes, which may read another's bytes, or an
     /// unavailable one it demoted by an overlap or a name): the entry stays
     /// while that region does (repair a demoted one first; a superseded
     /// one is read-only and cannot be released: the way out is a copy of
     /// the store that leaves unavailable entries out, `copy_store`'s
-    /// `accept_stale_pages`, v0.5 E6 C4); `NotWritten(Frozen)` also for a page holding an entry
+    /// `accept_stale_pages`); `NotWritten(Frozen)` also for a page holding an entry
     /// past its own write that would be kept (repair that one first, when
     /// it can be: one that supersedes a live region cannot, and two on one
     /// page block each other; the way out is then the copy);
@@ -360,7 +360,7 @@ impl Store {
         self.0.release_unavailable(id)
     }
 
-    /// Accepts the rollback of stale table pages (spec §12): for each page
+    /// Accepts the rollback of stale table pages (section 20 of `docs/FORMAT.md`): for each page
     /// of `pages` that is Unconfirmed (`report().metadata.stale_pages`),
     /// its winner is rewritten byte for byte into its failed slot (even an
     /// unreadable one: writing usually remaps the sector) at the next
@@ -494,7 +494,7 @@ impl Store {
 
     /// The oldest operation still in flight on the store's queues (shared,
     /// parallel and flush), among its writes and flushes made without a
-    /// queue (D-184), and on its submitters, or `None` when all are idle. O(queues + submitters), no I/O; reads the platform's coarse
+    /// queue, and on its submitters, or `None` when all are idle. O(queues + submitters), no I/O; reads the platform's coarse
     /// clock once. A submitter's operation counts until its completion is
     /// processed by `reap` or `wait`, a read stream's until `next()`
     /// collects it.
@@ -533,7 +533,7 @@ impl Store {
     }
 
     /// Keeps this store's device group's commits active until the hold
-    /// drops (PLANNING R5.4), so background work on the device (scans,
+    /// drops, so background work on the device (scans,
     /// copies, background `Submitter`s, of this store or another on the
     /// device) stays paced at one piece in flight per call. For a layer
     /// that commits rarely but needs every commit fast: it holds one while
@@ -581,10 +581,8 @@ impl Store {
 
     /// Worker threads in the submit pool that runs this store's page batches
     /// and large reads concurrently, once this store's first such call has
-    /// started its parallel queues (the pool may have been started earlier by
-    /// another store on the same platform, and stays `None` if they could
-    /// not be started);
-    /// `None` before that, or on a backend that needs no pool (IOCP, the
+    /// started its parallel queues (and still `None` if they could not be
+    /// started); `None` before that, or on a backend that needs no pool (IOCP, the
     /// simulator).
     #[must_use]
     pub fn submit_pool_threads(&self) -> Option<usize> {
@@ -598,7 +596,7 @@ impl Store {
     }
 
     /// Regions the region table names that open could not use, with the
-    /// reason (D-090), less any repaired since. Empty for a healthy store.
+    /// reason, less any repaired since. Empty for a healthy store.
     /// Their names stay reserved.
     #[must_use]
     pub fn unavailable_regions(&self) -> Vec<UnavailableRegion> {
@@ -606,7 +604,7 @@ impl Store {
     }
 
     /// Whether allocation is frozen now (format 2: a table page is stale
-    /// or lost; spec §9 step 2): no provisioning, no growth beyond
+    /// or lost: section 14 of `docs/FORMAT.md`): no provisioning, no growth beyond
     /// capacity, no release, no repair. `report().metadata.frozen` is what
     /// the open found.
     #[must_use]
@@ -658,7 +656,7 @@ impl Store {
     }
 
     /// Gives the container blocks of its own where it shares them with
-    /// another file (a reflink copy, a range clone; D-198), the bytes
+    /// another file (a reflink copy, a range clone), the bytes
     /// unchanged: later overwrites there no longer allocate. A store whose
     /// open found sharing ([`StoreReport::shared`])
     /// runs at `FlushRequired` at most; after an unshare that reports
@@ -754,7 +752,7 @@ impl StoreSet {
     }
 
     /// Whether stores `i` and `j` share no physical device, read afresh
-    /// (`Platform::device_identity`: a volume moved online changes it): false
+    /// (a volume moved online changes it): false
     /// when either identity is incomplete.
     ///
     /// # Panics
@@ -765,8 +763,8 @@ impl StoreSet {
         self.set.distinct(i, j)
     }
 
-    /// Writes `bytes` once into each of `regions`, a copy on each device
-    /// (API-10): one result per copy, in `regions`' order. The copies are
+    /// Writes `bytes` once into each of `regions`, a copy on each device:
+    /// one result per copy, in `regions`' order. The copies are
     /// written one after another, in set order, each by its store's own
     /// blocking append (one lane held at a time, so dittos naming stores in
     /// different orders cannot deadlock); a copy's failure is its store's
@@ -1204,9 +1202,9 @@ fn io(op: Op, raw: OsError) -> Error {
 ///
 /// With [`CopyOptions::share`] the regions' data shares the source's blocks
 /// where the file system can (a reflink copy: Linux XFS with reflink,
-/// btrfs; D-198). Fast and nearly free of space, but both stores then share
+/// btrfs). Fast and nearly free of space, but both stores then share
 /// blocks: on XFS each one's next writable open runs it at `FlushRequired`
-/// at most until [`Store::unshare`](store_io_engine::Store::unshare), and
+/// at most until [`Store::unshare`], and
 /// the copy is no protection against losing the source's media (its shared
 /// data is never read). See [`store_io_engine::copy_store`] for when blocks
 /// are shared.
@@ -1264,7 +1262,7 @@ pub fn copy_store(
 
 /// Puts the copy in `copy_dir`, made by [`copy_store`] from the store in
 /// `source_dir`, in the source's place, in one rename, only if neither
-/// store changed since the copy was made (copy-and-swap, PLANNING R5.7).
+/// store changed since the copy was made (copy-and-swap).
 /// The store under the source's name then has the copy's volume id.
 /// [`SwapOptions::expect`] (the copy's report, where the caller has it)
 /// must be this copy's; a copy with losses is swapped in only with
@@ -1308,10 +1306,10 @@ pub fn swap_into(
 ///
 /// # Errors
 ///
-/// As [`store_io_engine::FileSink::create`]: `NotFound` if `dir` does not
+/// As [`store_io_engine::file_sink`]: `NotFound` if `dir` does not
 /// exist, `NotWritten(InvalidOptions)` if it is not empty, `Io`.
 pub fn file_sink(dir: impl AsRef<Path>, opts: FileSinkOptions) -> Result<FileSink, Error> {
-    store_io_engine::FileSink::create(platform(opts.store.linux_tier)?, path_of(&dir), opts)
+    store_io_engine::file_sink(platform(opts.store.linux_tier)?, path_of(&dir), opts)
 }
 
 /// A source reading back the export a [`file_sink`] wrote into `dir`, for
@@ -1320,10 +1318,10 @@ pub fn file_sink(dir: impl AsRef<Path>, opts: FileSinkOptions) -> Result<FileSin
 ///
 /// # Errors
 ///
-/// As [`store_io_engine::FileSource::open`]: `NotFound` if `dir` does not
+/// As [`store_io_engine::file_source`]: `NotFound` if `dir` does not
 /// exist, `Corruption` if it holds no `regions.info`, `Io`.
 pub fn file_source(dir: impl AsRef<Path>, opts: FileSourceOptions) -> Result<FileSource, Error> {
-    store_io_engine::FileSource::open(platform(opts.store.linux_tier)?, path_of(&dir), opts)
+    store_io_engine::file_source(platform(opts.store.linux_tier)?, path_of(&dir), opts)
 }
 
 /// Imports an export into a new store in `to`, whose directory must hold
@@ -1373,13 +1371,13 @@ pub fn import(
 ///
 /// # Errors
 ///
-/// As [`store_io_engine::StoreSink::create`]: `AlreadyExists` if a store
+/// As [`store_io_engine::store_sink`]: `AlreadyExists` if a store
 /// is in `to`, `Locked` while another copy, import or sink into it runs,
 /// `Io`. After an export into it that ended `AlreadyExists` or
 /// `DurabilityUnknown`, as for [`copy_store`]: the store is not proved to
 /// be there; export again into another, empty directory.
 pub fn store_sink(to: impl AsRef<Path>, opts: StoreSinkOptions) -> Result<StoreSink, Error> {
-    store_io_engine::StoreSink::create(platform(opts.store.linux_tier)?, path_of(&to), opts)
+    store_io_engine::store_sink(platform(opts.store.linux_tier)?, path_of(&to), opts)
 }
 
 /// Probes the device under the existing directory `dir`: the evidence

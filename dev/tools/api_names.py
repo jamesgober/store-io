@@ -13,6 +13,7 @@ traits. Exits 1 if
   is not in ALLOWED;
 - an enum or a literal struct is closed to growth and not in CLOSED, or a
   variant's fields are fixed and it is not in FIXED;
+- a method takes a platform, which only the feature `engine` can name;
 - a public method of the engine's Store, StoreSet or Directory has no
   method of that name on the crate's own type.
 
@@ -33,6 +34,7 @@ def arg(name, default):
 
 OUT = arg("--target-dir", os.path.join(ROOT, "target", "api"))
 TOOLCHAIN = arg("--toolchain", "nightly")
+RUSTC = "64a965e90"  # what nightly-2026-05-12 is, as CI has it
 LIST = os.path.join(ROOT, "dev", "api.txt")
 TARGETS = {
     "windows": "x86_64-pc-windows-msvc",
@@ -95,8 +97,8 @@ WRAPS = {
     "store_io_engine::directory::Directory": "store_io::Directory",
 }
 # Compiler-made impls a caller can rely on.
-AUTO = {"Send", "Sync", "Unpin"}
-SKIP_IMPL = {"StructuralPartialEq", "Freeze", "RefUnwindSafe", "UnwindSafe", "UnsafeUnpin"}
+AUTO = {"Send", "Sync", "Unpin", "UnwindSafe", "RefUnwindSafe"}
+SKIP_IMPL = {"StructuralPartialEq", "Freeze", "UnsafeUnpin"}
 
 
 def inner(it):
@@ -250,13 +252,19 @@ class Api:
 
     def impl(self, c, x, name):
         if x["trait"] is None:
+            # Methods of one instance alone (`MissingSet<Reason>`, say).
+            args = (x["for"]["resolved_path"].get("args") or {}).get("angle_bracketed", {}).get("args", [])
+            only = any("generic" not in a["type"] for a in args if "type" in a)
+            on = f"  (on {self.show(c, x['for'], name)})" if only else ""
             for m in x["items"]:
                 mi = self.item(c, m)
                 if mi["visibility"] != "public":
                     continue
                 if "function" in mi["inner"]:
                     self.methods.setdefault(name, set()).add(mi["name"])
-                    self.lines.add(self.fn(c, mi, f"{name}::{mi['name']}"))
+                    self.lines.add(self.fn(c, mi, f"{name}::{mi['name']}") + on)
+                    if any(t == {"generic": "P"} for _, t in mi["inner"]["function"]["sig"]["inputs"]):
+                        self.bad.append(f"takes a platform, which no caller can name: {name}::{mi['name']}")
                 else:
                     self.lines.add(f"const {name}::{mi['name']}: {self.show(c, mi['inner']['assoc_const']['type'], name)}")
             return
@@ -266,7 +274,7 @@ class Api:
         where = f"impl {t} for {name}"
         args = self.args(c, x["trait"].get("args"), where)
         self.lines.add(f"impl {'!' if x['is_negative'] else ''}{t}{args} for {self.show(c, x['for'], where)}"
-                       + ("" if x["is_synthetic"] else self.wheres(c, x["generics"], where)))
+                       + self.wheres(c, x["generics"], where))
         if t == "Deref":
             self.bad.append(f"a Deref: {name}: every method it reaches is in the promise")
         for m in x["items"]:
@@ -387,6 +395,8 @@ class Api:
                         self.bad.append(f"not on {name}: {k}::{m['name']}")
 
 
+if RUSTC not in subprocess.check_output(["rustc", "+" + TOOLCHAIN, "-V"], text=True):
+    print(f"note: {TOOLCHAIN} is not the nightly CI compares with ({RUSTC}): a difference may be the compiler's")
 apis = {os_: Api(t) for os_, t in TARGETS.items()}
 listing = []
 for line in sorted(set().union(*(a.lines for a in apis.values()))):

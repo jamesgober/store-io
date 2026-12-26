@@ -729,16 +729,25 @@ impl<P: Platform> core::fmt::Debug for FileSink<P> {
     }
 }
 
+/// A sink writing into the directory at `dir`, which must exist and be
+/// empty (it never creates one).
+///
+/// # Errors
+///
+/// `NotFound(Store)` if the directory does not exist,
+/// `NotWritten(InvalidOptions)` if it is not empty, `Io` if it cannot
+/// be opened or listed.
+pub fn file_sink<P: Platform>(
+    platform: P,
+    dir: &Path,
+    opts: FileSinkOptions,
+) -> Result<FileSink<P>, Error> {
+    FileSink::create(platform, dir, opts)
+}
+
 impl<P: Platform> FileSink<P> {
-    /// A sink writing into the directory at `dir`, which must exist and be
-    /// empty (it never creates one).
-    ///
-    /// # Errors
-    ///
-    /// `NotFound(Store)` if the directory does not exist,
-    /// `NotWritten(InvalidOptions)` if it is not empty, `Io` if it cannot
-    /// be opened or listed.
-    pub fn create(platform: P, dir: &Path, opts: FileSinkOptions) -> Result<Self, Error> {
+    /// See [`file_sink`].
+    fn create(platform: P, dir: &Path, opts: FileSinkOptions) -> Result<Self, Error> {
         let d = platform.open_dir(dir, false).map_err(|raw| {
             if store_io_core::errno::is_not_found(raw) {
                 Error::not_found(Named::Store)

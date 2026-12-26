@@ -160,15 +160,24 @@ impl<P: Platform> core::fmt::Debug for FileSource<P> {
     }
 }
 
+/// A source reading the export in the directory at `dir`.
+///
+/// # Errors
+///
+/// `NotFound(Store)` if the directory does not exist,
+/// `Corruption(Metadata)` if it holds no `regions.info` (not a finished
+/// export), `Io` if it cannot be opened or probed.
+pub fn file_source<P: Platform>(
+    platform: P,
+    dir: &Path,
+    opts: FileSourceOptions,
+) -> Result<FileSource<P>, Error> {
+    FileSource::open(platform, dir, opts)
+}
+
 impl<P: Platform> FileSource<P> {
-    /// A source reading the export in the directory at `dir`.
-    ///
-    /// # Errors
-    ///
-    /// `NotFound(Store)` if the directory does not exist,
-    /// `Corruption(Metadata)` if it holds no `regions.info` (not a finished
-    /// export), `Io` if it cannot be opened or probed.
-    pub fn open(platform: P, dir: &Path, opts: FileSourceOptions) -> Result<Self, Error> {
+    /// See [`file_source`].
+    fn open(platform: P, dir: &Path, opts: FileSourceOptions) -> Result<Self, Error> {
         let d = platform.open_dir(dir, false).map_err(|raw| {
             if is_not_found(raw) {
                 Error::not_found(Named::Store)

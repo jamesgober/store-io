@@ -15,9 +15,8 @@ use std::sync::{Arc, Mutex};
 
 use store_io_core::error::Error;
 use store_io_engine::{
-    CopyOptions, FileSink, FileSinkOptions, FileSource, FileSourceOptions, ImportOptions,
-    NodePlacement, NumaPolicy, Registrar, Store, StoreOptions, StoreSink, StoreSinkOptions,
-    copy_store, import, test_hook,
+    CopyOptions, FileSinkOptions, FileSourceOptions, ImportOptions, NodePlacement, NumaPolicy,
+    Registrar, Store, StoreOptions, StoreSinkOptions, copy_store, import, test_hook,
 };
 use store_io_platform::Platform;
 use store_io_sim::world::EIO;
@@ -393,7 +392,8 @@ fn test_an_imported_store_is_placed_and_registered_as_its_options_ask() {
     let (s, one) = a_source(&p);
     drop(p.open_dir(Path::new("/out"), true).unwrap());
     let mut files =
-        FileSink::create(p.clone(), Path::new("/out"), FileSinkOptions::default()).unwrap();
+        store_io_engine::file_sink(p.clone(), Path::new("/out"), FileSinkOptions::default())
+            .unwrap();
     assert!(s.export(&mut files).unwrap().complete);
     drop(files);
     let before = p.with_world(|w| w.thread_node_calls()).len();
@@ -401,7 +401,7 @@ fn test_an_imported_store_is_placed_and_registered_as_its_options_ask() {
     let mut opts = StoreSinkOptions::default();
     let rec;
     (opts.store, rec) = told();
-    let mut sink = StoreSink::create(p.clone(), Path::new("/b"), opts).unwrap();
+    let mut sink = store_io_engine::store_sink(p.clone(), Path::new("/b"), opts).unwrap();
     assert!(s.export(&mut sink).unwrap().complete);
     drop(sink);
     assert_eq!(registered(&rec), one, "StoreSink");
@@ -411,7 +411,8 @@ fn test_an_imported_store_is_placed_and_registered_as_its_options_ask() {
     let rec;
     (opts.store, rec) = told();
     let mut src =
-        FileSource::open(p.clone(), Path::new("/out"), FileSourceOptions::default()).unwrap();
+        store_io_engine::file_source(p.clone(), Path::new("/out"), FileSourceOptions::default())
+            .unwrap();
     let _report = import(p.clone(), Path::new("/c"), &mut src, opts).unwrap();
     assert_eq!(registered(&rec), one, "import");
     assert_eq!(p.with_world(|w| w.thread_node_calls()).len(), before + 2);

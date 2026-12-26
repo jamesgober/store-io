@@ -31,8 +31,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use store_io_engine::{
-    ExportOptions, ExportSink, FileSink, FileSinkOptions, FileSource, FileSourceOptions,
-    ImportSource, StoreSink, StoreSinkOptions,
+    ExportOptions, ExportSink, FileSinkOptions, FileSource, FileSourceOptions, ImportSource,
+    StoreSinkOptions,
 };
 
 use super::gates::{Row, f};
@@ -335,7 +335,8 @@ fn file_once(ctx: &Ctx, store: &SioStore) -> Result<(f64, std::path::PathBuf), S
     o.store = ctx.opts.clone();
     let t = Instant::now();
     let platform = sio::platform(&ctx.opts)?;
-    let mut sink = FileSink::create(platform, &dir, o).map_err(|e| sioerr("FileSink", &e))?;
+    let mut sink =
+        store_io_engine::file_sink(platform, &dir, o).map_err(|e| sioerr("FileSink", &e))?;
     run(store, &mut sink)?;
     let secs = t.elapsed().as_secs_f64();
     drop(sink);
@@ -351,7 +352,8 @@ fn store_once(ctx: &Ctx, store: &SioStore) -> Result<f64, String> {
     o.store = ctx.opts.clone();
     let t = Instant::now();
     let platform = sio::platform(&ctx.opts)?;
-    let mut sink = StoreSink::create(platform, &dir, o).map_err(|e| sioerr("StoreSink", &e))?;
+    let mut sink =
+        store_io_engine::store_sink(platform, &dir, o).map_err(|e| sioerr("StoreSink", &e))?;
     run(store, &mut sink)?;
     let whole = sink.is_complete();
     drop(sink);
@@ -386,7 +388,8 @@ fn check(ctx: &Ctx, dir: &Path, names: &BTreeMap<String, u64>) -> Result<(), Str
     let mut o = FileSourceOptions::default();
     o.store = ctx.opts.clone();
     let platform = sio::platform(&ctx.opts)?;
-    let mut src = FileSource::open(platform, dir, o).map_err(|e| sioerr("FileSource", &e))?;
+    let mut src =
+        store_io_engine::file_source(platform, dir, o).map_err(|e| sioerr("FileSource", &e))?;
     let h = src.header().map_err(|e| format!("the header: {e:?}"))?;
     if h.region_count as usize != names.len() {
         return Err(format!(

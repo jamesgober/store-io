@@ -31,7 +31,7 @@
 
 use std::time::{Duration, Instant};
 
-use store_io::engine::{SubmitterConfig, WriteMode};
+use store_io::submit::{SubmitterConfig, WriteMode};
 use store_io::{
     Error, IoClass, IoInterface, LinuxTier, NotWrittenCause, PageRegion, Store, StoreOptions,
     Submitter, Trust,

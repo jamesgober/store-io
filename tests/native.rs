@@ -74,11 +74,17 @@ fn dir_opts(opts: &StoreOptions) -> DirectoryOptions {
 #[test]
 fn test_directory_open_makes_no_directory() {
     let t = TempDir::new("diropen");
+    let (opts, _) = options_for(t.path());
     let at = t.path().join("absent");
     assert!(matches!(Directory::open(&at), Err(Error::NotFound { .. })));
     assert!(!at.exists());
-    drop(Directory::open_with(&at, DirectoryOptions::default().with_create(true)).unwrap());
-    assert!(at.is_dir() && Directory::open(&at).is_ok());
+    drop(Directory::open_with(&at, dir_opts(&opts).with_create(true)).unwrap());
+    assert!(at.is_dir());
+    let d = Directory::open_with(&at, dir_opts(&opts)).unwrap();
+    d.replace("A", b"1").unwrap();
+    d.sync().unwrap();
+    assert_eq!(d.decision().map(|x| x.class), d.class());
+    assert!(d.class().is_some());
 }
 
 /// What `docs/API.md`, section 20, promises of the traits a caller
@@ -135,6 +141,139 @@ fn test_a_sink_and_a_source_may_borrow_and_stay_on_their_thread() {
     .unwrap_err();
     assert_eq!(e.source, Some(SinkError::Other(7)));
     assert_eq!(calls.get(), 2);
+}
+
+/// The calls of `Store` that no other test here makes: each does what its
+/// name says, not what a neighbour's does.
+#[test]
+fn test_the_stores_own_calls() {
+    use store_io::{ExportOptions, FileSinkOptions, RegionOptions, ShadowOptions};
+    let t = TempDir::new("calls");
+    let (opts, _) = options_for(t.path());
+    let sized = |n: u64| RegionOptions::default().with_size(n);
+    let path = t.path().join("s");
+    let s = Store::create(&path, opts.clone().with_region_defaults(sized(1 << 20))).unwrap();
+    assert_eq!(s.volume(), s.report().volume);
+    let log = s.provision_append_region_default("log").unwrap();
+    let log2 = s
+        .provision_append_region_with("log2", sized(2 << 20))
+        .unwrap();
+    let pages = s.provision_page_region_default("pages").unwrap();
+    assert_eq!(
+        [log.len(), log2.len(), pages.len()],
+        [1 << 20, 2 << 20, 1 << 20]
+    );
+    let shadow = ShadowOptions::new(16);
+    drop(s.provision_shadow_region_with("shadow", shadow).unwrap());
+    let kind = |n: &str| {
+        s.regions()
+            .into_iter()
+            .find(|r| r.name == n)
+            .map(|r| r.kind)
+    };
+    assert_eq!(kind("log2"), Some(RegionKind::Append));
+    assert_eq!(kind("pages"), Some(RegionKind::Page));
+    assert_eq!(kind("shadow"), Some(RegionKind::Shadow));
+    // A region takes its data area and what the format puts around it.
+    let extent = s.extent_of(1 << 20).unwrap();
+    assert!(extent > 1 << 20 && extent < 2 << 20, "{extent}");
+    s.set_cap(9, Some(1));
+    let capped = s.reserve(1 << 20, 9);
+    assert!(matches!(capped, Err(Error::NoSpace { .. })), "{capped:?}");
+    s.set_cap(9, None);
+    drop(s.reserve(1 << 20, 9).unwrap());
+    let block = vec![7u8; 4096];
+    let _receipt = pages
+        .write_durable(pages.pos(4096).unwrap(), &block)
+        .unwrap();
+    let range = pages.stream_range(4096..8192).unwrap();
+    let read: Vec<u8> = s
+        .prefetch(&[range], store_io::StreamOptions::default())
+        .unwrap()
+        .flat_map(|c| c.unwrap().bytes().to_vec())
+        .collect();
+    assert_eq!(read, block);
+    let to = t.path().join("export");
+    std::fs::create_dir(&to).unwrap();
+    let file_opts = FileSinkOptions::default();
+    let mut sink = store_io::file_sink(&to, file_opts).unwrap();
+    let only = ExportOptions::default().with_regions(vec!["pages".to_owned()]);
+    let r = s.export_with(&mut sink, only).unwrap();
+    assert!(r.complete);
+    assert_eq!(r.regions, 1);
+    assert!(s.repairs().is_empty());
+    let _counts = s.observe();
+    assert!(s.poisoned().is_none());
+    s.poison();
+    assert!(s.poisoned().is_some());
+    assert!(matches!(
+        log.append_durable(b"x"),
+        Err(Error::Poisoned { .. })
+    ));
+}
+
+/// A set's calls that take a region, a position and dependencies.
+#[test]
+fn test_the_sets_own_calls() {
+    use store_io::submit::{Done, SubmitterConfig, WriteMode};
+    let t = TempDir::new("setcalls");
+    let (opts, _) = options_for(t.path());
+    let make = |n: &str| Store::create(t.path().join(n), opts.clone()).unwrap();
+    let (a, b) = (make("a"), make("b"));
+    let data = a.provision_append_region("data", 1 << 20).unwrap();
+    let more = a.provision_page_region("more", 1 << 20).unwrap();
+    let log = b.provision_append_region("log", 1 << 20).unwrap();
+    let pages = b.provision_page_region("pages", 1 << 20).unwrap();
+    let set = store_io::StoreSet::new([a.clone(), b.clone()]).unwrap();
+    let (_at, dep) = data.append_durable(&[1; 4096]).unwrap();
+    let at = |n: u64| pages.pos(n * 4096).unwrap();
+    let ticket = set.write_after(&pages, &[dep], at(1), &[3; 4096]).unwrap();
+    let _receipts = set.barrier(&[&ticket]).unwrap();
+    let mut sub = b.submitter(SubmitterConfig::default()).unwrap();
+    let filled = |sub: &store_io::Submitter, v: u8| {
+        let mut buf = sub.take_buf(4096).unwrap();
+        buf.as_mut_slice().fill(v);
+        buf
+    };
+    let buf = filled(&sub, 4);
+    let durable = WriteMode::Durable;
+    set.submit_write_after(&mut sub, &pages, &[dep], at(2), buf, durable, 41)
+        .unwrap();
+    let buf = filled(&sub, 5);
+    let _pos = set
+        .submit_append_after(&mut sub, &log, &[dep], buf, durable, 42)
+        .unwrap();
+    let mut tags = Vec::new();
+    while tags.len() < 2 {
+        for c in sub.wait(1).unwrap() {
+            assert!(matches!(c.outcome, Ok(Done::Written(_))), "{:?}", c.outcome);
+            tags.push(c.tag);
+        }
+    }
+    tags.sort_unstable();
+    assert_eq!(tags, [41, 42]);
+    let mut got = vec![0u8; 3 * 4096];
+    pages.read(at(0), &mut got).unwrap();
+    assert!(got[4096..8192].iter().all(|&x| x == 3));
+    assert!(got[8192..].iter().all(|&x| x == 4));
+    // Recycled since: only the set, which knows both stores, can tell.
+    let data = data.recycle().unwrap();
+    let stale = |r: Result<store_io::WriteTicket, Error>| match r.unwrap_err() {
+        Error::NotWritten { cause, .. } => cause == store_io::NotWrittenCause::StaleGeneration,
+        _ => false,
+    };
+    assert!(stale(set.write_after(&pages, &[dep], at(0), &[7; 4096])));
+    assert!(stale(set.append_after(&log, &[dep], &[7; 4096])));
+    drop(data);
+    // One device under both: no second copy to rely on.
+    let both = [(&pages, at(3)), (&more, more.pos(0).unwrap())];
+    assert!(matches!(
+        set.ditto_pages(&both, &[6; 4096]),
+        Err(Error::NotWritten {
+            cause: store_io::NotWrittenCause::SameDevice,
+            ..
+        })
+    ));
 }
 
 /// A set gives back the stores it was made of, as the facade's own type.

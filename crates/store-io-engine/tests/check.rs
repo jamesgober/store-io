@@ -272,6 +272,13 @@ fn test_a_shadow_region_is_compared_by_what_it_serves() {
         // The same content under a newer version is no difference.
         assert_eq!(c.limits, [CheckLimit::OpenedSince]);
     }
+    // Another root alone, no page written: the data area is the same.
+    let p = copied(9023);
+    let s = open(&p);
+    let tree = s.shadow_region("tree").unwrap();
+    tree.begin().unwrap().commit_at(b"toor", 5).unwrap();
+    drop((tree, s));
+    assert_eq!(said(&p), ["tree: another root or log position"]);
     // The same page committed again: another version, another place, the
     // same content.
     let p = copied(9022);

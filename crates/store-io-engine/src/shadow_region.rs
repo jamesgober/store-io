@@ -451,14 +451,14 @@ where
         Ok(())
     }
 
-    /// Calls `f` with the entry naming each page this version reaches, the
-    /// tree's own pages included, every tree page checked on the way. The
-    /// data pages are not read.
+    /// Calls `f` with the entry naming each data page this version holds,
+    /// every tree page read and checked on the way. The data pages are not
+    /// read.
     ///
     /// # Errors
     ///
     /// Those of [`Self::read`] for a tree page.
-    pub(crate) fn each_named(&self, mut f: impl FnMut(Entry)) -> Result<(), Error> {
+    pub(crate) fn each_data_page(&self, mut f: impl FnMut(Entry)) -> Result<(), Error> {
         let _pass = self
             .state
             .gate
@@ -469,14 +469,12 @@ where
             if !dir.written() {
                 continue;
             }
-            f(*dir);
             let maps_at = u64::from(d) * u64::from(e);
             let span = self.span(maps_at * u64::from(e), u64::from(e) * u64::from(e));
             for (k, map) in (0u32..).zip(self.tree_entries(Level::Directory, d, *dir, span)?) {
                 if !map.written() {
                     continue;
                 }
-                f(map);
                 let m = d * e + k;
                 let span = self.span(u64::from(m) * u64::from(e), u64::from(e));
                 self.tree_entries(Level::Map, m, map, span)?

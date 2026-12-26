@@ -751,15 +751,11 @@ impl CopyCheck {
         };
         // Before the streams, whose buffers these reads would wait for.
         let (mut sums, mut again) = (Vec::new(), Vec::new());
-        for (i, pair) in pairs.iter().enumerate() {
-            let s = match pair[0].r.kind {
-                RegionKind::Shadow => page_sums(copy, &pair[0])?,
+        for pair in pairs {
+            sums.push(match pair[0].r.kind {
+                RegionKind::Shadow => Some(page_sums(copy, &pair[0])?),
                 _ => None,
-            };
-            if s.is_none() && pair[0].r.kind == RegionKind::Shadow {
-                again.push(i);
-            }
-            sums.push(s);
+            });
         }
         let opts = StreamOptions::default;
         let mut a = Reader::new(copy.stream_of(parts(0), opts(), first, false)?);
@@ -895,12 +891,12 @@ where
 /// The checksums a shadow region's pages are named by, against those of the
 /// bytes that lie there, for a region read in physical order: the tree names
 /// its pages in logical order, so both sides are summed, page by page, as
-/// numbers that depend on the place and the checksum. Equal sums: every page
-/// the root reaches passes (a chance of about 2^-64 otherwise). They take a
+/// numbers that depend on the place and the checksum. Equal sums: every data
+/// page the root reaches passes (a chance of about 2^-64 otherwise). They take a
 /// bit of memory a page.
 struct PageSums {
     page: u64,
-    /// The physical pages the root reaches.
+    /// The physical pages that hold the root's data pages.
     reached: Vec<u64>,
     named: u64,
     read: u64,
@@ -950,9 +946,10 @@ impl PageSums {
     }
 }
 
-/// What the tree of `s`'s shadow region `seen` names; `None` if a tree page
-/// fails its checks (the page walk then says where).
-fn page_sums<P: Platform>(s: &Store<P>, seen: &Seen) -> Result<Option<PageSums>, Error>
+/// The data pages the tree of `s`'s shadow region `seen` names, every tree
+/// page checked on the way. The open has checked them already: one that
+/// fails now is an error, as any read the device does not serve.
+fn page_sums<P: Platform>(s: &Store<P>, seen: &Seen) -> Result<PageSums, Error>
 where
     P::Queue: Send,
 {
@@ -973,16 +970,9 @@ where
         read: 0,
         crc: 0,
     };
-    let walked = snapshot(s, seen)?.each_named(|e| sums.name(e));
+    let walked = snapshot(s, seen)?.each_data_page(|e| sums.name(e));
     forget_tree(seen);
-    match walked {
-        Ok(()) => Ok(Some(sums)),
-        Err(Error::Corruption {
-            kind: CorruptionKind::Metadata,
-            ..
-        }) => Ok(None),
-        Err(e) => Err(e),
-    }
+    walked.map(|()| sums)
 }
 
 /// How two regions' bytes are compared.
@@ -1099,5 +1089,57 @@ fn refused(cause: NotWrittenCause) -> Error {
     Error::NotWritten {
         cause,
         ctx: ErrorContext::default(),
+    }
+}
+
+#[cfg(all(test, not(loom)))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use store_io_format::crc32c::crc32c;
+
+    use super::*;
+
+    /// The sums agree however the bytes are cut, and not for one bit
+    /// changed in a page named, nor for one page named elsewhere; a page no
+    /// root names counts for nothing.
+    #[test]
+    fn test_page_sums_hold_whatever_the_pieces() {
+        const PAGE: usize = 16;
+        let mut bytes: Vec<u8> = (0..PAGE * 70).map(|i| (i * 7 % 251) as u8).collect();
+        let entry = |bytes: &[u8], of: usize, at: u32| Entry {
+            version: 1,
+            physical: at,
+            crc32c: crc32c(&bytes[of * PAGE..][..PAGE]),
+        };
+        let sums = |entries: &[Entry]| {
+            let mut s = PageSums {
+                page: PAGE as u64,
+                reached: vec![0; 2],
+                named: 0,
+                read: 0,
+                crc: 0,
+            };
+            entries.iter().for_each(|e| s.name(*e));
+            s
+        };
+        let agrees = |mut s: PageSums, bytes: &[u8], piece: usize| {
+            for (i, b) in bytes.chunks(piece).enumerate() {
+                s.feed((i * piece) as u64, b);
+            }
+            s.named == s.read
+        };
+        let named = [69, 0, 3, 63, 64].map(|x| entry(&bytes, x, x as u32));
+        for piece in [1, 5, 16, 24, 48, 1000, PAGE * 70] {
+            assert!(agrees(sums(&named), &bytes, piece), "pieces of {piece}");
+        }
+        let moved = [entry(&bytes, 0, 3), entry(&bytes, 3, 0)];
+        assert!(!agrees(sums(&moved), &bytes, 24), "two pages swapped");
+        bytes[5 * PAGE] ^= 1;
+        assert!(agrees(sums(&named), &bytes, 24), "a page not named");
+        bytes[4 * PAGE - 1] ^= 1;
+        assert!(
+            !agrees(sums(&named), &bytes, 24),
+            "a named page's last byte"
+        );
     }
 }

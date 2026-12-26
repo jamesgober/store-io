@@ -150,7 +150,7 @@ fn order(i: usize) -> Vec<Shape> {
 
 /// The first 16 bytes of piece `at` of file `file` in a run marked `run`.
 fn mark(buf: &mut [u8], run: u64, file: usize, at: u64) {
-    buf[..8].copy_from_slice(&(run << 8 | file as u64).to_le_bytes());
+    buf[..8].copy_from_slice(&((run << 8) | file as u64).to_le_bytes());
     buf[8..16].copy_from_slice(&at.to_le_bytes());
 }
 

@@ -129,7 +129,7 @@ fn test_a_reservation_grows_the_container_once_and_provisioning_takes_from_it() 
     let p = SimPlatform::new(SimConfig::volatile(1203));
     let s = create(&p);
     let before = s.space();
-    let mut r = s.reserve(4 * MIB, 3).unwrap();
+    let mut r = s.reserve_for(3, 4 * MIB).unwrap();
     let grown = s.space();
     assert!(grown.container >= before.container + 4 * MIB);
     assert_eq!(grown.reserved, 4 * MIB);
@@ -166,7 +166,7 @@ fn test_a_reservation_survives_a_full_file_system() {
     };
     let p = SimPlatform::new(cfg);
     let s = create(&p);
-    let mut r = s.reserve(4 * MIB, 9).unwrap();
+    let mut r = s.reserve_for(9, 4 * MIB).unwrap();
     let mut filled = 0;
     let err = loop {
         assert!(filled < 64, "the file system never filled");

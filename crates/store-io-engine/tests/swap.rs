@@ -156,7 +156,7 @@ fn assert_swapped(p: &SimPlatform, copy_volume: [u8; 16]) {
     let mut got = vec![0u8; B as usize];
     pages.read(pages.pos(B).unwrap(), &mut got).unwrap();
     assert!(got.iter().all(|&b| b == 0xAB), "the page");
-    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), b"m");
+    assert_eq!(s.slot("manifest").unwrap().read().unwrap().unwrap(), b"m");
 }
 
 /// Nothing moved: the source in `DIR` with its own volume id, the copy and
@@ -235,7 +235,7 @@ fn test_a_format_1_source_is_swapped() {
     swap(&p, None, false).unwrap();
     assert_eq!(volume_in(&p, DIR), st.copy_volume);
     let s = open(&p);
-    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), b"m");
+    assert_eq!(s.slot("manifest").unwrap().read().unwrap().unwrap(), b"m");
 }
 
 /// A source whose other volume slot was never written (a crash before its

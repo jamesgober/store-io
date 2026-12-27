@@ -295,7 +295,7 @@ fn test_a_release_gives_back_the_whole_capacity() {
 fn test_a_release_takes_its_usage_off_the_tag() {
     let p = fresh(606);
     let s = open(&p);
-    let mut r = s.reserve(2 * (2 * B + CAP), 4).unwrap();
+    let mut r = s.reserve_for(4, 2 * (2 * B + CAP)).unwrap();
     let a = r.provision_page_region("a", CAP).unwrap();
     drop(r);
     let tag = |s: &Store<SimPlatform>| s.space().tags.iter().find(|t| t.tag == 4).copied().unwrap();

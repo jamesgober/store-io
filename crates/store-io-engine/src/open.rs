@@ -310,6 +310,7 @@ where
                 ),
                 header_at: [e.offset, e.offset + layout.block()],
                 header: Mutex::new(header),
+                maybe_older: std::sync::atomic::AtomicBool::new(false),
                 frontier,
                 positioned: std::sync::atomic::AtomicBool::new(false),
                 force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),

@@ -108,7 +108,7 @@ fn test_the_native_backend_swaps_a_copy_under_a_reader() {
     assert_eq!(page(&reader), 0x11, "the reader's old store");
     let s = Store::open_with(&src, opts.clone()).unwrap();
     assert_eq!(page(&s), 0x11);
-    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), [0x11]);
+    assert_eq!(s.slot("manifest").unwrap().read().unwrap().unwrap(), [0x11]);
     let _receipt = s
         .page_region("pages")
         .unwrap()

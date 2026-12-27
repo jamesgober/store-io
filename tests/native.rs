@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use store_io::{
-    CopyOptions, Directory, DirectoryOptions, DurabilityClass, Error, ReceiptLabel, RegionKind,
-    ScanItem, ShadowRegion, ShadowSnapshot, Store, StoreOptions, Trust,
+    CopyOptions, Directory, DirectoryOptions, DirectoryReceipt, DurabilityClass, Error,
+    ReceiptLabel, RegionKind, ScanItem, ShadowRegion, ShadowSnapshot, Store, StoreOptions, Trust,
 };
 
 struct TempDir(PathBuf);
@@ -160,7 +160,7 @@ fn test_the_stores_own_calls() {
         .unwrap();
     let pages = s.provision_page_region_default("pages").unwrap();
     assert_eq!(
-        [log.len(), log2.len(), pages.len()],
+        [log.size(), log2.size(), pages.size()],
         [1 << 20, 2 << 20, 1 << 20]
     );
     let shadow = ShadowOptions::new(16);
@@ -178,10 +178,10 @@ fn test_the_stores_own_calls() {
     let extent = s.extent_of(1 << 20).unwrap();
     assert!(extent > 1 << 20 && extent < 2 << 20, "{extent}");
     s.set_cap(9, Some(1));
-    let capped = s.reserve(1 << 20, 9);
+    let capped = s.reserve_for(9, 1 << 20);
     assert!(matches!(capped, Err(Error::NoSpace { .. })), "{capped:?}");
     s.set_cap(9, None);
-    drop(s.reserve(1 << 20, 9).unwrap());
+    drop(s.reserve_for(9, 1 << 20).unwrap());
     let bs = pages.block_size();
     let block = vec![7u8; bs as usize];
     let _receipt = pages.write_durable(pages.pos(bs).unwrap(), &block).unwrap();
@@ -232,9 +232,13 @@ fn test_the_sets_own_calls() {
     let at = |n: u64| pages.pos(n * bs as u64).unwrap();
     let ticket = set.write_after(&pages, &[dep], at(1), &page(3)).unwrap();
     let _receipts = set.barrier(&[&ticket]).unwrap();
-    let mut each = set.barrier_each(&[&ticket]).unwrap();
-    let _receipt = each.remove(0).unwrap();
-    assert!(each.is_empty(), "one result per ticket");
+    let each = set.barrier_each(&[&ticket]).unwrap();
+    assert_eq!(
+        (each.len(), each.succeeded()),
+        (1, 1),
+        "one result per ticket"
+    );
+    let _receipts = each.all().unwrap();
     let mut sub = b.submitter(SubmitterConfig::default()).unwrap();
     let filled = |sub: &store_io::Submitter, v: u8| {
         let mut buf = sub.take_buf(bs).unwrap();
@@ -336,7 +340,7 @@ fn test_store_round_trip_on_the_real_file_system() {
         .unwrap();
     let manifest = store.provision_slot("manifest").unwrap();
     manifest.commit(b"wal@0").unwrap();
-    let mut reservation = store.reserve(2 << 20, 9).unwrap();
+    let mut reservation = store.reserve_for(9, 2 << 20).unwrap();
     reservation
         .provision_page_region("tenant9", 1 << 20)
         .unwrap();
@@ -358,7 +362,7 @@ fn test_store_round_trip_on_the_real_file_system() {
         })
         .unwrap();
     assert_eq!(summary.unreadable, 0);
-    assert_eq!(summary.end, wal.len());
+    assert_eq!(summary.end, wal.size());
     let mut back = vec![0u8; big.len()];
     wal.read(big_pos.offset(), &mut back).unwrap();
     assert!(back == big, "large append round trip");
@@ -370,7 +374,10 @@ fn test_store_round_trip_on_the_real_file_system() {
 
     // Writable reopen: positions resume where the caller says.
     let store = Store::open_with(&path, opts).unwrap();
-    assert_eq!(store.slot("manifest").unwrap().read().unwrap(), b"wal@0");
+    assert_eq!(
+        store.slot("manifest").unwrap().read().unwrap().unwrap(),
+        b"wal@0"
+    );
     let wal = store.append_region("wal").unwrap();
     assert!(matches!(wal.append(b"x"), Err(Error::NotWritten { .. })));
     let end = big_pos.offset() + big.len() as u64;
@@ -450,7 +457,7 @@ fn test_releasing_a_region_leaves_its_neighbours_and_the_metadata_intact() {
             Err(Error::NotFound { .. })
         ));
         assert_eq!(
-            s.slot("manifest").unwrap().read().unwrap(),
+            s.slot("manifest").unwrap().read().unwrap().unwrap(),
             b"left,middle,right"
         );
         assert!(s.unavailable_regions().is_empty());
@@ -1196,7 +1203,7 @@ fn test_two_removes_racing_both_find_the_name_gone() {
         let removed = [&mine, &theirs].iter().filter(|r| r.is_ok()).count();
         for r in [&mine, &theirs] {
             assert!(
-                matches!(r, Ok(()) | Err(Error::NotFound { .. })),
+                matches!(r, Ok(_) | Err(Error::NotFound { .. })),
                 "round {round}: {r:?}"
             );
         }
@@ -1257,21 +1264,21 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
         let replaced = d.replace("m", &new);
         let removed = remover.join().unwrap();
         // A scanner may have the file open without sharing deletes.
-        let held = |r: &Result<(), Error>| {
+        let held = |r: &Result<DirectoryReceipt, Error>| {
             let busy = NotWrittenCause::NameBusy;
             cfg!(windows) && matches!(r, Err(Error::NotWritten { cause, .. }) if *cause == busy)
         };
         assert!(
-            matches!(removed, Ok(()) | Err(Error::NotFound { .. })) || held(&removed),
+            matches!(removed, Ok(_) | Err(Error::NotFound { .. })) || held(&removed),
             "round {round}: the remove {removed:?}"
         );
         let after = d.read("m");
         match (&replaced, &after) {
-            (Ok(()), Ok(b)) if *b == new => after_remove += 1,
+            (Ok(_), Ok(b)) if *b == new => after_remove += 1,
             // Neither took effect: the old file.
             (Err(_), Ok(b)) if held(&replaced) && held(&removed) && *b == old => busy += 1,
-            (Ok(()), Err(Error::NotFound { .. })) => first += 1,
-            (Ok(()), _) => panic!("round {round}: after a replace, {after:?}"),
+            (Ok(_), Err(Error::NotFound { .. })) => first += 1,
+            (Ok(_), _) => panic!("round {round}: after a replace, {after:?}"),
             (
                 Err(Error::NotWritten {
                     cause: NotWrittenCause::NameBusy,
@@ -1455,7 +1462,7 @@ fn test_a_copy_is_compared_with_its_source_before_the_source_goes() {
     assert!(same_contents(&source, &copy).unwrap());
     let pages = copy.page_region("pages").unwrap();
     let mut kept = vec![0; pages.block_size() as usize];
-    let last = pages.pos(pages.len() - kept.len() as u64).unwrap();
+    let last = pages.pos(pages.size() - kept.len() as u64).unwrap();
     pages.read(last, &mut kept).unwrap();
     pages.write_durable(last, &vec![1; kept.len()]).unwrap();
     assert!(!same_contents(&source, &copy).unwrap(), "a page");

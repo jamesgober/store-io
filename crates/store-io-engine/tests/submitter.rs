@@ -367,8 +367,8 @@ fn test_foreign_regions_and_buffers_are_refused() {
     let empty = sub.take_buf(0).unwrap();
     let r = sub.append(&wal, empty, WriteMode::Plain, 0).unwrap_err();
     assert!(is_cause(&r.error, NotWrittenCause::Empty));
-    assert_eq!(wal.tail(), 0);
-    assert_eq!(theirs.tail(), 0);
+    assert_eq!(wal.tail().unwrap(), 0);
+    assert_eq!(theirs.tail().unwrap(), 0);
     let buf = sub.take_buf(4096).unwrap();
     let r = sub.read_append(&wal, 100, buf, 0).unwrap_err();
     assert!(is_cause(&r.error, NotWrittenCause::Misaligned));

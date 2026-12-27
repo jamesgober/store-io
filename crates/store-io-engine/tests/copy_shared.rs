@@ -109,19 +109,19 @@ fn data(s: &Store<SimPlatform>, name: &str, kind: RegionKind) -> Vec<u8> {
     match kind {
         RegionKind::Append => {
             let a = s.append_region(name).unwrap();
-            let mut x = vec![0u8; a.len() as usize];
+            let mut x = vec![0u8; a.size() as usize];
             a.read(0, &mut x).unwrap();
             x
         }
         RegionKind::Page => {
             let a = s.page_region(name).unwrap();
-            let mut x = vec![0u8; a.len() as usize];
+            let mut x = vec![0u8; a.size() as usize];
             if !x.is_empty() {
                 a.read(a.pos(0).unwrap(), &mut x).unwrap();
             }
             x
         }
-        RegionKind::Slot => s.slot(name).unwrap().read().unwrap_or_default(),
+        RegionKind::Slot => s.slot(name).unwrap().read().unwrap().unwrap_or_default(),
         other => panic!("{name}: {other:?}"),
     }
 }
@@ -202,7 +202,7 @@ fn test_a_shared_copy_shares_every_region_s_data() {
     assert_eq!(dst.report().shared(), SharedExtents::Yes);
     assert_eq!(dst.report().decision.class, DurabilityClass::FlushRequired);
     let c = dst.page_region("capped").unwrap();
-    assert_eq!((c.len(), c.capacity()), (16 * B, 64 * B), "the cap kept");
+    assert_eq!((c.size(), c.capacity()), (16 * B, 64 * B), "the cap kept");
     let e = c.grow(65 * B).unwrap_err();
     assert!(
         matches!(

@@ -220,7 +220,8 @@ fn test_ditto_across_the_devices() {
         .map(|s| s.provision_append_region("log", MIB).unwrap())
         .collect();
     let refs: Vec<_> = logs.iter().collect();
-    let distinct = (0..set.len()).all(|i| (i + 1..set.len()).all(|j| set.distinct(i, j)));
+    let distinct =
+        (0..set.len()).all(|i| (i + 1..set.len()).all(|j| set.distinct(i, j) == Some(true)));
     match set.ditto(&refs, &[9u8; B]) {
         Ok(copies) => {
             assert!(distinct, "a ditto written on devices not known distinct");

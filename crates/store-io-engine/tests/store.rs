@@ -249,9 +249,9 @@ fn test_slot_is_old_or_new_after_every_crash_subset() {
     let p = SimPlatform::new(SimConfig::volatile(9));
     let s = create(&p);
     let m = s.provision_slot("manifest").unwrap();
-    assert!(m.read().is_none());
+    assert!(m.read().unwrap().is_none());
     m.commit(b"version-1").unwrap();
-    assert_eq!(m.read().as_deref(), Some(&b"version-1"[..]));
+    assert_eq!(m.read().unwrap().as_deref(), Some(&b"version-1"[..]));
     drop((m, s));
     // Commit version 2 but crash before its barrier completes, in every way.
     let base = p.with_world(|w| w.clone());
@@ -264,7 +264,7 @@ fn test_slot_is_old_or_new_after_every_crash_subset() {
         drop((m, s));
         p2.with_world(|w| w.crash(&keep));
         let s = reopen(&p2);
-        let got = s.slot("manifest").unwrap().read().unwrap();
+        let got = s.slot("manifest").unwrap().read().unwrap().unwrap();
         assert!(
             got == b"version-1" || got == b"version-2-longer",
             "mixed slot after {keep:?}: {got:?}"

@@ -109,6 +109,7 @@ where
 /// One transaction on a shadow region: logical pages written copy-on-write,
 /// committed together as one new version ([`Self::commit`]), or given up
 /// when dropped uncommitted.
+#[must_use = "dropping it gives up its writes"]
 pub struct ShadowTransaction<P: Platform>
 where
     P::Queue: Send,

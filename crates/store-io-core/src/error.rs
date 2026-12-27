@@ -385,6 +385,8 @@ pub enum Named {
     Region,
     /// A small-object slot with the given name.
     Slot,
+    /// A file of a `Directory` with the given name.
+    File,
 }
 
 /// What ran out: a space-accounting tag (tenant, class), store-io's own

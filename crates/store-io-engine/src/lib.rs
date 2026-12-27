@@ -115,7 +115,7 @@ pub use completion::{SubmitterConfig, WriteMode};
 pub use copy::{
     COPY_LOCK, COPY_UNPROVED, COPYING, CopyOptions, CopyReport, ShareBlocks, copy_store,
 };
-pub use directory::{BatchError, Directory, DirectoryOptions};
+pub use directory::{BatchError, Directory, DirectoryOptions, DirectoryReceipt};
 pub use domain::DomainStats;
 pub use export::{
     ExportError, ExportHeader, ExportOptions, ExportReport, ExportSink, ImportSource, RegionInfo,
@@ -125,13 +125,13 @@ pub use file_sink::{FileSink, FileSinkOptions, REGIONS_INFO, file_sink};
 pub use file_source::{FileSource, FileSourceOptions, file_source};
 pub use flusher::SubmitterWaker;
 pub use import::{ImportError, ImportOptions, ImportReport, import};
-pub use multi::{MAX_SET_STORES, SetStats, StoreSet};
+pub use multi::{Each, MAX_SET_STORES, SetStats, StoreSet};
 pub use numa::{NodePlacement, NumaPolicy, NumaReport};
 pub use options::{RegionOptions, ShadowOptions};
 pub use qos::{CommitHold, QosReport};
-pub use receipt::{DurableReceipt, RegionPos, WriteTicket};
+pub use receipt::{BatchOffset, DurableReceipt, RegionPos, WriteTicket};
 pub use region::{AppendRegion, PageRegion, Slot};
-pub use report::{RegionEntry, VerifiedUpTo};
+pub use report::{EntryAt, ExtraExtent, ReadOnlyReason, RegionEntry, StalePage, VerifiedUpTo};
 pub use scan::{ScanItem, ScanOptions, ScanSummary};
 pub use shadow_region::{ShadowRegion, ShadowSnapshot};
 pub use shadow_txn::{ShadowCommit, ShadowTransaction};

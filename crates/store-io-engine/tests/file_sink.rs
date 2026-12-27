@@ -1460,7 +1460,7 @@ fn test_a_power_cut_at_any_step_leaves_no_false_backup() {
         let (p, s) = every_kind(3050);
         let mut keep = Keep::default();
         let _r = export(&s, &mut keep).unwrap();
-        let durable = s.append_region("log").unwrap().durable_through();
+        let durable = s.append_region("log").unwrap().durable_through().unwrap();
         drop(s);
         let want: Vec<Vec<u8>> = keep.regions.into_iter().map(|(_, b)| b).collect();
         (p, want, durable)

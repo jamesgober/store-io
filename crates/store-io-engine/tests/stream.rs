@@ -155,11 +155,11 @@ fn test_a_stream_refuses_a_range_out_of_bounds() {
 fn test_an_append_region_streams_its_durable_prefix_as_of_the_call() {
     let (_p, s) = store(4, opts());
     let r = append_region(&s, "log", 200_000);
-    let durable = r.durable_through();
+    let durable = r.durable_through().unwrap();
     // An append not synced: past the prefix, never streamed.
     let _t = r.append(&[0xAB; 50_000]).unwrap();
-    assert_eq!(r.durable_through(), durable);
-    let (data, bad) = drain(r.read_stream(0..r.len()).unwrap(), 0);
+    assert_eq!(r.durable_through(), Some(durable));
+    let (data, bad) = drain(r.read_stream(0..r.size()).unwrap(), 0);
     assert!(bad.is_empty());
     assert_eq!(data.len() as u64, durable);
     assert!(data[..200_000] == stamped(0, 200_000)[..]);
@@ -182,7 +182,7 @@ fn test_an_unpositioned_append_region_is_refused() {
     let r = s.append_region("log").unwrap();
     let e = r.read_stream(0..4096).unwrap_err();
     assert_eq!(cause(&e), Some(NotWrittenCause::NotPositioned));
-    let tail = r.len();
+    let tail = r.size();
     let _ = r.resume_at(tail.min(64 << 10));
     let (data, _) = drain(r.read_stream(0..4096).unwrap(), 0);
     assert!(data == stamped(0, 4096));
@@ -368,7 +368,7 @@ fn test_a_recycle_or_release_on_the_same_thread_ends_the_stream() {
     let e = stream.next().unwrap().unwrap_err();
     assert_eq!(cause(&e), Some(NotWrittenCause::StaleGeneration));
     assert!(stream.next().is_none());
-    let mut stream = r2.read_stream(0..r2.len()).unwrap();
+    let mut stream = r2.read_stream(0..r2.size()).unwrap();
     assert!(stream.next().unwrap().is_ok());
     r2.release().unwrap();
     let e = stream.next().unwrap().unwrap_err();

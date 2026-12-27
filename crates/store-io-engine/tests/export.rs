@@ -20,7 +20,7 @@ use format2_util::craft::{region, tear_newer_copy_of, write_regions};
 use store_io_core::error::{CorruptionKind, Error, NotWrittenCause, Op, OsError, OsErrorSource};
 use store_io_core::id::RegionId;
 use store_io_engine::{
-    CONTAINER, Chunk, ExportError, ExportHeader, ExportOptions, ExportReport, ExportSink,
+    CONTAINER, Chunk, EntryAt, ExportError, ExportHeader, ExportOptions, ExportReport, ExportSink,
     FillPattern, RegionInfo, RegionKind, RegionOptions, SinkError, Store, StoreOptions,
 };
 use store_io_format::meta::RegionState;
@@ -213,7 +213,7 @@ fn test_every_kind_exports_its_info_and_bytes_in_order() {
     log.append(&[9; 500]).unwrap();
     // The durable prefix as of the export (whole blocks of the tail may
     // count: the stream's rule, R5.5).
-    let durable = log.durable_through();
+    let durable = log.durable_through().unwrap();
     assert!(durable >= synced.len() as u64);
     let slot = s.provision_slot("slot").unwrap();
     slot.commit(b"the object").unwrap();
@@ -714,10 +714,10 @@ fn test_an_invalid_entry_given_up_since_the_open_no_longer_refuses() {
     newer.kind_raw = Some(9);
     write_regions(&p, 0, &[newer]);
     let s = format2_util::open(&p);
-    let &[(page, seq)] = &s.report().metadata.invalid_entries[..] else {
+    let [EntryAt { page, seq, .. }] = &s.report().metadata.invalid_entries[..] else {
         panic!("{:?}", s.report().metadata.invalid_entries);
     };
-    let id = RegionId::from_raw((u64::from(page) << 32) | u64::from(seq));
+    let id = RegionId::from_raw((u64::from(*page) << 32) | u64::from(*seq));
     let e = export(&s, &mut VecSink::default()).unwrap_err();
     assert_eq!(cause(&e.error), Some(NotWrittenCause::NotReady));
     match e.error {

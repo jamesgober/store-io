@@ -26,7 +26,8 @@ use crate::open::container_sharing;
 use crate::store::{Store, io, lock_meta, space_err};
 
 /// What [`Store::unshare`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "the container may still share blocks: see `shared_after`"]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UnshareReport {
     /// Whether the container shares blocks after the unshare, as its

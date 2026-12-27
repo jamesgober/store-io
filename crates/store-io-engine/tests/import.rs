@@ -102,8 +102,8 @@ fn every_kind(p: &SimPlatform) -> Store<SimPlatform> {
 /// empty, and the slot never committed reads back none.
 fn slots_restored(p: &SimPlatform) {
     let s = Store::open(p.clone(), Path::new(TO), opts()).unwrap();
-    assert_eq!(s.slot("blank").unwrap().read(), Some(Vec::new()));
-    assert_eq!(s.slot("empty").unwrap().read(), None);
+    assert_eq!(s.slot("blank").unwrap().read().unwrap(), Some(Vec::new()));
+    assert_eq!(s.slot("empty").unwrap().read().unwrap(), None);
 }
 
 /// Each region's info and bytes, as an export pushes them.

@@ -162,7 +162,7 @@ fn test_a_whole_copy_is_complete_and_nothing_is_written() {
     for format in [1, 2] {
         let p = sim(9000 + u64::from(format));
         let s = source_of(&p, format);
-        let empty = s.page_region("empty").unwrap().len();
+        let empty = s.page_region("empty").unwrap().size();
         drop(s);
         copy(&p).unwrap();
         let bytes = || {
@@ -479,7 +479,7 @@ fn test_every_attribute_and_object_is_compared() {
             // An empty object is not a slot never committed.
             slot.commit(b"").unwrap();
         }
-        let mut held = s.reserve(8 * B, u32::from(copy) + 1).unwrap();
+        let mut held = s.reserve_for(u32::from(copy) + 1, 8 * B).unwrap();
         held.provision_page_region("g-tag", B).unwrap();
         s.provision_shadow_region("h-pages", if copy { 9 } else { 8 })
             .unwrap();

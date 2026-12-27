@@ -26,6 +26,30 @@
   `Certified`. To vouch for a stack store-io calls `Unverified`, use
   `Trust::attestation`: its receipts say `Attested`, and flushes are
   sent.
+- **Breaking: names and answers that could mislead**, changed now because
+  the 1.0 interface is frozen after this release. The compiler finds every
+  place but the one marked:
+
+  | Before | Now |
+  |---|---|
+  | `AppendRegion::tail()`, `durable_through()` gave 0 when the position was not known (after a reopen, on a read-only open) | `Option<u64>`: `None` when not known |
+  | `len()`, `is_empty()` of append and page regions | `size()`: the bytes provisioned, never how much was written |
+  | `Slot::read() -> Option<Vec<u8>>` gave `None` for a header that does not decode | `Result<Option<Vec<u8>>>`; and `may_be_older()` |
+  | `AppendBatch::append`, `append_with` returned a `u64` that read like a region offset | `BatchOffset`; `pos.record(at)` gives the region offset |
+  | `Store::reserve(bytes, tag)`, the other way round from `set_cap(tag, cap)` | `reserve_for(tag, bytes)`: **swap the arguments** |
+  | `StoreSet::barrier_each`, `ditto`, `ditto_pages` returned a `Vec` of results | `Each`: indexed and iterated as before, counts (`succeeded()`) and warns when unused |
+  | `StoreSet::distinct(i, j) -> bool`, a panic for a store not in the set | `Option<bool>` |
+  | `StoreSet::iter()` returned a slice's iterator | `StoreSetIter` |
+  | `Directory::replace`, `replace_batch`, `remove`, `sync` returned `()` | `DirectoryReceipt`: the durability class and label |
+  | `NotFound { what: Slot }` for a missing file of a `Directory` (**not found by the compiler**) | `Named::File` |
+  | Tuples in `MetadataReport` (`invalid_entries`, `extra_extents`, `stale_page_agreement`), text in `read_only_reason` | `EntryAt`, `ExtraExtent`, `StalePage`, `ReadOnlyReason` |
+  | `ClassDecision`, `SwapReport`, `UnshareReport`, `Unavailable` were `Copy` | `Clone` |
+
+- `Packed`, `Reservation`, `UnshareReport`, `Completion`, `ScanSummary` and
+  `ShadowTransaction` warn when they are not used.
+- The crates `store-io` is built from are asked for at exactly its own
+  version, so an update never mixes two.
+- `Error`'s size is no longer part of the documented interface.
 - A power-safe certificate counts only while the drive's health log is
   readable and shows its power-loss backup working.
 - CI: the crash replay on ext4 and XFS has a second workload, of whole
@@ -41,6 +65,9 @@
 
 ### Added
 
+- `Slot::may_be_older()`: whether a newer version than the one read may have
+  been committed and lost. After a crash a slot whose newest copy was
+  damaged served the version before it and nothing said so.
 - `Reason::CertificateDiffers`: the drive's model has a certificate, but
   none covers this firmware, capacity, block format, file system and
   stack. The class and label stay what the evidence gives.

@@ -143,7 +143,11 @@ fn test_a_range_receipt_of_an_append_is_refused_from_any_store() {
         cause(b_pages.write_after(&[r], b_pages.pos(0).unwrap(), &[1u8; B])),
         NotWrittenCause::NotPrefix
     );
-    assert_eq!((a_log.tail(), b_log.tail()), (0, 0), "nothing reserved");
+    assert_eq!(
+        (a_log.tail(), b_log.tail()),
+        (Some(0), Some(0)),
+        "nothing reserved"
+    );
     // A page receipt is never a prefix and needs none.
     let a_pages = a.provision_page_region("pages", MIB).unwrap();
     let pr = a_pages
@@ -187,7 +191,7 @@ fn test_a_dependency_recycled_or_released_since_is_refused() {
         cause(pages.write_after(&[d], pages.pos(0).unwrap(), &[7u8; B])),
         NotWrittenCause::StaleGeneration
     );
-    assert_eq!(log.tail(), 0, "nothing reserved");
+    assert_eq!(log.tail().unwrap(), 0, "nothing reserved");
     assert!(s.poisoned().is_none());
 }
 
@@ -486,7 +490,7 @@ fn test_submitter_dependent_writes() {
     );
     let buf = e.buf.unwrap();
     assert_eq!(buf.as_slice(), &[4u8; B][..]);
-    assert_eq!(log.tail(), 0, "nothing reserved");
+    assert_eq!(log.tail().unwrap(), 0, "nothing reserved");
 
     let pos = sub
         .append_after(&log, &[d], buf, WriteMode::Durable, 2)
@@ -674,6 +678,17 @@ fn test_a_set_barrier_matches_each_ticket_to_its_store() {
     old.append(&[9u8; B]).unwrap();
     let each = set.barrier_each(&[&ta, &tg, &to]).unwrap();
     assert!(each[0].as_ref().unwrap().covers(&ta));
+    assert_eq!(
+        (each.len(), each.succeeded(), each.is_empty()),
+        (3, 1, false)
+    );
+    assert!(each.iter().eq(&each) && each.iter().count() == 3);
+    assert_eq!(cause(each.clone().all()), NotWrittenCause::NotReady);
+    assert_eq!(
+        each.clone().into_iter().collect::<Vec<_>>(),
+        each.clone().into_vec()
+    );
+    assert!(set.barrier_each(&[]).unwrap().is_empty());
     assert_eq!(cause(each[1].clone()), NotWrittenCause::NotReady);
     assert_eq!(cause(each[2].clone()), NotWrittenCause::StaleGeneration);
     assert_eq!(
@@ -1021,8 +1036,9 @@ fn test_distinct_is_read_afresh() {
     let p = two_devices(108, DeviceKind::VolatileCache);
     let (a, b) = (create_in(&p, "/a"), create_in(&p, "/b"));
     let set = StoreSet::new([a.clone(), b.clone()]).unwrap();
-    assert!(
-        !set.distinct(0, 1),
+    assert_eq!(
+        set.distinct(0, 1),
+        Some(false),
         "incomplete identities are not distinct"
     );
     let identity = |d: u32| {
@@ -1040,9 +1056,14 @@ fn test_distinct_is_read_afresh() {
     };
     with(0, identity(0));
     with(1, identity(1));
-    assert!(set.distinct(0, 1));
+    assert_eq!(set.distinct(0, 1), Some(true));
+    assert_eq!((set.distinct(0, 2), set.distinct(2, 0)), (None, None));
     with(1, identity(0));
-    assert!(!set.distinct(0, 1), "a changed identity was not read");
+    assert_eq!(
+        set.distinct(0, 1),
+        Some(false),
+        "a changed identity was not read"
+    );
 }
 
 /// A power-safe store with a region forcing data sync (D-102): that
@@ -1821,10 +1842,10 @@ fn test_a_ditto_across_two_paths_to_one_lun_is_refused() {
     let set = StoreSet::new([a.clone(), b.clone()]).unwrap();
     // Two LUNs: distinct.
     name(["naa.6001405123456789", "naa.600140598765432a"]);
-    assert!(set.distinct(0, 1));
+    assert_eq!(set.distinct(0, 1), Some(true));
     // Two paths to one LUN.
     name(["naa.6001405123456789"; 2]);
-    assert!(!set.distinct(0, 1));
+    assert_eq!(set.distinct(0, 1), Some(false));
     let (ra, rb) = (
         a.provision_append_region("log", MIB).unwrap(),
         b.provision_append_region("log", MIB).unwrap(),

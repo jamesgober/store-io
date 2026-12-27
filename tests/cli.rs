@@ -115,7 +115,10 @@ fn test_copy_copies_a_store_and_refuses_a_second_time() {
     let mut w = vec![0u8; 4096];
     s.append_region("wal").unwrap().read(0, &mut w).unwrap();
     assert_eq!(&w[..10], b"order 1001");
-    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), b"the manifest");
+    assert_eq!(
+        s.slot("manifest").unwrap().read().unwrap().unwrap(),
+        b"the manifest"
+    );
     drop((pages, s));
 
     // `info` reads the copy; a second copy into it is refused.
@@ -198,7 +201,10 @@ fn test_swap_puts_a_copy_in_place_and_refuses_a_changed_source() {
     assert_eq!(stdout.lines().count(), 1, "{stdout}");
     assert!(!new.join("store.sio").exists());
     let s = Store::open_readonly(&old).unwrap();
-    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), b"the manifest");
+    assert_eq!(
+        s.slot("manifest").unwrap().read().unwrap().unwrap(),
+        b"the manifest"
+    );
     drop(s);
     let out = Command::new(env!("CARGO_BIN_EXE_store-io"))
         .args(["swap", new_s, old_s])

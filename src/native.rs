@@ -10,12 +10,12 @@ use crate::observe::Snapshot;
 use crate::submit::{IoBuf, Rejected, SubmitterConfig, WriteMode};
 use crate::{
     BatchError, CheckOptions, ClassDecision, CommitHold, CopyCheck, CopyOptions, CopyReport,
-    DomainStats, DurabilityClass, DurableReceipt, ExportError, ExportOptions, ExportReport,
-    ExportSink, FileSinkOptions, FileSourceOptions, FirstCause, ImportError, ImportOptions,
-    ImportReport, ImportSource, IoPath, NativePlatform, Outstanding, Probe, QosReport, RegionEntry,
-    RegionId, RegionOptions, RegionPos, Repair, SetStats, ShadowOptions, SpaceReport, StoreOptions,
-    StoreReport, StoreSinkOptions, StreamOptions, SwapOptions, SwapReport, UnavailableRegion,
-    UnshareReport, VolumeId, WriteTicket,
+    DirectoryReceipt, DomainStats, DurabilityClass, DurableReceipt, Each, ExportError,
+    ExportOptions, ExportReport, ExportSink, FileSinkOptions, FileSourceOptions, FirstCause,
+    ImportError, ImportOptions, ImportReport, ImportSource, IoPath, NativePlatform, Outstanding,
+    Probe, QosReport, RegionEntry, RegionId, RegionOptions, RegionPos, Repair, SetStats,
+    ShadowOptions, SpaceReport, StoreOptions, StoreReport, StoreSinkOptions, StreamOptions,
+    SwapOptions, SwapReport, UnavailableRegion, UnshareReport, VolumeId, WriteTicket,
 };
 
 /// The native platform on the kernel interface `tier` asks for (only
@@ -253,7 +253,7 @@ impl Store {
     ///     .with_region_defaults(RegionOptions::default().with_size(1 << 20));
     /// let store = Store::create("data/orders", opts)?;
     /// let log = store.provision_append_region_default("log")?;
-    /// assert_eq!(log.len(), 1 << 20);
+    /// assert_eq!(log.size(), 1 << 20);
     /// # Ok::<(), store_io::Error>(())
     /// ```
     ///
@@ -318,7 +318,8 @@ impl Store {
     }
 
     /// Provisions a new small-object slot. Its capacity is the block size
-    /// minus 176 bytes of headers ([`Slot::capacity`]).
+    /// minus 192 bytes of headers (176 in container format 1), and at most
+    /// about 64 KiB whatever the block size ([`Slot::capacity`] says).
     ///
     /// # Errors
     ///
@@ -481,8 +482,8 @@ impl Store {
     /// `NoSpace { tag }` if the cap or the file system is exceeded (nothing
     /// changes and nothing is poisoned); `NotWritten(ReadOnly)`; `Poisoned`;
     /// `Io` for other allocation failures.
-    pub fn reserve(&self, bytes: u64, tag: u32) -> Result<Reservation, Error> {
-        self.0.reserve(bytes, tag)
+    pub fn reserve_for(&self, tag: u32, bytes: u64) -> Result<Reservation, Error> {
+        self.0.reserve_for(tag, bytes)
     }
 
     /// Where space goes: the container, regions, released extents,
@@ -735,8 +736,8 @@ impl StoreSet {
     }
 
     /// The stores, in set order.
-    pub fn iter(&self) -> core::slice::Iter<'_, Store> {
-        self.stores.iter()
+    pub fn iter(&self) -> StoreSetIter<'_> {
+        StoreSetIter(self.stores.iter())
     }
 
     /// The number of stores.
@@ -753,13 +754,10 @@ impl StoreSet {
 
     /// Whether stores `i` and `j` share no physical device, read afresh
     /// (a volume moved online changes it): false
-    /// when either identity is incomplete.
-    ///
-    /// # Panics
-    ///
-    /// If `i` or `j` is not a store of the set.
+    /// when either identity is incomplete. `None`: the set has no store `i`,
+    /// or none `j`.
     #[must_use]
-    pub fn distinct(&self, i: usize, j: usize) -> bool {
+    pub fn distinct(&self, i: usize, j: usize) -> Option<bool> {
         self.set.distinct(i, j)
     }
 
@@ -788,7 +786,7 @@ impl StoreSet {
         &self,
         regions: &[&AppendRegion],
         bytes: &[u8],
-    ) -> Result<Vec<Result<WriteTicket, Error>>, Error> {
+    ) -> Result<Each<WriteTicket>, Error> {
         self.set.ditto(regions, bytes)
     }
 
@@ -804,7 +802,7 @@ impl StoreSet {
         &self,
         writes: &[(&PageRegion, RegionPos)],
         bytes: &[u8],
-    ) -> Result<Vec<Result<WriteTicket, Error>>, Error> {
+    ) -> Result<Each<WriteTicket>, Error> {
         self.set.ditto_pages(writes, bytes)
     }
 
@@ -842,10 +840,7 @@ impl StoreSet {
     /// `DurabilityUnknown` if its store's flush failed (a flush handed to
     /// its store's flush thread may instead answer `Poisoned`, the failed
     /// flush as its first cause, when the call sees the poison first).
-    pub fn barrier_each(
-        &self,
-        tickets: &[&WriteTicket],
-    ) -> Result<Vec<Result<DurableReceipt, Error>>, Error> {
+    pub fn barrier_each(&self, tickets: &[&WriteTicket]) -> Result<Each<DurableReceipt>, Error> {
         self.set.barrier_each(tickets)
     }
 
@@ -941,12 +936,39 @@ impl core::ops::Index<usize> for StoreSet {
 
 impl<'a> IntoIterator for &'a StoreSet {
     type Item = &'a Store;
-    type IntoIter = core::slice::Iter<'a, Store>;
+    type IntoIter = StoreSetIter<'a>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.stores.iter()
+        self.iter()
     }
 }
+
+/// The stores of a [`StoreSet`], in set order ([`StoreSet::iter`]).
+#[derive(Debug, Clone)]
+#[must_use = "iterators do nothing unless consumed"]
+pub struct StoreSetIter<'a>(core::slice::Iter<'a, Store>);
+
+impl<'a> Iterator for StoreSetIter<'a> {
+    type Item = &'a Store;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for StoreSetIter<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back()
+    }
+}
+
+impl ExactSizeIterator for StoreSetIter<'_> {}
+
+impl core::iter::FusedIterator for StoreSetIter<'_> {}
 
 /// A directory of small files, each replaced atomically and durably.
 ///
@@ -1050,7 +1072,7 @@ impl Directory {
     /// new bytes failed (the target is untouched) or anything else from the
     /// rename on failed (the directory may name either version); the handle
     /// is then poisoned and later changes fail with `Poisoned`.
-    pub fn replace(&self, name: &str, data: &[u8]) -> Result<(), Error> {
+    pub fn replace(&self, name: &str, data: &[u8]) -> Result<DirectoryReceipt, Error> {
         self.0.replace(name, data)
     }
 
@@ -1108,7 +1130,7 @@ impl Directory {
     /// length update or flush of a new file (`renamed` 0), or any other
     /// failure from the first rename on (`renamed` saying how far the
     /// renames got).
-    pub fn replace_batch(&self, items: &[(&str, &[u8])]) -> Result<(), BatchError> {
+    pub fn replace_batch(&self, items: &[(&str, &[u8])]) -> Result<DirectoryReceipt, BatchError> {
         self.0.replace_batch(items)
     }
 
@@ -1167,7 +1189,7 @@ impl Directory {
     /// the other deleted it), and on macOS too (seen on APFS). So an `Ok`
     /// says the name is gone, not that this call alone removed it: do not
     /// use a remove to choose one of several callers.
-    pub fn remove(&self, name: &str) -> Result<(), Error> {
+    pub fn remove(&self, name: &str) -> Result<DirectoryReceipt, Error> {
         self.0.remove(name)
     }
 
@@ -1179,7 +1201,7 @@ impl Directory {
     /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
     /// cannot be flushed; `DurabilityUnknown` (the handle is poisoned);
     /// `Poisoned`.
-    pub fn sync(&self) -> Result<(), Error> {
+    pub fn sync(&self) -> Result<DirectoryReceipt, Error> {
         self.0.sync()
     }
 }

@@ -86,6 +86,80 @@ const SPARE_KEEP: usize = 1024;
 /// late outcome of an earlier call never matches a later one.
 static CALLS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 
+/// One result for each thing asked for, in the order asked: a copy of
+/// [`StoreSet::ditto`], a ticket of [`StoreSet::barrier_each`]. Some may
+/// have failed: count [`Self::succeeded`], or take [`Self::all`] of them.
+/// `each[i]` is the `i`th; it iterates as a vector does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "each of the results may be an error"]
+pub struct Each<T>(Vec<Result<T, Error>>);
+
+impl<T> Each<T> {
+    /// How many succeeded: what a quorum counts.
+    #[must_use]
+    pub fn succeeded(&self) -> usize {
+        self.0.iter().filter(|r| r.is_ok()).count()
+    }
+
+    /// How many results: as many as were asked for.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether nothing was asked for.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The results, in order.
+    pub fn iter(&self) -> core::slice::Iter<'_, Result<T, Error>> {
+        self.0.iter()
+    }
+
+    /// The results as a vector.
+    #[must_use]
+    pub fn into_vec(self) -> Vec<Result<T, Error>> {
+        self.0
+    }
+
+    /// What every one of them gave.
+    ///
+    /// # Errors
+    ///
+    /// The first error, if any failed.
+    pub fn all(self) -> Result<Vec<T>, Error> {
+        self.0.into_iter().collect()
+    }
+}
+
+impl<T> core::ops::Index<usize> for Each<T> {
+    type Output = Result<T, Error>;
+
+    fn index(&self, i: usize) -> &Self::Output {
+        &self.0[i]
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Each<T> {
+    type Item = &'a Result<T, Error>;
+    type IntoIter = core::slice::Iter<'a, Result<T, Error>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<T> IntoIterator for Each<T> {
+    type Item = Result<T, Error>;
+    type IntoIter = std::vec::IntoIter<Result<T, Error>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
 /// Stores on several devices, made durable together (R5.3).
 ///
 /// ```ignore
@@ -189,18 +263,16 @@ where
 
     /// Whether stores `i` and `j` share no physical device, read afresh
     /// (`Platform::device_identity`: a volume moved online changes it): false
-    /// when either identity is incomplete.
-    ///
-    /// # Panics
-    ///
-    /// If `i` or `j` is not a store of the set.
+    /// when either identity is incomplete. `None`: the set has no store `i`,
+    /// or none `j`.
     #[must_use]
-    pub fn distinct(&self, i: usize, j: usize) -> bool {
+    pub fn distinct(&self, i: usize, j: usize) -> Option<bool> {
         let identity = |s: &Store<P>| {
             let inner = &s.inner;
             inner.platform.device_identity(&inner.dir, &inner.file)
         };
-        identity(&self.stores[i]).distinct(&identity(&self.stores[j]))
+        let (a, b) = (self.stores.get(i)?, self.stores.get(j)?);
+        Some(identity(a).distinct(&identity(b)))
     }
 
     /// Writes `bytes` once into each of `regions`, a copy on each device
@@ -228,9 +300,9 @@ where
         &self,
         regions: &[&AppendRegion<P>],
         bytes: &[u8],
-    ) -> Result<Vec<Result<WriteTicket, Error>>, Error> {
+    ) -> Result<Each<WriteTicket>, Error> {
         let at = self.ditto_checked(regions.iter().map(|r| r.store()))?;
-        Ok(in_set_order(&at, |k| regions[k].append(bytes)))
+        Ok(Each(in_set_order(&at, |k| regions[k].append(bytes))))
     }
 
     /// [`Self::ditto`] for pages: `bytes` written at each position, each
@@ -245,12 +317,13 @@ where
         &self,
         writes: &[(&PageRegion<P>, RegionPos)],
         bytes: &[u8],
-    ) -> Result<Vec<Result<WriteTicket, Error>>, Error> {
+    ) -> Result<Each<WriteTicket>, Error> {
         let at = self.ditto_checked(writes.iter().map(|(r, _)| r.store()))?;
         for (r, pos) in writes {
             let _end = r.check(pos, bytes.len())?;
         }
-        Ok(in_set_order(&at, |k| writes[k].0.write(writes[k].1, bytes)))
+        let copies = in_set_order(&at, |k| writes[k].0.write(writes[k].1, bytes));
+        Ok(Each(copies))
     }
 
     /// Each copy's store index, once every store is in the set and every
@@ -313,7 +386,7 @@ where
     ///
     /// The first failing ticket's error (see [`Self::barrier_each`]).
     pub fn barrier(&self, tickets: &[&WriteTicket]) -> Result<Vec<DurableReceipt>, Error> {
-        self.barrier_each(tickets)?.into_iter().collect()
+        self.barrier_each(tickets)?.all()
     }
 
     /// [`Self::barrier`] with one result per ticket, for a caller deciding a
@@ -329,10 +402,7 @@ where
     /// `DurabilityUnknown` if its store's flush failed (a flush handed to
     /// its store's flush thread may instead answer `Poisoned`, the failed
     /// flush as its first cause, when the call sees the poison first).
-    pub fn barrier_each(
-        &self,
-        tickets: &[&WriteTicket],
-    ) -> Result<Vec<Result<DurableReceipt, Error>>, Error> {
+    pub fn barrier_each(&self, tickets: &[&WriteTicket]) -> Result<Each<DurableReceipt>, Error> {
         use core::sync::atomic::Ordering::Relaxed;
         let mut call = Call::new(self, tickets)?;
         let _ = self.barriers.fetch_add(1, Relaxed);
@@ -340,7 +410,7 @@ where
         let _ = self.stores_flushed.fetch_add(call.stores_waited(), Relaxed);
         let _ = self.sleeps.fetch_add(call.sleeps, Relaxed);
         let _ = self.fallbacks.fetch_add(call.fallbacks, Relaxed);
-        Ok(call.finish())
+        Ok(Each(call.finish()))
     }
 
     /// Whether `store` is one of the set's: `ForeignPosition` if not.

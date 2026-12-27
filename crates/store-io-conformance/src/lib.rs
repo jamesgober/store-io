@@ -1265,7 +1265,8 @@ where
     let _n = done(wal.read(bpos.offset(), &mut first), "read batch")?;
     check!(first == pattern(0, 100), "batch did not round-trip");
     check!(
-        done(s.slot("manifest"), "slot lookup")?.read().as_deref() == Some(b"v1".as_slice()),
+        done(done(s.slot("manifest"), "slot lookup")?.read(), "slot read")?.as_deref()
+            == Some(b"v1".as_slice()),
         "slot did not round-trip"
     );
     let pages = done(s.page_region("pages"), "pages lookup")?;
@@ -1375,13 +1376,13 @@ fn directory_replace<P: Platform + Clone>(c: &Ctx<'_, P>) -> Check {
     )?;
     for (i, len) in [0usize, 1, 4095, 4096, 70_000].into_iter().enumerate() {
         let bytes = pattern(i as u8, len);
-        done(d.replace("CURRENT", &bytes), "replace")?;
+        let _receipt = done(d.replace("CURRENT", &bytes), "replace")?;
         check!(
             done(d.read("CURRENT"), "read")? == bytes,
             "replace of {len} bytes did not round-trip"
         );
     }
-    done(d.remove("CURRENT"), "remove")?;
+    let _receipt = done(d.remove("CURRENT"), "remove")?;
     check!(
         matches!(d.read("CURRENT"), Err(Error::NotFound { .. })),
         "a removed file still reads"

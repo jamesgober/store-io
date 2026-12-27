@@ -67,7 +67,7 @@ fn test_a_page_region_grows_within_its_capacity() {
     let p = crafted(601);
     let s = open(&p);
     let pages = s.page_region("p").unwrap();
-    assert_eq!((pages.len(), pages.capacity()), (CAP / 2, CAP));
+    assert_eq!((pages.size(), pages.capacity()), (CAP / 2, CAP));
     let before = pages.pos(0).unwrap();
     // The range past the data is out of bounds until the growth.
     let e = pages.pos(CAP / 2).map(|_| ()).unwrap_err();
@@ -79,7 +79,7 @@ fn test_a_page_region_grows_within_its_capacity() {
     // Rounded up to the block.
     assert_eq!(pages.grow(CAP / 2 + 1).unwrap(), CAP / 2 + B);
     assert_eq!(pages.grow(CAP - B).unwrap(), CAP - B);
-    assert_eq!(pages.len(), CAP - B);
+    assert_eq!(pages.size(), CAP - B);
     // The new range is writable; what was there before is unchanged.
     pages
         .write_durable(pages.pos(CAP / 2).unwrap(), &[9u8; 4096])
@@ -89,7 +89,7 @@ fn test_a_page_region_grows_within_its_capacity() {
     drop((pages, s));
     let s = open(&p);
     let pages = s.page_region("p").unwrap();
-    assert_eq!(pages.len(), CAP - B, "the new size is on the media");
+    assert_eq!(pages.size(), CAP - B, "the new size is on the media");
     let mut out = vec![0u8; 4096];
     pages.read(pages.pos(CAP / 2).unwrap(), &mut out).unwrap();
     assert_eq!(out, [9u8; 4096]);
@@ -125,7 +125,7 @@ fn test_an_append_region_grows_its_limit() {
     drop((a, s));
     let s = open(&p);
     let a = s.append_region("a").unwrap();
-    assert_eq!(a.len(), CAP);
+    assert_eq!(a.size(), CAP);
     let mut out = vec![0u8; 4096];
     a.read(CAP / 2, &mut out).unwrap();
     assert_eq!(&out[..16], b"after the growth");
@@ -198,7 +198,7 @@ fn test_a_power_failure_at_any_point_of_a_growth() {
                 s.report().unavailable
             );
             let pages = s.page_region("p").unwrap();
-            let len = pages.len();
+            let len = pages.size();
             assert!(len == CAP / 2 || len == CAP, "{step}: {len}");
             if len == CAP {
                 // Committed: the grown range was filled and flushed first.
@@ -248,7 +248,7 @@ fn test_each_write_and_flush_failing_in_turn() {
                 );
                 assert!(s.poisoned().is_some());
                 // Published only after the commit returned.
-                assert_eq!(pages.len(), CAP / 2, "flush {flush} k {k}");
+                assert_eq!(pages.size(), CAP / 2, "flush {flush} k {k}");
             }
             drop((pages, s));
             p.with_world(|w| {
@@ -256,7 +256,7 @@ fn test_each_write_and_flush_failing_in_turn() {
                 w.crash(&CrashMode::LoseAll);
             });
             let s = open(&p);
-            let len = s.page_region("p").unwrap().len();
+            let len = s.page_region("p").unwrap().size();
             assert!(len == CAP / 2 || len == CAP, "flush {flush} k {k}: {len}");
             if done {
                 break;
@@ -278,7 +278,7 @@ fn test_a_fill_that_does_not_verify_refuses_the_growth() {
     let e = pages.grow(CAP).unwrap_err();
     assert!(is_cause(&e, NotWrittenCause::NotReady), "{e:?}");
     assert!(s.poisoned().is_none());
-    assert_eq!(pages.len(), CAP / 2);
+    assert_eq!(pages.size(), CAP / 2);
 }
 
 /// Allocation frozen (a page lost): growth is refused, also within the
@@ -304,7 +304,7 @@ fn test_frozen_and_stale_pages() {
     assert!(s.report().metadata.frozen);
     let e = s.page_region("p").unwrap().grow(CAP).unwrap_err();
     assert!(is_cause(&e, NotWrittenCause::Frozen), "{e:?}");
-    assert_eq!(s.page_region("p").unwrap().len(), CAP / 2);
+    assert_eq!(s.page_region("p").unwrap().size(), CAP / 2);
     drop(s);
     let p = crafted(641);
     tear_newer_copy_of(&p, 0);

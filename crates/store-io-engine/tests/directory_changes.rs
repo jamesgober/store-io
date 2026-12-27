@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use store_io_core::error::{Error, NotWrittenCause};
-use store_io_engine::{Directory, DirectoryOptions};
+use store_io_engine::{Directory, DirectoryOptions, DirectoryReceipt};
 use store_io_sim::{CrashMode, FaultPlan, SimConfig, SimPlatform};
 
 const DIR: &str = "/conf";
@@ -133,7 +133,7 @@ fn test_a_replace_never_commits_on_a_handle_poisoned_meanwhile() {
 fn test_names_the_directory_reserves_are_refused() {
     let p = SimPlatform::new(SimConfig::volatile(9005));
     let d = open(&p);
-    let invalid = |r: Result<(), Error>| {
+    let invalid = |r: Result<DirectoryReceipt, Error>| {
         matches!(
             r,
             Err(Error::NotWritten {

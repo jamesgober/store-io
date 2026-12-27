@@ -190,6 +190,7 @@ where
             map: r.map.clone(),
             header_at: r.header_at,
             header: std::sync::Mutex::new(header),
+            maybe_older: std::sync::atomic::AtomicBool::new(false),
             frontier: (r.kind == RegionKind::Append).then(|| {
                 AppendFrontier::new(
                     0,

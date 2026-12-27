@@ -52,7 +52,7 @@ store-io replaces [fsys](https://github.com/jamesgober/fsys-rs) as the only code
 ## Design rules
 
 - **Durability classes from evidence.** Power-safe, flush-required, unverified or unsafe, decided per path and per device. Operating-system cache toggles and vendor tables never promote a device.
-- **Unforgeable receipts.** Positions, write tickets and receipts are distinct opaque types. A sequence number never type-checks as a byte position, and a barrier is never a silent no-op.
+- **Unforgeable receipts.** The position of a page write, write tickets and receipts are types of their own that only store-io makes. No other number stands in for one, and a barrier is never a silent no-op. An offset to read from is a plain number of bytes from the start of the region.
 - **Fail-stop.** A failed write or flush poisons the device's barrier domain. A flush is never retried, and success is never reported after a failed one.
 - **Opens never touch caller data.** A read-only open, a scan and a lock acquisition change nothing: no byte, size, timestamp or directory entry. A writable open writes the volume record (the next owner generation) and may heal one torn metadata write before it returns, so the container's bytes and modification time change; caller data is never modified.
 - **No hidden latency.** No timers, no polling threads, no group-commit windows, no idle wakeups.

@@ -183,7 +183,7 @@ fn test_format_1_header_damage_has_its_reason() {
         let s = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
         let u = &s.report().unavailable;
         assert_eq!(u.len(), 1, "{reason:?}: {u:?}");
-        assert_eq!((u[0].name.as_str(), u[0].reason), ("hurt", reason));
+        assert_eq!((u[0].name.as_str(), u[0].reason.clone()), ("hurt", reason));
         assert!(s.append_region("keep").is_ok());
         assert!(s.append_region("hurt").is_err());
     }

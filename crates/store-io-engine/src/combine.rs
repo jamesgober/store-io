@@ -81,6 +81,7 @@ impl TailState {
 /// generation that made it). Its bytes may not be written yet: pass it to
 /// [`CombiningRegion::flush_through`] for a [`WriteTicket`], or to
 /// [`CombiningRegion::sync_through`] to make it durable.
+#[must_use = "the record may be in memory only until it is flushed"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Packed {
     region: RegionId,
@@ -670,7 +671,7 @@ mod tests {
             assert_eq!(wal.tail(), tail, "batch {batch}: nothing reserved");
             let c = c.unwrap().unwrap();
             let pk = c.append(b"combined").unwrap();
-            assert_eq!(pk.offset(), tail, "batch {batch}");
+            assert_eq!(pk.offset(), tail.unwrap(), "batch {batch}");
             let _receipt = c.sync_through(&pk).unwrap();
             drop(c);
             let mut block = vec![0u8; 4096];

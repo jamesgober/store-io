@@ -686,7 +686,7 @@ fn test_a_header_one_extent_ahead_of_two_committed_opens() {
     );
     let extra = &s.report().metadata.extra_extents;
     assert_eq!(extra.len(), 1, "{extra:?}");
-    assert_eq!(extra[0].1, (BASE + 2 * B + 3 * X, X));
+    assert_eq!((extra[0].offset, extra[0].len), (BASE + 2 * B + 3 * X, X));
     let ahead = s.page_region("ahead").unwrap();
     let mut out = vec![0u8; 2 * X as usize];
     ahead.read(ahead.pos(0).unwrap(), &mut out).unwrap();

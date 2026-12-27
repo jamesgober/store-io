@@ -377,7 +377,7 @@ M = [
  ("crates/store-io-engine/src/space.rs", "            a.add(e, block);", "            let _ = (e, block, &mut a);"),
  ("crates/store-io-engine/src/space.rs", "        lock_acct(&self.store.inner.acct).unreserve(self.tag, self.bytes);", ""),
  ("crates/store-io-engine/src/space.rs", "        let mut meta = lock_meta(&inner.meta);\n        let mut acct = lock_acct(&inner.acct);\n        if !acct.fits(tag, bytes) {", "        let mut acct = lock_acct(&inner.acct);\n        let mut meta = lock_meta(&inner.meta);\n        if !acct.fits(tag, bytes) {"),
- ("crates/store-io-engine/src/directory.rs", "        self.platform\n            .sync_dir(&self.dir)\n            .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))\n    }\n\n    /// Replaces many files", "        let _ = self.platform.sync_dir(&self.dir);\n        Ok(())\n    }\n\n    /// Replaces many files"),
+ ("crates/store-io-engine/src/directory.rs", "        self.platform\n            .sync_dir(&self.dir)\n            .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))?;\n        Ok(self.receipt())\n    }\n\n    /// Replaces many files", "        let _ = self.platform.sync_dir(&self.dir);\n        Ok(self.receipt())\n    }\n\n    /// Replaces many files"),
  ("crates/store-io-engine/src/directory.rs", "            .set_len(file, len)", "            .set_len(file, len.div_ceil(4096) * 4096)"),
  ("crates/store-io-engine/src/directory.rs", "            .map_err(|raw| self.poison(Op::FlushAll, Some(raw)))", "            .or(Ok(()))"),
  ("crates/store-io-engine/src/directory.rs", "        let _absent_or_removed = self.platform.unlink(&self.dir, &temp);", ""),
@@ -915,7 +915,7 @@ M = [
  ('crates/store-io-engine/src/open.rs', 'platform.queue(cfg).ok().map(|q| (q, cfg.depth as usize))', '(cfg.depth == 0).then(|| platform.queue(cfg).ok()).flatten().map(|q| (q, cfg.depth as usize))', F2O),
  # E2b/E3 C7 review: a header version newer than the winner's that does
  # not read is reported as a possibly lost recycle or slot commit
- ('crates/store-io-engine/src/open2.rs', '                if newer || damaged || erased {', '                if (newer && false) || damaged || erased {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if newer || (damaged && report.clean_close) || erased {', '                if (newer && false) || (damaged && report.clean_close) || erased {', SLOT_DAMAGE_T),
  # E2b/E3 C7: recycle in format 2 moves the region generation on and
  # writes the entry's extents only; a slot commit in format 2 carries
  # the object after the fixed part; neither takes format 1's path
@@ -1750,7 +1750,7 @@ M = [
  (MULTI_SRC, '                        let need = if synced { part.need } else { u64::MAX };\n                        Ok(store.receipt_for(t, need))', '                        let need = if synced || true { part.need } else { u64::MAX };\n                        Ok(store.receipt_for(t, need))', MULTI_T),
  (MULTI_SRC, '                        Ok(sync_tail(store, &region, through, need, synced))', '                        Ok(sync_tail(store, &region, through, need, synced || true))', MULTI_T),
  (MULTI_SRC, '    if store.inner.domain.join_if_done(t.need) {', '    if false && store.inner.domain.join_if_done(t.need) {', MULTI_T),
- (MULTI_SRC, '        identity(&self.stores[i]).distinct(&identity(&self.stores[j]))', '        identity(&self.stores[i]).distinct(&identity(&self.stores[i.min(j)]))', MULTI_T),
+ (MULTI_SRC, '        Some(identity(a).distinct(&identity(b)))', '        Some(identity(a).distinct(&identity(if i < j { a } else { b })))', MULTI_T),
  (MULTI_SRC, '        self.member(region.store())?;\n        region.append_after_in(', '        region.append_after_in(', MULTI_T),
  (MULTI_SRC, '        self.member(region.store())?;\n        region.write_after_in(', '        region.write_after_in(', MULTI_T),
  (MULTI_SRC, '        region.append_after_in(deps, bytes, &self.stores)', '        region.append_after_in(deps, bytes, core::slice::from_ref(region.store()))', MULTI_T),
@@ -2078,7 +2078,7 @@ M = [
  (STREAM_SRC, '                let place = (at - base) as usize;', '                let place = (at - base).min(0) as usize;', STREAM_T),
  (STREAM_SRC, '        while !self.copying() && self.submitted - self.delivered < window && self.more() {', '        while (!self.copying() || true) && self.submitted - self.delivered < window && self.more() {', STREAM_T),
  (STREAM_SRC, '                .min(self.parts[part].run_left(next)) as usize;', '                .min(self.parts[part].run_left(next).max(u64::MAX)) as usize;', STREAM_T),
- ('crates/store-io-engine/src/region.rs', '        let end = range.end.min(self.durable_through());', '        let end = range.end.max(range.end.min(self.durable_through()));', STREAM_T),
+ ('crates/store-io-engine/src/region.rs', '        let end = range.end.min(self.durable_through().unwrap_or(0));', '        let end = range.end.max(self.durable_through().unwrap_or(0));', STREAM_T),
  ('crates/store-io-engine/src/region.rs', '            .live()\n            .map_err(|why| retired_error(why, &self.state))?;\n        if !self.state.positioned.load(Ordering::Acquire) {', '            .live()\n            .map_err(|why| retired_error(why, &self.state))?;\n        if !self.state.positioned.load(Ordering::Acquire) && false {', STREAM_T),
  (STREAM_SRC, '                let bufs: Vec<IoBuf> = (0..n)\n                    .map_while(|_| pool.take_capped(req, class).ok())', '                let bufs: Vec<IoBuf> = (0..n)\n                    .map_while(|_| pool.take_within(req, class).ok())', STREAM_T),
  (STREAM_SRC, '        if self.closed {\n            Some(b)', '        if self.closed && false {\n            Some(b)', STREAM_T),
@@ -2103,9 +2103,9 @@ M = [
  ('crates/store-io-engine/src/directory.rs', '        if len > self.max_object {', '        if len > self.max_object && false {', DIR_T),
  ('crates/store-io-engine/src/directory.rs', '        if data.len() as u64 > self.max_object {', '        if data.len() as u64 > self.max_object && false {', DIR_T),
  ('crates/store-io-win/src/sys.rs', '        Err(e) if is_unsupported(e) => basic().map(|attrs| (attrs, 0)),', '        Err(e) if is_unsupported(e) && false => basic().map(|attrs| (attrs, 0)),', WIN_LIB),
- ('crates/store-io-engine/src/open2.rs', '                let damaged = report.clean_close && damaged_copy(status) && !predecessor;', '                let damaged = report.clean_close && damaged_copy(status) && !predecessor && false;', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                let damaged = report.clean_close && damaged_copy(status) && !predecessor;', '                let damaged = report.clean_close && damaged_copy(status) && !(predecessor && false);', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                let damaged = report.clean_close && damaged_copy(status) && !predecessor;', '                let damaged = (report.clean_close || true) && damaged_copy(status) && !predecessor;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                let damaged = damaged_copy(status) && !predecessor;', '                let damaged = damaged_copy(status) && !predecessor && false;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                let damaged = damaged_copy(status) && !predecessor;', '                let damaged = damaged_copy(status) && !(predecessor && false);', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if newer || (damaged && report.clean_close) || erased {', '                if newer || (damaged && (report.clean_close || true)) || erased {', SLOT_DAMAGE_T),
  ("crates/store-io-engine/src/pace.rs", '        let parts = parts_of(self.key());', '        let parts: Vec<Rc<dyn Collect>> = parts_of(self.key()).into_iter().filter(|_| false).collect();', PACE_T),
  ("crates/store-io-engine/src/pace.rs", '                        if self.issuer.would_admit((self.clock)(), self.leave) {', '                        if self.issuer.would_admit((self.clock)(), self.leave) && false {', PACE_T),
  ("crates/store-io-engine/src/pace.rs", '            if !self.issuer.pacing((self.clock)()).0 {', '            if false {', PACE_T),
@@ -3307,8 +3307,8 @@ M = [
  (FILE_SINK_SRC, '                self.stage_cut = span_cut(self.at, self.limit);', '                self.stage_cut = span_cut(self.at, self.base);', FILE_SINK_LIB),
  (FILE_SINK_SRC, '        // What is staged first (whole blocks: no padding written).\n        self.drain_stage(false)?;', '        // What is staged first (whole blocks: no padding written).', FILE_SINK_LIB),
  # An erased header copy is reported, a never written one is not.
- ('crates/store-io-engine/src/open2.rs', '                if newer || damaged || erased {', '                if newer || damaged || (erased && false) {', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                if newer || damaged || erased {', '                if newer || damaged || (erased && report.clean_close) {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if newer || (damaged && report.clean_close) || erased {', '                if newer || (damaged && report.clean_close) || (erased && false) {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if newer || (damaged && report.clean_close) || erased {', '                if newer || (damaged && report.clean_close) || (erased && report.clean_close) {', SLOT_DAMAGE_T),
  ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && !(other == 1 && info.generation == 1 && false);', SLOT_DAMAGE_T),
  ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && other != 1;', SLOT_DAMAGE_T),
  ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && info.generation == 1;', SLOT_DAMAGE_T),
@@ -3441,6 +3441,25 @@ M = [
  ('crates/store-io-win/src/probe/volume.rs', '    matches!(kind, FsKind::Ntfs | FsKind::Refs)\n        && own\n', '    (matches!(kind, FsKind::Ntfs | FsKind::Refs) || true)\n        && own\n', ["-p", "store-io-win", "--lib"]),
  ('crates/store-io-win/src/probe/volume.rs', '        && own\n        && matches!(drive', '        && (own || true)\n        && matches!(drive', ["-p", "store-io-win", "--lib"]),
  ('crates/store-io-win/src/probe/volume.rs', '        && matches!(drive, Some(DRIVE_FIXED | DRIVE_REMOVABLE))', '        && !matches!(drive, Some(DRIVE_REMOTE))', ["-p", "store-io-win", "--lib"]),
+]
+
+# What the calls of 0.9 say (docs/API.md): a position not known is not 0, a
+# slot says when it may be older, a header that does not decode is an error.
+RESUME_T = ['-p', 'store-io-engine', '--test', 'resume']
+SLOT_LIB_T = ['-p', 'store-io-engine', '--lib', 'slot_handle::']
+M += [
+ ('crates/store-io-engine/src/region.rs', '        self.state.frontier.as_ref().filter(|_| known)', '        self.state.frontier.as_ref().filter(|_| known || true)', RESUME_T),
+ ('crates/store-io-engine/src/open2.rs', '                c.maybe_older = newer || damaged || erased;', '                c.maybe_older = damaged || erased;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                c.maybe_older = newer || damaged || erased;', '                c.maybe_older = newer || erased;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                c.maybe_older = newer || damaged || erased;', '                c.maybe_older = newer || damaged;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                c.maybe_older = newer || damaged || erased;', '                c.maybe_older = newer || (damaged && report.clean_close) || erased;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slot_handle.rs', '            .store(false, std::sync::atomic::Ordering::Release);', '            .store(true, std::sync::atomic::Ordering::Release);', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slot_handle.rs', '    let payload = h.payload.as_deref().ok_or_else(|| metadata(c))?;', '    let Some(payload) = h.payload.as_deref() else { return Ok(None) };', SLOT_LIB_T),
+ ('crates/store-io-engine/src/slot_handle.rs', '    let object = payload.get(REGION_META_LEN..).ok_or_else(|| metadata(c))?;', '    let Some(object) = payload.get(REGION_META_LEN..) else { return Ok(None) };', SLOT_LIB_T),
+ ('crates/store-io-engine/src/receipt.rs', '        self.offset + at.0', '        self.offset.max(at.0)', ['-p', 'store-io-engine', '--test', 'batch']),
+ ('crates/store-io-engine/src/directory.rs', '            label: known.map(|d| d.label),', '            label: None,', DIR_T),
+ ('crates/store-io-engine/src/directory.rs', '            class: known.map(|d| d.class),', '            class: known.map_or(Some(DurabilityClass::PowerSafe), |d| Some(d.class)),', DIR_T),
+ (MULTI_SRC, '        self.0.iter().filter(|r| r.is_ok()).count()', '        self.0.len()', MULTI_T),
 ]
 
 def kill_stuck_tests():

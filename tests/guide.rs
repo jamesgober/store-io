@@ -92,10 +92,10 @@ fn guide_4(wal: AppendRegion, record: Vec<u8>, a: Vec<u8>, b: Vec<u8>, encode_in
 
     // A batch: records packed back to back, the fewest writes, one flush.
     let mut batch = wal.batch();
-    let a_at = batch.append(&a)?;            // offset of `a` within the batch
+    let a_at = batch.append(&a)?;            // where `a` lies in the batch
     let b_at = batch.append_with(64, |buf| encode_into(buf))?;  // encode in place, no copy
     let (start, receipt) = batch.commit()?;
-    let a_pos = start.offset() + a_at;       // where `a` landed in the region
+    let a_pos = start.record(a_at);          // where `a` landed in the region
     // end
     Ok(())
 }
@@ -115,7 +115,7 @@ fn guide_6(store: Store, encoded: Vec<u8>) -> Tried {
     // guide 6
     let manifest = store.provision_slot("manifest")?;   // payload up to manifest.capacity() bytes
     manifest.commit(&encoded)?;                           // one block write, one flush
-    let current: Option<Vec<u8>> = manifest.read();
+    let current: Option<Vec<u8>> = manifest.read()?;
     // end
     Ok(())
 }
@@ -223,7 +223,7 @@ fn guide_14(store: Store) -> Tried {
 #[rustfmt::skip]
 fn guide_15(store: Store) -> Tried {
     // guide 15
-    let mut r = store.reserve(1 << 30, TENANT_42)?;    // checks the tag's cap; grows the container now
+    let mut r = store.reserve_for(TENANT_42, 1 << 30)?; // checks the tag's cap; grows the container now
     let wal = r.provision_append_region("t42-wal", 256 << 20)?;  // cannot run out of space
     // end
     Ok(())
@@ -443,7 +443,7 @@ fn guide_29(store: Store) -> Tried {
 fn guide_30(store: Store) -> Tried {
     // guide 30
     let pages = store.page_region("pages")?;
-    for chunk in pages.read_stream(0..pages.len())? {
+    for chunk in pages.read_stream(0..pages.size())? {
         let chunk = chunk?;                 // a range the device cannot read is one error item
         ship(chunk.offset(), chunk.bytes()); // the chunk owns its buffer; drop it when done
     }

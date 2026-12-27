@@ -137,15 +137,15 @@ fn test_a_slot_commit_is_read_back_and_kept() {
     let p = fresh(1003);
     let s = open(&p);
     let slot = s.provision_slot("slot").unwrap();
-    assert_eq!(slot.read(), None);
+    assert_eq!(slot.read().unwrap(), None);
     slot.commit(b"abc").unwrap();
-    assert_eq!(slot.read().as_deref(), Some(&b"abc"[..]));
+    assert_eq!(slot.read().unwrap().as_deref(), Some(&b"abc"[..]));
     slot.commit(b"de").unwrap();
     drop(slot);
     drop(s);
     let s = open(&p);
     let slot = s.slot("slot").unwrap();
-    assert_eq!(slot.read().as_deref(), Some(&b"de"[..]));
+    assert_eq!(slot.read().unwrap().as_deref(), Some(&b"de"[..]));
     drop(s);
     let h = header_of(&p, 0, [BASE, BASE + B]).unwrap();
     assert_eq!((h.header.region_generation, h.slot_generation), (1, 3));
@@ -162,14 +162,17 @@ fn test_a_slot_takes_exactly_its_capacity() {
     assert_eq!(cap, B as usize - 192);
     let full = vec![7u8; cap];
     slot.commit(&full).unwrap();
-    assert_eq!(slot.read().unwrap(), full);
+    assert_eq!(slot.read().unwrap().unwrap(), full);
     assert_eq!(
         cause(&slot.commit(&vec![7u8; cap + 1]).unwrap_err()),
         Some(NotWrittenCause::TooLarge)
     );
     drop(slot);
     drop(s);
-    assert_eq!(open(&p).slot("slot").unwrap().read().unwrap(), full);
+    assert_eq!(
+        open(&p).slot("slot").unwrap().read().unwrap().unwrap(),
+        full
+    );
 }
 
 /// A slot commit keeps the header's may-ignore flags and region generation.
@@ -223,7 +226,7 @@ fn test_every_crash_of_a_slot_commit_reads_old_or_new() {
             let step = format!("submission {k} seed {seed}: {:?}", r.map(|x| x.is_ok()));
             let s = Store::open(p.clone(), Path::new(DIR), opts())
                 .unwrap_or_else(|e| panic!("{step}: {e:?}"));
-            let got = s.slot("slot").unwrap().read();
+            let got = s.slot("slot").unwrap().read().unwrap();
             assert!(
                 got.as_deref() == Some(&b"old"[..]) || got.as_deref() == Some(&b"new"[..]),
                 "{step}: {got:?}"

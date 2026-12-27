@@ -90,9 +90,9 @@ fn test_scan_delivers_every_byte_in_order() {
         let wal = s
             .provision_append_region("wal", 3 * CHUNK as u64 + 8192)
             .unwrap();
-        let mut expect = vec![0u8; wal.len() as usize];
+        let mut expect = vec![0u8; wal.size() as usize];
         let mut i = 0;
-        while wal.tail() + 70_000 < wal.len() {
+        while wal.tail().unwrap() + 70_000 < wal.size() {
             let rec = record(i, 70_000);
             let t = wal.append(&rec).unwrap();
             let at = t.pos().offset() as usize;
@@ -101,7 +101,7 @@ fn test_scan_delivers_every_byte_in_order() {
         }
         let (data, bad, sum) = collect(|v| wal.scan(0, v).unwrap(), 0);
         assert!(bad.is_empty());
-        assert_eq!(sum.end, wal.len());
+        assert_eq!(sum.end, wal.size());
         assert!(!sum.stopped);
         assert!(data == expect, "scan bytes differ (reorder {reorder})");
         // From the middle, block-aligned.
@@ -143,7 +143,7 @@ fn test_scan_reports_unreadable_blocks_exactly_and_continues() {
     let levels = (CHUNK as u64 / bs).ilog2() as u64 + 1;
     assert!(reads <= 5 + 3 * 2 * levels, "{reads} reads");
     assert_eq!(sum.unreadable, (bad1.1 - bad1.0) + (bad2.1 - bad2.0));
-    assert_eq!(sum.end, wal.len());
+    assert_eq!(sum.end, wal.size());
     for (i, (&g, &d)) in got.iter().zip(&data).enumerate() {
         let i = i as u64;
         let in_bad = (bad1.0..bad1.1).contains(&i) || (bad2.0..bad2.1).contains(&i);
@@ -190,16 +190,16 @@ fn test_scan_refuses_bad_starts_and_handles_the_end() {
         })
     ));
     assert!(matches!(
-        pages.scan(pages.len() + 4096, |_| ControlFlow::Continue(())),
+        pages.scan(pages.size() + 4096, |_| ControlFlow::Continue(())),
         Err(Error::NotWritten {
             cause: NotWrittenCause::OutOfBounds,
             ..
         })
     ));
     let sum = pages
-        .scan(pages.len(), |_| panic!("nothing to deliver"))
+        .scan(pages.size(), |_| panic!("nothing to deliver"))
         .unwrap();
-    assert_eq!(sum.end, pages.len());
+    assert_eq!(sum.end, pages.size());
 }
 
 #[test]
@@ -343,7 +343,7 @@ fn test_a_caller_s_scan_leaves_buffers_for_commits_in_either_class() {
                 0,
             );
             assert!(bad.is_empty());
-            assert_eq!(sum.end, wal.len());
+            assert_eq!(sum.end, wal.size());
             assert!(got == data, "the scan's bytes ({so:?})");
             assert!(appended >= 1);
         });
@@ -421,7 +421,7 @@ fn visitor_on_one_lane(so: ScanOptions) {
         .unwrap();
         let (got, bad, sum) = inner.unwrap();
         assert!(bad.is_empty());
-        assert_eq!(sum.end, wal.len());
+        assert_eq!(sum.end, wal.size());
         assert!(got == data, "the inner scan's bytes differ");
         assert!(made >= 13, "{made} items");
     });

@@ -116,7 +116,7 @@ fn reason(s: &Store<SimPlatform>, name: &str) -> Option<Unavailable> {
         .unavailable
         .iter()
         .find(|u| u.name == name)
-        .map(|u| u.reason)
+        .map(|u| u.reason.clone())
 }
 
 #[test]

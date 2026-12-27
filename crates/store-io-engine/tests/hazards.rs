@@ -71,7 +71,7 @@ fn test_create_never_truncates_a_store_whose_volume_record_is_unreadable() {
     p.with_world(|w| *w.faults_mut() = FaultPlan::default());
     let s = Store::open(p.clone(), Path::new(DIR), opts()).unwrap();
     assert_eq!(
-        s.slot("manifest").unwrap().read().as_deref(),
+        s.slot("manifest").unwrap().read().unwrap().as_deref(),
         Some(&b"acknowledged manifest"[..])
     );
 }
@@ -148,13 +148,16 @@ fn test_slot_reads_its_own_acknowledged_commit_when_the_new_copy_is_unreadable()
         };
     });
     slot.commit(b"manifest-version-3").unwrap();
-    assert_eq!(slot.read().as_deref(), Some(&b"manifest-version-3"[..]));
+    assert_eq!(
+        slot.read().unwrap().as_deref(),
+        Some(&b"manifest-version-3"[..])
+    );
     p.with_world(|w| *w.faults_mut() = FaultPlan::default());
     drop(slot);
     drop(s);
     let s = Store::open(p.clone(), Path::new(DIR), opts()).unwrap();
     assert_eq!(
-        s.slot("manifest").unwrap().read().as_deref(),
+        s.slot("manifest").unwrap().read().unwrap().as_deref(),
         Some(&b"manifest-version-3"[..])
     );
 }
@@ -253,5 +256,9 @@ fn test_resume_at_is_refused_on_a_read_only_store() {
             ..
         })
     ));
-    assert_eq!(wal.durable_through(), 0);
+    assert_eq!(
+        wal.durable_through(),
+        None,
+        "never known on a read-only open"
+    );
 }

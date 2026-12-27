@@ -151,15 +151,15 @@ pub(crate) fn summary(s: &Store<SimPlatform>) -> String {
         .map(|r| (r.name.as_str(), r.kind))
         .map(|(name, kind)| match kind {
             store_io_format::meta::RegionKind::Page => {
-                s.page_region(name).map_or(u64::MAX, |r| r.len())
+                s.page_region(name).map_or(u64::MAX, |r| r.size())
             }
             store_io_format::meta::RegionKind::Append => {
-                s.append_region(name).map_or(u64::MAX, |r| r.len())
+                s.append_region(name).map_or(u64::MAX, |r| r.size())
             }
             store_io_format::meta::RegionKind::Slot => s
                 .slot(name)
                 .ok()
-                .and_then(|x| x.read())
+                .and_then(|x| x.read().unwrap())
                 .map_or(0, |o| o.len() as u64),
             store_io_format::meta::RegionKind::Shadow => s
                 .shadow_region(name)

@@ -41,7 +41,7 @@ store-io's one promise is the **receipt**. A `DurableReceipt` exists only once t
 
 A receipt also carries a **label** saying why the class is trusted: `Evidence`, `Certified` (the exact drive passed store-io's power-cut test; none has yet), `Attested` or `Overridden`. An overridden receipt proves only that store-io issued the most conservative primitive it had; treat it accordingly.
 
-Receipts cannot be forged. Positions (`RegionPos`), write tickets (`WriteTicket`) and receipts have no public constructors, so a sequence number can never stand in for a position, and a barrier can never be skipped by accident. `receipt.covers(&ticket)` tells you exactly whether a receipt proves a given write durable.
+Receipts cannot be forged. Positions (`RegionPos`, where a page write goes), write tickets (`WriteTicket`) and receipts have no public constructors, so no other number can stand in for one, and a barrier can never be skipped by accident. An offset to read from is a plain number of bytes from the start of the region. `receipt.covers(&ticket)` tells you exactly whether a receipt proves a given write durable.
 
 ---
 
@@ -111,10 +111,10 @@ let receipt = wal.sync_through(&t2)?;    // append regions are a prefix: covers 
 
 // A batch: records packed back to back, the fewest writes, one flush.
 let mut batch = wal.batch();
-let a_at = batch.append(&a)?;            // offset of `a` within the batch
+let a_at = batch.append(&a)?;            // where `a` lies in the batch
 let b_at = batch.append_with(64, |buf| encode_into(buf))?;  // encode in place, no copy
 let (start, receipt) = batch.commit()?;
-let a_pos = start.offset() + a_at;       // where `a` landed in the region
+let a_pos = start.record(a_at);          // where `a` landed in the region
 ```
 
 A batch is the cheapest way to write many small records: 100 records of 64 bytes are one 8 KiB write and one flush. `append_with` hands you a zeroed slice inside the very buffer the device will read, so encoding there costs no copy. A batch keeps its buffer list between commits and makes no allocation after the first.
@@ -156,8 +156,10 @@ A **slot** holds a small object (a manifest, a superblock) inside the store. Aft
 ```rust
 let manifest = store.provision_slot("manifest")?;   // payload up to manifest.capacity() bytes
 manifest.commit(&encoded)?;                           // one block write, one flush
-let current: Option<Vec<u8>> = manifest.read();
+let current: Option<Vec<u8>> = manifest.read()?;
 ```
+
+After a crash or damage the slot may hold an older version than the last one you committed, and `manifest.may_be_older()` says when that is possible: its other copy does not read, and nothing shows that it was the older one. A power cut during a commit that never returned looks the same as damage to one that did, so compare with what your own records say was committed.
 
 A **directory** holds small objects as ordinary files, for formats other tools must read (a `CURRENT` pointer, a configuration):
 
@@ -309,7 +311,7 @@ A failed flush is never retried, and success is never reported after one. This i
 Provisioning writes every block of a region up front, so writes into a ready region never allocate and never fail for lack of space. The one exception is a block shared with another file (a copy made with `CopyOptions::share`, or a container cloned by another tool; the report shows `shared blocks Yes`, section 8): a write there allocates a block of its own, so on a full device it fails with `DurabilityUnknown` (`ENOSPC`) and poisons the store. `store.unshare()` gives every shared block its own while there is room. To make provisioning itself safe from a filling disk, reserve first:
 
 ```rust
-let mut r = store.reserve(1 << 30, TENANT_42)?;    // checks the tag's cap; grows the container now
+let mut r = store.reserve_for(TENANT_42, 1 << 30)?; // checks the tag's cap; grows the container now
 let wal = r.provision_append_region("t42-wal", 256 << 20)?;  // cannot run out of space
 ```
 
@@ -668,7 +670,7 @@ let receipts = set.barrier_each(&written)?;
 
 Reading each device's identity is on a ditto's path: about 0.2 ms per store on Windows (a few storage queries) and 0.3 ms on Linux (a walk of sysfs), measured in D-145, about what an append costs; beside a flush it is small, and the barrier after a ditto flushes the stores in parallel.
 
-`distinct(i, j)` tells whether two stores share no physical device, read afresh at each call (a volume moved online changes it); it is false whenever either device's identity is incomplete, as it is on most virtual and cloud disks. Like `sync_through`, a ticket behind the calling thread's own unreaped `Submitter` appends waits for completions only that thread can reap.
+`distinct(i, j)` tells whether two stores share no physical device, read afresh at each call (a volume moved online changes it); it is `Some(false)` whenever either device's identity is incomplete, as it is on most virtual and cloud disks. Like `sync_through`, a ticket behind the calling thread's own unreaped `Submitter` appends waits for completions only that thread can reap.
 
 ---
 
@@ -731,7 +733,7 @@ println!("{:?}", store.qos());  // pacing now: active, budget, pieces in flight
 
 ```rust
 let pages = store.page_region("pages")?;
-for chunk in pages.read_stream(0..pages.len())? {
+for chunk in pages.read_stream(0..pages.size())? {
     let chunk = chunk?;                 // a range the device cannot read is one error item
     ship(chunk.offset(), chunk.bytes()); // the chunk owns its buffer; drop it when done
 }

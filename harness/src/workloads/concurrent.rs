@@ -277,7 +277,7 @@ pub fn store_point_in(ctx: &Ctx, n: usize, opts: &StoreOptions, regions: usize) 
             },
             |st, t, i| {
                 let wal = &wals[st.region];
-                if wal.tail() + margin > wal.len() {
+                if wal.tail().ok_or("no append position")? + margin > wal.size() {
                     return Ok(Step::Full);
                 }
                 let stream = STREAM_BASE + t as u64;

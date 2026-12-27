@@ -963,7 +963,7 @@ where
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let object = committed_object(&header, &self.inner.layout);
+        let object = committed_object(&header, &self.inner.layout, crate::io::ctx(r))?;
         if object
             .as_ref()
             .is_some_and(|o| o.len() > max_object(block.trailing_zeros() as u8))

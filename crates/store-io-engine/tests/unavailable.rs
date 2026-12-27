@@ -273,7 +273,7 @@ fn test_growth_never_resurrects_a_truncated_region() {
         )
     };
     assert!(truncated(s.provision_append_region("c", 1 << 20).map(drop)));
-    assert!(truncated(s.reserve(1 << 20, 1).map(drop)));
+    assert!(truncated(s.reserve_for(1, 1 << 20).map(drop)));
     // Inside the container: placed in its free space, the truncated span
     // untouched.
     let d = s.provision_page_region("d", 16 << 10).unwrap();

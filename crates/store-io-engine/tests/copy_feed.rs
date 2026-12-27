@@ -186,13 +186,14 @@ fn intact(p: &SimPlatform, to: &str) -> bool {
     let s = Store::open_readonly(p.clone(), Path::new(to), opts()).unwrap();
     let log = s.append_region("log").unwrap();
     let mut back = Vec::new();
-    log.scan(0, |item| {
-        if let ScanItem::Data { bytes, .. } = item {
-            back.extend_from_slice(bytes);
-        }
-        ControlFlow::Continue(())
-    })
-    .unwrap();
+    let _summary = log
+        .scan(0, |item| {
+            if let ScanItem::Data { bytes, .. } = item {
+                back.extend_from_slice(bytes);
+            }
+            ControlFlow::Continue(())
+        })
+        .unwrap();
     back.len() == LEN && back.iter().enumerate().all(|(i, &b)| b == byte_at(i))
 }
 

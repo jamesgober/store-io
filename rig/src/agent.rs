@@ -45,6 +45,16 @@ pub enum Flaw {
     OldOpen,
 }
 
+/// Where the next append of `log` starts: known, since the agent provisioned
+/// or resumed it.
+fn tail_of<P: Platform>(log: &AppendRegion<P>) -> Result<u64, Stop>
+where
+    P::Queue: Send,
+{
+    log.tail()
+        .ok_or_else(|| Stop::Log("a log without an append position".to_owned()))
+}
+
 /// Why the agent stopped.
 #[derive(Debug)]
 pub enum Stop {
@@ -696,13 +706,13 @@ where
     fn append_to(&self, name: &str, counts: &[u64]) -> Result<(), Stop> {
         let mut log = self.append_region(name)?;
         let need: u64 = counts.iter().sum();
-        if (log.tail() + need * BLOCK as u64) > log.len() {
+        if (tail_of(&log)? + need * BLOCK as u64) > log.size() {
             log = self.recycle(name)?;
         }
         let mut last = None;
         let mut ids = Vec::new();
         for &count in counts {
-            let at = log.tail() / BLOCK as u64;
+            let at = tail_of(&log)? / BLOCK as u64;
             let id = self.attempt(|id| Op::Write {
                 region: name.to_owned(),
                 at,
@@ -843,14 +853,21 @@ where
         let files = &self.opened.files;
         let file = name.to_owned();
         if there && self.draw.below(4) == 0 {
-            return self.change(|_| Op::Remove { file }, |_| Ok(files.remove(name)?));
+            return self.change(
+                |_| Op::Remove { file },
+                |_| Ok(files.remove(name).map(drop)?),
+            );
         }
         self.change(
             |id| Op::Put {
                 file,
                 stamp: stamp_of(id),
             },
-            |id| Ok(files.replace(name, &run(stamp_of(id), FILE_BLOCKS))?),
+            |id| {
+                Ok(files
+                    .replace(name, &run(stamp_of(id), FILE_BLOCKS))
+                    .map(drop)?)
+            },
         )
     }
 
@@ -907,16 +924,16 @@ where
         let found = match entry.kind {
             RegionKind::Append => store
                 .append_region(&name)
-                .and_then(|r| all(r.len(), |at, out| r.read(at, out)))
+                .and_then(|r| all(r.size(), |at, out| r.read(at, out)))
                 .and_then(|b| Ok((Kind::Log, store.append_region(&name)?.generation(), b))),
             RegionKind::Page => store
                 .page_region(&name)
-                .and_then(|r| all(r.len(), |at, out| r.read(r.pos(at)?, out)))
+                .and_then(|r| all(r.size(), |at, out| r.read(r.pos(at)?, out)))
                 .and_then(|b| Ok((Kind::Pages, store.page_region(&name)?.generation(), b))),
             RegionKind::Slot => {
-                match store.slot(&name) {
-                    Ok(s) => {
-                        let v = s.read().map(|v: Vec<u8>| object(&v));
+                match store.slot(&name).and_then(|s| s.read()) {
+                    Ok(v) => {
+                        let v = v.map(|v| object(&v));
                         let _new = seen.slots.insert(name, v);
                     }
                     Err(e) => seen.trouble.push(format!("slot {name}: {e}")),

@@ -126,6 +126,7 @@ pub enum Done {
 }
 
 /// One finished operation.
+#[must_use = "the operation may have failed: see `result`"]
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Completion {

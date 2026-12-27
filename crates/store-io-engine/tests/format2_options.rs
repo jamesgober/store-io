@@ -116,7 +116,7 @@ fn test_a_capped_region_is_one_extent_of_its_cap() {
     let (logical, physical) = tag0(&s);
     let allocations = p.with_world(|w| w.range_allocations());
     let pages = s.provision_page_region_with("p", capped()).unwrap();
-    assert_eq!((pages.len(), pages.capacity()), (SIZE, CAP));
+    assert_eq!((pages.size(), pages.capacity()), (SIZE, CAP));
     assert_eq!(p.with_world(|w| w.range_allocations()), allocations + 1);
     assert_eq!(tag0(&s), (logical + SIZE, physical + CAP + 2 * B));
     let f = found(&p, "p");
@@ -155,7 +155,7 @@ fn test_a_capped_region_is_one_extent_of_its_cap() {
     drop((pages, s));
     let s = open(&p);
     let pages = s.page_region("p").unwrap();
-    assert_eq!((pages.len(), pages.capacity()), (CAP, CAP));
+    assert_eq!((pages.size(), pages.capacity()), (CAP, CAP));
     let mut out = vec![0u8; B as usize];
     pages.read(pages.pos(CAP - B).unwrap(), &mut out).unwrap();
     assert_eq!(out, [7u8; B as usize]);
@@ -219,7 +219,7 @@ fn test_options_are_checked_before_any_write() {
     let tiny = s
         .provision_page_region_with("t", RegionOptions::default().with_max_size(1))
         .unwrap();
-    assert_eq!((tiny.len(), tiny.capacity()), (B, B));
+    assert_eq!((tiny.size(), tiny.capacity()), (B, B));
     // Format 1.
     let p1 = SimPlatform::new(SimConfig::volatile(804));
     let s1 = Store::create(p1.clone(), Path::new(DIR), opts().with_container_format(1)).unwrap();
@@ -272,14 +272,14 @@ fn test_options_are_checked_before_any_write() {
 fn test_a_reservation_pays_for_the_whole_cap() {
     let p = fresh(805);
     let s = open(&p);
-    let mut short = s.reserve(SIZE + 2 * B, 0).unwrap();
+    let mut short = s.reserve_for(0, SIZE + 2 * B).unwrap();
     let e = short
         .provision_page_region_with("p", capped())
         .map(|_| ())
         .unwrap_err();
     assert!(matches!(e, Error::NoSpace { .. }), "{e:?}");
     drop(short);
-    let mut r = s.reserve(CAP + 2 * B, 0).unwrap();
+    let mut r = s.reserve_for(0, CAP + 2 * B).unwrap();
     r.provision_page_region_with("p", capped()).unwrap();
     assert_eq!(r.remaining(), 0);
 }
@@ -343,7 +343,7 @@ fn test_a_power_failure_at_any_point_of_a_capped_provisioning() {
         });
         let s = open(&p);
         if let Ok(pages) = s.page_region("p") {
-            assert_eq!((pages.len(), pages.capacity()), (SIZE, CAP), "write {k}");
+            assert_eq!((pages.size(), pages.capacity()), (SIZE, CAP), "write {k}");
         }
         audit(&p);
         if finished {
@@ -449,7 +449,7 @@ fn test_macos_writes_the_slack() {
     assert!(!unwritten(&p, at, len), "the extent written");
     assert_eq!(p.with_world(|w| w.range_allocations()), allocations);
     // From a reservation of exactly the cap.
-    let mut r = s.reserve(CAP + 2 * B, 0).unwrap();
+    let mut r = s.reserve_for(0, CAP + 2 * B).unwrap();
     r.provision_page_region_with("r", capped()).unwrap();
     assert_eq!(r.remaining(), 0);
     audit(&p);
@@ -472,8 +472,8 @@ fn test_store_wide_region_defaults() {
     let s = Store::open(p.clone(), Path::new(DIR), with_defaults(Some(capped()))).unwrap();
     let a = s.provision_append_region_default("a").unwrap();
     let pg = s.provision_page_region_default("p").unwrap();
-    assert_eq!((a.len(), a.capacity()), (SIZE, CAP));
-    assert_eq!((pg.len(), pg.capacity()), (SIZE, CAP));
+    assert_eq!((a.size(), a.capacity()), (SIZE, CAP));
+    assert_eq!((pg.size(), pg.capacity()), (SIZE, CAP));
     drop((a, pg, s));
     // Unset: refused, nothing written.
     let s = open(&p);
@@ -499,7 +499,7 @@ fn test_store_wide_region_defaults() {
     .unwrap();
     assert_eq!(s.page_region("p").unwrap().capacity(), CAP);
     let q = s.provision_page_region_default("q").unwrap();
-    assert_eq!((q.len(), q.capacity()), (2 * SIZE, 2 * SIZE));
+    assert_eq!((q.size(), q.capacity()), (2 * SIZE, 2 * SIZE));
     drop((q, s));
     // Defaults the call refuses: the open succeeds, the call does not.
     let bad = RegionOptions::default().with_size(2 * B).with_max_size(B);
@@ -515,7 +515,7 @@ fn test_store_wide_region_defaults() {
     drop(s);
     // From a reservation: the defaults' whole cap.
     let s = Store::open(p.clone(), Path::new(DIR), with_defaults(Some(capped()))).unwrap();
-    let mut r = s.reserve(2 * (CAP + 2 * B), 0).unwrap();
+    let mut r = s.reserve_for(0, 2 * (CAP + 2 * B)).unwrap();
     let a = r.provision_append_region_default("ra").unwrap();
     let pg = r.provision_page_region_default("rp").unwrap();
     assert_eq!((a.capacity(), pg.capacity(), r.remaining()), (CAP, CAP, 0));

@@ -248,5 +248,5 @@ fn test_a_create_that_never_finished_is_taken_over() {
         Err(Error::AlreadyExists { .. })
     ));
     let s = Store::open(p, Path::new(DIR), opts()).unwrap();
-    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), b"ok");
+    assert_eq!(s.slot("manifest").unwrap().read().unwrap().unwrap(), b"ok");
 }

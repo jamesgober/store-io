@@ -44,7 +44,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use store_io_buf::{BufPool, PoolConfig};
 use store_io_core::align::align_up;
-use store_io_core::class::DurabilityClass;
+use store_io_core::class::{DurabilityClass, ReceiptLabel};
 use store_io_core::decide::{ClassDecision, Trust, decide};
 use store_io_core::error::{
     CorruptionKind, Error, ErrorContext, FirstCause, Named, NotWrittenCause, Op, OsError,
@@ -337,6 +337,18 @@ impl From<BatchError> for Error {
     }
 }
 
+/// A change to a [`Directory`] that is durable, and at which class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DirectoryReceipt {
+    /// The durability class of the directory's device. `None` where no file
+    /// was opened through the handle yet, so that nothing is known of the
+    /// device: a `remove`, a `sync` or an empty batch as its first use.
+    pub class: Option<DurabilityClass>,
+    /// Why the class is trusted; `None` as for `class`.
+    pub label: Option<ReceiptLabel>,
+}
+
 /// A directory of small objects, each replaced atomically.
 pub struct Directory<P: Platform> {
     platform: P,
@@ -442,6 +454,15 @@ impl<P: Platform> Directory<P> {
         self.decision.get()
     }
 
+    /// What a change that just became durable is durable at.
+    fn receipt(&self) -> DirectoryReceipt {
+        let known = self.decision.get();
+        DirectoryReceipt {
+            class: known.map(|d| d.class),
+            label: known.map(|d| d.label),
+        }
+    }
+
     /// Probes the device with `file` the first time, and refuses unsafe or
     /// unverified devices as the trust settings require.
     fn admit(&self, file: &P::File) -> Result<(), Error> {
@@ -530,7 +551,7 @@ impl<P: Platform> Directory<P> {
     /// new bytes failed (the target is untouched) or anything else from the
     /// rename on failed (the directory may name either version); the handle
     /// is then poisoned and later changes fail with `Poisoned`.
-    pub fn replace(&self, name: &str, data: &[u8]) -> Result<(), Error> {
+    pub fn replace(&self, name: &str, data: &[u8]) -> Result<DirectoryReceipt, Error> {
         self.writable()?;
         if data.len() as u64 > self.max_object {
             return Err(not_written(
@@ -588,7 +609,8 @@ impl<P: Platform> Directory<P> {
         }
         self.platform
             .sync_dir(&self.dir)
-            .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))
+            .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))?;
+        Ok(self.receipt())
     }
 
     /// Replaces many files with one directory flush: every new file written
@@ -645,7 +667,7 @@ impl<P: Platform> Directory<P> {
     /// length update or flush of a new file (`renamed` 0), or any other
     /// failure from the first rename on (`renamed` saying how far the
     /// renames got).
-    pub fn replace_batch(&self, items: &[(&str, &[u8])]) -> Result<(), BatchError> {
+    pub fn replace_batch(&self, items: &[(&str, &[u8])]) -> Result<DirectoryReceipt, BatchError> {
         self.writable().map_err(BatchError::before)?;
         let mut names = Vec::with_capacity(items.len());
         let mut keys = Vec::with_capacity(items.len());
@@ -678,7 +700,7 @@ impl<P: Platform> Directory<P> {
             keys.push(key);
         }
         if items.is_empty() {
-            return Ok(());
+            return Ok(self.receipt());
         }
         let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);
         self.writable().map_err(BatchError::before)?;
@@ -776,7 +798,9 @@ impl<P: Platform> Directory<P> {
             }
             (Err(e), _) => Err(e),
         };
-        flushed.map_err(|error| BatchError { error, renamed })
+        flushed
+            .map(|()| self.receipt())
+            .map_err(|error| BatchError { error, renamed })
     }
 
     /// Drops the handle `read` keeps for `name`, if any, and for every name
@@ -918,7 +942,7 @@ impl<P: Platform> Directory<P> {
                     .open_file(&self.dir, &target, FileMode::ReadOnly)
                     .map_err(|raw| {
                         if store_io_core::errno::is_not_found(raw) {
-                            Error::not_found(Named::Slot)
+                            Error::not_found(Named::File)
                         } else {
                             io(Op::Open, raw)
                         }
@@ -1023,7 +1047,7 @@ impl<P: Platform> Directory<P> {
     /// the other deleted it), and on macOS too (seen on APFS). So an `Ok`
     /// says the name is gone, not that this call alone removed it: do not
     /// use a remove to choose one of several callers.
-    pub fn remove(&self, name: &str) -> Result<(), Error> {
+    pub fn remove(&self, name: &str) -> Result<DirectoryReceipt, Error> {
         self.writable()?;
         let target = object_name(name)?;
         let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1034,7 +1058,7 @@ impl<P: Platform> Directory<P> {
         match unlinked {
             Ok(()) => {}
             Err(raw) if store_io_core::errno::is_not_found(raw) => {
-                return Err(Error::not_found(Named::Slot));
+                return Err(Error::not_found(Named::File));
             }
             // Refused before it changed anything (the open for the delete,
             // or the delete itself): not unknown.
@@ -1047,7 +1071,8 @@ impl<P: Platform> Directory<P> {
         }
         self.platform
             .sync_dir(&self.dir)
-            .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))
+            .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))?;
+        Ok(self.receipt())
     }
 
     /// Flushes the directory: every create, rename and unlink in it so far
@@ -1058,10 +1083,11 @@ impl<P: Platform> Directory<P> {
     /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
     /// cannot be flushed; `DurabilityUnknown` (the handle is poisoned);
     /// `Poisoned`.
-    pub fn sync(&self) -> Result<(), Error> {
+    pub fn sync(&self) -> Result<DirectoryReceipt, Error> {
         self.writable()?;
         self.platform
             .sync_dir(&self.dir)
-            .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))
+            .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))?;
+        Ok(self.receipt())
     }
 }

@@ -192,7 +192,7 @@ fn test_regions_are_provisioned_in_format_2() {
     let p = SimPlatform::new(SimConfig::volatile(82));
     let s = create(&p);
     assert!(s.provision_page_region("pages", 1 << 20).is_ok());
-    let mut r = s.reserve(1 << 20, 1).unwrap();
+    let mut r = s.reserve_for(1, 1 << 20).unwrap();
     assert!(r.provision_append_region("log", 1 << 19).is_ok());
     drop(r);
     drop(s);
@@ -237,7 +237,14 @@ fn test_an_entry_that_does_not_decode_is_reported_not_refused() {
         &page_copy_b_of(&p, 0, &payload, false),
     );
     let s = Store::open(p.clone(), Path::new(DIR), opts()).unwrap();
-    assert_eq!(s.report().metadata.invalid_entries, vec![(0, 0)]);
+    let at: Vec<_> = s
+        .report()
+        .metadata
+        .invalid_entries
+        .iter()
+        .map(|e| (e.page, e.seq))
+        .collect();
+    assert_eq!(at, [(0, 0)]);
     assert!(s.report().unavailable.is_empty());
 }
 

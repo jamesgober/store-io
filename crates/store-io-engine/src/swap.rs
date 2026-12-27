@@ -40,7 +40,7 @@ use crate::target::lock_file;
 pub const SWAP_LOCK: &str = "store.sio.swap-lock";
 
 /// What [`swap_into`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SwapReport {
     /// What the copy could not carry across, as its stamp records (all

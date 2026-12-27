@@ -636,6 +636,10 @@ pub(crate) struct LiveRegion {
     /// The header pair's slot offsets.
     pub(crate) header_at: [u64; 2],
     pub(crate) header: Mutex<PairRead>,
+    /// The header pair's other copy may have held a newer version than the
+    /// one in use, and no slot commit replaced it since
+    /// (`Slot::may_be_older`).
+    pub(crate) maybe_older: std::sync::atomic::AtomicBool,
     pub(crate) frontier: Option<AppendFrontier>,
     /// Append regions: whether the append position is known (true when
     /// provisioned in this process; after a reopen, only after `resume_at`).
@@ -935,7 +939,7 @@ where
             .unavailable
             .iter()
             .find(|u| u.name == name.as_str() && u.kind == kind)
-            .map(|u| (u.id, u.reason));
+            .map(|u| (u.id, u.reason.clone()));
         match gone {
             Some((id, reason)) => Err(Error::Corruption {
                 kind: reason.corruption_kind(),

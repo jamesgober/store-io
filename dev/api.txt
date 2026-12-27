@@ -1,3 +1,4 @@
+const fn store_io::BatchOffset::get(self: Self) -> u64
 const fn store_io::DurabilityClass::allows_durable(self: Self) -> bool
 const fn store_io::DurabilityClass::at_least(self: Self, floor: Self) -> bool
 const fn store_io::DurabilityClass::needs_flush(self: Self) -> bool
@@ -27,6 +28,7 @@ const fn store_io::RegionOptions::max_size(self: &Self) -> core::option::Option<
 const fn store_io::RegionOptions::size(self: &Self) -> u64
 const fn store_io::RegionOptions::with_max_size(self: Self, bytes: u64) -> Self
 const fn store_io::RegionOptions::with_size(self: Self, bytes: u64) -> Self
+const fn store_io::RegionPos::record(self: &Self, at: store_io::BatchOffset) -> u64
 const fn store_io::ShadowOptions::new(pages: u32) -> Self
 const fn store_io::ShadowOptions::page_size(self: &Self) -> core::option::Option<u32>
 const fn store_io::ShadowOptions::pages(self: &Self) -> u32
@@ -72,6 +74,7 @@ enum store_io::NotWrittenCause  (can grow)
 enum store_io::NumaPolicy  (can grow)
 enum store_io::Op  (can grow)
 enum store_io::OsErrorSource  (can grow)
+enum store_io::ReadOnlyReason  (can grow)
 enum store_io::Reason  (can grow)
 enum store_io::ReceiptLabel  (can grow)
 enum store_io::RegionKind  (can grow)
@@ -98,8 +101,8 @@ enum store_io::observe::Counter  (can grow)
 enum store_io::observe::Stage  (can grow)
 enum store_io::submit::Done  (can grow)
 enum store_io::submit::WriteMode  (can grow)
-fn store_io::AppendBatch::append(self: &mut Self, data: &[u8]) -> core::result::Result<u64, store_io::Error>
-fn store_io::AppendBatch::append_with(self: &mut Self, len: usize, fill: impl core::ops::function::FnOnce(&mut [u8])) -> core::result::Result<u64, store_io::Error>
+fn store_io::AppendBatch::append(self: &mut Self, data: &[u8]) -> core::result::Result<store_io::BatchOffset, store_io::Error>
+fn store_io::AppendBatch::append_with(self: &mut Self, len: usize, fill: impl core::ops::function::FnOnce(&mut [u8])) -> core::result::Result<store_io::BatchOffset, store_io::Error>
 fn store_io::AppendBatch::bytes(self: &Self) -> u64
 fn store_io::AppendBatch::clear(self: &mut Self)
 fn store_io::AppendBatch::commit(self: &mut Self) -> core::result::Result<(store_io::RegionPos, store_io::DurableReceipt), store_io::Error>
@@ -114,12 +117,10 @@ fn store_io::AppendRegion::batch(self: &Self) -> store_io::AppendBatch<P>
 fn store_io::AppendRegion::block_size(self: &Self) -> u64
 fn store_io::AppendRegion::capacity(self: &Self) -> u64
 fn store_io::AppendRegion::combining(self: &Self) -> core::result::Result<store_io::CombiningRegion<P>, store_io::Error>
-fn store_io::AppendRegion::durable_through(self: &Self) -> u64
+fn store_io::AppendRegion::durable_through(self: &Self) -> core::option::Option<u64>
 fn store_io::AppendRegion::force_data_sync(self: &Self) -> bool
 fn store_io::AppendRegion::generation(self: &Self) -> store_io::Generation
 fn store_io::AppendRegion::grow(self: &Self, new_size: u64) -> core::result::Result<u64, store_io::Error>
-fn store_io::AppendRegion::is_empty(self: &Self) -> bool
-fn store_io::AppendRegion::len(self: &Self) -> u64
 fn store_io::AppendRegion::read(self: &Self, offset: u64, out: &mut [u8]) -> core::result::Result<usize, store_io::Error>
 fn store_io::AppendRegion::read_stream(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
 fn store_io::AppendRegion::read_stream_with(self: &Self, range: core::ops::range::Range<u64>, opts: store_io::StreamOptions) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
@@ -129,9 +130,10 @@ fn store_io::AppendRegion::resume_at(self: &Self, offset: u64) -> core::result::
 fn store_io::AppendRegion::scan(self: &Self, from: u64, visit: impl core::ops::function::FnMut(store_io::ScanItem<'_>) -> core::ops::control_flow::ControlFlow<()>) -> core::result::Result<store_io::ScanSummary, store_io::Error>
 fn store_io::AppendRegion::scan_with(self: &Self, from: u64, opts: store_io::ScanOptions, visit: impl core::ops::function::FnMut(store_io::ScanItem<'_>) -> core::ops::control_flow::ControlFlow<()>) -> core::result::Result<store_io::ScanSummary, store_io::Error>
 fn store_io::AppendRegion::set_force_data_sync(self: &Self, on: bool)
+fn store_io::AppendRegion::size(self: &Self) -> u64
 fn store_io::AppendRegion::stream_range(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::StreamRange<'_, P>, store_io::Error>
 fn store_io::AppendRegion::sync_through(self: &Self, ticket: &store_io::WriteTicket) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
-fn store_io::AppendRegion::tail(self: &Self) -> u64
+fn store_io::AppendRegion::tail(self: &Self) -> core::option::Option<u64>
 fn store_io::CheckOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
 fn store_io::Chunk::bytes(self: &Self) -> &[u8]
 fn store_io::Chunk::offset(self: &Self) -> u64
@@ -156,10 +158,10 @@ fn store_io::Directory::max_object(self: &Self) -> u64
 fn store_io::Directory::open(path: impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, store_io::Error>
 fn store_io::Directory::open_with(path: impl core::convert::AsRef<std::path::Path>, opts: store_io::DirectoryOptions) -> core::result::Result<Self, store_io::Error>
 fn store_io::Directory::read(self: &Self, name: &str) -> core::result::Result<alloc::vec::Vec<u8>, store_io::Error>
-fn store_io::Directory::remove(self: &Self, name: &str) -> core::result::Result<(), store_io::Error>
-fn store_io::Directory::replace(self: &Self, name: &str, data: &[u8]) -> core::result::Result<(), store_io::Error>
-fn store_io::Directory::replace_batch(self: &Self, items: &[(&str, &[u8])]) -> core::result::Result<(), store_io::BatchError>
-fn store_io::Directory::sync(self: &Self) -> core::result::Result<(), store_io::Error>
+fn store_io::Directory::remove(self: &Self, name: &str) -> core::result::Result<store_io::DirectoryReceipt, store_io::Error>
+fn store_io::Directory::replace(self: &Self, name: &str, data: &[u8]) -> core::result::Result<store_io::DirectoryReceipt, store_io::Error>
+fn store_io::Directory::replace_batch(self: &Self, items: &[(&str, &[u8])]) -> core::result::Result<store_io::DirectoryReceipt, store_io::BatchError>
+fn store_io::Directory::sync(self: &Self) -> core::result::Result<store_io::DirectoryReceipt, store_io::Error>
 fn store_io::DirectoryOptions::with_create(self: Self, create: bool) -> Self
 fn store_io::DirectoryOptions::with_max_object(self: Self, max: u64) -> Self
 fn store_io::DirectoryOptions::with_open_budget(self: Self, n: usize) -> Self
@@ -174,6 +176,12 @@ fn store_io::DurableReceipt::label(self: &Self) -> store_io::ReceiptLabel
 fn store_io::DurableReceipt::region(self: &Self) -> store_io::RegionId
 fn store_io::DurableReceipt::untorn(self: &Self) -> bool
 fn store_io::DurableReceipt::volume(self: &Self) -> store_io::VolumeId
+fn store_io::Each::all(self: Self) -> core::result::Result<alloc::vec::Vec<T>, store_io::Error>
+fn store_io::Each::into_vec(self: Self) -> alloc::vec::Vec<core::result::Result<T, store_io::Error>>
+fn store_io::Each::is_empty(self: &Self) -> bool
+fn store_io::Each::iter(self: &Self) -> core::slice::iter::Iter<'_, core::result::Result<T, store_io::Error>>
+fn store_io::Each::len(self: &Self) -> usize
+fn store_io::Each::succeeded(self: &Self) -> usize
 fn store_io::ExportHeader::from_bytes(bytes: &[u8]) -> core::result::Result<Self, store_io::Error>
 fn store_io::ExportHeader::to_bytes(self: &Self) -> core::result::Result<alloc::vec::Vec<u8>, store_io::Error>
 fn store_io::ExportOptions::with_accept_stale_pages(self: Self, accept_stale_pages: bool) -> Self
@@ -215,8 +223,6 @@ fn store_io::PageRegion::capacity(self: &Self) -> u64
 fn store_io::PageRegion::force_data_sync(self: &Self) -> bool
 fn store_io::PageRegion::generation(self: &Self) -> store_io::Generation
 fn store_io::PageRegion::grow(self: &Self, new_size: u64) -> core::result::Result<u64, store_io::Error>
-fn store_io::PageRegion::is_empty(self: &Self) -> bool
-fn store_io::PageRegion::len(self: &Self) -> u64
 fn store_io::PageRegion::pos(self: &Self, offset: u64) -> core::result::Result<store_io::RegionPos, store_io::Error>
 fn store_io::PageRegion::read(self: &Self, pos: store_io::RegionPos, out: &mut [u8]) -> core::result::Result<usize, store_io::Error>
 fn store_io::PageRegion::read_stream(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
@@ -226,6 +232,7 @@ fn store_io::PageRegion::release(self: Self) -> core::result::Result<(), store_i
 fn store_io::PageRegion::scan(self: &Self, from: u64, visit: impl core::ops::function::FnMut(store_io::ScanItem<'_>) -> core::ops::control_flow::ControlFlow<()>) -> core::result::Result<store_io::ScanSummary, store_io::Error>
 fn store_io::PageRegion::scan_with(self: &Self, from: u64, opts: store_io::ScanOptions, visit: impl core::ops::function::FnMut(store_io::ScanItem<'_>) -> core::ops::control_flow::ControlFlow<()>) -> core::result::Result<store_io::ScanSummary, store_io::Error>
 fn store_io::PageRegion::set_force_data_sync(self: &Self, on: bool)
+fn store_io::PageRegion::size(self: &Self) -> u64
 fn store_io::PageRegion::stream_range(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::StreamRange<'_, P>, store_io::Error>
 fn store_io::PageRegion::sync_through(self: &Self, ticket: &store_io::WriteTicket) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
 fn store_io::PageRegion::write(self: &Self, pos: store_io::RegionPos, data: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
@@ -279,7 +286,8 @@ fn store_io::ShadowTransaction::write(self: &mut Self, page: u32, data: &[u8]) -
 fn store_io::Slot::capacity(self: &Self) -> usize
 fn store_io::Slot::commit(self: &Self, data: &[u8]) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
 fn store_io::Slot::force_data_sync(self: &Self) -> bool
-fn store_io::Slot::read(self: &Self) -> core::option::Option<alloc::vec::Vec<u8>>
+fn store_io::Slot::may_be_older(self: &Self) -> bool
+fn store_io::Slot::read(self: &Self) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, store_io::Error>
 fn store_io::Slot::set_force_data_sync(self: &Self, on: bool)
 fn store_io::Store::accept_page_rollback(self: &Self, pages: &[u32]) -> core::result::Result<(), store_io::Error>
 fn store_io::Store::append_region(self: &Self, name: &str) -> core::result::Result<store_io::AppendRegion, store_io::Error>
@@ -315,7 +323,7 @@ fn store_io::Store::regions(self: &Self) -> alloc::vec::Vec<store_io::RegionEntr
 fn store_io::Store::release_unavailable(self: &Self, id: store_io::RegionId) -> core::result::Result<(), store_io::Error>
 fn store_io::Store::repairs(self: &Self) -> alloc::vec::Vec<store_io::Repair>
 fn store_io::Store::report(self: &Self) -> &store_io::StoreReport
-fn store_io::Store::reserve(self: &Self, bytes: u64, tag: u32) -> core::result::Result<store_io::Reservation, store_io::Error>
+fn store_io::Store::reserve_for(self: &Self, tag: u32, bytes: u64) -> core::result::Result<store_io::Reservation, store_io::Error>
 fn store_io::Store::set_cap(self: &Self, tag: u32, cap: core::option::Option<u64>)
 fn store_io::Store::shadow_region(self: &Self, name: &str) -> core::result::Result<store_io::ShadowRegion, store_io::Error>
 fn store_io::Store::slot(self: &Self, name: &str) -> core::result::Result<store_io::Slot, store_io::Error>
@@ -352,12 +360,12 @@ fn store_io::StoreOptions::with_trust(self: Self, trust: store_io::Trust) -> Sel
 fn store_io::StoreReport::shared(self: &Self) -> store_io::evidence::SharedExtents
 fn store_io::StoreSet::append_after(self: &Self, region: &store_io::AppendRegion, deps: &[store_io::DurableReceipt], bytes: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
 fn store_io::StoreSet::barrier(self: &Self, tickets: &[&store_io::WriteTicket]) -> core::result::Result<alloc::vec::Vec<store_io::DurableReceipt>, store_io::Error>
-fn store_io::StoreSet::barrier_each(self: &Self, tickets: &[&store_io::WriteTicket]) -> core::result::Result<alloc::vec::Vec<core::result::Result<store_io::DurableReceipt, store_io::Error>>, store_io::Error>
-fn store_io::StoreSet::distinct(self: &Self, i: usize, j: usize) -> bool
-fn store_io::StoreSet::ditto(self: &Self, regions: &[&store_io::AppendRegion], bytes: &[u8]) -> core::result::Result<alloc::vec::Vec<core::result::Result<store_io::WriteTicket, store_io::Error>>, store_io::Error>
-fn store_io::StoreSet::ditto_pages(self: &Self, writes: &[(&store_io::PageRegion, store_io::RegionPos)], bytes: &[u8]) -> core::result::Result<alloc::vec::Vec<core::result::Result<store_io::WriteTicket, store_io::Error>>, store_io::Error>
+fn store_io::StoreSet::barrier_each(self: &Self, tickets: &[&store_io::WriteTicket]) -> core::result::Result<store_io::Each<store_io::DurableReceipt>, store_io::Error>
+fn store_io::StoreSet::distinct(self: &Self, i: usize, j: usize) -> core::option::Option<bool>
+fn store_io::StoreSet::ditto(self: &Self, regions: &[&store_io::AppendRegion], bytes: &[u8]) -> core::result::Result<store_io::Each<store_io::WriteTicket>, store_io::Error>
+fn store_io::StoreSet::ditto_pages(self: &Self, writes: &[(&store_io::PageRegion, store_io::RegionPos)], bytes: &[u8]) -> core::result::Result<store_io::Each<store_io::WriteTicket>, store_io::Error>
 fn store_io::StoreSet::is_empty(self: &Self) -> bool
-fn store_io::StoreSet::iter(self: &Self) -> core::slice::iter::Iter<'_, store_io::Store>
+fn store_io::StoreSet::iter(self: &Self) -> store_io::StoreSetIter<'_>
 fn store_io::StoreSet::len(self: &Self) -> usize
 fn store_io::StoreSet::new(stores: impl core::iter::traits::collect::IntoIterator<Item = store_io::Store>) -> core::result::Result<Self, store_io::Error>
 fn store_io::StoreSet::stats(self: &Self) -> store_io::SetStats
@@ -438,6 +446,7 @@ impl !Sync for store_io::ReadStream<P>
 impl !Sync for store_io::StoreSink<P>
 impl !Sync for store_io::Submitter<P>
 impl Clone for store_io::AppendRegion<P>
+impl Clone for store_io::BatchOffset
 impl Clone for store_io::ByteRange
 impl Clone for store_io::Capability
 impl Clone for store_io::CertId
@@ -456,16 +465,20 @@ impl Clone for store_io::CopySide
 impl Clone for store_io::CorruptionKind
 impl Clone for store_io::DamagedSlot
 impl Clone for store_io::DirectoryOptions
+impl Clone for store_io::DirectoryReceipt
 impl Clone for store_io::DomainStats
 impl Clone for store_io::DurabilityClass
 impl Clone for store_io::DurableOpen
 impl Clone for store_io::DurableReceipt
+impl Clone for store_io::Each<T>
+impl Clone for store_io::EntryAt
 impl Clone for store_io::Error
 impl Clone for store_io::ErrorContext
 impl Clone for store_io::ExportError
 impl Clone for store_io::ExportHeader
 impl Clone for store_io::ExportOptions
 impl Clone for store_io::ExportReport
+impl Clone for store_io::ExtraExtent
 impl Clone for store_io::FileSinkOptions
 impl Clone for store_io::FileSourceOptions
 impl Clone for store_io::FillPattern
@@ -495,6 +508,7 @@ impl Clone for store_io::Packed
 impl Clone for store_io::PageRegion<P>
 impl Clone for store_io::Probe
 impl Clone for store_io::QosReport
+impl Clone for store_io::ReadOnlyReason
 impl Clone for store_io::Reason
 impl Clone for store_io::ReceiptLabel
 impl Clone for store_io::RegionEntry
@@ -519,9 +533,11 @@ impl Clone for store_io::SinkError
 impl Clone for store_io::Slot<P>
 impl Clone for store_io::SlotDamage
 impl Clone for store_io::SpaceReport
+impl Clone for store_io::StalePage
 impl Clone for store_io::Store
 impl Clone for store_io::StoreOptions
 impl Clone for store_io::StoreReport
+impl Clone for store_io::StoreSetIter<'a>
 impl Clone for store_io::StoreSinkOptions
 impl Clone for store_io::StreamOptions
 impl Clone for store_io::SwapOptions
@@ -558,10 +574,10 @@ impl Clone for store_io::observe::Stage
 impl Clone for store_io::submit::SubmitterConfig
 impl Clone for store_io::submit::Waker<W>
 impl Clone for store_io::submit::WriteMode
+impl Copy for store_io::BatchOffset
 impl Copy for store_io::ByteRange
 impl Copy for store_io::Capability
 impl Copy for store_io::CertId
-impl Copy for store_io::ClassDecision
 impl Copy for store_io::CopyLosses
 impl Copy for store_io::CopySide
 impl Copy for store_io::CorruptionKind
@@ -590,6 +606,7 @@ impl Copy for store_io::OsErrorSource
 impl Copy for store_io::Outstanding
 impl Copy for store_io::Packed
 impl Copy for store_io::QosReport
+impl Copy for store_io::ReadOnlyReason
 impl Copy for store_io::Reason
 impl Copy for store_io::ReceiptLabel
 impl Copy for store_io::RegionId
@@ -603,10 +620,7 @@ impl Copy for store_io::ShadowCommit
 impl Copy for store_io::ShadowLoss
 impl Copy for store_io::ShareBlocks
 impl Copy for store_io::SlotDamage
-impl Copy for store_io::SwapReport
 impl Copy for store_io::TagSpace
-impl Copy for store_io::Unavailable
-impl Copy for store_io::UnshareReport
 impl Copy for store_io::VolumeId
 impl Copy for store_io::evidence::AtomicFields
 impl Copy for store_io::evidence::Bus
@@ -627,6 +641,7 @@ impl Copy for store_io::submit::WriteMode
 impl Debug for store_io::AppendBatch<P>
 impl Debug for store_io::AppendRegion<P>
 impl Debug for store_io::BatchError
+impl Debug for store_io::BatchOffset
 impl Debug for store_io::ByteRange
 impl Debug for store_io::Capability
 impl Debug for store_io::CertId
@@ -648,16 +663,20 @@ impl Debug for store_io::CorruptionKind
 impl Debug for store_io::DamagedSlot
 impl Debug for store_io::Directory
 impl Debug for store_io::DirectoryOptions
+impl Debug for store_io::DirectoryReceipt
 impl Debug for store_io::DomainStats
 impl Debug for store_io::DurabilityClass
 impl Debug for store_io::DurableOpen
 impl Debug for store_io::DurableReceipt
+impl Debug for store_io::Each<T>
+impl Debug for store_io::EntryAt
 impl Debug for store_io::Error
 impl Debug for store_io::ErrorContext
 impl Debug for store_io::ExportError
 impl Debug for store_io::ExportHeader
 impl Debug for store_io::ExportOptions
 impl Debug for store_io::ExportReport
+impl Debug for store_io::ExtraExtent
 impl Debug for store_io::FileSink<P>
 impl Debug for store_io::FileSinkOptions
 impl Debug for store_io::FileSource<P>
@@ -690,6 +709,7 @@ impl Debug for store_io::PageBatch<P>
 impl Debug for store_io::PageRegion<P>
 impl Debug for store_io::Probe
 impl Debug for store_io::QosReport
+impl Debug for store_io::ReadOnlyReason
 impl Debug for store_io::ReadStream<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Debug for store_io::Reason
 impl Debug for store_io::ReceiptLabel
@@ -719,10 +739,12 @@ impl Debug for store_io::SinkError
 impl Debug for store_io::Slot<P>
 impl Debug for store_io::SlotDamage
 impl Debug for store_io::SpaceReport
+impl Debug for store_io::StalePage
 impl Debug for store_io::Store
 impl Debug for store_io::StoreOptions
 impl Debug for store_io::StoreReport
 impl Debug for store_io::StoreSet
+impl Debug for store_io::StoreSetIter<'a>
 impl Debug for store_io::StoreSink<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Debug for store_io::StoreSinkOptions
 impl Debug for store_io::StreamOptions
@@ -834,6 +856,7 @@ impl Display for store_io::NodePlacement
 impl Display for store_io::NotWrittenCause
 impl Display for store_io::Op
 impl Display for store_io::OsError
+impl Display for store_io::ReadOnlyReason
 impl Display for store_io::Reason
 impl Display for store_io::ReceiptLabel
 impl Display for store_io::RegionId
@@ -845,6 +868,7 @@ impl Display for store_io::StoreReport
 impl Display for store_io::Unavailable
 impl Display for store_io::UnavailableRegion
 impl Display for store_io::VolumeId
+impl DoubleEndedIterator for store_io::StoreSetIter<'_>
 impl Drop for store_io::Chunk
 impl Drop for store_io::CombiningRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Drop for store_io::CommitHold
@@ -855,6 +879,7 @@ impl Drop for store_io::ShadowTransaction<P> where <P as store_io_platform::Plat
 impl Drop for store_io::StoreSink<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Drop for store_io::Submitter<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Drop for store_io::submit::IoBuf
+impl Eq for store_io::BatchOffset
 impl Eq for store_io::ByteRange
 impl Eq for store_io::Capability
 impl Eq for store_io::CertId
@@ -870,14 +895,18 @@ impl Eq for store_io::CopySide
 impl Eq for store_io::CorruptionKind
 impl Eq for store_io::DamagedSlot
 impl Eq for store_io::DirectoryOptions
+impl Eq for store_io::DirectoryReceipt
 impl Eq for store_io::DomainStats
 impl Eq for store_io::DurabilityClass
 impl Eq for store_io::DurableOpen
 impl Eq for store_io::DurableReceipt
+impl Eq for store_io::Each<T>
+impl Eq for store_io::EntryAt
 impl Eq for store_io::Error
 impl Eq for store_io::ErrorContext
 impl Eq for store_io::ExportHeader
 impl Eq for store_io::ExportReport
+impl Eq for store_io::ExtraExtent
 impl Eq for store_io::FillPattern
 impl Eq for store_io::FirstCause
 impl Eq for store_io::Generation
@@ -899,6 +928,7 @@ impl Eq for store_io::OsErrorSource
 impl Eq for store_io::Outstanding
 impl Eq for store_io::Packed
 impl Eq for store_io::QosReport
+impl Eq for store_io::ReadOnlyReason
 impl Eq for store_io::Reason
 impl Eq for store_io::ReceiptLabel
 impl Eq for store_io::RegionEntry
@@ -921,6 +951,7 @@ impl Eq for store_io::ShareBlocks
 impl Eq for store_io::SinkError
 impl Eq for store_io::SlotDamage
 impl Eq for store_io::SpaceReport
+impl Eq for store_io::StalePage
 impl Eq for store_io::StreamOptions
 impl Eq for store_io::SwapOptions
 impl Eq for store_io::SwapReport
@@ -964,6 +995,7 @@ impl Error for store_io::ExportError
 impl Error for store_io::ImportError
 impl Error for store_io::OsError
 impl Error for store_io::SinkError
+impl ExactSizeIterator for store_io::StoreSetIter<'_>
 impl ExactSizeIterator for store_io::submit::Completions<'_>
 impl ExportSink for store_io::FileSink<P>
 impl ExportSink for store_io::StoreSink<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
@@ -971,12 +1003,15 @@ impl Flag for store_io::Missing
 impl Flag for store_io::Reason
 impl From<store_io::BatchError> for store_io::Error
 impl FromIterator<T> for store_io::MissingSet<T>
+impl FusedIterator for store_io::StoreSetIter<'_>
+impl Hash for store_io::BatchOffset
 impl Hash for store_io::CertId
 impl Hash for store_io::DurabilityClass
 impl Hash for store_io::FillPattern
 impl Hash for store_io::Generation
 impl Hash for store_io::IoClass
 impl Hash for store_io::Missing
+impl Hash for store_io::ReadOnlyReason
 impl Hash for store_io::Reason
 impl Hash for store_io::RegionId
 impl Hash for store_io::RegionKind
@@ -987,13 +1022,19 @@ impl Hash for store_io::evidence::DeviceNode
 impl Hash for store_io::observe::Counter
 impl Hash for store_io::observe::Stage
 impl ImportSource for store_io::FileSource<P>
+impl Index<usize> for store_io::Each<T>
 impl Index<usize> for store_io::StoreSet
+impl IntoIterator for &'a store_io::Each<T>
 impl IntoIterator for &'a store_io::StoreSet
+impl IntoIterator for store_io::Each<T>
 impl Iterator for store_io::ReadStream<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
+impl Iterator for store_io::StoreSetIter<'a>
 impl Iterator for store_io::submit::Completions<'_>
+impl Ord for store_io::BatchOffset
 impl Ord for store_io::Generation
 impl Ord for store_io::RegionId
 impl Ord for store_io::VolumeId
+impl PartialEq for store_io::BatchOffset
 impl PartialEq for store_io::ByteRange
 impl PartialEq for store_io::Capability
 impl PartialEq for store_io::CertId
@@ -1009,14 +1050,18 @@ impl PartialEq for store_io::CopySide
 impl PartialEq for store_io::CorruptionKind
 impl PartialEq for store_io::DamagedSlot
 impl PartialEq for store_io::DirectoryOptions
+impl PartialEq for store_io::DirectoryReceipt
 impl PartialEq for store_io::DomainStats
 impl PartialEq for store_io::DurabilityClass
 impl PartialEq for store_io::DurableOpen
 impl PartialEq for store_io::DurableReceipt
+impl PartialEq for store_io::Each<T>
+impl PartialEq for store_io::EntryAt
 impl PartialEq for store_io::Error
 impl PartialEq for store_io::ErrorContext
 impl PartialEq for store_io::ExportHeader
 impl PartialEq for store_io::ExportReport
+impl PartialEq for store_io::ExtraExtent
 impl PartialEq for store_io::FillPattern
 impl PartialEq for store_io::FirstCause
 impl PartialEq for store_io::Generation
@@ -1038,6 +1083,7 @@ impl PartialEq for store_io::OsErrorSource
 impl PartialEq for store_io::Outstanding
 impl PartialEq for store_io::Packed
 impl PartialEq for store_io::QosReport
+impl PartialEq for store_io::ReadOnlyReason
 impl PartialEq for store_io::Reason
 impl PartialEq for store_io::ReceiptLabel
 impl PartialEq for store_io::RegionEntry
@@ -1060,6 +1106,7 @@ impl PartialEq for store_io::ShareBlocks
 impl PartialEq for store_io::SinkError
 impl PartialEq for store_io::SlotDamage
 impl PartialEq for store_io::SpaceReport
+impl PartialEq for store_io::StalePage
 impl PartialEq for store_io::StreamOptions
 impl PartialEq for store_io::SwapOptions
 impl PartialEq for store_io::SwapReport
@@ -1097,12 +1144,14 @@ impl PartialEq for store_io::submit::Done
 impl PartialEq for store_io::submit::SubmitterConfig
 impl PartialEq for store_io::submit::WriteMode
 impl PartialEq for store_io::submit::Written
+impl PartialOrd for store_io::BatchOffset
 impl PartialOrd for store_io::Generation
 impl PartialOrd for store_io::RegionId
 impl PartialOrd for store_io::VolumeId
 impl Send for store_io::AppendBatch<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::AppendRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::BatchError
+impl Send for store_io::BatchOffset
 impl Send for store_io::ByteRange
 impl Send for store_io::Capability
 impl Send for store_io::CertId
@@ -1124,16 +1173,20 @@ impl Send for store_io::CorruptionKind
 impl Send for store_io::DamagedSlot
 impl Send for store_io::Directory
 impl Send for store_io::DirectoryOptions
+impl Send for store_io::DirectoryReceipt
 impl Send for store_io::DomainStats
 impl Send for store_io::DurabilityClass
 impl Send for store_io::DurableOpen
 impl Send for store_io::DurableReceipt
+impl Send for store_io::Each<T> where T: core::marker::Send
+impl Send for store_io::EntryAt
 impl Send for store_io::Error
 impl Send for store_io::ErrorContext
 impl Send for store_io::ExportError
 impl Send for store_io::ExportHeader
 impl Send for store_io::ExportOptions
 impl Send for store_io::ExportReport
+impl Send for store_io::ExtraExtent
 impl Send for store_io::FileSinkOptions
 impl Send for store_io::FileSourceOptions
 impl Send for store_io::FillPattern
@@ -1164,6 +1217,7 @@ impl Send for store_io::PageBatch<P> where <P as store_io_platform::Platform>::Q
 impl Send for store_io::PageRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::Probe
 impl Send for store_io::QosReport
+impl Send for store_io::ReadOnlyReason
 impl Send for store_io::Reason
 impl Send for store_io::ReceiptLabel
 impl Send for store_io::RegionEntry
@@ -1192,10 +1246,12 @@ impl Send for store_io::SinkError
 impl Send for store_io::Slot<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::SlotDamage
 impl Send for store_io::SpaceReport
+impl Send for store_io::StalePage
 impl Send for store_io::Store
 impl Send for store_io::StoreOptions
 impl Send for store_io::StoreReport
 impl Send for store_io::StoreSet
+impl Send for store_io::StoreSetIter<'a>
 impl Send for store_io::StoreSinkOptions
 impl Send for store_io::StreamOptions
 impl Send for store_io::StreamRange<'a, P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
@@ -1243,6 +1299,7 @@ impl Send for store_io::submit::Written
 impl Sync for store_io::AppendBatch<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::AppendRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::BatchError
+impl Sync for store_io::BatchOffset
 impl Sync for store_io::ByteRange
 impl Sync for store_io::Capability
 impl Sync for store_io::CertId
@@ -1264,16 +1321,20 @@ impl Sync for store_io::CorruptionKind
 impl Sync for store_io::DamagedSlot
 impl Sync for store_io::Directory
 impl Sync for store_io::DirectoryOptions
+impl Sync for store_io::DirectoryReceipt
 impl Sync for store_io::DomainStats
 impl Sync for store_io::DurabilityClass
 impl Sync for store_io::DurableOpen
 impl Sync for store_io::DurableReceipt
+impl Sync for store_io::Each<T> where T: core::marker::Sync
+impl Sync for store_io::EntryAt
 impl Sync for store_io::Error
 impl Sync for store_io::ErrorContext
 impl Sync for store_io::ExportError
 impl Sync for store_io::ExportHeader
 impl Sync for store_io::ExportOptions
 impl Sync for store_io::ExportReport
+impl Sync for store_io::ExtraExtent
 impl Sync for store_io::FileSinkOptions
 impl Sync for store_io::FileSourceOptions
 impl Sync for store_io::FillPattern
@@ -1304,6 +1365,7 @@ impl Sync for store_io::PageBatch<P> where <P as store_io_platform::Platform>::Q
 impl Sync for store_io::PageRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::Probe
 impl Sync for store_io::QosReport
+impl Sync for store_io::ReadOnlyReason
 impl Sync for store_io::Reason
 impl Sync for store_io::ReceiptLabel
 impl Sync for store_io::RegionEntry
@@ -1332,10 +1394,12 @@ impl Sync for store_io::SinkError
 impl Sync for store_io::Slot<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::SlotDamage
 impl Sync for store_io::SpaceReport
+impl Sync for store_io::StalePage
 impl Sync for store_io::Store
 impl Sync for store_io::StoreOptions
 impl Sync for store_io::StoreReport
 impl Sync for store_io::StoreSet
+impl Sync for store_io::StoreSetIter<'a>
 impl Sync for store_io::StoreSinkOptions
 impl Sync for store_io::StreamOptions
 impl Sync for store_io::StreamRange<'a, P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
@@ -1383,6 +1447,7 @@ impl Sync for store_io::submit::Written
 impl Unpin for store_io::AppendBatch<P>
 impl Unpin for store_io::AppendRegion<P>
 impl Unpin for store_io::BatchError
+impl Unpin for store_io::BatchOffset
 impl Unpin for store_io::ByteRange
 impl Unpin for store_io::Capability
 impl Unpin for store_io::CertId
@@ -1404,16 +1469,20 @@ impl Unpin for store_io::CorruptionKind
 impl Unpin for store_io::DamagedSlot
 impl Unpin for store_io::Directory
 impl Unpin for store_io::DirectoryOptions
+impl Unpin for store_io::DirectoryReceipt
 impl Unpin for store_io::DomainStats
 impl Unpin for store_io::DurabilityClass
 impl Unpin for store_io::DurableOpen
 impl Unpin for store_io::DurableReceipt
+impl Unpin for store_io::Each<T> where T: core::marker::Unpin
+impl Unpin for store_io::EntryAt
 impl Unpin for store_io::Error
 impl Unpin for store_io::ErrorContext
 impl Unpin for store_io::ExportError
 impl Unpin for store_io::ExportHeader
 impl Unpin for store_io::ExportOptions
 impl Unpin for store_io::ExportReport
+impl Unpin for store_io::ExtraExtent
 impl Unpin for store_io::FileSink<P> where P: core::marker::Unpin, <P as store_io_platform::Platform>::Dir: core::marker::Unpin, <P as store_io_platform::Platform>::File: core::marker::Unpin
 impl Unpin for store_io::FileSinkOptions
 impl Unpin for store_io::FileSource<P> where P: core::marker::Unpin, <P as store_io_platform::Platform>::Dir: core::marker::Unpin, <P as store_io_platform::Platform>::File: core::marker::Unpin
@@ -1446,6 +1515,7 @@ impl Unpin for store_io::PageBatch<P>
 impl Unpin for store_io::PageRegion<P>
 impl Unpin for store_io::Probe
 impl Unpin for store_io::QosReport
+impl Unpin for store_io::ReadOnlyReason
 impl Unpin for store_io::ReadStream<P>
 impl Unpin for store_io::Reason
 impl Unpin for store_io::ReceiptLabel
@@ -1475,10 +1545,12 @@ impl Unpin for store_io::SinkError
 impl Unpin for store_io::Slot<P>
 impl Unpin for store_io::SlotDamage
 impl Unpin for store_io::SpaceReport
+impl Unpin for store_io::StalePage
 impl Unpin for store_io::Store
 impl Unpin for store_io::StoreOptions
 impl Unpin for store_io::StoreReport
 impl Unpin for store_io::StoreSet
+impl Unpin for store_io::StoreSetIter<'a>
 impl Unpin for store_io::StoreSink<P> where P: core::marker::Unpin, <P as store_io_platform::Platform>::Dir: core::marker::Unpin, <P as store_io_platform::Platform>::File: core::marker::Unpin, <P as store_io_platform::Platform>::Lock: core::marker::Unpin
 impl Unpin for store_io::StoreSinkOptions
 impl Unpin for store_io::StreamOptions
@@ -1613,6 +1685,8 @@ store_io::DirectoryOptions.create: bool
 store_io::DirectoryOptions.max_object: u64
 store_io::DirectoryOptions.open_budget: usize
 store_io::DirectoryOptions.trust: store_io::Trust
+store_io::DirectoryReceipt.class: core::option::Option<store_io::DurabilityClass>
+store_io::DirectoryReceipt.label: core::option::Option<store_io::ReceiptLabel>
 store_io::DomainStats.already_durable: u64
 store_io::DomainStats.flushes: u64
 store_io::DomainStats.joined: u64
@@ -1627,6 +1701,8 @@ store_io::DurableOpen::Allowed
 store_io::DurableOpen::Overridden
 store_io::DurableOpen::RefusedUnsafe
 store_io::DurableOpen::RefusedUnverified
+store_io::EntryAt.page: u32
+store_io::EntryAt.seq: u32
 store_io::Error::AlreadyExists { what: store_io::Named }  (can grow)
 store_io::Error::Corruption { kind: store_io::CorruptionKind, ctx: store_io::ErrorContext }
 store_io::Error::DurabilityUnknown { op: store_io::Op, raw: core::option::Option<store_io::OsError>, ctx: store_io::ErrorContext }
@@ -1661,6 +1737,9 @@ store_io::ExportReport.offset: u64
 store_io::ExportReport.region: core::option::Option<alloc::string::String>
 store_io::ExportReport.regions: usize
 store_io::ExportReport.writable: bool
+store_io::ExtraExtent.len: u64
+store_io::ExtraExtent.offset: u64
+store_io::ExtraExtent.region: store_io::RegionId
 store_io::FileSinkOptions.store: store_io::StoreOptions
 store_io::FileSinkOptions.sync_batch: usize
 store_io::FileSourceOptions.store: store_io::StoreOptions
@@ -1695,17 +1774,17 @@ store_io::LinuxTier::Sync
 store_io::LinuxTier::Uring
 store_io::MetadataReport.clean_close: bool
 store_io::MetadataReport.damaged_slots: alloc::vec::Vec<store_io::DamagedSlot>
-store_io::MetadataReport.extra_extents: alloc::vec::Vec<(store_io::RegionId, (u64, u64))>
+store_io::MetadataReport.extra_extents: alloc::vec::Vec<store_io::ExtraExtent>
 store_io::MetadataReport.frozen: bool
 store_io::MetadataReport.healed: core::option::Option<store_io::Healed>
-store_io::MetadataReport.invalid_entries: alloc::vec::Vec<(u32, u32)>
+store_io::MetadataReport.invalid_entries: alloc::vec::Vec<store_io::EntryAt>
 store_io::MetadataReport.lost_header_writes: alloc::vec::Vec<store_io::RegionId>
 store_io::MetadataReport.lost_pages: alloc::vec::Vec<u32>
-store_io::MetadataReport.read_only_reason: core::option::Option<&'static str>
+store_io::MetadataReport.read_only_reason: core::option::Option<store_io::ReadOnlyReason>
 store_io::MetadataReport.retried_reads: u32
 store_io::MetadataReport.shadow_rollbacks: alloc::vec::Vec<store_io::ShadowRollback>
 store_io::MetadataReport.shares_reserved: alloc::vec::Vec<store_io::RegionId>
-store_io::MetadataReport.stale_page_agreement: alloc::vec::Vec<(u32, bool)>
+store_io::MetadataReport.stale_page_agreement: alloc::vec::Vec<store_io::StalePage>
 store_io::MetadataReport.stale_pages: alloc::vec::Vec<u32>
 store_io::MetadataReport.superseded: alloc::vec::Vec<store_io::RegionId>
 store_io::MetadataReport.truncated: bool
@@ -1721,6 +1800,7 @@ store_io::Missing::OsCacheMode
 store_io::Missing::PageCache
 store_io::Missing::Smart
 store_io::Missing::Stack
+store_io::Named::File
 store_io::Named::Region
 store_io::Named::Slot
 store_io::Named::Store
@@ -1802,6 +1882,9 @@ store_io::QosReport.members: usize
 store_io::QosReport.paced: bool
 store_io::QosReport.tuned_budget: u64
 store_io::QosReport.unknown: bool
+store_io::ReadOnlyReason::DamagedMetadata
+store_io::ReadOnlyReason::NewerFeature
+store_io::ReadOnlyReason::SmallBlocks
 store_io::Reason::AllocatingLayer
 store_io::Reason::BackupFailed
 store_io::Reason::CacheLayer
@@ -1895,6 +1978,8 @@ store_io::SpaceReport.regions: u64
 store_io::SpaceReport.released: u64
 store_io::SpaceReport.reserved: u64
 store_io::SpaceReport.tags: alloc::vec::Vec<store_io::TagSpace>
+store_io::StalePage.headers_agree: bool
+store_io::StalePage.page: u32
 store_io::StoreOptions.append_window: u64
 store_io::StoreOptions.background_autotune: bool
 store_io::StoreOptions.background_depth_max: u32
@@ -2128,6 +2213,7 @@ store_io::submit::Written.ticket: store_io::WriteTicket
 struct store_io::AppendBatch<P: store_io_platform::Platform>
 struct store_io::AppendRegion<P: store_io_platform::Platform>
 struct store_io::BatchError  (can grow)
+struct store_io::BatchOffset
 struct store_io::ByteRange
 struct store_io::CertId
 struct store_io::CheckOptions  (can grow)
@@ -2142,13 +2228,17 @@ struct store_io::CopyReport  (can grow)
 struct store_io::DamagedSlot  (can grow)
 struct store_io::Directory
 struct store_io::DirectoryOptions  (can grow)
+struct store_io::DirectoryReceipt  (can grow)
 struct store_io::DomainStats  (can grow)
 struct store_io::DurableReceipt
+struct store_io::Each<T>
+struct store_io::EntryAt  (can grow)
 struct store_io::ErrorContext  (can grow)
 struct store_io::ExportError  (can grow)
 struct store_io::ExportHeader  (can grow)
 struct store_io::ExportOptions  (can grow)
 struct store_io::ExportReport  (can grow)
+struct store_io::ExtraExtent  (can grow)
 struct store_io::FileSink<P: store_io_platform::Platform>
 struct store_io::FileSinkOptions  (can grow)
 struct store_io::FileSource<P: store_io_platform::Platform>
@@ -2187,10 +2277,12 @@ struct store_io::ShadowSnapshot<P: store_io_platform::Platform>
 struct store_io::ShadowTransaction<P: store_io_platform::Platform>
 struct store_io::Slot<P: store_io_platform::Platform>
 struct store_io::SpaceReport  (can grow)
+struct store_io::StalePage  (can grow)
 struct store_io::Store
 struct store_io::StoreOptions  (can grow)
 struct store_io::StoreReport  (can grow)
 struct store_io::StoreSet
+struct store_io::StoreSetIter<'a>
 struct store_io::StoreSink<P: store_io_platform::Platform + core::clone::Clone>
 struct store_io::StoreSinkOptions  (can grow)
 struct store_io::StreamOptions  (can grow)
@@ -2225,10 +2317,16 @@ struct store_io::submit::Written  (can grow)
 trait store_io::ExportSink: 
 trait store_io::ImportSource: 
 trait store_io::Registrar: core::marker::Send + core::marker::Sync
+type <store_io::Each as Index>::Output = core::result::Result<T, store_io::Error>
+type <store_io::Each as IntoIterator>::IntoIter = alloc::vec::into_iter::IntoIter<core::result::Result<T, store_io::Error>>
+type <store_io::Each as IntoIterator>::IntoIter = core::slice::iter::Iter<'a, core::result::Result<T, store_io::Error>>
+type <store_io::Each as IntoIterator>::Item = &'a core::result::Result<T, store_io::Error>
+type <store_io::Each as IntoIterator>::Item = core::result::Result<T, store_io::Error>
 type <store_io::ReadStream as Iterator>::Item = core::result::Result<store_io::Chunk, store_io::Error>
 type <store_io::StoreSet as Index>::Output = store_io::Store
-type <store_io::StoreSet as IntoIterator>::IntoIter = core::slice::iter::Iter<'a, store_io::Store>
+type <store_io::StoreSet as IntoIterator>::IntoIter = store_io::StoreSetIter<'a>
 type <store_io::StoreSet as IntoIterator>::Item = &'a store_io::Store
+type <store_io::StoreSetIter as Iterator>::Item = &'a store_io::Store
 type <store_io::submit::Completions as Iterator>::Item = store_io::submit::Completion
 type store_io::AppendBatch = store_io::AppendBatch<<native>>
 type store_io::AppendRegion = store_io::AppendRegion<<native>>

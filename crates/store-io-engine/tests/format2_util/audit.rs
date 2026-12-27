@@ -623,7 +623,8 @@ pub(crate) fn report_agrees(before: &Judged, report: &store_io_engine::StoreRepo
         // A read-only open asked for gives no reason.
         if let Some(reason) = m.read_only_reason {
             assert_eq!(
-                reason, "the volume record is damaged and a table page holds a damaged copy",
+                reason,
+                store_io_engine::ReadOnlyReason::DamagedMetadata,
                 "{what}: read only as the judgement says"
             );
         }
@@ -688,7 +689,7 @@ pub(crate) fn audit_space_in(pf: &SimPlatform, dir: &str, s: &store_io_engine::S
         for raw in page.entries() {
             let id = (u64::from(p) << 32) | u64::from(raw.seq);
             let is_unavailable = unavailable.contains(&id);
-            if is_unavailable || invalid.contains(&(p, raw.seq)) {
+            if is_unavailable || invalid.iter().any(|e| (e.page, e.seq) == (p, raw.seq)) {
                 // Its span stays allocated, whatever it covers (§9 step 5):
                 // an entry that passes the entry checks keeps its span and
                 // its usage (capacity and headers) in the store's count;

@@ -551,6 +551,7 @@ where
             map,
             header_at: [pl.offset, pl.offset + block],
             header: Mutex::new(header),
+            maybe_older: std::sync::atomic::AtomicBool::new(false),
             frontier: (pl.kind == RegionKind::Append).then(|| {
                 AppendFrontier::new(
                     0,

@@ -228,9 +228,9 @@ fn store_unbatched(
     let mut bufs: Vec<Vec<u8>> = (0..n).map(|_| vec![0u8; size]).collect();
     let mut recs = Vec::new();
     let mut offs = vec![0u64; n];
-    let room = (wal.len() - wal.tail()) / need;
+    let room = (wal.size() - wal.tail().ok_or("no append position")?) / need;
     let run = time_boxed_room(ctx, MAX_COMMITS, room, &|| Snap::store(store), |c| {
-        if wal.tail() + need > wal.len() {
+        if wal.tail().ok_or("no append position")? + need > wal.size() {
             return Ok(Step::Full);
         }
         for (k, b) in bufs.iter_mut().enumerate() {
@@ -281,21 +281,24 @@ fn store_batched(
     let mut bufs: Vec<Vec<u8>> = (0..n).map(|_| vec![0u8; size]).collect();
     let mut batch = wal.batch();
     let mut recs = Vec::new();
-    let mut rel = vec![0u64; n];
+    let mut rel = Vec::with_capacity(n);
     let mut short = 0u64;
-    let room = (wal.len() - wal.tail()) / need;
+    let room = (wal.size() - wal.tail().ok_or("no append position")?) / need;
     let run = time_boxed_room(ctx, MAX_COMMITS, room, &|| Snap::store(store), |c| {
-        if wal.tail() + need > wal.len() {
+        if wal.tail().ok_or("no append position")? + need > wal.size() {
             return Ok(Step::Full);
         }
         for (k, b) in bufs.iter_mut().enumerate() {
             ctx.pool.fill(stream, c * n as u64 + k as u64, b);
         }
         let t = Instant::now();
-        for (k, b) in bufs.iter().enumerate() {
-            rel[k] = batch
-                .append(b)
-                .map_err(|e| sioerr("AppendBatch::append", &e))?;
+        rel.clear();
+        for b in &bufs {
+            rel.push(
+                batch
+                    .append(b)
+                    .map_err(|e| sioerr("AppendBatch::append", &e))?,
+            );
         }
         let (pos, rc) = batch
             .commit()
@@ -306,7 +309,7 @@ fn store_batched(
         }
         for (k, r) in rel.iter().enumerate() {
             recs.push(Rec {
-                off: pos.offset() + r,
+                off: pos.record(*r),
                 stream,
                 index: c * n as u64 + k as u64,
                 len: size,

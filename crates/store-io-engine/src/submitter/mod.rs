@@ -247,6 +247,10 @@ where
 {
     /// A buffer of `len` bytes from the store's pool, for one operation.
     ///
+    /// It holds whatever its last use left there, and all `len` bytes of it
+    /// are written: fill it whole, or shorten it to what you filled
+    /// (`set_len`). Otherwise another region's bytes get into yours.
+    ///
     /// # Errors
     ///
     /// `NotWritten(TooLarge)` beyond [`Self::max_buf`];

@@ -1030,7 +1030,7 @@ where
             (m.fill, m.fill_key, false)
         };
         let object = if r.kind == RegionKind::Slot {
-            committed_object(&header, &inner.layout)
+            committed_object(&header, &inner.layout, crate::io::ctx(r))?
         } else {
             None
         };
@@ -1290,7 +1290,7 @@ where
                 .metadata
                 .invalid_entries
                 .iter()
-                .map(|&(p, s)| (u64::from(p) << 32) | u64::from(s))
+                .map(|e| (u64::from(e.page) << 32) | u64::from(e.seq))
                 .find(|&id| still(id))
             {
                 return Err(refused(

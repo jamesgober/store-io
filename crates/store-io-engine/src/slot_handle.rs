@@ -73,18 +73,38 @@ where
         }
     }
 
-    /// The current committed object, or `None` if never committed.
+    /// The current committed object, or `None` if none was ever committed.
     ///
-    /// Generation 1 of the slot pair is the provisioning header; commits start
-    /// at generation 2.
-    #[must_use]
-    pub fn read(&self) -> Option<Vec<u8>> {
+    /// After a crash or damage this may be an older object than the last one
+    /// committed, or `None` where the first commit was lost: ask
+    /// [`Self::may_be_older`].
+    ///
+    /// # Errors
+    ///
+    /// `Corruption(Metadata)` if the slot's header does not decode.
+    pub fn read(&self) -> Result<Option<Vec<u8>>, Error> {
+        // Generation 1 of the slot pair is the provisioning header; commits
+        // start at generation 2.
         let h = self
             .state
             .header
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        committed_object(&h, &self.store.inner.layout)
+        committed_object(&h, &self.store.inner.layout, ctx(&self.state))
+    }
+
+    /// Whether a newer object than [`Self::read`] gives may have been
+    /// committed and lost: the slot's other copy is damaged or blank, and
+    /// nothing shows that it was the older one. A crash during a commit that
+    /// gave no receipt looks the same as damage to an object that had one,
+    /// so this says only that the last receipt has to be checked. False
+    /// again once a commit through this open replaced the copy. In container
+    /// format 1 it is always false: that format cannot tell.
+    #[must_use]
+    pub fn may_be_older(&self) -> bool {
+        self.state
+            .maybe_older
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Commits a new version of the object.
@@ -146,6 +166,10 @@ where
         )
         .inspect_err(|_| s.wake_frontiers())?;
         *header = written;
+        // The commit took the place of the copy in doubt.
+        self.state
+            .maybe_older
+            .store(false, std::sync::atomic::Ordering::Release);
         // A slot has no tickets: its receipt covers the commit alone.
         let mut receipt = s.receipt(&self.state, 0, data.len() as u64, 0, false, flushed);
         if let Some(g) = store_io_core::id::Generation::from_raw(generation) {
@@ -220,22 +244,63 @@ fn format2_payload(
 /// the header's lock, or from a clone of the header (a copy's plan), never
 /// with the metadata lock taken under the header's: release takes them the
 /// other way round.
-pub(crate) fn committed_object(h: &PairRead, l: &crate::layout::Layout) -> Option<Vec<u8>> {
-    let (_, info) = h.report.winner_info()?;
+///
+/// # Errors
+///
+/// `Corruption(Metadata)`, with context `c`, for a header that does not
+/// decode: never taken for a slot without an object.
+pub(crate) fn committed_object(
+    h: &PairRead,
+    l: &crate::layout::Layout,
+    c: ErrorContext,
+) -> Result<Option<Vec<u8>>, Error> {
+    let (_, info) = h.report.winner_info().ok_or_else(|| metadata(c))?;
     if info.generation <= 1 {
-        return None;
+        return Ok(None);
     }
+    let payload = h.payload.as_deref().ok_or_else(|| metadata(c))?;
     if l.format == store_io_format::slot::FORMAT_2 {
         // The object follows the header's fixed part, `object_len` long.
         // A slot region lists no extents, so the file length bounds
         // nothing here.
-        let payload = h.payload.as_deref()?;
-        let view =
-            store_io_format::meta2::decode_region_header(payload, l.log2_block, u64::MAX).ok()?;
-        return Some(view.object().to_vec());
+        let view = store_io_format::meta2::decode_region_header(payload, l.log2_block, u64::MAX)
+            .map_err(|_| metadata(c))?;
+        return Ok(Some(view.object().to_vec()));
     }
-    h.payload
-        .as_ref()
-        .and_then(|p| p.get(REGION_META_LEN..))
-        .map(<[u8]>::to_vec)
+    let object = payload.get(REGION_META_LEN..).ok_or_else(|| metadata(c))?;
+    Ok(Some(object.to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::StoreOptions;
+    use std::path::Path;
+    use store_io_format::slot::{FORMAT_1, FORMAT_2};
+    use store_io_sim::{SimConfig, SimPlatform};
+
+    /// A header that does not decode is an error in either format, never a
+    /// slot without an object; a slot never committed is no error.
+    #[test]
+    fn test_a_header_that_does_not_decode_is_an_error() {
+        for format in [FORMAT_1, FORMAT_2] {
+            let p = SimPlatform::new(SimConfig::volatile(9100 + u64::from(format)));
+            let o = StoreOptions::default().with_container_format(format);
+            let s = Store::create(p, Path::new("/s"), o).unwrap();
+            let slot = s.provision_slot("m").unwrap();
+            let l = &s.inner.layout;
+            let read = |h: &PairRead| committed_object(h, l, ctx(&slot.state));
+            let header = || slot.state.header.lock().unwrap().clone();
+            assert_eq!(read(&header()), Ok(None));
+            let _r = slot.commit(b"one").unwrap();
+            assert_eq!(read(&header()), Ok(Some(b"one".to_vec())));
+            let bad = |r| matches!(r, Err(Error::Corruption { ctx, .. }) if ctx.region.is_some());
+            let mut h = header();
+            h.payload = None;
+            assert!(bad(read(&h)), "format {format}: no payload");
+            h.payload = Some(vec![0; 3]);
+            assert!(bad(read(&h)), "format {format}: a payload cut short");
+        }
+    }
 }

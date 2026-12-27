@@ -260,7 +260,7 @@ fn workload(dir: &Path, acks_path: &Path, dm: Option<String>) {
         // Offsets within the batch, from where the batch landed.
         let (start, _r) = batch.commit().unwrap();
         for (k, within) in at.iter().enumerate() {
-            let off = start.offset() + within;
+            let off = start.record(*within);
             acks.note(&format!("append {} {off}", first + k as u64));
         }
         // Durable page writes, each page written once.
@@ -750,8 +750,8 @@ fn place_of(dir: &Path) -> Result<Place, String> {
     let want = store_bytes("pages");
     let mut back = vec![0u8; want.len()];
     let pages = store.page_region("pages").map_err(|e| e.to_string())?;
-    if pages.len() != STORE_PAGES * RECORD as u64 {
-        return Err(format!("pages is {} bytes long", pages.len()));
+    if pages.size() != STORE_PAGES * RECORD as u64 {
+        return Err(format!("pages is {} bytes long", pages.size()));
     }
     pages
         .read(pages.pos(0).map_err(|e| e.to_string())?, &mut back)
@@ -764,8 +764,8 @@ fn place_of(dir: &Path) -> Result<Place, String> {
     let wal = store
         .append_region("wal")
         .map_err(|e| format!("wal: {e}"))?;
-    if wal.len() != WAL_LEN {
-        return Err(format!("wal is {} bytes long", wal.len()));
+    if wal.size() != WAL_LEN {
+        return Err(format!("wal is {} bytes long", wal.size()));
     }
     wal.read(0, &mut back).map_err(|e| format!("wal: {e}"))?;
     if back != want {
@@ -774,6 +774,7 @@ fn place_of(dir: &Path) -> Result<Place, String> {
     let slot = store.slot("value").map_err(|e| format!("slot: {e}"))?;
     let value = slot
         .read()
+        .map_err(|e| format!("slot: {e}"))?
         .and_then(|b| b.as_slice().try_into().ok().map(u64::from_le_bytes))
         .ok_or("the slot is empty or altered")?;
     Ok(Place::Whole(Some(store.volume().to_string()), value))
@@ -1121,7 +1122,7 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
             Held::Unavailable
         } else {
             match store.page_region(name) {
-                Ok(r) => Held::Served(r.len(), r.generation().get()),
+                Ok(r) => Held::Served(r.size(), r.generation().get()),
                 Err(Error::NotFound { .. }) => Held::Gone,
                 Err(e) => return Err(format!("region {name}: {e}")),
             }
@@ -1142,6 +1143,7 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
     let slot = store.slot("manifest").map_err(|e| format!("slot: {e}"))?;
     let value = slot
         .read()
+        .map_err(|e| format!("slot: {e}"))?
         .map(|b| u64::from_le_bytes(b.as_slice().try_into().unwrap_or([0xFF; 8])));
     // The last acknowledged value, or the one of a commit attempted after
     // it; before any acknowledgement, empty is allowed too.

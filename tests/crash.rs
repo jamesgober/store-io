@@ -2272,6 +2272,23 @@ fn ntfs_at(image: &Path) -> u64 {
 struct Contents {
     containers: BTreeMap<PathBuf, Vec<u8>>,
     runs: BTreeMap<PathBuf, Vec<Run>>,
+    /// The clusters of each container, read past the file system once the
+    /// file was read: at each place of the device, its page.
+    raw: BTreeMap<u64, Vec<u8>>,
+}
+
+/// The page at `place` of the device a state is, before anything mounts it.
+fn before_mount(state: &State<'_>, place: u64) -> Vec<u8> {
+    let mut page = vec![0; PAGE as usize];
+    stack::read_at(&std::fs::File::open(state.base).unwrap(), &mut page, place);
+    for e in state.extra {
+        for from in (0..e.len).step_by(PAGE as usize) {
+            if e.at + from == place {
+                stack::read_at(state.log, &mut page, e.data + from);
+            }
+        }
+    }
+    page
 }
 
 impl Contents {
@@ -2279,6 +2296,7 @@ impl Contents {
         let mut c = Self {
             containers: BTreeMap::new(),
             runs: BTreeMap::new(),
+            raw: BTreeMap::new(),
         };
         let read = stack::with_state(state, |mnt| {
             let mut dirs = vec![mnt.to_owned()];
@@ -2295,6 +2313,15 @@ impl Contents {
                     c.runs.insert(short.clone(), runs_of(&path, part));
                     if path.ends_with(store_io::CONTAINER) {
                         if let Ok(b) = std::fs::read(&path) {
+                            let disk = std::env::var("STORE_IO_CRASH_DISK").unwrap();
+                            let disk = std::fs::File::open(format!(r"\\.\PhysicalDrive{disk}")).unwrap();
+                            for (_, len, at) in &c.runs[&short] {
+                                for place in (0..*len).map(|p| at + p * PAGE) {
+                                    let mut page = vec![0; PAGE as usize];
+                                    stack::read_at(&disk, &mut page, place);
+                                    c.raw.insert(place, page);
+                                }
+                            }
                             c.containers.insert(short, b);
                         }
                     }
@@ -2417,7 +2444,31 @@ fn zeroed(
             zeros.first(),
             odd.len(),
         ));
+        let (mut kept, mut changed) = (0, Vec::new());
+        for (_, len, at) in &found.runs[name] {
+            for place in (0..*len).map(|p| at + p * PAGE) {
+                if before_mount(state, place) == found.raw[&place] {
+                    kept += 1;
+                } else {
+                    changed.push(place - at);
+                }
+            }
+        }
+        said.push(format!(
+            "RAW: of its clusters {kept} hold after the mount what they held before it, others: {changed:?}"
+        ));
         for at in odd {
+            if let Some(place) = found.place(name, at as u64) {
+                let was = before_mount(state, place);
+                let want = refs[0].containers.get(name).and_then(|b| b.get(at..at + PAGE as usize));
+                said.push(format!(
+                    "RAW page at {at}: before the mount {} (as in the whole state: {}); after it {} (as the file reads: {})",
+                    was[..24].escape_ascii(),
+                    want == Some(&was[..]),
+                    found.raw[&place][..24].escape_ascii(),
+                    found.raw[&place] == bytes[at..at + PAGE as usize],
+                ));
+            }
             let page = &bytes[at..bytes.len().min(at + PAGE as usize)];
             let place = found.place(name, at as u64);
             said.push(format!(
@@ -2642,8 +2693,23 @@ fn crash_phase_subsets() {
                     asked = ask(mnt, &work, c.is_err_and_odd(), &passed);
                     c
                 });
+                // Of the writes this state lost, whole or in part: how many
+                // asked to be durable by themselves, and of those how many
+                // had been answered. A flush answered covers none of them:
+                // it would have taken them out of the cache.
+                let gone = |i: usize| !kept.iter().any(|(k, e)| *k == i && e.len == run[i].1.len);
+                let lost = (0..run.len()).filter(|i| gone(*i)).count();
+                let fua = (0..run.len()).filter(|i| gone(*i) && run[*i].1.flags & FUA != 0).count();
+                let answered = run
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, (_, w))| {
+                        gone(*i) && w.flags & FUA != 0
+                            && cache.beside.iter().any(|b| (b.1.at, b.1.len, b.1.data) == (w.at, w.len, w.data))
+                    })
+                    .count();
                 eprintln!(
-                    "ASKED {n}-{k} gap {}: {}: {asked}",
+                    "LOST {lost} writes, {fua} write-through, {answered} of them answered; ASKED {n}-{k} gap {}: {}: {asked}",
                     own && journal_gap(&log, &run, kept, &cache.beside),
                     checked.as_ref().map_or_else(|w| w.lines().next().unwrap().to_owned(), |()| "holds".to_owned())
                 );

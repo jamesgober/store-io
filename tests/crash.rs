@@ -61,11 +61,16 @@
 //!    another file's unsynced writes durable on this kernel and file
 //!    system. The outcomes are printed as a table, never asserted.
 //!
+//! On Windows the same phases run on NTFS, by the workflow "NTFS on a logged
+//! disk": Windows mounts a disk of ours over iSCSI (`logdisk/`), which keeps
+//! the same log and then becomes each state, so that NTFS recovers its own
+//! journal. What marks the log and mounts a state is in the module `stack`.
+//!
 //! The phases are `#[ignore]`d: they make sense only inside that job. The
 //! log reader, the subset generator and the probe's outcomes are
 //! unit-tested here.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -76,9 +81,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use store_io::submit::{Done, SubmitterConfig, WriteMode};
 use store_io::{
@@ -114,7 +117,7 @@ struct Entry {
 /// header sector followed, for a write, by its data.
 fn read_log(log: &std::fs::File) -> Vec<Entry> {
     let mut sup = [0u8; 28];
-    log.read_exact_at(&mut sup, 0).unwrap();
+    stack::read_at(log, &mut sup, 0);
     let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
     assert_eq!(u64_at(&sup, 0), MAGIC, "not a dm-log-writes log");
     assert_eq!(u64_at(&sup, 8), 1, "log version");
@@ -125,7 +128,7 @@ fn read_log(log: &std::fs::File) -> Vec<Entry> {
     let mut pos = ss;
     let mut head = vec![0u8; ss as usize];
     for _ in 0..n {
-        log.read_exact_at(&mut head, pos).unwrap();
+        stack::read_at(log, &mut head, pos);
         let sector = u64_at(&head, 0);
         let sectors = u64_at(&head, 8);
         let flags = u64_at(&head, 16);
@@ -160,9 +163,278 @@ fn apply(log: &std::fs::File, image: &std::fs::File, e: &Entry) {
     }
     let mut buf = vec![0u8; e.len as usize];
     if e.flags & DISCARD == 0 {
-        log.read_exact_at(&mut buf, e.data).unwrap();
+        stack::read_at(log, &mut buf, e.data);
     }
-    image.write_all_at(&buf, e.at).unwrap();
+    stack::write_at(image, &buf, e.at);
+}
+
+// ----- the system: the log's marks, and a state of the device mounted -------------
+
+/// A state of the device to mount.
+struct State<'a> {
+    log: &'a std::fs::File,
+    log_path: &'a Path,
+    /// The device rebuilt so far, never mounted itself.
+    base: &'a Path,
+    /// Writes of the log that this state holds besides.
+    extra: &'a [&'a Entry],
+    fs: &'a str,
+    mnt: &'a Path,
+    work: &'a Path,
+    /// Its file's name, where it has one.
+    name: &'a str,
+}
+
+#[cfg(target_os = "linux")]
+mod stack {
+    use super::{Entry, State, apply};
+    use std::os::unix::fs::FileExt as _;
+    use std::path::Path;
+    use std::process::Command;
+
+    pub fn read_at(f: &std::fs::File, to: &mut [u8], at: u64) {
+        f.read_exact_at(to, at).unwrap();
+    }
+
+    pub fn write_at(f: &std::fs::File, data: &[u8], at: u64) {
+        f.write_all_at(data, at).unwrap();
+    }
+
+    /// Marks the log of the `log-writes` target `dm`.
+    pub fn mark(dm: &str, mark: &str) {
+        let ok = Command::new("sudo")
+            .args(["dmsetup", "message", dm, "0", "mark", mark])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "could not mark the log");
+    }
+
+    pub fn sync_dir(dir: &Path) {
+        std::fs::File::open(dir).unwrap().sync_all().unwrap();
+    }
+
+    pub fn system() -> String {
+        std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .map_or_else(|_| "Linux".to_owned(), |k| format!("Linux {}", k.trim()))
+    }
+
+    /// Unmounts, retrying while the kernel is still letting go of the file
+    /// system (io_uring releases registered files from a work queue).
+    fn umount(mnt: &Path) {
+        for _ in 0..100 {
+            if Command::new("sudo")
+                .arg("umount")
+                .arg(mnt)
+                .status()
+                .unwrap()
+                .success()
+            {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("could not unmount {}", mnt.display());
+    }
+
+    /// Mounts a copy of the state, as after a crash (a fresh file each
+    /// time, so no loop device can hold a stale one), and runs `check` on
+    /// it. The copy of a state that fails is kept for the job to upload.
+    pub fn with_state(
+        s: &State<'_>,
+        check: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let path = s.work.join(format!("{}.img", s.name));
+        // Written out first: `cp` asks where the holes are.
+        std::fs::File::open(s.base).unwrap().sync_data().unwrap();
+        let copied = Command::new("cp")
+            .arg("--sparse=always")
+            .args([s.base, &path])
+            .output()
+            .unwrap();
+        assert!(
+            copied.status.success(),
+            "cp: {}",
+            String::from_utf8_lossy(&copied.stderr)
+        );
+        let copy = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        s.extra.iter().for_each(|e: &&Entry| apply(s.log, &copy, e));
+        drop(copy);
+        let _unread = s.log_path;
+        let mounted = Command::new("sudo")
+            .args(["mount", "-o"])
+            .arg(if s.fs == "xfs" { "loop,nouuid" } else { "loop" })
+            .args([&path, s.mnt])
+            .output()
+            .unwrap();
+        let checked = if mounted.status.success() {
+            let c = check(s.mnt);
+            umount(s.mnt);
+            c
+        } else {
+            Err(format!(
+                "the file system does not mount: {}",
+                String::from_utf8_lossy(&mounted.stderr).trim()
+            ))
+        };
+        if checked.is_ok() {
+            std::fs::remove_file(&path).unwrap();
+        } else {
+            eprintln!("kept the failing state as {}", path.display());
+        }
+        checked
+    }
+}
+
+#[cfg(windows)]
+mod stack {
+    use super::State;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpStream;
+    use std::os::windows::fs::{FileExt as _, OpenOptionsExt as _};
+    use std::path::Path;
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    pub fn read_at(f: &std::fs::File, to: &mut [u8], at: u64) {
+        let mut done = 0;
+        while done < to.len() {
+            let n = f.seek_read(&mut to[done..], at + done as u64).unwrap();
+            assert!(n > 0, "the file ends at {}", at + done as u64);
+            done += n;
+        }
+    }
+
+    pub fn write_at(f: &std::fs::File, data: &[u8], at: u64) {
+        let mut done = 0;
+        while done < data.len() {
+            done += f.seek_write(&data[done..], at + done as u64).unwrap();
+        }
+    }
+
+    /// Gives the disk's program, at `control`, an order; its answer.
+    fn order(control: &str, line: &str) -> String {
+        let mut to = TcpStream::connect(control).unwrap();
+        writeln!(to, "{line}").unwrap();
+        let mut said = String::new();
+        BufReader::new(to).read_line(&mut said).unwrap();
+        said.trim_end().to_owned()
+    }
+
+    pub fn mark(control: &str, mark: &str) {
+        assert_eq!(order(control, &format!("mark {mark}")), "marked");
+    }
+
+    pub fn sync_dir(dir: &Path) {
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)
+            .unwrap()
+            .sync_all()
+            .unwrap();
+    }
+
+    pub fn system() -> String {
+        "Windows".to_owned()
+    }
+
+    /// One PowerShell for every order: starting one takes longer than a
+    /// state does.
+    struct Shell {
+        _child: Child,
+        to: ChildStdin,
+        from: BufReader<ChildStdout>,
+    }
+
+    static SHELL: Mutex<Option<Shell>> = Mutex::new(None);
+
+    fn run(command: &str) -> Result<(), String> {
+        let mut shell = SHELL.lock().unwrap_or_else(PoisonError::into_inner);
+        let shell = shell.get_or_insert_with(|| {
+            let mut child = Command::new("powershell")
+                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            Shell {
+                to: child.stdin.take().unwrap(),
+                from: BufReader::new(child.stdout.take().unwrap()),
+                _child: child,
+            }
+        });
+        writeln!(
+            shell.to,
+            "try {{ {command} -ErrorAction Stop | Out-Null; 'did it' }} catch {{ \"failed: $_\" }}"
+        )
+        .unwrap();
+        shell.to.flush().unwrap();
+        loop {
+            let mut said = String::new();
+            assert!(
+                shell.from.read_line(&mut said).unwrap() > 0,
+                "PowerShell ended"
+            );
+            let said = said.trim();
+            if said.ends_with("did it") {
+                return Ok(());
+            }
+            if let Some(at) = said.find("failed: ") {
+                return Err(said[at..].to_owned());
+            }
+        }
+    }
+
+    /// Sets the disk on or off line, tried again while Windows has it busy.
+    fn offline(off: bool) {
+        let disk: u32 = std::env::var("STORE_IO_CRASH_DISK")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while let Err(why) = run(&format!("Set-Disk -Number {disk} -IsOffline ${off}")) {
+            assert!(Instant::now() < end, "disk {disk}, offline {off}: {why}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The disk becomes the state while it is offline, so that Windows
+    /// keeps nothing of the last one; back online, NTFS finds a disk whose
+    /// power was cut.
+    pub fn with_state(
+        s: &State<'_>,
+        check: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _unread = (s.log, s.fs, s.work, s.name);
+        let control = std::env::var("STORE_IO_CRASH_DM").unwrap();
+        offline(true);
+        let base = s.base.display();
+        assert_eq!(order(&control, &format!("show {base}")), "shown");
+        for e in s.extra {
+            let log = s.log_path.display();
+            let put = format!("put {} {} {} {log}", e.at, e.len, e.data);
+            assert_eq!(order(&control, &put), "put");
+        }
+        offline(false);
+        let end = Instant::now() + Duration::from_secs(20);
+        while let Err(e) = std::fs::read_dir(s.mnt) {
+            if Instant::now() > end {
+                return Err(format!("the file system does not mount: {e}"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let checked = check(s.mnt);
+        // Asked nothing: what was checked came from somewhere else.
+        let counts = order(&control, "counts");
+        assert!(
+            !counts.contains("reads: 0,"),
+            "the disk was not read: {counts}"
+        );
+        checked
+    }
 }
 
 // ----- the workload ------------------------------------------------------------
@@ -193,7 +465,7 @@ fn opts() -> StoreOptions {
 /// Logs acknowledgements, each followed by a mark naming it.
 struct Acks {
     file: std::fs::File,
-    /// The log-writes target to mark; `None` for a dry run off the CI job.
+    /// What keeps the log to mark; `None` for a dry run off the CI job.
     dm: Option<String>,
     n: u64,
 }
@@ -209,12 +481,7 @@ impl Acks {
         writeln!(self.file, "{mark} {what}").unwrap();
         self.file.sync_all().unwrap();
         if let Some(dm) = &self.dm {
-            let ok = Command::new("sudo")
-                .args(["dmsetup", "message", dm, "0", "mark", &mark])
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "could not mark the log");
+            stack::mark(dm, &mark);
         }
     }
 }
@@ -657,7 +924,7 @@ fn files_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
 
     // The sink syncs its directory, not the name that directory has.
     std::fs::create_dir(at("exported")).unwrap();
-    sync_dir(root);
+    stack::sync_dir(root);
     acks.note("export-try exported");
     {
         let store = Store::open_readonly_with(at("a"), small_opts()).unwrap();
@@ -1026,33 +1293,6 @@ fn parse_acks(text: &str) -> BTreeMap<String, Ack> {
     out
 }
 
-/// Unmounts, retrying while the kernel is still letting go of the file
-/// system (io_uring releases registered files from a work queue).
-fn umount(mnt: &Path) {
-    for _ in 0..100 {
-        if Command::new("sudo")
-            .arg("umount")
-            .arg(mnt)
-            .status()
-            .unwrap()
-            .success()
-        {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    panic!("could not unmount {}", mnt.display());
-}
-
-fn sh(cmd: &mut Command) {
-    let out = cmd.output().unwrap();
-    assert!(
-        out.status.success(),
-        "{cmd:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 /// Checks one crash state: the store opens read-only and every
 /// acknowledgement passed so far holds.
 fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
@@ -1160,7 +1400,8 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
 #[test]
 #[ignore = "run by the crash-replay CI job"]
 fn crash_phase_replay() {
-    let log = std::fs::File::open(env_path("STORE_IO_CRASH_LOG")).unwrap();
+    let log_path = env_path("STORE_IO_CRASH_LOG");
+    let log = std::fs::File::open(&log_path).unwrap();
     let size: u64 = std::env::var("STORE_IO_CRASH_SIZE")
         .unwrap()
         .parse()
@@ -1197,25 +1438,18 @@ fn crash_phase_replay() {
         if n < created {
             continue;
         }
-        // The device as it stood after entry `n`, mounted as after a crash
-        // (a fresh file each time, so no loop device can hold a stale one).
-        base.sync_data().unwrap();
-        let state_path = work.join(format!("state-{n}.img"));
-        sh(Command::new("cp")
-            .args(["--sparse=always"])
-            .arg(&base_path)
-            .arg(&state_path));
-        let mut mount = Command::new("sudo");
-        mount.args(["mount", "-o"]);
-        mount.arg(if fs == "xfs" { "loop,nouuid" } else { "loop" });
-        mount.arg(&state_path).arg(&mnt);
-        sh(&mut mount);
-        let checked = check_state(&mnt, &passed);
-        umount(&mnt);
-        if checked.is_ok() {
-            std::fs::remove_file(&state_path).unwrap();
-        }
-        if let Err(why) = checked {
+        // The device as it stood after entry `n`, mounted as after a crash.
+        let state = State {
+            log: &log,
+            log_path: &log_path,
+            base: &base_path,
+            extra: &[],
+            fs: &fs,
+            mnt: &mnt,
+            work: &work,
+            name: &format!("state-{n}"),
+        };
+        if let Err(why) = stack::with_state(&state, |mnt| check_state(mnt, &passed)) {
             panic!(
                 "crash state after entry {n} of {} (flags {:#x}, mark {:?}): {why}",
                 entries.len(),
@@ -1309,54 +1543,57 @@ fn subsets(k: usize, cap: usize, seed: u64) -> Vec<Vec<usize>> {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-/// Copies `base`, applies `extra` writes, mounts the copy as after a crash
-/// and checks `passed`; the copy is removed.
-fn check_copy(
-    work: &Path,
-    base_path: &Path,
-    log: &std::fs::File,
-    extra: &[&Entry],
-    fs: &str,
-    mnt: &Path,
-    passed: &[&Ack],
-    name: &str,
-) -> Result<(), String> {
-    let state_path = work.join(format!("{name}.img"));
-    sh(Command::new("cp")
-        .args(["--sparse=always"])
-        .arg(base_path)
-        .arg(&state_path));
-    let state = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&state_path)
-        .unwrap();
-    for e in extra {
-        apply(log, &state, e);
-    }
-    drop(state);
-    let mut mount = Command::new("sudo");
-    mount.args(["mount", "-o"]);
-    mount.arg(if fs == "xfs" { "loop,nouuid" } else { "loop" });
-    mount.arg(&state_path).arg(mnt);
-    let mounted = mount.output().unwrap();
-    let checked = if mounted.status.success() {
-        let c = check_state(mnt, passed);
-        umount(mnt);
-        c
-    } else {
-        Err(format!(
-            "the file system does not mount: {}",
-            String::from_utf8_lossy(&mounted.stderr).trim()
-        ))
+/// What a write held: its place, and how each 4 KiB of it begins (a file
+/// system's own blocks say there what they are).
+fn describe(log: &std::fs::File, e: &Entry) -> String {
+    let mut buf = vec![0u8; e.len as usize];
+    stack::read_at(log, &mut buf, e.data);
+    let kinds: Vec<String> = buf
+        .chunks(4096)
+        .take(8)
+        .map(|b| b[..b.len().min(16)].escape_ascii().to_string())
+        .collect();
+    format!("{} bytes at {}: {}", e.len, e.at, kinds.join(" | "))
+}
+
+/// Whether the state that keeps the writes `kept` of `run` holds a page of
+/// NTFS's journal and lost one written before it.
+///
+/// NTFS writes the pages of its journal, then the last of them, and flushes
+/// only after both. A drive with a volatile write cache may keep the second
+/// write and lose the first, and NTFS then gives up what the journal held:
+/// changes that were durable long before the cut. No call of a program
+/// changes that, so such a state is counted, not asserted.
+fn journal_gap(log: &std::fs::File, run: &[&Entry], kept: &[usize]) -> bool {
+    let journal = |e: &Entry| {
+        let mut first = [0; 4];
+        stack::read_at(log, &mut first, e.data);
+        cfg!(windows) && first == *b"RCRD"
     };
-    // A failing state is kept for the CI job to upload.
-    if checked.is_ok() {
-        std::fs::remove_file(&state_path).unwrap();
-    } else {
-        eprintln!("kept the failing state as {}", state_path.display());
-    }
-    checked
+    let lost = (0..run.len()).find(|i| !kept.contains(i) && journal(run[*i]));
+    lost.is_some_and(|l| kept.iter().any(|k| *k > l && journal(run[*k])))
+}
+
+/// What is under `dir`, two levels of it.
+fn listing(dir: &Path, deep: usize) -> String {
+    let names = match std::fs::read_dir(dir) {
+        Err(e) => return format!("[{e}]"),
+        Ok(names) => names,
+    };
+    let each = names.map(|n| match n {
+        Err(e) => format!("[{e}]"),
+        Ok(n) => {
+            let is_dir = n.file_type().is_ok_and(|t| t.is_dir());
+            let len = n.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+            let name = n.file_name().to_string_lossy().into_owned();
+            if is_dir && deep > 0 {
+                format!("{name}/ {{ {} }}", listing(&n.path(), deep - 1))
+            } else {
+                format!("{name} ({len})")
+            }
+        }
+    });
+    each.collect::<Vec<_>>().join(", ")
 }
 
 /// Subset states (SIM-05): for every run of cached writes from the store's
@@ -1367,7 +1604,8 @@ fn check_copy(
 #[test]
 #[ignore = "run by the crash-replay CI job"]
 fn crash_phase_subsets() {
-    let log = std::fs::File::open(env_path("STORE_IO_CRASH_LOG")).unwrap();
+    let log_path = env_path("STORE_IO_CRASH_LOG");
+    let log = std::fs::File::open(&log_path).unwrap();
     let size: u64 = std::env::var("STORE_IO_CRASH_SIZE")
         .unwrap()
         .parse()
@@ -1387,8 +1625,12 @@ fn crash_phase_subsets() {
     let mut passed: Vec<&Ack> = Vec::new();
     let mut created = false;
     let (mut runs, mut states, mut largest) = (0u64, 0u64, 0usize);
+    let mut failed = Vec::new();
+    // Out of order in NTFS's journal: such states, and those that lost
+    // something.
+    let mut gaps = (0u64, 0u64);
     let mut n = 0;
-    while n < entries.len() {
+    while n < entries.len() && failed.len() < 12 {
         let e = &entries[n];
         if created && is_cached_write(e) {
             let end = n + entries[n..]
@@ -1396,16 +1638,45 @@ fn crash_phase_subsets() {
                 .take_while(|e| is_cached_write(e))
                 .count();
             let run: Vec<&Entry> = entries[n..end].iter().collect();
-            base.sync_data().unwrap();
             for s in subsets(run.len(), cap, n as u64) {
                 let kept: Vec<&Entry> = s.iter().map(|i| run[*i]).collect();
-                if let Err(why) =
-                    check_copy(&work, &base_path, &log, &kept, &fs, &mnt, &passed, "subset")
-                {
-                    panic!(
-                        "crash keeping writes {s:?} of the {} cached before entry {end}: {why}",
-                        run.len()
+                let state = State {
+                    log: &log,
+                    log_path: &log_path,
+                    base: &base_path,
+                    extra: &kept,
+                    fs: &fs,
+                    mnt: &mnt,
+                    work: &work,
+                    name: "subset",
+                };
+                let check = || {
+                    stack::with_state(&state, |mnt| {
+                        check_state(mnt, &passed)
+                            .map_err(|why| format!("{why}\n    there: {}", listing(mnt, 2)))
+                    })
+                };
+                let out_of_order = journal_gap(&log, &run, &s);
+                gaps.0 += u64::from(out_of_order);
+                if let Err(why) = check() {
+                    let held: Vec<String> = run.iter().map(|e| describe(&log, e)).collect();
+                    eprintln!(
+                        "crash keeping writes {s:?} of the {} cached before entry {end}: {why}\n    \
+                         writes: {}\n    the last acknowledged: {:?}\n    {}",
+                        run.len(),
+                        held.join("\n            "),
+                        passed.last(),
+                        if out_of_order {
+                            "NTFS's journal, a later page of it kept and an earlier one lost"
+                        } else {
+                            "NOT THE JOURNAL"
+                        }
                     );
+                    if out_of_order {
+                        gaps.1 += 1;
+                    } else {
+                        failed.push((end, s));
+                    }
                 }
                 states += 1;
             }
@@ -1425,6 +1696,13 @@ fn crash_phase_subsets() {
         n += 1;
     }
     std::fs::remove_file(&base_path).unwrap();
+    if gaps.0 > 0 {
+        eprintln!(
+            "{} of these states keep a page of NTFS's journal and lose an earlier one: {} lost something",
+            gaps.0, gaps.1
+        );
+    }
+    assert!(failed.is_empty(), "states that lost something: {failed:?}");
     eprintln!(
         "{states} subset states checked over {runs} runs of cached writes (largest {largest}, at most {cap} subsets each)"
     );
@@ -1741,17 +2019,14 @@ impl Probe {
 
 fn mark_log(dm: Option<&str>, mark: &str) {
     if let Some(dm) = dm {
-        let ok = Command::new("sudo")
-            .args(["dmsetup", "message", dm, "0", "mark", mark])
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "could not mark the log");
+        stack::mark(dm, mark);
     }
 }
 
-fn sync_dir(dir: &Path) {
-    std::fs::File::open(dir).unwrap().sync_all().unwrap();
+/// Syncs a file through a handle of its own.
+fn sync_file(path: &Path) {
+    let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    f.sync_all().unwrap();
 }
 
 /// Writes `len` bytes of `byte` at `at`, with no sync.
@@ -1761,16 +2036,16 @@ fn write_unsynced(path: &Path, byte: u8, at: u64, len: usize, create: bool) {
         .create_new(create)
         .open(path)
         .unwrap();
-    f.write_all_at(&vec![byte; len], at).unwrap();
+    stack::write_at(&f, &vec![byte; len], at);
 }
 
 /// A barrier through F, as one of [`ROUNDS`] makes it.
 fn barrier(f: &std::fs::File, extend: bool, end: &mut u64, n: u8) {
     if extend {
-        f.write_all_at(&[n; PROBE_BLOCK], *end).unwrap();
+        stack::write_at(f, &[n; PROBE_BLOCK], *end);
         *end += PROBE_BLOCK as u64;
     } else {
-        f.write_all_at(&[n; PROBE_BLOCK], 0).unwrap();
+        stack::write_at(f, &[n; PROBE_BLOCK], 0);
     }
     f.sync_data().unwrap();
 }
@@ -1787,7 +2062,7 @@ fn probe_write(dir: &Path, dm: Option<&str>) {
         .create_new(true)
         .open(&f_path)
         .unwrap();
-    f.write_all_at(&vec![OLD; PROBE_LEN], 0).unwrap();
+    stack::write_at(&f, &vec![OLD; PROBE_LEN], 0);
     f.sync_all().unwrap();
     let mut end = PROBE_LEN as u64;
     let mut n = 0u8;
@@ -1795,9 +2070,9 @@ fn probe_write(dir: &Path, dm: Option<&str>) {
         for p in [Probe::InPlace, Probe::Extended] {
             let path = dir.join(p.file(round));
             write_unsynced(&path, OLD, 0, PROBE_LEN, true);
-            std::fs::File::open(&path).unwrap().sync_all().unwrap();
+            sync_file(&path);
         }
-        sync_dir(dir);
+        stack::sync_dir(dir);
         mark_log(dm, &format!("pf-{round}-setup"));
         write_unsynced(
             &dir.join(Probe::InPlace.file(round)),
@@ -1829,13 +2104,10 @@ fn probe_write(dir: &Path, dm: Option<&str>) {
     }
     for (round, _, _) in ROUNDS {
         for p in Probe::ALL {
-            std::fs::File::open(dir.join(p.file(round)))
-                .unwrap()
-                .sync_all()
-                .unwrap();
+            sync_file(&dir.join(p.file(round)));
         }
     }
-    sync_dir(dir);
+    stack::sync_dir(dir);
     mark_log(dm, "pf-end");
 }
 
@@ -1936,7 +2208,8 @@ fn flush_probe_write() {
 #[test]
 #[ignore = "run by the crash-replay CI job"]
 fn flush_probe_replay() {
-    let log = std::fs::File::open(env_path("STORE_IO_FLUSH_LOG")).unwrap();
+    let log_path = env_path("STORE_IO_FLUSH_LOG");
+    let log = std::fs::File::open(&log_path).unwrap();
     let size: u64 = std::env::var("STORE_IO_FLUSH_SIZE")
         .unwrap()
         .parse()
@@ -1944,8 +2217,7 @@ fn flush_probe_replay() {
     let mnt = env_path("STORE_IO_FLUSH_MNT");
     let work = env_path("STORE_IO_FLUSH_WORK");
     let fs = std::env::var("STORE_IO_FLUSH_FS").unwrap_or_default();
-    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease")
-        .map_or_else(|_| "unknown".to_owned(), |k| k.trim().to_owned());
+    let system = stack::system();
     let entries = read_log(&log);
     let base_path = work.join("probe-base.img");
     let base = std::fs::File::create(&base_path).unwrap();
@@ -1958,28 +2230,29 @@ fn flush_probe_replay() {
             continue;
         };
         // The device as it stood at the mark, mounted as after a crash.
-        base.sync_data().unwrap();
-        let state_path = work.join("probe-state.img");
-        sh(Command::new("cp")
-            .args(["--sparse=always"])
-            .arg(&base_path)
-            .arg(&state_path));
-        let mut mount = Command::new("sudo");
-        mount.args(["mount", "-o"]);
-        mount.arg(if fs == "xfs" { "loop,nouuid" } else { "loop" });
-        mount.arg(&state_path).arg(&mnt);
-        sh(&mut mount);
         let mut held: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
-        held.insert("f".to_owned(), read_probe(&mnt.join("f")));
-        for (round, _, _) in ROUNDS {
-            for p in Probe::ALL {
-                let name = p.file(round);
-                let data = read_probe(&mnt.join(&name));
-                held.insert(name, data);
+        let state = State {
+            log: &log,
+            log_path: &log_path,
+            base: &base_path,
+            extra: &[],
+            fs: &fs,
+            mnt: &mnt,
+            work: &work,
+            name: "probe-state",
+        };
+        stack::with_state(&state, |mnt| {
+            held.insert("f".to_owned(), read_probe(&mnt.join("f")));
+            for (round, _, _) in ROUNDS {
+                for p in Probe::ALL {
+                    let name = p.file(round);
+                    let data = read_probe(&mnt.join(&name));
+                    held.insert(name, data);
+                }
             }
-        }
-        umount(&mnt);
-        std::fs::remove_file(&state_path).unwrap();
+            Ok(())
+        })
+        .unwrap();
         for (r, (round, _, _)) in ROUNDS.iter().enumerate() {
             for stage in [1u8, 2] {
                 if mark == format!("pf-{round}-{stage}") {
@@ -2031,7 +2304,7 @@ fn flush_probe_replay() {
     expected.push("pf-end".to_owned());
     assert_eq!(seen, expected, "the probe's marks, in order");
     // The table (stable: one row per barrier and probe, in this order).
-    eprintln!("### Flush sharing on {fs}, Linux {kernel}");
+    eprintln!("### Flush sharing on {fs}, {system}");
     eprintln!("| F's barrier | Probe (G without a sync of its own) | G at the barrier's mark |");
     eprintln!("|---|---|---|");
     for (r, (_, barrier, _)) in ROUNDS.iter().enumerate() {
@@ -2184,4 +2457,328 @@ fn test_the_log_reader_reads_writes_discards_and_marks() {
             .all(|&b| b == 0xAB)
     );
     let _cleanup = std::fs::remove_dir_all(&dir);
+}
+
+// ----- what a rename over a file leaves on NTFS ----------------------------
+
+/// Whether a file renamed over is always its old or its new version after a
+/// power cut: several ways to rename, while another thread has NTFS write its
+/// journal all the time, so that the cut can fall between any two steps the
+/// journal holds. Recorded, not asserted.
+#[cfg(windows)]
+mod renames {
+    use super::{Entry, State, apply, env_path, read_log, stack};
+    use std::collections::BTreeMap;
+    use std::io::Write as _;
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const WRITE_THROUGH: u32 = 0x8000_0000;
+    const DELETE: u32 = 0x0001_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const LEN: usize = 9000;
+
+    #[allow(non_snake_case)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetFileInformationByHandle(
+            h: *mut core::ffi::c_void,
+            class: i32,
+            info: *const core::ffi::c_void,
+            len: u32,
+        ) -> i32;
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        fn ReplaceFileW(
+            to: *const u16,
+            from: *const u16,
+            backup: *const u16,
+            flags: u32,
+            a: *const core::ffi::c_void,
+            b: *const core::ffi::c_void,
+        ) -> i32;
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Way {
+        /// By handle: the class, its flags, write-through or not.
+        Handle(i32, u32, bool),
+        Move,
+        Replace,
+        /// Through a write-through handle to `f.new`, a free name, and
+        /// then over `f`: what `Directory::replace` does, with the journal
+        /// written after each step.
+        TwoNames,
+        /// `Directory::replace` itself.
+        StoreIo,
+    }
+
+    const WAYS: [(&str, Way, bool, usize); 9] = [
+        (
+            "posix, nothing else running",
+            Way::Handle(22, 3, false),
+            false,
+            12,
+        ),
+        ("posix (as store-io)", Way::Handle(22, 3, false), true, 40),
+        ("posix, write-through", Way::Handle(22, 3, true), false, 12),
+        ("legacy", Way::Handle(3, 1, false), true, 40),
+        ("legacy, write-through", Way::Handle(3, 1, true), false, 12),
+        ("MoveFileEx, write-through", Way::Move, false, 12),
+        ("ReplaceFile", Way::Replace, true, 40),
+        ("two names, write-through", Way::TwoNames, false, 12),
+        ("Directory::replace", Way::StoreIo, true, 40),
+    ];
+
+    fn by_handle(f: &std::fs::File, class: i32, flags: u32, to: &Path) -> i32 {
+        let name = wide(to);
+        let bytes = (name.len() - 1) * 2;
+        let mut rec = vec![0u8; 20 + bytes + 2];
+        rec[..4].copy_from_slice(&flags.to_le_bytes());
+        rec[16..20].copy_from_slice(&(bytes as u32).to_le_bytes());
+        for (i, c) in name.iter().enumerate() {
+            rec[20 + i * 2..22 + i * 2].copy_from_slice(&c.to_le_bytes());
+        }
+        // SAFETY: a live handle; the record is laid out as FILE_RENAME_INFO
+        // and its length is given.
+        unsafe {
+            SetFileInformationByHandle(
+                f.as_raw_handle(),
+                class,
+                rec.as_ptr().cast(),
+                rec.len() as u32,
+            )
+        }
+    }
+
+    fn open_dir(p: &Path) -> store_io::Directory {
+        let trust = store_io::Trust::default().with_override_refusal(true);
+        store_io::Directory::open_with(p, store_io::DirectoryOptions::default().with_trust(trust))
+            .unwrap()
+    }
+
+    fn wide(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    fn write(path: &Path, byte: u8, flags: u32) -> std::fs::File {
+        let mut f = std::fs::OpenOptions::new()
+            .access_mode(GENERIC_WRITE | DELETE)
+            .share_mode(7)
+            .custom_flags(flags)
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        f.write_all(&[byte; LEN]).unwrap();
+        f.sync_all().unwrap();
+        f
+    }
+
+    fn rename(way: Way, temp: &Path, to: &Path, byte: u8) {
+        let done = match way {
+            Way::Handle(class, flags, through) => {
+                let f = write(temp, byte, if through { WRITE_THROUGH } else { 0 });
+                by_handle(&f, class, flags, to)
+            }
+            Way::TwoNames => {
+                let f = write(temp, byte, WRITE_THROUGH);
+                let ready = to.with_extension("new");
+                assert!(by_handle(&f, 22, 2, &ready) != 0, "the free name");
+                by_handle(&f, 22, 3, to)
+            }
+            Way::StoreIo => {
+                let d = open_dir(to.parent().unwrap());
+                d.replace("f", &[byte; LEN]).unwrap();
+                1
+            }
+            Way::Move => {
+                drop(write(temp, byte, 0));
+                // SAFETY: both paths end in a zero.
+                unsafe { MoveFileExW(wide(temp).as_ptr(), wide(to).as_ptr(), 1 | 8) }
+            }
+            Way::Replace => {
+                drop(write(temp, byte, 0));
+                // SAFETY: both paths end in a zero; the rest may be null.
+                unsafe {
+                    ReplaceFileW(
+                        wide(to).as_ptr(),
+                        wide(temp).as_ptr(),
+                        core::ptr::null(),
+                        0,
+                        core::ptr::null(),
+                        core::ptr::null(),
+                    )
+                }
+            }
+        };
+        assert!(done != 0, "{way:?}: {}", std::io::Error::last_os_error());
+    }
+
+    #[test]
+    #[ignore = "run by the NTFS replay job"]
+    fn rename_probe_write() {
+        let dir = env_path("STORE_IO_FLUSH_DIR");
+        let dm = std::env::var("STORE_IO_FLUSH_DM").unwrap();
+        for (w, (_, way, busy, rounds)) in WAYS.into_iter().enumerate() {
+            let sub = dir.join(format!("w{w}"));
+            let noise = dir.join(format!("n{w}"));
+            std::fs::create_dir(&sub).unwrap();
+            std::fs::create_dir(&noise).unwrap();
+            drop(write(&sub.join("f"), 1, 0));
+            stack::sync_dir(&sub);
+            stack::sync_dir(&dir);
+            let over = AtomicBool::new(false);
+            std::thread::scope(|s| {
+                if busy {
+                    s.spawn(|| {
+                        // A name made through a write-through handle: the
+                        // journal is written at once.
+                        for i in 0.. {
+                            if over.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let _made = std::fs::OpenOptions::new()
+                                .write(true)
+                                .create(true)
+                                .custom_flags(WRITE_THROUGH)
+                                .open(noise.join(format!("{}", i % 50)));
+                            let _gone =
+                                std::fs::remove_file(noise.join(format!("{}", (i + 25) % 50)));
+                        }
+                    });
+                }
+                for i in 1..=rounds {
+                    stack::mark(&dm, &format!("rn-{w}-{i}-try"));
+                    rename(way, &sub.join("f.tmp"), &sub.join("f"), i as u8 + 1);
+                    stack::sync_dir(&sub);
+                    stack::mark(&dm, &format!("rn-{w}-{i}-ok"));
+                }
+                over.store(true, Ordering::Relaxed);
+            });
+        }
+        stack::mark(&dm, "rn-end");
+    }
+
+    /// A file as it is found: `None` for no such name.
+    fn version(p: &Path) -> Option<String> {
+        let d = match std::fs::read(p) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => return Some(format!("error {e}")),
+        };
+        whole(&d)
+    }
+
+    fn whole(d: &[u8]) -> Option<String> {
+        Some(if d.len() == LEN && d.iter().all(|b| *b == d[0]) {
+            d[0].to_string()
+        } else {
+            format!("torn, {} bytes", d.len())
+        })
+    }
+
+    #[test]
+    #[ignore = "run by the NTFS replay job"]
+    fn rename_probe_replay() {
+        let log_path = env_path("STORE_IO_FLUSH_LOG");
+        let log = std::fs::File::open(&log_path).unwrap();
+        let size: u64 = std::env::var("STORE_IO_FLUSH_SIZE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let (mnt, work) = (
+            env_path("STORE_IO_FLUSH_MNT"),
+            env_path("STORE_IO_FLUSH_WORK"),
+        );
+        let entries = read_log(&log);
+        let base_path = work.join("rename-base.img");
+        let base = std::fs::File::create(&base_path).unwrap();
+        base.set_len(size).unwrap();
+        // The way, the round, and whether it is under way.
+        let mut now: Option<(usize, u8, bool)> = None;
+        let mut rows: BTreeMap<(usize, String), u32> = BTreeMap::new();
+        for (n, e) in entries.iter().enumerate() {
+            apply(&log, &base, e);
+            if let Some(m) = e.mark.as_deref() {
+                if m == "rn-end" {
+                    break;
+                }
+                let p: Vec<&str> = m.split('-').collect();
+                if p[0] == "rn" {
+                    now = Some((p[1].parse().unwrap(), p[2].parse().unwrap(), p[3] == "try"));
+                }
+                continue;
+            }
+            let Some((w, round, true)) = now else {
+                continue;
+            };
+            if !journal(&log, e) {
+                continue;
+            }
+            let state = State {
+                log: &log,
+                log_path: &log_path,
+                base: &base_path,
+                extra: &[],
+                fs: "ntfs",
+                mnt: &mnt,
+                work: &work,
+                name: "rename-state",
+            };
+            let mut found = (None, None);
+            stack::with_state(&state, |mnt| {
+                let sub = mnt.join(format!("w{w}"));
+                found = match WAYS[w].1 {
+                    Way::TwoNames => (version(&sub.join("f")), version(&sub.join("f.new"))),
+                    Way::StoreIo => {
+                        let there = version(&sub.join("f")).map(|_| "there".to_owned());
+                        let read = open_dir(&sub).read("f");
+                        assert!(sub.join("f").exists(), "the open gave it its name");
+                        (whole(&read.unwrap()), there)
+                    }
+                    _ => (version(&sub.join("f")), version(&sub.join("f.tmp"))),
+                };
+                Ok(())
+            })
+            .unwrap();
+            let (old, new) = (round.to_string(), (round + 1).to_string());
+            let name = |v: &Option<String>| match v {
+                None => "gone".to_owned(),
+                Some(v) if *v == old => "old".to_owned(),
+                Some(v) if *v == new => "new".to_owned(),
+                Some(v) => v.clone(),
+            };
+            let row = format!("file {}, temporary {}", name(&found.0), name(&found.1));
+            // The ways that keep the file, whichever name it has.
+            let held = |v: &Option<String>| ["old", "new"].contains(&name(v).as_str());
+            match WAYS[w].1 {
+                Way::TwoNames => assert!(
+                    held(&found.0) || (found.0.is_none() && name(&found.1) == "new"),
+                    "entry {n}, round {round}: {row}"
+                ),
+                Way::StoreIo => assert!(held(&found.0), "entry {n}, round {round}: {row}"),
+                _ => {}
+            }
+            if found.0.is_none() {
+                eprintln!("entry {n}, {}, round {round}: {row}", WAYS[w].0);
+            }
+            *rows.entry((w, row)).or_default() += 1;
+        }
+        eprintln!("### A file renamed over on NTFS, after each write of the journal");
+        for ((w, row), n) in &rows {
+            eprintln!("| {} | {row} | {n} |", WAYS[*w].0);
+        }
+    }
+
+    fn journal(log: &std::fs::File, e: &Entry) -> bool {
+        let mut first = [0; 4];
+        e.len > 0 && {
+            stack::read_at(log, &mut first, e.data);
+            first == *b"RCRD"
+        }
+    }
 }

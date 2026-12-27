@@ -1541,6 +1541,41 @@ fn subsets(k: usize, cap: usize, seed: u64) -> Vec<Vec<usize>> {
     out
 }
 
+/// What a write held: its place, and how each 4 KiB of it begins (a file
+/// system's own blocks say there what they are).
+fn describe(log: &std::fs::File, e: &Entry) -> String {
+    let mut buf = vec![0u8; e.len as usize];
+    stack::read_at(log, &mut buf, e.data);
+    let kinds: Vec<String> = buf
+        .chunks(4096)
+        .take(8)
+        .map(|b| b[..b.len().min(16)].escape_ascii().to_string())
+        .collect();
+    format!("{} bytes at {}: {}", e.len, e.at, kinds.join(" | "))
+}
+
+/// What is under `dir`, two levels of it.
+fn listing(dir: &Path, deep: usize) -> String {
+    let names = match std::fs::read_dir(dir) {
+        Err(e) => return format!("[{e}]"),
+        Ok(names) => names,
+    };
+    let each = names.map(|n| match n {
+        Err(e) => format!("[{e}]"),
+        Ok(n) => {
+            let is_dir = n.file_type().is_ok_and(|t| t.is_dir());
+            let len = n.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+            let name = n.file_name().to_string_lossy().into_owned();
+            if is_dir && deep > 0 {
+                format!("{name}/ {{ {} }}", listing(&n.path(), deep - 1))
+            } else {
+                format!("{name} ({len})")
+            }
+        }
+    });
+    each.collect::<Vec<_>>().join(", ")
+}
+
 /// Subset states (SIM-05): for every run of cached writes from the store's
 /// creation on, the device as a crash before their flush could leave it,
 /// keeping only some of them: the store opens and every acknowledgement
@@ -1570,8 +1605,9 @@ fn crash_phase_subsets() {
     let mut passed: Vec<&Ack> = Vec::new();
     let mut created = false;
     let (mut runs, mut states, mut largest) = (0u64, 0u64, 0usize);
+    let mut failed = Vec::new();
     let mut n = 0;
-    while n < entries.len() {
+    while n < entries.len() && failed.len() < 12 {
         let e = &entries[n];
         if created && is_cached_write(e) {
             let end = n + entries[n..]
@@ -1591,11 +1627,23 @@ fn crash_phase_subsets() {
                     work: &work,
                     name: "subset",
                 };
-                if let Err(why) = stack::with_state(&state, |mnt| check_state(mnt, &passed)) {
-                    panic!(
-                        "crash keeping writes {s:?} of the {} cached before entry {end}: {why}",
-                        run.len()
+                let check = || {
+                    stack::with_state(&state, |mnt| {
+                        check_state(mnt, &passed)
+                            .map_err(|why| format!("{why}\n    there: {}", listing(mnt, 2)))
+                    })
+                };
+                if let Err(why) = check() {
+                    let held: Vec<String> = run.iter().map(|e| describe(&log, e)).collect();
+                    eprintln!(
+                        "crash keeping writes {s:?} of the {} cached before entry {end}: {why}\n    \
+                         writes: {}\n    the last acknowledged: {:?}\n    once more: {:?}",
+                        run.len(),
+                        held.join("\n            "),
+                        passed.last(),
+                        check()
                     );
+                    failed.push((end, s));
                 }
                 states += 1;
             }
@@ -1615,6 +1663,7 @@ fn crash_phase_subsets() {
         n += 1;
     }
     std::fs::remove_file(&base_path).unwrap();
+    assert!(failed.is_empty(), "states that lost something: {failed:?}");
     eprintln!(
         "{states} subset states checked over {runs} runs of cached writes (largest {largest}, at most {cap} subsets each)"
     );

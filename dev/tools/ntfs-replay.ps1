@@ -108,7 +108,14 @@ try {
         $env:STORE_IO_CRASH_SUBSETS = "$Subsets"
         Phase crash_phase_replay
         "every state after $($clock.Elapsed.TotalSeconds) s"
-        Phase crash_phase_subsets
+        try { Phase crash_phase_subsets } catch {
+            # What NTFS itself said of the states it mounted.
+            Get-WinEvent -MaxEvents 4000 -FilterHashtable @{ LogName = 'System'; ProviderName = 'Ntfs', 'Microsoft-Windows-Ntfs' } |
+                Where-Object Level -in 1, 2, 3 | Sort-Object TimeCreated |
+                Select-Object -Last 40 | ForEach-Object { "$($_.TimeCreated) $($_.Id) $($_.Message)" } | Out-Host
+            Get-Content "$w\trace.txt" -TotalCount 60 | Out-Host
+            throw
+        }
     }
     "over after $($clock.Elapsed.TotalSeconds) s"
 } finally {

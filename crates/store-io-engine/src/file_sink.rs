@@ -605,9 +605,10 @@ pub struct FileSinkOptions {
     /// region's bytes go in turn, 256 KiB at a time, to that many files
     /// (`lane-00.data`, ...), and `regions.info` is version 2, which
     /// store-io before 0.8 refuses to import. More is refused at the
-    /// sink's creation (`NotWritten(InvalidOptions)`). For NTFS (and ReFS),
-    /// which writes a new file one write at a time: only several files let
-    /// a device take several writes at once there.
+    /// sink's creation (`NotWritten(InvalidOptions)`). For NTFS, which
+    /// writes a new file one write at a time, so only several files let a
+    /// device take several writes at once there (ReFS is taken to do the
+    /// same: not measured).
     pub lanes: usize,
 }
 

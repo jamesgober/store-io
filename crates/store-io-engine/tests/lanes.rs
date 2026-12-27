@@ -23,6 +23,7 @@ use store_io_format::exportlanes::{Cursor, LANE_HEAD};
 use store_io_platform::{
     CompletionBuf, FileMode, FileName, IoOp, Owner, Platform, Queue, QueueConfig,
 };
+use store_io_sim::world::TraceEvent;
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
 const DIR: &str = "/db";
@@ -315,14 +316,30 @@ fn test_ntfs_lanes_write_on_worker_threads() {
         let mut ev = p.probe(&dir, &f).unwrap();
         ev.fs.kind = FsKind::Ntfs;
         p.with_world(|w| w.set_evidence(Some(ev)));
+        // Commits quiet for longer than the export's pace looks back: what
+        // an export of one file per region gathers its writes for.
+        p.with_world(|w| w.advance_clock_ns(6_000_000_000));
         let mut fs = sink(&p, lanes, 0);
         assert!(s.export(&mut fs).unwrap().complete);
         drop(fs);
         let made = p.with_world(|w| w.queue_owners().to_vec());
         assert_eq!(made.last(), Some(&want), "{lanes} lanes");
-        if lanes > 0 {
+        let first = if lanes > 0 {
             layout_holds(&p, lanes, &bytes);
-        }
+            lane(0)
+        } else {
+            "region-00000.data".to_owned()
+        };
+        let longest = p.with_world(|w| {
+            let f = w.file_id(&PathBuf::from(OUT), &first).unwrap();
+            let lens = w.trace().iter().filter_map(|e| match e {
+                TraceEvent::Write { file, len, .. } if *file == f => Some(*len),
+                _ => None,
+            });
+            lens.max().unwrap()
+        });
+        let whole = if lanes > 0 { CHUNK as u64 } else { SPAN };
+        assert_eq!(longest, whole, "{lanes} lanes");
     }
 }
 

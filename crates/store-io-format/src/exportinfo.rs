@@ -896,9 +896,9 @@ pub fn start_len(header: &[u8]) -> usize {
     }
 }
 
-/// A record's header from its first bytes ([`start_len`]), and the length of its header, its lanes section and
-/// its four lists: what to read for [`decode_prefix`]. `None` for a length
-/// that does not fit a `usize`.
+/// A record's header from its first bytes ([`start_len`]), and the length of
+/// its header, its lanes section and its four lists: what to read for
+/// [`decode_prefix`]. `None` for a length that does not fit a `usize`.
 ///
 /// # Errors
 ///
@@ -1695,6 +1695,14 @@ mod tests {
         assert_eq!(edited(at + 8, &1u64.to_le_bytes()), field("lane_len"));
         let long = (1u64 << 63).to_le_bytes();
         assert_eq!(edited(at + 8, &long), field("lane_len"));
+        // The first part alone, which a reader opens the lanes by before it
+        // has a region's record: the range holds there too.
+        for len in [1, 1 << 63, u64::MAX - 4095] {
+            let mut x = bytes.clone();
+            x[at + 8..at + 16].copy_from_slice(&u64::to_le_bytes(len));
+            assert_eq!(decode_prefix(&x).err(), field("lane_len"), "{len}");
+        }
+        assert!(decode_prefix(&bytes).is_ok());
         let s = 1u64 << crate::exportlanes::STRIPE_LOG2;
         for len in [6 * s + 4096, 6 * s + 3 * 4096] {
             assert_eq!(edited(at + 8, &len.to_le_bytes()), field("lane_len"));

@@ -21,8 +21,8 @@ fn test_the_native_backend_conforms() {
 }
 
 /// The suite's own queues pooled ([`store_io_platform::Owner::Pool`]): on
-/// Linux and macOS the submit pool (D-178), on Windows each queue's ordered
-/// worker on synchronous handles (D-181), as a bulk copy's queues use them.
+/// Linux and macOS the submit pool (D-178), on Windows each queue's own
+/// workers on synchronous handles, each file's operations in order.
 #[test]
 fn test_the_native_backend_conforms_on_pooled_queues() {
     conforms_as(

@@ -264,8 +264,64 @@ fn test_a_pooled_queue_dropped_full_returns_every_buffer() {
     assert_eq!(one(&mut q).1, Ok(BLOCK));
 }
 
-/// A wake from another thread ends a pooled queue's wait with nothing in
-/// it yet, and a later wait still gets the completion.
+/// Whether the write [`held`] watches began, and whether it may end.
+static HELD: AtomicU32 = AtomicU32::new(0);
+static LET_GO: AtomicU32 = AtomicU32::new(0);
+
+/// A digest that holds its worker, so its write is not complete, until let
+/// go (a minute at most).
+fn held(_: &[u8]) -> u64 {
+    HELD.store(1, Ordering::SeqCst);
+    let start = std::time::Instant::now();
+    while LET_GO.load(Ordering::SeqCst) == 0 && start.elapsed().as_secs() < 60 {
+        std::thread::yield_now();
+    }
+    u64::from(LET_GO.load(Ordering::SeqCst))
+}
+
+/// A wake from another thread ends a pooled queue's wait while its write is
+/// still being performed, and the next wait gets that write's completion,
+/// once.
+#[test]
+fn test_a_wake_ends_a_wait_with_a_write_under_way() {
+    let fx = fixture("under-way");
+    let f =
+        fx.p.create_file(&fx.dir, &FileName::new("u.sio").unwrap())
+            .unwrap();
+    let mut q = queue(&fx.p, Owner::Pool, 2);
+    let buf = fx.pool.take(BLOCK).unwrap();
+    q.submit_digested(
+        IoOp::Write {
+            file: &f,
+            offset: 0,
+            buf,
+            dsync: false,
+        },
+        11,
+        Digest::new(held, BLOCK),
+    )
+    .unwrap();
+    let w = q.waker();
+    let waker = std::thread::spawn(move || {
+        while HELD.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        store_io_platform::Wake::wake(&w);
+    });
+    let mut out = CompletionBuf::with_capacity(2);
+    assert_eq!(q.wait(1, &mut out).unwrap(), 0, "the write is not done");
+    assert_eq!(q.in_flight(), 1);
+    waker.join().unwrap();
+    LET_GO.store(1, Ordering::SeqCst);
+    assert_eq!(q.wait(1, &mut out).unwrap(), 1);
+    let (c, d) = out.drain_digested().next().unwrap();
+    assert_eq!((c.tag, c.result), (11, Ok(BLOCK)));
+    assert_eq!(d.unwrap().head(), 1);
+    assert_eq!(q.in_flight(), 0);
+}
+
+/// A wake given before a pooled queue's wait ends it at once, is spent by
+/// it, and does not cut the next one short.
 #[test]
 fn test_a_wake_ends_a_pooled_wait_and_loses_nothing() {
     let fx = fixture("wake");

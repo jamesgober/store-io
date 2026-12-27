@@ -39,7 +39,9 @@
 - Windows: a queue of `Owner::Pool` runs its operations on worker threads
   of its own, each file's one at a time in submit order, different files'
   at once (it was taken as `Owner::Thread`). An export with lanes on NTFS
-  or ReFS writes through one.
+  or ReFS writes through one, and so do, on a RAM disk, an export's reads
+  and the writes of `FileSink` and `StoreSink`, as they do on Linux and
+  macOS.
 
 ### Changed
 

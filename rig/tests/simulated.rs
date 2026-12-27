@@ -3,7 +3,7 @@
 //! lies is caught.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -141,17 +141,14 @@ fn campaign(
     let mut tally = Tally::default();
     let mut model = Model::new();
     let kept = Kept::default();
-    let left = Arc::new(AtomicU64::new(u64::MAX));
+    let left = Arc::new(AtomicI64::new(i64::MAX));
     let probe = {
         let left = Arc::clone(&left);
-        Arc::new(move || {
-            left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                Some(n.saturating_sub(1))
-            }) == Ok(0)
-        })
+        // No step left: this one is cut, and every one after it.
+        Arc::new(move || left.fetch_sub(1, Ordering::SeqCst) <= 0)
     };
     p.with_world(|w| w.set_step_probe(Some(probe)));
-    let cut_after = |steps| left.store(steps, Ordering::SeqCst);
+    let cut_after = |steps: u64| left.store(i64::try_from(steps).unwrap(), Ordering::SeqCst);
 
     let first = Agent::new(
         &site,
@@ -189,7 +186,7 @@ fn campaign(
             }
             p.with_world(|w| w.crash(&CrashMode::Random));
         }
-        cut_after(u64::MAX);
+        cut_after(i64::MAX as u64);
         let peeked = site.peek();
         let said = model.judge(&peeked);
         if !said.is_empty() {

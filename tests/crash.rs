@@ -83,6 +83,7 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use store_io::submit::{Done, SubmitterConfig, WriteMode};
 use store_io::{
@@ -179,6 +180,7 @@ fn apply(log: &std::fs::File, image: &std::fs::File, e: &Entry) {
 // ----- the system: the log's marks, and a state of the device mounted -------------
 
 /// A state of the device to mount.
+#[derive(Clone, Copy)]
 struct State<'a> {
     log: &'a std::fs::File,
     log_path: &'a Path,
@@ -1004,6 +1006,78 @@ fn files_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
     eprintln!("{} acknowledgements and attempts marked", acks.n);
 }
 
+/// The files of the second workload.
+const FILES: [&str; 4] = ["one", "two", "three", "four"];
+
+/// States found between the two steps of a rename over a file, as NTFS makes
+/// it, and finished by the library: files, and swaps.
+static FINISHED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// A file's bytes; none for no such file.
+type Bytes = Option<Vec<u8>>;
+
+/// The files of the [`Directory`] in `dir` as its user finds them after the
+/// restart: the open gives a file cut between the steps of its rename its
+/// name back.
+fn reader(dir: &Path) -> Result<impl Fn(&str) -> Result<Bytes, String>, String> {
+    let between = |name: &str| {
+        // Its new version under the other name, and nothing under its own.
+        let of = |n: std::fs::DirEntry| n.file_name().to_string_lossy().into_owned();
+        !dir.join(name).exists()
+            && std::fs::read_dir(dir).is_ok_and(|all| {
+                all.flatten()
+                    .any(|n| of(n).starts_with(&format!("{name}.new")))
+            })
+    };
+    let cut = FILES.into_iter().filter(|n| between(n)).count();
+    FINISHED[0].fetch_add(cut as u64, Ordering::Relaxed);
+    let trust = Trust::default().with_override_refusal(true);
+    let opened = match Directory::open_with(dir, DirectoryOptions::default().with_trust(trust)) {
+        Ok(d) => Some(d),
+        Err(Error::NotFound { .. }) => None,
+        Err(e) => return Err(format!("its directory: {e}")),
+    };
+    let dir = dir.to_owned();
+    Ok(
+        move |name: &str| match opened.as_ref().map(|d| d.read(name)) {
+            None | Some(Err(Error::NotFound { .. })) => Ok(None),
+            Some(Err(e)) => Err(format!("file {name}: {e}")),
+            Some(Ok(b)) if dir.join(name).exists() => Ok(Some(b)),
+            Some(Ok(_)) => Err(format!(
+                "file {name} is read, and has not got its name back"
+            )),
+        },
+    )
+}
+
+fn finished() -> String {
+    let [files, swaps] = FINISHED.each_ref().map(|n| n.load(Ordering::Relaxed));
+    format!("{files} files and {swaps} swaps found between the two steps of a rename, and finished")
+}
+
+/// Runs a swap that a crash cut between the steps of its rename again, as
+/// `open` asks for.
+fn finish_swap(root: &Path) -> Result<(), String> {
+    let (from, to) = (root.join("next"), root.join("a"));
+    let cut = matches!(
+        Store::open_readonly_with(&to, small_opts()),
+        Err(Error::NotWritten {
+            cause: store_io::NotWrittenCause::SwapUnfinished,
+            ..
+        })
+    );
+    if !cut {
+        return Ok(());
+    }
+    FINISHED[1].fetch_add(1, Ordering::Relaxed);
+    let gone = !from.join(store_io::CONTAINER).exists();
+    match swap_into(&from, &to, SwapOptions::default()) {
+        Ok(r) if r.resumed => Ok(()),
+        Ok(_) => Err("the swap began anew".to_owned()),
+        Err(e) => Err(format!("{}the swap run again: {e}", if_lost(gone))),
+    }
+}
+
 /// What `dir` holds: no store, or a whole one (every byte checked). A store
 /// that does not open or whose bytes are wrong is an error, whatever was
 /// attempted.
@@ -1207,12 +1281,10 @@ fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
     if !pairs.is_empty() || passed.contains(&&Made::Ready) {
         check_pairs(root, &pairs)?;
     }
+    let dir = root.join("dir");
+    let read = reader(&dir)?;
     for (name, (was, tried)) in files {
-        let found = match std::fs::read(root.join("dir").join(name)) {
-            Ok(b) => Some(b),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("file {name}: {e}")),
-        };
+        let found = read(name)?;
         let is = |v: Option<u64>| found == v.map(|v| file_bytes(name, v));
         if !is(was) && !tried.is_some_and(is) {
             // An older version, or one whose length went back, is lost.
@@ -1226,6 +1298,9 @@ fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
                 if lost { "lost" } else { "altered" }
             ));
         }
+    }
+    if stores.contains_key("next") {
+        finish_swap(root)?;
     }
     for (name, (was, tried)) in stores {
         let found = place_of(&root.join(name)).map_err(|e| format!("store {name}: {e}"))?;
@@ -1559,6 +1634,7 @@ fn crash_phase_replay() {
         entries.len(),
         acks.len()
     );
+    eprintln!("{}", finished());
     if own {
         eprintln!(
             "{} of these states keep a page of NTFS's journal and lose an earlier one: {} lost \
@@ -1852,6 +1928,54 @@ fn how(found: &[u8], want: &[u8]) -> &'static str {
     }
 }
 
+/// Every container of a state, by its path.
+fn containers(state: &State<'_>) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = BTreeMap::new();
+    let read = stack::with_state(state, |mnt| {
+        let dirs = std::fs::read_dir(mnt).map_err(|e| e.to_string())?;
+        for d in dirs.flatten() {
+            if let Ok(b) = std::fs::read(d.path().join(store_io::CONTAINER)) {
+                all.insert(PathBuf::from(d.file_name()), b);
+            }
+        }
+        Ok(())
+    });
+    read.unwrap();
+    all
+}
+
+/// Whether a damaged store is one whose valid length went back: each page of
+/// each container in `state` is as in the state that keeps all of the cache,
+/// `whole`, or none of it, `none`, or zeros. What was compared.
+fn zeroed(state: &State<'_>, whole: &State<'_>, none: &State<'_>) -> (bool, String) {
+    let (found, refs) = (containers(state), [containers(whole), containers(none)]);
+    let (mut only, mut said) = (true, Vec::new());
+    for (name, bytes) in &found {
+        let (mut zeros, mut odd) = (Vec::new(), Vec::new());
+        for (i, page) in bytes.chunks(PAGE as usize).enumerate() {
+            let at = i * PAGE as usize;
+            let same = |r: &BTreeMap<PathBuf, Vec<u8>>| {
+                r.get(name).and_then(|b| b.get(at..at + page.len())) == Some(page)
+            };
+            if !refs.iter().any(same) {
+                let zero = page.iter().all(|b| *b == 0);
+                if zero { &mut zeros } else { &mut odd }.push(at);
+            }
+        }
+        only &= odd.is_empty();
+        said.push(format!(
+            "{}: {} bytes, {} pages zeros in place of data (from {:?}), {} other pages (from {:?})",
+            name.display(),
+            bytes.len(),
+            zeros.len(),
+            zeros.first(),
+            odd.len(),
+            odd.first()
+        ));
+    }
+    (only, said.join("; "))
+}
+
 /// What is under `dir`, two levels of it.
 fn listing(dir: &Path, deep: usize) -> String {
     let names = match std::fs::read_dir(dir) {
@@ -1971,10 +2095,24 @@ fn crash_phase_subsets() {
                 let gap = own && journal_gap(&log, &run, kept, &cache.beside);
                 gaps.0 += u64::from(gap);
                 states += 1;
-                let Err(why) = checked else {
+                let Err(mut why) = checked else {
                     continue;
                 };
-                let excused = gap && given_up(&why);
+                let mut excused = gap && given_up(&why);
+                if gap && !excused && why.contains("corruption") {
+                    let all: Vec<&Entry> = run.iter().map(|r| &r.1).collect();
+                    let whole = State {
+                        extra: &all,
+                        ..state
+                    };
+                    let none = State {
+                        extra: &[],
+                        ..state
+                    };
+                    let (only, said) = zeroed(&state, &whole, &none);
+                    excused = only;
+                    why = format!("{why}\n    compared: {said}");
+                }
                 let which: Vec<String> = kept
                     .iter()
                     .map(|(i, e)| {
@@ -2033,6 +2171,7 @@ fn crash_phase_subsets() {
             gaps.0, gaps.1
         );
     }
+    eprintln!("{}", finished());
     eprintln!(
         "{states} subset states checked over {runs} runs of cached writes (largest {largest}, at most {cap} subsets each), {tears} of them with a torn write"
     );
@@ -2260,6 +2399,17 @@ fn test_the_files_workload_passes_and_its_checker_sees_losses() {
     std::fs::remove_file(container("a")).unwrap();
     std::fs::rename(&aside, container("a")).unwrap();
     check_state(&root, &passed).unwrap();
+    // Cut between the steps of a rename, as NTFS makes it: nothing is lost.
+    #[cfg(windows)]
+    {
+        let other = |name: &str| root.join("dir").join(name);
+        std::fs::rename(&one, other("one.newa03d")).unwrap();
+        fails("somebody's file with a like name", "file one");
+        std::fs::rename(other("one.newa03d"), other("one.newa03c")).unwrap();
+        let before = FINISHED[0].load(Ordering::Relaxed);
+        check_state(&root, &passed).unwrap();
+        assert!(one.exists() && FINISHED[0].load(Ordering::Relaxed) > before);
+    }
     // A container cut short, its beginning zeros, its pages' first byte
     // changed and then gone.
     let whole = std::fs::read(container("a")).unwrap();

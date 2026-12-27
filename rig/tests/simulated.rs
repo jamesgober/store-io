@@ -36,22 +36,6 @@ const fn orders(seed: u64, scene: Scene, flaw: Option<Flaw>) -> Orders {
     }
 }
 
-/// The kinds of change found under way when the power went.
-const fn kind(op: &Op) -> &'static str {
-    match op {
-        Op::Write { .. } => "write",
-        Op::Commit { .. } => "commit",
-        Op::Make { .. } => "make",
-        Op::MakeSlot { .. } => "make a slot",
-        Op::Grow { .. } => "grow",
-        Op::Recycle { .. } => "recycle",
-        Op::Release { .. } => "release",
-        Op::Put { .. } => "put",
-        Op::Remove { .. } => "remove",
-        Op::Swap => "swap",
-    }
-}
-
 #[derive(Debug, Default)]
 struct Tally {
     under_way: BTreeMap<&'static str, u64>,
@@ -62,6 +46,34 @@ struct Tally {
     with_cache: u64,
     /// Blocks found made of two writes.
     mixed: u64,
+    /// Writes that ended in the space a region had just grown by.
+    past_old_end: u64,
+}
+
+fn past_old_end(events: &[Event]) -> u64 {
+    // A region's size, and its size before it grew.
+    let mut sizes = BTreeMap::new();
+    let mut past = 0;
+    for e in events {
+        let Event::Try { op, .. } = e else { continue };
+        match op {
+            Op::Make { region, blocks, .. } => {
+                let _was = sizes.insert(region, (*blocks, None));
+            }
+            Op::Grow { region, blocks } => {
+                let size = sizes.get_mut(region).unwrap();
+                *size = (*blocks, Some(size.0));
+            }
+            Op::Write {
+                region, at, count, ..
+            } => {
+                let old = sizes[region].1;
+                past += u64::from(old.is_some_and(|old| at + count > old));
+            }
+            _ => {}
+        }
+    }
+    past
 }
 
 /// A loss: the cut it was seen after, and what the judge said.
@@ -119,8 +131,8 @@ fn campaign(
         }
         assert!(p.with_world(|w| w.powered_off()), "cut {cut}: no cut");
         drop(agent);
-        for op in model.under_way() {
-            *tally.under_way.entry(kind(op)).or_default() += 1;
+        for op in model.under_way().values() {
+            *tally.under_way.entry(op.name()).or_default() += 1;
         }
         tally.with_cache += u64::from(p.with_world(|w| w.cached_writes()) > 0);
         p.with_world(|w| w.crash(&CrashMode::Random));
@@ -133,6 +145,12 @@ fn campaign(
             p.with_world(|w| w.crash(&CrashMode::Random));
         }
         cut_after(u64::MAX);
+        let peeked = site.peek();
+        let said = model.judge(&peeked);
+        if !said.is_empty() {
+            return Err((cut, said));
+        }
+        model.settle(&peeked);
         opened = match site.open(draw.below(2) == 0) {
             Ok(s) => s,
             Err(e) => return Err((cut, vec![format!("the site does not open: {e}")])),
@@ -150,6 +168,7 @@ fn campaign(
 
     // The log read back as text is the log.
     let events = kept.0.into_inner().unwrap();
+    tally.past_old_end = past_old_end(&events);
     let text: String = events.iter().zip(0..).map(|(e, n)| line(n, e)).collect();
     assert_eq!(parse(&text).unwrap(), events);
     Ok(tally)
@@ -181,6 +200,7 @@ fn test_an_honest_drive_loses_nothing() {
                     all.twice += t.twice;
                     all.with_cache += t.with_cache;
                     all.mixed += t.mixed;
+                    all.past_old_end += t.past_old_end;
                 }
                 Err((cut, said)) => {
                     panic!("seed {seed}, volatile {volatile}, cut {cut}: {said:#?}")
@@ -190,14 +210,12 @@ fn test_an_honest_drive_loses_nothing() {
     }
     eprintln!("{all:?}");
     // The campaign reached every change it is there to interrupt.
-    for k in [
-        "commit", "grow", "make", "put", "recycle", "release", "remove", "swap", "write",
-    ] {
+    for k in Op::KINDS {
         assert!(all.under_way.contains_key(k), "{k}: {all:?}");
     }
     assert_eq!(all.scenes.len(), Scene::ALL.len());
     assert!(all.twice > 100 && all.with_cache > 400, "{all:?}");
-    assert!(all.mixed > 0, "{all:?}");
+    assert!(all.mixed > 0 && all.past_old_end > 50, "{all:?}");
 }
 
 /// Ten campaigns of 100 cuts: each catches the lie.

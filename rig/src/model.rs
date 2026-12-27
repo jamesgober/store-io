@@ -103,9 +103,15 @@ impl Model {
         self.next_id
     }
 
-    /// The changes attempted and not acknowledged.
-    pub fn under_way(&self) -> impl Iterator<Item = &Op> {
-        self.open.values()
+    /// The changes attempted and not acknowledged, by number.
+    #[must_use]
+    pub const fn under_way(&self) -> &BTreeMap<u64, Op> {
+        &self.open
+    }
+
+    /// Leaves out numbers a lost end of the log may have used.
+    pub fn skip(&mut self, numbers: u64) {
+        self.next_id += numbers;
     }
 
     /// Whether the file `name` is there, as acknowledged.
@@ -685,6 +691,35 @@ mod tests {
         assert!(m.follow(&attempt(3, Op::Remove { file: f() })).is_err());
     }
 
+    /// An older commit's receipt, come after a newer one's, does not bring
+    /// the older object back.
+    #[test]
+    fn test_an_older_receipt_changes_no_object() {
+        let put = |stamp| Op::Put {
+            file: "f".to_owned(),
+            stamp,
+        };
+        let holds = |stamp| Seen {
+            files: [("f".to_owned(), Part::Stamp(stamp))].into(),
+            ..Seen::default()
+        };
+        let mut m = Model::new();
+        log(&mut m, &[attempt(0, put(10)), attempt(1, put(20)), done(1)]);
+        for _ in 0..2 {
+            assert!(m.judge(&holds(20)).is_empty());
+            assert!(!m.judge(&holds(10)).is_empty());
+            let _acknowledged = m.follow(&done(0));
+        }
+    }
+
+    #[test]
+    fn test_a_region_of_another_kind_is_another_region() {
+        let mut seen = holds(1, &[FILL; 3]);
+        assert!(three().judge(&seen).is_empty());
+        seen.regions.get_mut("r").unwrap().kind = Kind::Pages;
+        assert!(!three().judge(&seen).is_empty());
+    }
+
     /// A swap changes nothing a reader can see.
     #[test]
     fn test_a_swap_leaves_what_was_there() {
@@ -721,7 +756,7 @@ mod tests {
         let left = holds(1, &[whole(10), FILL, whole(12)]);
         assert!(m.judge(&left).is_empty());
         m.settle(&left);
-        assert_eq!(m.under_way().count(), 0);
+        assert_eq!(m.under_way().len(), 0);
         assert_eq!(m.region("r").unwrap().tail, 3);
         assert!(m.judge(&left).is_empty());
         assert!(!m.judge(&holds(1, &[whole(10), FILL, FILL])).is_empty());

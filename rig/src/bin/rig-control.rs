@@ -8,10 +8,12 @@
 //! `PROGRAM cut` cuts the power and prints two numbers: the microseconds
 //! until every rail was dead, and the millivolts then left on the higher
 //! one. Anything else it prints makes the cut void. `PROGRAM on` turns the
-//! power back on. Options, with what they are if not given:
+//! power back on, and the machine must start anew by it. Options, with what they are if not given:
 //!
 //! - `--cuts 3000 --each 300`: cuts that must count, in all and per scene.
-//! - `--seed 1 --sizes drive --flaw -` (`no-flush`, `no-write`).
+//! - `--during 100`: cuts that must count for each kind of change, one of
+//!   them being under way.
+//! - `--seed 1 --sizes drive --flaw -` (`no-flush`, `no-write`, `old-copy`).
 //! - `--fall-us 50000 --receipt-us 100000`: the limits for a cut to count.
 //! - `--within-ms 10000`: the longest from the first change to the cut.
 //! - `--idle-ms 30000 --patience-s 600 --quiet-ms 2000`.
@@ -26,6 +28,7 @@ use std::time::Duration;
 
 use store_io_rig::agent::{Flaw, Scene, Sizes};
 use store_io_rig::control::{Campaign, Outcome, Power, judge_again};
+use store_io_rig::log::Op;
 use store_io_rig::rule::{Limits, Rails, bound};
 
 /// A switch that is a program.
@@ -74,6 +77,7 @@ fn run(given: &[String]) -> Result<Outcome, String> {
         seed: 1,
         cuts: 3000,
         each: 300,
+        during: 100,
         sizes: Sizes::DRIVE,
         flaw: None,
         limits: Limits {
@@ -97,6 +101,7 @@ fn run(given: &[String]) -> Result<Outcome, String> {
             "--seed" => c.seed = n()?,
             "--cuts" => c.cuts = n()?,
             "--each" => c.each = n()?,
+            "--during" => c.during = n()?,
             "--sizes" => {
                 c.sizes = Sizes::named(value).ok_or_else(|| format!("no sizes {value}"))?;
             }
@@ -139,6 +144,12 @@ fn say(o: &Outcome) {
                 line(s.name(), o.counted.get(&s).copied().unwrap_or(0));
             }
             line("all", o.total());
+            for k in Op::KINDS {
+                line(
+                    &format!("during a {k}"),
+                    o.during.get(k).copied().unwrap_or(0),
+                );
+            }
         }
     }
     println!("{} cuts count, {} are void", o.total(), o.void);

@@ -53,6 +53,31 @@ pub enum Op {
     Swap,
 }
 
+impl Op {
+    /// The kinds of change a cut must have interrupted. Slots are made with
+    /// the site, before any cut.
+    pub const KINDS: [&'static str; 9] = [
+        "write", "commit", "make", "grow", "recycle", "release", "put", "remove", "swap",
+    ];
+
+    /// What kind of change it is, in words for a report.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Write { .. } => "write",
+            Self::Commit { .. } => "commit",
+            Self::Make { .. } => "make",
+            Self::MakeSlot { .. } => "make-slot",
+            Self::Grow { .. } => "grow",
+            Self::Recycle { .. } => "recycle",
+            Self::Release { .. } => "release",
+            Self::Put { .. } => "put",
+            Self::Remove { .. } => "remove",
+            Self::Swap => "swap",
+        }
+    }
+}
+
 /// One line of the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {

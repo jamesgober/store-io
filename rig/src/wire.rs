@@ -74,7 +74,9 @@ pub fn seen_text(seen: &Seen) -> String {
 
 /// The most blocks a region is believed to have: a damaged count must not
 /// take the memory of the machine that judges.
-const MOST: usize = (1 << 34) / BLOCK;
+const MOST: usize = (1 << 32) / BLOCK;
+/// The most regions.
+const REGIONS: usize = 64;
 
 /// Reads back [`seen_text`], line by line.
 #[derive(Debug, Default)]
@@ -113,6 +115,9 @@ impl SeenReader {
                 let _new = self.seen.files.insert(name.to_owned(), read_part(p)?);
             }
             ["region", name, kind, generation] => {
+                if self.seen.regions.len() >= REGIONS {
+                    return None;
+                }
                 let region = Region {
                     kind: match kind {
                         "log" => Kind::Log,

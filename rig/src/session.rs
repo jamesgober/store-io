@@ -3,9 +3,9 @@
 //!
 //! | The agent says | The controller answers |
 //! |---|---|
-//! | `hello <cycles> <unsafe shutdowns>` (`-`: not known) | `make <sizes>` or `look <sizes>` |
+//! | `hello <boot> <cycles> <unsafe shutdowns> <build>` (`-`: not known) | `make <sizes>` or `look <sizes>` |
 //! | after `make`: its changes, then what is there; after `look`: what a reader finds | `open`, `finish`, `again` or `stop` |
-//! | what a writer finds | `work <next change> <seed> <scene> <flaw> <idle ms> [<region> <end>]...` or `stop` |
+//! | `drive <what it is>`, then what a writer finds | `work <next change> <seed> <scene> <flaw> <idle ms> [<region> <end>]...` or `stop` |
 //! | its changes | `k` for each attempt, once kept |
 
 use std::io::{BufRead, BufReader, Error, ErrorKind, Write};
@@ -63,6 +63,50 @@ impl Witness for Link {
     }
 }
 
+/// Who says hello.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hello {
+    /// Another one after every start of the machine.
+    pub boot: Option<String>,
+    pub counters: Option<Counters>,
+    /// The agent's program: another one is another store-io.
+    pub build: String,
+}
+
+impl std::fmt::Display for Hello {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "hello {}", self.boot.as_deref().unwrap_or("-"))?;
+        match self.counters {
+            Some(c) => write!(f, " {} {}", c.cycles, c.unsafe_shutdowns)?,
+            None => write!(f, " - -")?,
+        }
+        write!(f, " {}", self.build)
+    }
+}
+
+impl Hello {
+    /// Reads one back.
+    #[must_use]
+    pub fn parse(line: &str) -> Option<Self> {
+        let ["hello", boot, cycles, unsafe_shutdowns, build] =
+            line.split(' ').collect::<Vec<_>>()[..]
+        else {
+            return None;
+        };
+        Some(Self {
+            boot: (boot != "-").then(|| boot.to_owned()),
+            counters: match (cycles, unsafe_shutdowns) {
+                ("-", "-") => None,
+                (c, u) => Some(Counters {
+                    cycles: c.parse().ok()?,
+                    unsafe_shutdowns: u.parse().ok()?,
+                }),
+            },
+            build: build.to_owned(),
+        })
+    }
+}
+
 /// How a session ended.
 #[derive(Debug)]
 pub enum End {
@@ -83,7 +127,7 @@ fn odd(line: &str) -> Error {
 /// # Errors
 ///
 /// The connection failed, or the controller said what it should not.
-pub fn run<P>(site: &Site<P>, stream: TcpStream, counters: Option<Counters>) -> std::io::Result<End>
+pub fn run<P>(site: &Site<P>, stream: TcpStream, hello: &Hello) -> std::io::Result<End>
 where
     P: Platform + Clone + Sync,
     P::Queue: Send,
@@ -92,10 +136,7 @@ where
 {
     stream.set_nodelay(true)?;
     let link = Link(Mutex::new((BufReader::new(stream), 0)));
-    link.say(&match counters {
-        Some(c) => format!("hello {} {}\n", c.cycles, c.unsafe_shutdowns),
-        None => "hello - -\n".to_owned(),
-    })?;
+    link.say(&format!("{hello}\n"))?;
     let order = link.hear()?;
     let (what, sizes) = order.split_once(' ').ok_or_else(|| odd(&order))?;
     let sizes = Sizes::named(sizes).ok_or_else(|| odd(&order))?;
@@ -104,6 +145,10 @@ where
             if let Err(stop) = make(site, &link, sizes) {
                 return stopped(&link, stop);
             }
+        }
+        "look" if !site.is_there() => {
+            let why = "the site is not there: is the drive mounted?";
+            return stopped(&link, Stop::Site(why.to_owned()));
         }
         "look" => {}
         _ => return Err(odd(&order)),
@@ -129,6 +174,7 @@ where
             return Ok(End::Over);
         }
     };
+    link.say(&format!("drive {}\n", opened.drive()))?;
     let seen = opened.look();
     link.say(&seen_text(&seen))?;
 

@@ -1,7 +1,7 @@
 //! Makes changes to a store, drawn from a seed, and logs each before it is
 //! made and once it is acknowledged; and reads back all a store holds.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -35,8 +35,11 @@ pub enum Flaw {
     /// Once the write completed, with no flush. A drive with a volatile
     /// cache loses some.
     NoFlush,
-    /// Before the write is made. Any drive loses it.
+    /// Before the change is made, whatever it is. Any drive loses it.
     NoWrite,
+    /// None in the writing: the controller judges an old look at the store
+    /// in place of the one just taken.
+    OldCopy,
 }
 
 /// Why the agent stopped.
@@ -73,7 +76,8 @@ pub enum Scene {
     SlotCommits,
     /// Files replaced and removed.
     Files,
-    /// The store copied, the copy put in its place.
+    /// A small store written, copied, and the copy put in its place. A copy
+    /// gives no receipt before its end, so it must be soon.
     CopySwap,
     /// Nothing for a while, then all of the above.
     Idle,
@@ -109,6 +113,20 @@ impl Scene {
         }
     }
 
+    /// The scene with the most changes of `kind`, one of [`Op::KINDS`].
+    #[must_use]
+    pub fn of(kind: &str) -> Self {
+        match kind {
+            "commit" => Self::SlotCommits,
+            "make" | "release" => Self::NewRegions,
+            "grow" => Self::Growth,
+            "recycle" => Self::ReleaseRecycle,
+            "put" | "remove" => Self::Files,
+            "swap" => Self::CopySwap,
+            _ => Self::Burst,
+        }
+    }
+
     /// The scene of this name.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
@@ -123,13 +141,14 @@ impl Flaw {
         match self {
             Self::NoFlush => "no-flush",
             Self::NoWrite => "no-write",
+            Self::OldCopy => "old-copy",
         }
     }
 
     /// The flaw of this name.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
-        [Self::NoFlush, Self::NoWrite]
+        [Self::NoFlush, Self::NoWrite, Self::OldCopy]
             .into_iter()
             .find(|f| f.name() == name)
     }
@@ -193,8 +212,13 @@ const EXTRAS: [&str; 2] = ["extra0", "extra1"];
 /// How often an extra region grows before it is released.
 const GROWTHS: u64 = 3;
 const FILES: [&str; 3] = ["file0", "file1", "file2"];
+/// What the small store holds: every name in it starts with [`SMALL`].
+const SMALL_LOG: &str = "small.log";
+const SMALL_SLOT: &str = "small.value";
+const SMALL: &str = "small.";
+const SMALL_BLOCKS: u64 = 48;
 
-/// Where the store, its copy and the directory of files are.
+/// Where the stores, the small one's copy and the directory of files are.
 #[derive(Debug, Clone)]
 pub struct Site<P> {
     pub platform: P,
@@ -204,8 +228,9 @@ pub struct Site<P> {
 
 /// A site opened for writing.
 pub struct Opened<P: Platform> {
+    store: Store<P>,
     /// `None` only while a copy is put in its place.
-    store: Option<Store<P>>,
+    small: Option<Store<P>>,
     files: Directory<P>,
 }
 
@@ -223,23 +248,37 @@ where
         self.root.join(name)
     }
 
-    /// Makes an empty store and an empty directory.
+    /// Whether there is a site. Not there after a cut: more likely the
+    /// drive is not mounted than its directory lost, so nobody judges it.
+    #[must_use]
+    pub fn is_there(&self) -> bool {
+        self.platform.open_dir(&self.dir("store"), false).is_ok()
+    }
+
+    /// Makes the empty stores and an empty directory.
     ///
     /// # Errors
     ///
     /// store-io's.
     pub fn create(&self) -> Result<Opened<P>, Error> {
-        let store = Store::create(self.platform.clone(), &self.dir("store"), self.opts.clone())?;
-        self.with_files(store)
+        let new = |name| Store::create(self.platform.clone(), &self.dir(name), self.opts.clone());
+        let (store, small) = (new("store")?, new("small")?);
+        self.with_files(store, small, true)
     }
 
-    fn with_files(&self, store: Store<P>) -> Result<Opened<P>, Error> {
+    fn with_files(
+        &self,
+        store: Store<P>,
+        small: Store<P>,
+        create: bool,
+    ) -> Result<Opened<P>, Error> {
         let opts = DirectoryOptions::default()
-            .with_create(true)
+            .with_create(create)
             .with_trust(self.opts.trust.clone());
         let files = Directory::open(self.platform.clone(), &self.dir("files"), &opts)?;
         Ok(Opened {
-            store: Some(store),
+            store,
+            small: Some(small),
             files,
         })
     }
@@ -250,7 +289,7 @@ where
     ///
     /// # Errors
     ///
-    /// store-io's: the store is not as it promised.
+    /// store-io's: a store is not as it promised.
     pub fn open(&self, finish: bool) -> Result<Opened<P>, Error> {
         if finish {
             match self.swap() {
@@ -266,34 +305,34 @@ where
                 Err(e) => return Err(e),
             }
         }
-        let store = Store::open(self.platform.clone(), &self.dir("store"), self.opts.clone())?;
-        self.with_files(store)
+        let open = |name| Store::open(self.platform.clone(), &self.dir(name), self.opts.clone());
+        let (store, small) = (open("store")?, open("small")?);
+        self.with_files(store, small, false)
     }
 
-    /// Everything the site holds after a cut, before any writable open of
-    /// the store: what a loss leaves is still there to be looked at.
+    /// Everything the site holds after a cut, before any writable open of a
+    /// store: what a loss leaves is still there to be looked at.
     #[must_use]
     pub fn peek(&self) -> Seen {
-        let store =
-            Store::open_readonly(self.platform.clone(), &self.dir("store"), self.opts.clone());
+        let open =
+            |name| Store::open_readonly(self.platform.clone(), &self.dir(name), self.opts.clone());
         let trouble = |e| Seen {
-            trouble: vec![format!("the store does not open for reading: {e}")],
+            trouble: vec![format!("the site does not open for reading: {e}")],
             ..Seen::default()
         };
-        store
-            .and_then(|s| self.with_files(s))
+        open("store")
+            .and_then(|store| self.with_files(store, open("small")?, false))
             .map_or_else(trouble, |opened| opened.look())
     }
 
     fn swap(&self) -> Result<(), Error> {
-        let (copy, store) = (self.dir("copy"), self.dir("store"));
+        let (copy, store) = (self.dir("small-copy"), self.dir("small"));
         swap_into(self.platform.clone(), &copy, &store, SwapOptions::default()).map(|_| ())
     }
 
-    /// Copies the closed store and puts the copy in its place.
-    fn replace_store(&self) -> Result<Store<P>, Stop> {
-        let (copy, store) = (self.dir("copy"), self.dir("store"));
-        self.clear(&copy)?;
+    /// Copies the closed small store and puts the copy in its place.
+    fn replace_small(&self) -> Result<Store<P>, Stop> {
+        let (copy, store) = (self.dir("small-copy"), self.dir("small"));
         let opts = CopyOptions::default().with_store(self.opts.clone());
         let _report = copy_store(self.platform.clone(), &store, &copy, opts)?;
         self.swap()?;
@@ -305,7 +344,8 @@ where
     }
 
     /// Removes a copy a cut left behind.
-    fn clear(&self, copy: &Path) -> Result<(), Stop> {
+    fn clear_copy(&self) -> Result<(), Stop> {
+        let copy = &self.dir("small-copy");
         let raw = |what: &str, e| Stop::Site(format!("{what} {}: {e}", copy.display()));
         let dir = (self.platform.open_dir(copy, true)).map_err(|e| raw("open", e))?;
         for name in [
@@ -328,19 +368,53 @@ impl<P: Platform> Opened<P>
 where
     P::Queue: Send,
 {
-    /// The store.
+    /// The store that holds the region or slot `name`.
     ///
     /// # Panics
     ///
-    /// If a swap failed: what is left is for the next [`Site::open`].
-    fn store(&self) -> &Store<P> {
-        self.store.as_ref().expect("no swap has failed")
+    /// For the small one, if a swap failed: what is left is for the next
+    /// [`Site::open`].
+    fn store(&self, name: &str) -> &Store<P> {
+        if name.starts_with(SMALL) {
+            self.small.as_ref().expect("no swap has failed")
+        } else {
+            &self.store
+        }
+    }
+
+    /// What drive, system and class of receipt this is, on one line: it
+    /// must not change during a campaign.
+    #[must_use]
+    pub fn drive(&self) -> String {
+        let r = self.store.report();
+        let (e, d) = (&r.evidence, &r.evidence.device);
+        let kernel = e
+            .kernel
+            .map_or_else(|| "-".to_owned(), |(a, b, c)| format!("{a}.{b}.{c}"));
+        let names: Vec<&String> = d.identity.devices.iter().flat_map(|d| &d.names).collect();
+        format!(
+            "{:?} {kernel}, {:?}, model {:?}, firmware {:?}, {} bytes, blocks of {}, {names:?}, \
+             class {:?}, label {:?}, {:?}, store block {}",
+            e.platform,
+            e.fs.kind,
+            d.model.as_deref().unwrap_or("-"),
+            d.firmware.as_deref().unwrap_or("-"),
+            d.capacity,
+            d.logical_block,
+            r.decision.class,
+            r.decision.label,
+            r.io,
+            r.block_size
+        )
+        .replace(['\n', '\r'], " ")
     }
 
     /// Everything the site holds.
     #[must_use]
     pub fn look(&self) -> Seen {
-        let mut seen = look(self.store());
+        let mut seen = Seen::default();
+        look(&self.store, &mut seen);
+        look(self.store(SMALL), &mut seen);
         for name in FILES {
             match self.files.read(name) {
                 Ok(data) => {
@@ -435,7 +509,7 @@ where
     }
 
     fn append_region(&self, name: &str) -> Result<AppendRegion<P>, Stop> {
-        Ok(self.opened.store().append_region(name)?)
+        Ok(self.opened.store(name).append_region(name)?)
     }
 
     fn note(&self, model: &mut Model, e: &Event) -> Result<(), Stop> {
@@ -471,11 +545,37 @@ where
             self.make(region, Kind::Log, self.orders.sizes.log)?;
         }
         self.make(PAGES, Kind::Pages, self.orders.sizes.pages)?;
-        let id = self.attempt(|_| Op::MakeSlot {
-            slot: SLOT.to_owned(),
-        })?;
-        let _slot = self.opened.store().provision_slot(SLOT)?;
-        self.done(id, None)
+        self.make(SMALL_LOG, Kind::Log, SMALL_BLOCKS)?;
+        for slot in [SLOT, SMALL_SLOT] {
+            let op = Op::MakeSlot {
+                slot: slot.to_owned(),
+            };
+            self.change(
+                |_| op,
+                |_| {
+                    let _slot = self.opened.store(slot).provision_slot(slot)?;
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Makes the change `of` gives for its number, by `act`: logged before,
+    /// and once `act` returned store-io's receipt.
+    fn change<T>(
+        &self,
+        of: impl FnOnce(u64) -> Op,
+        act: impl FnOnce(u64) -> Result<T, Stop>,
+    ) -> Result<T, Stop> {
+        let id = self.attempt(of)?;
+        if self.flawed(Flaw::NoWrite) {
+            self.done(id, None)?;
+            return act(id);
+        }
+        let done = act(id)?;
+        self.done(id, None)?;
+        Ok(done)
     }
 
     fn make(&self, region: &str, kind: Kind, blocks: u64) -> Result<(), Stop> {
@@ -488,12 +588,12 @@ where
         let generation = match kind {
             Kind::Log => self
                 .opened
-                .store()
+                .store(region)
                 .provision_append_region(region, size)?
                 .generation(),
             Kind::Pages => self
                 .opened
-                .store()
+                .store(region)
                 .provision_page_region(region, size)?
                 .generation(),
         };
@@ -506,7 +606,7 @@ where
     ///
     /// [`Stop`].
     pub fn resume(&self) -> Result<(), Stop> {
-        for region in LOGS.iter().chain(&EXTRAS) {
+        for region in LOGS.iter().chain(&EXTRAS).chain(&[SMALL_LOG]) {
             if let Some(r) = self.known(region) {
                 let log = self.append_region(region)?;
                 let _at = log.resume_at(r.tail * BLOCK as u64)?;
@@ -560,10 +660,19 @@ where
                     self.recycle(log).map(|_| ())
                 }
             },
-            Scene::SlotCommits => self.commit(),
+            Scene::SlotCommits => self.commit(SLOT),
             Scene::Files => self.change_file(),
-            Scene::CopySwap => self.swap(),
+            Scene::CopySwap => match self.draw.below(4) {
+                0 => self.commit(SMALL_SLOT),
+                1 => self.append_to(SMALL_LOG, &[1, 2]),
+                _ => self.swap(),
+            },
         }
+    }
+
+    /// Whether receipts are to be store-io's.
+    fn honest(&self) -> bool {
+        !self.flawed(Flaw::NoFlush) && !self.flawed(Flaw::NoWrite)
     }
 
     /// Whether `flaw` was asked for, on this occasion.
@@ -607,7 +716,7 @@ where
                 ids.clear();
             }
         }
-        if let Some(t) = last.filter(|_| self.orders.flaw.is_none()) {
+        if let Some(t) = last.filter(|_| self.honest()) {
             let _receipt = log.sync_through(&t)?;
         }
         for id in ids {
@@ -618,18 +727,18 @@ where
 
     fn recycle(&self, name: &str) -> Result<AppendRegion<P>, Stop> {
         let log = self.append_region(name)?;
-        let id = self.attempt(|_| Op::Recycle {
-            region: name.to_owned(),
-        })?;
-        let log = log.recycle()?;
-        self.done(id, None)?;
-        Ok(log)
+        self.change(
+            |_| Op::Recycle {
+                region: name.to_owned(),
+            },
+            |_| Ok(log.recycle()?),
+        )
     }
 
     /// Up to three page writes, some over the same blocks, then a receipt
     /// for each.
     fn overwrite(&mut self) -> Result<(), Stop> {
-        let pages = self.opened.store().page_region(PAGES)?;
+        let pages = self.opened.store(PAGES).page_region(PAGES)?;
         let mut tickets = Vec::new();
         for _ in 0..=self.draw.below(3) {
             let count = 1 + self.draw.below(4);
@@ -651,7 +760,7 @@ where
             tickets.push((id, t));
         }
         for (id, t) in tickets {
-            if self.orders.flaw.is_none() {
+            if self.honest() {
                 let _receipt = pages.sync_through(&t)?;
                 self.done(id, None)?;
             }
@@ -659,14 +768,18 @@ where
         Ok(())
     }
 
-    fn commit(&self) -> Result<(), Stop> {
-        let slot = self.opened.store().slot(SLOT)?;
-        let id = self.attempt(|id| Op::Commit {
-            slot: SLOT.to_owned(),
-            stamp: stamp_of(id),
-        })?;
-        let _receipt = slot.commit(&bytes(stamp_of(id))[..SECTOR])?;
-        self.done(id, None)
+    fn commit(&self, name: &str) -> Result<(), Stop> {
+        let slot = self.opened.store(name).slot(name)?;
+        self.change(
+            |id| Op::Commit {
+                slot: name.to_owned(),
+                stamp: stamp_of(id),
+            },
+            |id| {
+                let _receipt = slot.commit(&bytes(stamp_of(id))[..SECTOR])?;
+                Ok(())
+            },
+        )
     }
 
     /// Makes one of the extra regions, or releases it.
@@ -680,35 +793,40 @@ where
 
     fn release(&self, name: &str) -> Result<(), Stop> {
         let log = self.append_region(name)?;
-        let id = self.attempt(|_| Op::Release {
-            region: name.to_owned(),
-        })?;
-        log.release()?;
-        self.done(id, None)
+        self.change(
+            |_| Op::Release {
+                region: name.to_owned(),
+            },
+            |_| Ok(log.release()?),
+        )
     }
 
-    /// Makes one of the extra regions, or grows it and writes to it;
-    /// releases it once it is as long as it gets.
+    /// Makes one of the extra regions, or grows it and writes on until past
+    /// its old end; releases it once it is as long as it gets.
     fn grow(&mut self) -> Result<(), Stop> {
         let name = EXTRAS[self.draw.below(EXTRAS.len() as u64) as usize];
         let by = self.orders.sizes.extra;
         let Some(r) = self.known(name) else {
             return self.make(name, Kind::Log, by);
         };
-        let blocks = r.blocks.len() as u64 + by;
-        if blocks > by * (GROWTHS + 1) {
+        let old = r.blocks.len() as u64;
+        if old >= by * (GROWTHS + 1) {
             return self.release(name);
         }
         let log = self.append_region(name)?;
-        let id = self.attempt(|_| Op::Grow {
-            region: name.to_owned(),
-            blocks,
-        })?;
-        let _len = log.grow(blocks * BLOCK as u64)?;
-        self.done(id, None)?;
-        // Past the old end, from the second growth on.
+        self.change(
+            |_| Op::Grow {
+                region: name.to_owned(),
+                blocks: old + by,
+            },
+            |_| {
+                let _len = log.grow((old + by) * BLOCK as u64)?;
+                Ok(())
+            },
+        )?;
         let most = self.orders.sizes.append;
-        self.append_to(name, &vec![most; ((by - 1) / most) as usize])
+        let writes = (old - r.tail) / most + 1;
+        self.append_to(name, &vec![most; writes as usize])
     }
 
     /// Replaces a file, or one time in four removes it.
@@ -718,29 +836,27 @@ where
             let m = self.model.lock().unwrap_or_else(PoisonError::into_inner);
             m.has_file(name)
         };
+        let files = &self.opened.files;
+        let file = name.to_owned();
         if there && self.draw.below(4) == 0 {
-            let id = self.attempt(|_| Op::Remove {
-                file: name.to_owned(),
-            })?;
-            self.opened.files.remove(name)?;
-            return self.done(id, None);
+            return self.change(|_| Op::Remove { file }, |_| Ok(files.remove(name)?));
         }
-        let id = self.attempt(|id| Op::Put {
-            file: name.to_owned(),
-            stamp: stamp_of(id),
-        })?;
-        self.opened
-            .files
-            .replace(name, &run(stamp_of(id), FILE_BLOCKS))?;
-        self.done(id, None)
+        self.change(
+            |id| Op::Put {
+                file,
+                stamp: stamp_of(id),
+            },
+            |id| Ok(files.replace(name, &run(stamp_of(id), FILE_BLOCKS))?),
+        )
     }
 
-    /// Closes the store, copies it, and goes on with the copy.
+    /// Closes the small store, copies it, and goes on with the copy.
     fn swap(&mut self) -> Result<(), Stop> {
-        let id = self.attempt(|_| Op::Swap)?;
-        drop(self.opened.store.take());
-        self.opened.store = Some(self.site.replace_store()?);
-        self.done(id, None)?;
+        self.site.clear_copy()?;
+        drop(self.opened.small.take());
+        let site = self.site;
+        let small = self.change(|_| Op::Swap, |_| site.replace_small())?;
+        self.opened.small = Some(small);
         self.resume()
     }
 
@@ -771,12 +887,11 @@ const fn stamp_of(id: u64) -> u64 {
     (id + 1) * 16
 }
 
-/// Everything `store` holds.
-fn look<P: Platform>(store: &Store<P>) -> Seen
+/// Adds everything `store` holds.
+fn look<P: Platform>(store: &Store<P>, seen: &mut Seen)
 where
     P::Queue: Send,
 {
-    let mut seen = Seen::default();
     if store.frozen() {
         seen.trouble.push("the store is frozen".to_owned());
     }
@@ -822,7 +937,6 @@ where
             Err(e) => seen.trouble.push(format!("region {name}: {e}")),
         }
     }
-    seen
 }
 
 /// Read at once when looking at a region.

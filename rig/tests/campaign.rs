@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use store_io_rig::agent::{Flaw, Scene, Sizes};
 use store_io_rig::control::{Campaign, Outcome, Power, judge_again};
+use store_io_rig::log::Op;
 use store_io_rig::rule::{Counters, Limits, Rails};
-use store_io_rig::session::{self, End};
+use store_io_rig::session::{self, End, Hello};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
 mod common;
@@ -23,8 +24,22 @@ struct Machine {
     down: Mutex<bool>,
     changed: Condvar,
     cycles: AtomicU64,
+    build: &'static str,
+    /// What it does wrong.
+    fault: Fault,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
     /// Every n-th power cycle is not seen by the drive's counters.
-    misses: u64,
+    Misses(u64),
+    /// The switch fails once it cut the power this often.
+    Switch(u64),
+    /// The switch says it cut the power, and did not.
+    StaysOn,
+    /// The machine keeps running: only the drive lost its power.
+    KeepsRunning,
 }
 
 impl Machine {
@@ -45,12 +60,27 @@ impl Machine {
     fn agent(&self, to: SocketAddr) {
         loop {
             let n = self.cycles.load(Ordering::SeqCst);
-            let counters = Counters {
-                cycles: n - n.checked_div(self.misses).unwrap_or(0),
-                unsafe_shutdowns: n,
+            let missed = match self.fault {
+                Fault::Misses(every) => n / every,
+                _ => 0,
             };
-            let stream = TcpStream::connect(to).unwrap();
-            match session::run(&site(&self.drive), stream, Some(counters)) {
+            let start = if self.fault == Fault::KeepsRunning {
+                0
+            } else {
+                n
+            };
+            let hello = Hello {
+                boot: Some(format!("start-{start}")),
+                counters: Some(Counters {
+                    cycles: n - missed,
+                    unsafe_shutdowns: n,
+                }),
+                build: self.build.to_owned(),
+            };
+            let Ok(stream) = TcpStream::connect(to) else {
+                return;
+            };
+            match session::run(&site(&self.drive), stream, &hello) {
                 Ok(End::Over) => return,
                 Ok(End::Again) => {}
                 Ok(End::Stopped(_)) | Err(_) => {
@@ -66,11 +96,44 @@ impl Machine {
     }
 }
 
+impl Machine {
+    fn new(cfg: SimConfig, fault: Fault) -> Self {
+        Self {
+            drive: SimPlatform::new(cfg),
+            down: Mutex::new(false),
+            changed: Condvar::new(),
+            cycles: AtomicU64::new(0),
+            build: "test",
+            fault,
+        }
+    }
+
+    /// Runs `c` against it. The agent's thread ends with the campaign, or
+    /// waits for the power for ever.
+    fn run(self: &Arc<Self>, c: &Campaign) -> Result<Outcome, String> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = listener.local_addr().unwrap();
+        let m = Arc::clone(self);
+        let agent = std::thread::spawn(move || m.agent(to));
+        let outcome = c.run(&listener, &mut &**self);
+        if outcome.is_ok() {
+            agent.join().unwrap();
+        }
+        outcome
+    }
+}
+
 impl Power for &Machine {
     fn cut(&mut self) -> std::io::Result<Option<Rails>> {
-        self.drive.with_world(|w| w.cut_power());
+        if self.fault != Fault::StaysOn {
+            self.drive.with_world(|w| w.cut_power());
+        }
+        if self.fault == Fault::Switch(self.cycles.load(Ordering::SeqCst)) {
+            return Err(std::io::Error::other("the relay is stuck"));
+        }
         Ok(Some(Rails {
-            fell_in_us: 900,
+            // Cut in one step: what is attempted after it is refused.
+            fell_in_us: 1,
             left_mv: 120,
         }))
     }
@@ -96,6 +159,7 @@ fn campaign(name: &str, seed: u64) -> Campaign {
         seed,
         cuts: 45,
         each: 4,
+        during: 1,
         sizes: Sizes::SMALL,
         flaw: None,
         limits: Limits {
@@ -111,24 +175,9 @@ fn campaign(name: &str, seed: u64) -> Campaign {
 }
 
 /// Runs `c` against a machine with a drive of `cfg`.
-fn run(c: &Campaign, cfg: SimConfig, misses: u64) -> Outcome {
-    let machine = Arc::new(Machine {
-        drive: SimPlatform::new(cfg),
-        down: Mutex::new(false),
-        changed: Condvar::new(),
-        cycles: AtomicU64::new(0),
-        misses,
-    });
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let to = listener.local_addr().unwrap();
-    let agent = {
-        let m = Arc::clone(&machine);
-        std::thread::spawn(move || m.agent(to))
-    };
-    let outcome = c.run(&listener, &mut &*machine);
-    let outcome = outcome.unwrap_or_else(|e| panic!("{e}"));
-    agent.join().unwrap();
-    outcome
+fn run(c: &Campaign, cfg: SimConfig, fault: Fault) -> Outcome {
+    let outcome = Arc::new(Machine::new(cfg, fault)).run(c);
+    outcome.unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[test]
@@ -136,11 +185,14 @@ fn test_a_clean_campaign_counts_every_scene() {
     let c = campaign("clean", 1);
     let mut cfg = SimConfig::volatile(1);
     cfg.logical_block = 512;
-    let o = run(&c, cfg, 0);
+    let o = run(&c, cfg, Fault::None);
     assert_eq!(o.loss, None);
     assert!(o.total() >= 45, "{o:?}");
     for s in Scene::ALL {
         assert!(o.counted.get(&s) >= Some(&4), "{s:?}: {o:?}");
+    }
+    for k in Op::KINDS {
+        assert!(o.during.get(k) >= Some(&1), "{k}: {o:?}");
     }
     // Anyone with the files comes to the same.
     assert_eq!(judge_again(&c.dir).unwrap(), o);
@@ -152,9 +204,10 @@ fn test_a_campaign_s_files_cannot_be_bent() {
     let c = Campaign {
         cuts: 3,
         each: 0,
+        during: 0,
         ..campaign("bent", 5)
     };
-    let o = run(&c, SimConfig::volatile(5), 2);
+    let o = run(&c, SimConfig::volatile(5), Fault::Misses(2));
     assert!(o.void > 0, "{o:?}");
     let cuts = c.dir.join("cuts.txt");
     let text = std::fs::read_to_string(&cuts).unwrap();
@@ -165,13 +218,7 @@ fn test_a_campaign_s_files_cannot_be_bent() {
 
     let mut other = c.clone();
     other.limits.receipt_us += 1;
-    let machine = Machine {
-        drive: SimPlatform::new(SimConfig::volatile(5)),
-        down: Mutex::new(false),
-        changed: Condvar::new(),
-        cycles: AtomicU64::new(0),
-        misses: 0,
-    };
+    let machine = Machine::new(SimConfig::volatile(5), Fault::None);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let said = other.run(&listener, &mut &machine).unwrap_err();
     assert!(said.contains("another campaign is here"), "{said}");
@@ -183,9 +230,10 @@ fn test_a_cut_the_drive_did_not_count_is_void() {
     let c = Campaign {
         cuts: 9,
         each: 1,
+        during: 0,
         ..campaign("void", 2)
     };
-    let o = run(&c, SimConfig::volatile(2), 3);
+    let o = run(&c, SimConfig::volatile(2), Fault::Misses(3));
     assert_eq!(o.loss, None);
     assert!(o.total() >= 9 && o.void >= 3, "{o:?}");
     let cuts = std::fs::read_to_string(c.dir.join("cuts.txt")).unwrap();
@@ -200,23 +248,150 @@ fn test_a_campaign_with_a_planted_flaw_finds_it_and_keeps_the_proof() {
     for (name, cfg, flaw) in [
         ("no-flush", SimConfig::volatile(3), Flaw::NoFlush),
         ("no-write", SimConfig::power_safe(3), Flaw::NoWrite),
+        ("old-copy", SimConfig::power_safe(3), Flaw::OldCopy),
     ] {
         let c = Campaign {
             cuts: 100,
             flaw: Some(flaw),
             ..campaign(name, 3)
         };
-        let o = run(&c, cfg, 0);
+        let o = run(&c, cfg, Fault::None);
         let (cut, said) = o.loss.clone().expect("the flaw is found");
         assert!(cut <= 100 && !said.is_empty(), "{name}: {o:?}");
         assert_eq!(judge_again(&c.dir).unwrap(), o, "{name}");
 
-        // A verdict changed afterwards does not stand.
         let cuts = c.dir.join("cuts.txt");
         let text = std::fs::read_to_string(&cuts).unwrap();
+        let last = text.trim_end().rfind('\n').map_or(0, |i| i + 1);
+        // The controller stopped before the entry: the loss stands.
+        std::fs::write(&cuts, &text[..last]).unwrap();
+        let again = judge_again(&c.dir).unwrap().loss;
+        assert_eq!(again, o.loss, "{name}");
+        // And going on does not get past it: no agent is waited for.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let machine = Machine::new(SimConfig::volatile(3), Fault::None);
+        let again = c.run(&listener, &mut &machine).unwrap();
+        assert_eq!(again.loss, o.loss, "{name}");
+        // A verdict changed afterwards does not stand.
         std::fs::write(&cuts, text.replace("LOST", "kept")).unwrap();
         assert!(judge_again(&c.dir).unwrap_err().contains("the judge says"));
     }
+}
+
+/// An entry taken out of the middle is missed.
+#[test]
+fn test_a_missing_entry_is_missed() {
+    let c = Campaign {
+        cuts: 4,
+        each: 0,
+        during: 0,
+        ..campaign("missing-entry", 6)
+    };
+    let _outcome = run(&c, SimConfig::volatile(6), Fault::None);
+    let cuts = c.dir.join("cuts.txt");
+    let text = std::fs::read_to_string(&cuts).unwrap();
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    std::fs::write(&cuts, lines[..lines.len() - 2].concat()).unwrap();
+    let said = judge_again(&c.dir).unwrap_err();
+    assert!(said.contains("and more came after"), "{said}");
+}
+
+/// What was found when a store was looked at once more counts too.
+#[test]
+fn test_a_loss_found_later_stays_found() {
+    let c = Campaign {
+        cuts: 4,
+        each: 0,
+        during: 0,
+        ..campaign("later", 7)
+    };
+    let machine = Arc::new(Machine::new(SimConfig::volatile(7), Fault::None));
+    let o = machine.run(&c).unwrap();
+    assert_eq!(o.loss, None);
+    // The drive forgets everything between two runs of the controller.
+    let other = Arc::new(Machine::new(SimConfig::volatile(7), Fault::None));
+    let new = common::site(&other.drive);
+    drop(new.create().unwrap());
+    let c = Campaign { cuts: 9, ..c };
+    let o = other.run(&c).unwrap();
+    assert!(o.loss.is_some(), "{o:?}");
+    assert_eq!(judge_again(&c.dir).unwrap().loss, o.loss);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    assert_eq!(c.run(&listener, &mut &*other).unwrap().loss, o.loss);
+}
+
+fn few(name: &str, seed: u64) -> Campaign {
+    Campaign {
+        cuts: 6,
+        each: 0,
+        during: 0,
+        ..campaign(name, seed)
+    }
+}
+
+/// The machine must have started anew, or its memory is what is judged.
+#[test]
+fn test_a_machine_that_kept_running_is_not_judged() {
+    let c = few("kept-running", 8);
+    let machine = Arc::new(Machine::new(SimConfig::volatile(8), Fault::KeepsRunning));
+    let said = machine.run(&c).unwrap_err();
+    assert!(said.contains("did not restart"), "{said}");
+    assert!(!c.dir.join("00001.found").exists());
+}
+
+#[test]
+fn test_a_switch_that_does_not_cut_ends_the_campaign() {
+    let c = few("stays-on", 9);
+    let machine = Arc::new(Machine::new(SimConfig::volatile(9), Fault::StaysOn));
+    let said = machine.run(&c).unwrap_err();
+    assert!(said.contains("goes on though"), "{said}");
+}
+
+/// The switch fails, someone turns the machine on by hand, and the
+/// campaign goes on: the cut in between is judged and does not count.
+#[test]
+fn test_a_campaign_goes_on_after_its_switch_failed() {
+    let c = few("switch", 10);
+    let machine = Arc::new(Machine::new(SimConfig::volatile(10), Fault::Switch(2)));
+    let said = machine.run(&c).unwrap_err();
+    assert!(said.contains("the relay is stuck"), "{said}");
+    assert!(!c.dir.join("00003.cut").exists());
+    // The agent's thread of the first run ends for want of a listener.
+    (&*machine).restore().unwrap();
+    let o = machine.run(&c).unwrap();
+    assert_eq!(o.loss, None);
+    assert!(o.total() >= 6 && o.void >= 1, "{o:?}");
+    assert_eq!(judge_again(&c.dir).unwrap(), o);
+}
+
+/// No count carries over to another drive, or to another store-io.
+#[test]
+fn test_a_campaign_is_for_one_drive_and_one_build() {
+    let c = few("one-build", 11);
+    let mut machine = Machine::new(SimConfig::volatile(11), Fault::None);
+    let machine = {
+        let m = Arc::new(machine);
+        let _outcome = m.run(&c).unwrap();
+        machine = Arc::into_inner(m).unwrap();
+        machine.build = "other";
+        Arc::new(machine)
+    };
+    let c = Campaign { cuts: 20, ..c };
+    let said = machine.run(&c).unwrap_err();
+    assert!(said.contains("not what the campaign began with"), "{said}");
+}
+
+/// A drive that is not mounted is not a drive that lost everything.
+#[test]
+fn test_an_absent_site_is_not_a_loss() {
+    let c = few("absent", 12);
+    let machine = Arc::new(Machine::new(SimConfig::volatile(12), Fault::None));
+    let _outcome = machine.run(&c).unwrap();
+    let c = Campaign { cuts: 20, ..c };
+    let other = Arc::new(Machine::new(SimConfig::volatile(12), Fault::None));
+    let said = other.run(&c).unwrap_err();
+    assert!(said.contains("is the drive mounted"), "{said}");
+    assert_eq!(judge_again(&c.dir).unwrap().loss, None);
 }
 
 /// The controller's machine is started again in the middle.
@@ -225,26 +400,14 @@ fn test_a_campaign_goes_on_from_its_files() {
     let c = Campaign {
         cuts: 9,
         each: 1,
+        during: 0,
         ..campaign("goes-on", 4)
     };
-    let machine = Arc::new(Machine {
-        drive: SimPlatform::new(SimConfig::volatile(4)),
-        down: Mutex::new(false),
-        changed: Condvar::new(),
-        cycles: AtomicU64::new(0),
-        misses: 0,
-    });
+    let machine = Arc::new(Machine::new(SimConfig::volatile(4), Fault::None));
     let mut counted = 0;
     for cuts in [9, 14] {
         let c = Campaign { cuts, ..c.clone() };
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let to = listener.local_addr().unwrap();
-        let agent = {
-            let m = Arc::clone(&machine);
-            std::thread::spawn(move || m.agent(to))
-        };
-        let o = c.run(&listener, &mut &*machine).unwrap();
-        agent.join().unwrap();
+        let o = machine.run(&c).unwrap();
         assert_eq!(o.loss, None);
         assert!(o.total() >= cuts && o.total() > counted, "{o:?}");
         counted = o.total();

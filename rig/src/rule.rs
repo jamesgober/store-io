@@ -8,10 +8,15 @@ pub struct Facts {
     /// The drive's own counters before and after, if it gave them.
     pub before: Option<Counters>,
     pub after: Option<Counters>,
-    /// From the last receipt to the order to cut, in microseconds. `None`:
-    /// no receipt came before it.
+    /// Whether the machine started anew after it: one that kept running
+    /// may show what its own memory holds.
+    pub restarted: Option<bool>,
+    /// From the last receipt heard before the rails began to fall until the
+    /// switch said it was done, in microseconds: at least the receipt's age
+    /// when the power went. `None`: there was no receipt.
     pub since_receipt_us: Option<u64>,
-    /// Changes attempted and not acknowledged when the power went.
+    /// Changes attempted before the rails began to fall and never
+    /// acknowledged.
     pub under_way: u64,
 }
 
@@ -72,6 +77,11 @@ pub fn void(f: &Facts, l: Limits) -> Vec<String> {
         }
         _ => why.push("the drive's counters are not known".to_owned()),
     }
+    match f.restarted {
+        Some(true) => {}
+        Some(false) => why.push("the machine kept running".to_owned()),
+        None => why.push("not known whether the machine restarted".to_owned()),
+    }
     match f.since_receipt_us {
         None => why.push("no receipt before the cut".to_owned()),
         Some(us) if us > l.receipt_us => {
@@ -118,6 +128,7 @@ mod tests {
             }),
             before: counters(0),
             after: counters(1),
+            restarted: Some(true),
             since_receipt_us: Some(10_000),
             under_way: 1,
         }
@@ -127,7 +138,7 @@ mod tests {
     fn test_a_cut_counts_only_if_every_condition_holds() {
         assert_eq!(void(&good(), LIMITS), [""; 0]);
         type Spoil = (&'static str, fn(&mut Facts));
-        let spoil: [Spoil; 10] = [
+        let spoil: [Spoil; 12] = [
             ("did not say", |f| f.rails = None),
             ("stayed at 300 mV", |f| {
                 f.rails.as_mut().unwrap().left_mv = 300;
@@ -135,14 +146,16 @@ mod tests {
             ("took 50001 us", |f| {
                 f.rails.as_mut().unwrap().fell_in_us = 50_001;
             }),
-            ("not known", |f| f.before = None),
-            ("not known", |f| f.after = None),
+            ("counters are not known", |f| f.before = None),
+            ("counters are not known", |f| f.after = None),
             ("power cycles went from 10 to 10", |f| {
                 f.after.as_mut().unwrap().cycles = 10;
             }),
             ("unsafe shutdowns went from 4 to 6", |f| {
                 f.after.as_mut().unwrap().unsafe_shutdowns = 6;
             }),
+            ("kept running", |f| f.restarted = Some(false)),
+            ("not known whether", |f| f.restarted = None),
             ("no receipt", |f| f.since_receipt_us = None),
             ("10001 us before", |f| f.since_receipt_us = Some(10_001)),
             ("nothing was under way", |f| f.under_way = 0),

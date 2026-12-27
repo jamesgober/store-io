@@ -363,7 +363,17 @@ impl<S: Read + Write> Session<'_, S> {
             Reply::Sense(k, a, q) => format!("REFUSED {k:x}/{a:02x}/{q:02x}"),
         };
         let bytes: String = cdb.iter().map(|b| format!("{b:02x}")).collect();
-        (self.trace)(&format!("scsi {bytes} expects {expected}: {came}"));
+        // How it was sent: its queue attribute (2: ordered), and whether the
+        // initiator had every answer before it, so knew what was over.
+        let (queued, knew) = (p.head[1] & 7, p.word(28) == self.status);
+        (self.trace)(&format!(
+            "scsi {bytes} expects {expected}: {came}; queue {queued}, {}",
+            if knew {
+                "after all before it"
+            } else {
+                "beside others"
+            }
+        ));
         match reply {
             Reply::Data(d) if !d.is_empty() => self.data_in(p, &cdb, d, expected),
             Reply::Data(_) => {

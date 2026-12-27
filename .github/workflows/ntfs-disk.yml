@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        work: [files]
+        work: [files, store]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -35,7 +35,7 @@ jobs:
       - name: Run the workload, then check every state
         shell: pwsh
         timeout-minutes: 45
-        run: dev/tools/ntfs-replay.ps1 -Work ${{ matrix.work }}
+        run: dev/tools/ntfs-replay.ps1 -Work ${{ matrix.work }} -Subsets 64
       - name: Keep the evidence of a failed check
         if: failure()
         uses: actions/upload-artifact@v4

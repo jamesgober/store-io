@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        work: [store]
+        work: [compare, store]
         seed: [0]
         subsets: [1024]
     steps:

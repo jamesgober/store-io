@@ -1,5 +1,5 @@
 # What Windows asks of a disk while a workload of tests/crash.rs runs in a new
-# directory of its volume: every command its port driver completed.
+# directory of its volume: every read, write and flush the disk completed.
 param([Parameter(Mandatory)][string]$Letter, [Parameter(Mandatory)][string]$Test, [string]$Dm)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -17,7 +17,8 @@ $env:STORE_IO_CRASH_ACKS = "$etl.acks"
 $env:STORE_IO_CRASH_DM = $Dm
 if (-not $Dm) { Remove-Item env:STORE_IO_CRASH_DM -ErrorAction SilentlyContinue }
 $exe = Get-ChildItem target\debug -Recurse -Filter 'crash-*.exe' | Sort-Object LastWriteTime | Select-Object -Last 1
-logman create trace asked -ets -o $etl -p Microsoft-Windows-StorPort 0xffffffffffffffff 0xff -nb 256 512 -bs 1024 | Out-Host
+logman create trace asked -ets -o $etl -p Microsoft-Windows-Kernel-Disk 0xffffffffffffffff 0xff -nb 256 512 -bs 1024 | Out-Host
+logman update trace asked -ets -p Microsoft-Windows-Disk 0xffffffffffffffff 0xff | Out-Host
 # Ten writes that ask to be durable, by us: do they arrive as such?
 $f = [IO.FileStream]::new("$dir\own", 'Create', 'ReadWrite', 'None', 4096, [IO.FileOptions]::WriteThrough)
 $b = [byte[]]::new(4096)
@@ -29,42 +30,43 @@ $between = Get-Date
 Start-Sleep 1
 logman stop asked -ets | Out-Host
 
-$all = Get-WinEvent -Path $etl -Oldest -ErrorAction SilentlyContinue
-"ASKED ${Letter}: events: $(($all | Group-Object Id | Sort-Object Count -Descending | Select-Object -First 12 | ForEach-Object { "$($_.Name)x$($_.Count)" }) -join ', ')"
+$all = @(Get-WinEvent -Path $etl -Oldest -ErrorAction SilentlyContinue)
+$by = { "$($_.ProviderName -replace 'Microsoft-Windows-') $($_.Id)" }
+"ASKED ${Letter}: events: $(($all | Group-Object $by | Sort-Object Count -Descending | Select-Object -First 14 | ForEach-Object { "$($_.Name) x $($_.Count)" }) -join ', ')"
+# Flushes the file system sent to the disk's driver, and those it sent on.
+$mine = @($all | Where-Object { $_.ProviderName -eq 'Microsoft-Windows-Disk' -and $_.Properties[0].Value -eq $n })
+"ASKED ${Letter}: the disk's driver: $(($mine | Group-Object Id | ForEach-Object { "$($_.Name) x $($_.Count)" }) -join ', ')"
+$mine | Where-Object Id -in 201, 210, 211 | Group-Object { "$($_.Id) command $($_.Properties[3].Value)" } | ForEach-Object { "ASKED ${Letter}:   $($_.Name) x $($_.Count)" }
+$freq = [Diagnostics.Stopwatch]::Frequency
 $ops = @(foreach ($e in $all) {
-    if ($e.Id -notin 222, 223) { continue }
+    if ($e.ProviderName -ne 'Microsoft-Windows-Kernel-Disk' -or $e.Properties[0].Value -ne $n) { continue }
     $p = $e.Properties
-    if ($p[0].Value -ne $d.SCSIPort -or $p[1].Value -ne $d.SCSIBus -or $p[2].Value -ne $d.SCSITargetId -or $p[3].Value -ne $d.SCSILogicalUnit) { continue }
-    $c = [byte[]]$p[6].Value
+    $kind = switch ($e.Id) { 10 { 'read' } 11 { 'write' } 14 { 'flush' } default { "$($e.Id)" } }
+    $took = if ($e.Id -eq 14) { [long]$p[2].Value } else { [long]$p[7].Value }
     $done = $e.TimeCreated.Ticks
-    $o = [pscustomobject]@{ op = $c[0]; fua = $false; at = 0L; len = 0L; start = $done - [long]$p[4].Value; done = $done; own = $e.TimeCreated -lt $between; who = '' }
-    switch ($c[0]) {
-        0x2A { $o.fua = [bool]($c[1] -band 8); $o.at = ([long]$c[2] -shl 24) + ([long]$c[3] -shl 16) + ([long]$c[4] -shl 8) + $c[5]; $o.len = ([long]$c[7] -shl 8) + $c[8] }
-        0x8A { $o.fua = [bool]($c[1] -band 8); foreach ($i in 2..9) { $o.at = ($o.at -shl 8) + $c[$i] }; foreach ($i in 10..13) { $o.len = ($o.len -shl 8) + $c[$i] } }
-    }
-    $o
+    [pscustomobject]@{ op = $kind; flags = '{0:x}' -f $p[1].Value; at = $(if ($e.Id -eq 14) { 0L } else { [long]$p[4].Value }); len = $(if ($e.Id -eq 14) { 0L } else { [long]$p[2].Value })
+        start = $done - [long]($took * 1e7 / $freq); done = $done; own = $e.TimeCreated -lt $between; who = '' }
 })
-"ASKED ${Letter}: commands: $(($ops | Group-Object op, fua, own | ForEach-Object { "[op, write-through, our own ten: $($_.Name)] $($_.Count)" }) -join '; ')"
+"ASKED ${Letter}: $(($ops | Group-Object op, flags, own | ForEach-Object { "[op, flags, our own ten: $($_.Name)] $($_.Count)" }) -join '; ')"
 if ($ops.Count -eq 0) {
-    $all | Select-Object -First 5 | ForEach-Object { "SAMPLE $($_.Id): $(($_.Properties | ForEach-Object Value) -join ' | ')" }
-    $all | Where-Object Id -in 222, 223 | Select-Object -First 5 | ForEach-Object { "SAMPLE $($_.Id): $(($_.Properties | ForEach-Object Value) -join ' | ')" }
+    $all | Select-Object -First 5 | ForEach-Object { "SAMPLE $($_.ProviderName) $($_.Id): $(($_.Properties | ForEach-Object Value) -join ' | ')" }
     return
 }
 # Whose clusters each write went to.
-$writes = @($ops | Where-Object { $_.op -in 0x2A, 0x8A -and $_.at * $sector -ge $part })
+$writes = @($ops | Where-Object { $_.op -eq 'write' -and $_.at -ge $part })
 $owner = @{}
-$clusters = @($writes | ForEach-Object { [long](($_.at * $sector - $part) / $cluster) } | Sort-Object -Unique)
+$clusters = @($writes | ForEach-Object { [long](($_.at - $part) / $cluster) } | Sort-Object -Unique)
 for ($i = 0; $i -lt $clusters.Count; $i += 1000) {
     $some = $clusters[$i..([Math]::Min($i + 999, $clusters.Count - 1))]
     foreach ($l in fsutil volume querycluster "${Letter}:" @some) {
         if ($l -match '^Cluster (0x[0-9a-f]+) used by \S+ (.*)$') { $owner[[Convert]::ToInt64($Matches[1], 16)] = $Matches[2] }
     }
 }
-foreach ($w in $writes) { $w.who = "$($owner[[long](($w.at * $sector - $part) / $cluster)])" }
+foreach ($w in $writes) { $w.who = "$($owner[[long](($w.at - $part) / $cluster)])" }
 $kind = { if ($_.who -match '\$LogFile') { 'journal' } elseif ($_.who -match '\\\$') { 'other of NTFS' } elseif ($_.who) { 'files' } else { 'free now' } }
-"ASKED ${Letter}: writes by owner, write-through: $(($writes | Group-Object $kind, { $_.fua } | ForEach-Object { "[$($_.Name)] $($_.Count)" }) -join '; ')"
+"ASKED ${Letter}: writes by owner and flags: $(($writes | Group-Object $kind, flags | ForEach-Object { "[$($_.Name)] $($_.Count)" }) -join '; ')"
 $j = @($writes | Where-Object { $_.who -match '\$LogFile' } | Sort-Object start)
-$fl = @($ops | Where-Object op -in 0x35, 0x91)
+$fl = @($ops | Where-Object op -eq 'flush')
 $open = 0
 for ($k = 1; $k -lt $j.Count; $k++) {
     $before = $j[$k - 1]
@@ -72,6 +74,6 @@ for ($k = 1; $k -lt $j.Count; $k++) {
     if (-not ($fl | Where-Object { $_.start -ge $before.done -and $_.done -le $j[$k].start })) { $open++ }
 }
 "ASKED ${Letter}: journal writes $($j.Count), flushes of the disk $($fl.Count); a journal write sent after the one before it was answered, elsewhere, and with no flush between: $open"
-$x = @($j + $fl | Sort-Object start | Select-Object -Last 60 | ForEach-Object { if ($_.op -in 0x35, 0x91) { 'F' } else { "W$($_.at)+$($_.len)$(if ($_.fua) { '!' })" } })
+$x = @($j + $fl | Sort-Object start | Select-Object -Last 60 | ForEach-Object { if ($_.op -eq 'flush') { 'F' } else { "W$(($_.at - $part) / 4096)+$($_.len / 4096)" } })
 "ASKED ${Letter}: the last of them: $($x -join ' ')"
 Remove-Item -Recurse -Force $dir

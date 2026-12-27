@@ -8,7 +8,7 @@ param(
     # The workload: store, files, full (a store that never grows, its
     # neighbours busy), swaps (the old store kept and not), probe (flush sharing), or
     # rename (what a rename over a file leaves).
-    [Parameter(Mandatory)][ValidateSet('store', 'files', 'full', 'swaps', 'probe', 'rename')][string]$Work,
+    [Parameter(Mandatory)][ValidateSet('store', 'files', 'full', 'swaps', 'probe', 'rename', 'compare')][string]$Work,
     # At most this many states of each run of cached writes.
     [int]$Subsets = 16,
     [int]$Mib = 512,
@@ -66,6 +66,34 @@ try {
     }
     $n = $disk.Number
     if ($disk.IsOffline) { Set-Disk -Number $n -IsOffline $false }
+    if ($Work -eq 'compare') {
+        Initialize-Disk -Number $n -PartitionStyle GPT
+        New-Partition -DiskNumber $n -UseMaximumSize -DriveLetter S | Out-Null
+        Format-Volume -DriveLetter S -FileSystem NTFS | Out-Null
+        # Windows' own virtual disk, of the same size.
+        "create vdisk file=$w\own.vhdx maximum=$Mib type=fixed", 'attach vdisk' | Set-Content "$w\dp.txt"
+        diskpart /s "$w\dp.txt" | Out-Host
+        $v = $null
+        foreach ($i in 1..100) {
+            $v = Get-Disk | Where-Object { $_.PartitionStyle -eq 'RAW' -and $_.Size -eq $Mib * 1MB }
+            if ($v) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        if ($v.IsOffline) { Set-Disk -Number $v.Number -IsOffline $false }
+        Initialize-Disk -Number $v.Number -PartitionStyle GPT
+        New-Partition -DiskNumber $v.Number -UseMaximumSize -DriveLetter V | Out-Null
+        Format-Volume -DriveLetter V -FileSystem NTFS | Out-Null
+        Get-Disk | Format-Table Number, FriendlyName, BusType, Size, PartitionStyle -AutoSize | Out-Host
+        & dev/tools/disk-told.ps1 -Disks (Get-Disk).Number
+        foreach ($t in 'crash_phase_write', 'crash_phase_files_write') {
+            "before ${t}: $(Order 'counts')"
+            & dev/tools/disk-asked.ps1 -Letter S -Test $t -Dm $control
+            "after ${t}: $(Order 'counts')"
+            & dev/tools/disk-asked.ps1 -Letter V -Test $t
+            & dev/tools/disk-asked.ps1 -Letter D -Test $t
+        }
+        return
+    }
     $env:STORE_IO_CRASH_DM = $control
     $env:STORE_IO_CRASH_DISK = "$n"
     Set-Disk -Number $n -IsOffline $true

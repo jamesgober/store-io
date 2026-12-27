@@ -748,7 +748,8 @@ pub trait Platform: Send + Sync + 'static {
     /// # Errors
     ///
     /// The raw error. After a failure the rename may or may not have
-    /// happened; the engine treats it as durability-unknown.
+    /// happened; the engine treats it as durability-unknown, unless
+    /// [`Self::refused_unchanged`] says that nothing changed.
     fn rename_replace(
         &self,
         dir: &Self::Dir,
@@ -830,7 +831,8 @@ pub trait Platform: Send + Sync + 'static {
     /// # Errors
     ///
     /// `Some(Err)`: the raw error; after a failure the file may be under
-    /// either name (the caller treats it as durability-unknown).
+    /// either name (the caller treats it as durability-unknown, unless
+    /// [`Self::refused_unchanged`] says that nothing changed).
     fn rename_across(
         &self,
         _from_dir: &Self::Dir,
@@ -848,6 +850,17 @@ pub trait Platform: Send + Sync + 'static {
     ///
     /// The raw error.
     fn unlink(&self, dir: &Self::Dir, name: &FileName) -> RawResult<()>;
+
+    /// Whether a rename over a name in `dir` ([`Self::rename_replace`],
+    /// [`Self::rename_replace_closed`], [`Self::rename_across`] into it), or
+    /// a remove there, that failed with `raw` is known to have changed
+    /// nothing. True only for an error the file system gives before its
+    /// first change: a network or user-space one may replace a file in
+    /// steps, and refuse after the first. False by default: the engine then
+    /// takes the change's outcome as unknown. Asked after a failure only.
+    fn refused_unchanged(&self, _dir: &Self::Dir, _raw: OsError) -> bool {
+        false
+    }
 
     /// Makes the directory's entries durable. An unsupported directory flush
     /// is an error, never success.

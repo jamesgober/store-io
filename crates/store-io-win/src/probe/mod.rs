@@ -20,11 +20,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileStorageInfo, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
 };
 use windows_sys::Win32::System::Ioctl::{
-    IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IOCTL_STORAGE_GET_DEVICE_NUMBER,
-    IOCTL_STORAGE_QUERY_PROPERTY, StorageAccessAlignmentProperty, StorageAdapterProperty,
-    StorageDeviceNumaProperty, StorageDeviceProperty, StorageDeviceProtocolSpecificProperty,
-    StorageDeviceWriteCacheProperty, WriteCacheDisabled, WriteCacheEnabled, WriteCacheTypeNone,
-    WriteCacheTypeWriteBack, WriteCacheTypeWriteThrough,
+    FSCTL_GET_NTFS_VOLUME_DATA, FSCTL_GET_REFS_VOLUME_DATA, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
+    IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY, StorageAccessAlignmentProperty,
+    StorageAdapterProperty, StorageDeviceNumaProperty, StorageDeviceProperty,
+    StorageDeviceProtocolSpecificProperty, StorageDeviceWriteCacheProperty, WriteCacheDisabled,
+    WriteCacheEnabled, WriteCacheTypeNone, WriteCacheTypeWriteBack, WriteCacheTypeWriteThrough,
 };
 
 use crate::dir::WinDir;
@@ -179,6 +179,27 @@ pub(crate) fn device_identity(_dir: &WinDir, file: &WinFile) -> DeviceIdentity {
         return DeviceIdentity::unknown();
     }
     identity_in(&volume)
+}
+
+/// Whether `dir` is on a local NTFS or ReFS volume, by its own handle
+/// ([`volume::checks_names_first`]). False when it cannot be told.
+pub(crate) fn checks_names_first(dir: &WinDir) -> bool {
+    let h = dir.handle();
+    let Ok((fs, _)) = sys::volume_info(h) else {
+        return false;
+    };
+    // The driver's own query, which needs no privilege: a user-space file
+    // system may call itself NTFS (Dokan's authors are told to).
+    let kind = volume::fs_kind(&fs);
+    let code = match kind {
+        FsKind::Refs => FSCTL_GET_REFS_VOLUME_DATA,
+        _ => FSCTL_GET_NTFS_VOLUME_DATA,
+    };
+    let own = sys::ioctl(h, code, &[], &mut [0u8; 512]).is_ok();
+    // A file on a share has no volume GUID, and its server answers the
+    // query above for its own volume.
+    let drive = sys::volume_guid_root(h).map(|v| sys::drive_type(&v)).ok();
+    volume::checks_names_first(kind, own, drive)
 }
 
 /// Most extents a volume's identity reads (a spanned or striped volume

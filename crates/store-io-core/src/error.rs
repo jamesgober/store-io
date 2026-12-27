@@ -243,17 +243,17 @@ pub enum NotWrittenCause {
     /// lost): it refuses transactions until the rollback is accepted
     /// (`docs/FORMAT.md` section 22). Nothing was written.
     RollbackPending,
-    /// Windows: another handle or process holds the name a replace or a
-    /// remove was to change, so the change failed and changed nothing: the
+    /// Windows, on a local NTFS or ReFS volume: another handle or process
+    /// holds the name a replace, a remove or a swap was to change, so the
+    /// change failed and changed nothing: the
     /// target is untouched (a replace's temporary file, its own scratch,
     /// was written and is removed again), and the handle is not poisoned.
     /// Either a program has the file open without sharing deletes (some
     /// backup and scanning tools), or the file is being deleted: Windows
     /// keeps a removed file's name until the remover's handle
-    /// closes; on a volume without POSIX delete semantics (FAT, some
-    /// network shares) until the file's last handle closes, which may be
-    /// another `Directory` handle's cached reader of the name (its
-    /// `forget(name)` releases it). Call again once the name is free. A
+    /// closes. Call again once the name is free. On any other file system
+    /// the same failure is `DurabilityUnknown`, for one that replaces in
+    /// steps may have changed something before it. A
     /// variant of its own: nothing was refused (`InvalidName`, `NotReady`)
     /// and I/O was issued (not `Interrupted`); the name was busy.
     NameBusy,

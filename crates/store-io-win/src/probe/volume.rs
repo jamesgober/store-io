@@ -12,6 +12,8 @@ const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x800;
 const FILE_ATTRIBUTE_ENCRYPTED: u32 = 0x4000;
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x4_0000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+const DRIVE_REMOVABLE: u32 = 2;
+const DRIVE_FIXED: u32 = 3;
 const DRIVE_REMOTE: u32 = 4;
 const DRIVE_RAMDISK: u32 = 6;
 
@@ -24,6 +26,8 @@ const _: () = {
     assert!(FILE_ATTRIBUTE_ENCRYPTED == fs::FILE_ATTRIBUTE_ENCRYPTED);
     assert!(FILE_ATTRIBUTE_RECALL_ON_OPEN == fs::FILE_ATTRIBUTE_RECALL_ON_OPEN);
     assert!(FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS == fs::FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS);
+    assert!(DRIVE_REMOVABLE == wp::DRIVE_REMOVABLE);
+    assert!(DRIVE_FIXED == wp::DRIVE_FIXED);
     assert!(DRIVE_REMOTE == wp::DRIVE_REMOTE);
     assert!(DRIVE_RAMDISK == wp::DRIVE_RAMDISK);
 };
@@ -53,6 +57,16 @@ pub(crate) fn drive_class(drive_type: u32) -> DriveClass {
         DRIVE_RAMDISK => DriveClass::Ram,
         _ => DriveClass::Local,
     }
+}
+
+/// Whether a volume's file system is one known to check a rename's and a
+/// delete's sharing and access before it changes a name: NTFS or ReFS by
+/// name, its driver answering its own query (`own`), on a local disk
+/// (`drive`: `GetDriveTypeW` of its volume GUID).
+pub(crate) fn checks_names_first(kind: FsKind, own: bool, drive: Option<u32>) -> bool {
+    matches!(kind, FsKind::Ntfs | FsKind::Refs)
+        && own
+        && matches!(drive, Some(DRIVE_FIXED | DRIVE_REMOVABLE))
 }
 
 /// `FILE_STORAGE_INFO` fields store-io uses.
@@ -102,6 +116,25 @@ pub(crate) fn attribute_facts(attrs: u32) -> AttributeFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_only_a_local_ntfs_or_refs_checks_names_first() {
+        for kind in [FsKind::Ntfs, FsKind::Refs] {
+            for drive in [DRIVE_FIXED, DRIVE_REMOVABLE] {
+                assert!(checks_names_first(kind, true, Some(drive)));
+                // Named so, but the driver does not answer.
+                assert!(!checks_names_first(kind, false, Some(drive)));
+            }
+            // A share, a RAM disk, unknown, no root, a CD; no volume GUID.
+            for drive in [DRIVE_REMOTE, DRIVE_RAMDISK, 0, 1, 5] {
+                assert!(!checks_names_first(kind, true, Some(drive)));
+            }
+            assert!(!checks_names_first(kind, true, None));
+        }
+        for kind in [FsKind::Fat, FsKind::Network, FsKind::Other] {
+            assert!(!checks_names_first(kind, true, Some(DRIVE_FIXED)));
+        }
+    }
 
     #[test]
     fn test_fs_kind_names() {

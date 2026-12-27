@@ -110,6 +110,10 @@ impl Platform for WinPlatform {
         dir.unlink(name)
     }
 
+    fn refused_unchanged(&self, dir: &WinDir, raw: store_io_core::error::OsError) -> bool {
+        store_io_core::errno::is_name_busy(raw) && crate::probe::checks_names_first(dir)
+    }
+
     fn sync_dir(&self, dir: &WinDir) -> RawResult<()> {
         dir.sync()
     }

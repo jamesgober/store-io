@@ -3259,11 +3259,11 @@ M = [
  ('crates/store-io-win/src/dir.rs', '            Err(e) if deleted_meanwhile(e) => Ok(()),', '            Err(e) if deleted_meanwhile(e) && false => Ok(()),', WIN_LIB),
  ('crates/store-io-core/src/errno.rs', '        OsErrorSource::Win32 => raw.code == 303,', '        OsErrorSource::Win32 => raw.code == 5,', ERRNO_T),
  ('crates/store-io-core/src/errno.rs', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0056,', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0022,', ERRNO_T),
- ('crates/store-io-engine/src/directory.rs', '            Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                let _cleanup', '            Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                let _cleanup', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '            Err(raw) if busy(&self.platform, &self.dir, raw) => {\n                let _cleanup', '            Err(raw) if busy(&self.platform, &self.dir, raw) && false => {\n                let _cleanup', DIRB),
  ('crates/store-io-engine/src/directory.rs', '                let _cleanup = self.platform.unlink(&self.dir, &temp);\n                return Err(not_written(\n                    NotWrittenCause::NameBusy,', '                return Err(not_written(\n                    NotWrittenCause::NameBusy,', DIRB),
- ('crates/store-io-engine/src/directory.rs', '                Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                    let _absent_or_removed', '                Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                    let _absent_or_removed', DIRB),
- ('crates/store-io-engine/src/directory.rs', '                    let _absent_or_removed = self.platform.unlink(&self.dir, temp);\n                    busy = true;', '                    busy = true;', DIRB),
- ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::partly_applied(', '            Err(_) if busy && renamed > 0 && false => sync().and(Err(Error::partly_applied(', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '                Err(raw) if busy(&self.platform, &self.dir, raw) => {\n                    let _absent_or_removed', '                Err(raw) if busy(&self.platform, &self.dir, raw) && false => {\n                    let _absent_or_removed', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '                    let _absent_or_removed = self.platform.unlink(&self.dir, temp);\n                    stopped = true;', '                    stopped = true;', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '            Err(_) if stopped && renamed > 0 => sync().and(Err(Error::partly_applied(', '            Err(_) if stopped && renamed > 0 && false => sync().and(Err(Error::partly_applied(', DIRB),
  ('crates/store-io-engine/src/directory.rs', '                renamed,\n                NotWrittenCause::NameBusy,', '                renamed + 1,\n                NotWrittenCause::NameBusy,', DIRB),
  # The second review (M2, L4): a reopen of a deleted file is gone (the
  # mapping; NTFS never fails ReOpenFile, so its call site has no entry),
@@ -3275,7 +3275,7 @@ M = [
  ('crates/store-io-core/src/error.rs', '                "not written ({}){ctx}; targets untouched",', '                "not written ({}){ctx}; media untouched",', ['-p', 'store-io-core', '--lib', 'error::']),
  # The third review (L3): a failed flush after a busy name is the flush's
  # error, not PartlyApplied.
- ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::partly_applied(', '            Err(_) if busy && renamed > 0 => sync().or(Ok(())).and(Err(Error::partly_applied(', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '            Err(_) if stopped && renamed > 0 => sync().and(Err(Error::partly_applied(', '            Err(_) if stopped && renamed > 0 => sync().or(Ok(())).and(Err(Error::partly_applied(', DIRB),
  ('crates/store-io-sim/src/world.rs', '            Some((at, raw)) if at == self.replace_renames => Err(raw),', '            Some((at, raw)) if at == self.replace_renames + 1 => Err(raw),', DIRB),
     # A disk not reached or not named, or an unknown layer: the identity never
     # complete; a btrfs member's list empty where a disk is not seen (0.6.8).
@@ -3327,12 +3327,19 @@ M = [
  ('crates/store-io-win/src/queue.rs', '            .or_else(|| self.own.upgrade())', '            .or_else(|| self.own.upgrade().filter(|_| false))', ["-p", "store-io-win", "--test", "ntfs"]),
  ('crates/store-io-win/src/queue.rs', '        self.held.is_none() && self.own.strong_count() == 0', '        self.held.is_none() && false', ["-p", "store-io-win", "--test", "ntfs"]),
  ('crates/store-io-win/src/file.rs', '                .position(|q| core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));', '                .position(|q| !core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));', WIN_LIB),
- ('crates/store-io-engine/src/directory.rs', '            Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                return Err(not_written(', '            Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                return Err(not_written(', ["-p", "store-io", "--features", "engine", "--test", "native", "test_a_file_held_without"]),
- ('crates/store-io-engine/src/swap.rs', '        Some(Err(raw)) if is_name_busy(raw) =>', '        Some(Err(raw)) if is_name_busy(raw) && false =>', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
+ ('crates/store-io-engine/src/directory.rs', '            Err(raw) if busy(&self.platform, &self.dir, raw) => {\n                return Err(not_written(', '            Err(raw) if busy(&self.platform, &self.dir, raw) && false => {\n                return Err(not_written(', ["-p", "store-io", "--features", "engine", "--test", "native", "test_a_file_held_without"]),
+ ('crates/store-io-engine/src/swap.rs', '        Some(Err(raw)) if busy(p, &sdir, raw) =>', '        Some(Err(raw)) if busy(p, &sdir, raw) && false =>', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
  ('crates/store-io-engine/src/file_source.rs', '            InfoError::Version => Error::unsupported(Capability::FormatVersion),', '            InfoError::Version if false => Error::unsupported(Capability::FormatVersion),', ["-p", "store-io-engine", "--test", "import"]),
  ('crates/store-io-engine/src/swap.rs', '        } if is_name_busy(raw) => refused(NotWrittenCause::NameBusy),', '        } if is_name_busy(raw) && false => refused(NotWrittenCause::NameBusy),', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
  (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
  (SWAP_SRC, 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true).map_err(held)?;', 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true)?;', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
+ ('crates/store-io-engine/src/directory.rs', 'is_name_busy(raw) && p.refused_unchanged(dir, raw)', 'is_name_busy(raw) && (true || p.refused_unchanged(dir, raw))', ["-p", "store-io-engine", "--test", "directory_batch"]),
+ ('crates/store-io-win/src/platform.rs', 'is_name_busy(raw) && crate::probe::checks_names_first(dir)', 'is_name_busy(raw) && !crate::probe::checks_names_first(dir)', ["-p", "store-io", "--features", "engine", "--test", "native", "test_a_file_held_without"]),
+ ('crates/store-io-win/src/probe/volume.rs', '    matches!(kind, FsKind::Ntfs | FsKind::Refs)\n        && own\n', '    (matches!(kind, FsKind::Ntfs | FsKind::Refs) || true)\n        && own\n', ["-p", "store-io-win", "--lib"]),
+ ('crates/store-io-win/src/probe/volume.rs', '        && own\n        && matches!(drive', '        && (own || true)\n        && matches!(drive', ["-p", "store-io-win", "--lib"]),
+ ('crates/store-io-win/src/probe/volume.rs', '        && matches!(drive, Some(DRIVE_FIXED | DRIVE_REMOVABLE))', '        && !matches!(drive, Some(DRIVE_REMOTE))', ["-p", "store-io-win", "--lib"]),
+ ('crates/store-io-engine/src/directory.rs', '            // for the delete was refused, so nothing changed.\n            Err(raw) if busy(&self.platform, &self.dir, raw) => {', '            // for the delete was refused, so nothing changed.\n            Err(raw) if store_io_core::errno::is_name_busy(raw) => {', ["-p", "store-io-engine", "--test", "directory_batch"]),
+ ('crates/store-io-engine/src/swap.rs', '        Some(Err(raw)) if busy(p, &sdir, raw) =>', '        Some(Err(raw)) if busy(p, &sdir, raw) || is_name_busy(raw) =>', ["-p", "store-io-engine", "--test", "swap"]),
 ]
 
 def kill_stuck_tests():

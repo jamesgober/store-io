@@ -521,6 +521,8 @@ pub struct World {
     pub(crate) step_probe: StepProbe,
     /// `Platform::renames_by_name` ([`World::set_renames_by_name`]).
     pub(crate) renames_by_name: bool,
+    /// `Platform::refused_unchanged` ([`World::set_refusals_known`]).
+    pub(crate) refusals_known: bool,
     /// What `Platform::set_thread_node` answers
     /// ([`World::set_thread_node_result`]).
     pub(crate) thread_node: Option<Result<(), OsError>>,
@@ -535,6 +537,8 @@ pub struct World {
     reopens: u64,
     replace_renames: u64,
     fail_rename: Option<(u64, OsError)>,
+    /// [`World::set_refuse_name`].
+    refuse_name: Option<(String, OsError)>,
     releases: u64,
     range_allocations: u64,
     gap_fill_bytes: u64,
@@ -614,6 +618,7 @@ impl World {
             lock_probe: SubmitProbe::default(),
             step_probe: StepProbe::default(),
             renames_by_name: false,
+            refusals_known: false,
             thread_node: None,
             thread_node_calls: Vec::new(),
             powered_off: false,
@@ -622,6 +627,7 @@ impl World {
             reopens: 0,
             replace_renames: 0,
             fail_rename: None,
+            refuse_name: None,
             releases: 0,
             range_allocations: 0,
             gap_fill_bytes: 0,
@@ -865,6 +871,13 @@ impl World {
         self.renames_by_name = on;
     }
 
+    /// Whether a rename or a remove refused at a held name is known to have
+    /// changed nothing (`Platform::refused_unchanged`, as on a local NTFS
+    /// volume); false by default, as on a network file system.
+    pub fn set_refusals_known(&mut self, on: bool) {
+        self.refusals_known = on;
+    }
+
     /// Sets what `Platform::set_thread_node` answers from now on: `None`
     /// (the default) as a platform without thread placement, `Some(Ok)` as
     /// one that placed the thread, `Some(Err)` as one that refused. The
@@ -1041,6 +1054,19 @@ impl World {
     /// 303), a name being removed by another handle. `None` clears it.
     pub fn set_fail_rename(&mut self, plan: Option<(u64, OsError)>) {
         self.fail_rename = plan;
+    }
+
+    /// Every remove of this name, and every rename across directories onto
+    /// it, fails with this error and changes nothing. `None` clears it.
+    pub fn set_refuse_name(&mut self, plan: Option<(&str, OsError)>) {
+        self.refuse_name = plan.map(|(name, raw)| (name.to_owned(), raw));
+    }
+
+    fn refused(&self, name: &str) -> Result<(), OsError> {
+        match &self.refuse_name {
+            Some((n, raw)) if n == name => Err(*raw),
+            _ => Ok(()),
+        }
     }
 
     /// `Platform::release_range` calls so far, failed or not. Arm
@@ -1335,6 +1361,7 @@ impl World {
         if self.cfg.faults.read_only_media {
             return Err(EROFS);
         }
+        self.refused(to)?;
         let id = self.lookup(from_dir, from)?;
         let to_device = self.dirs.get(to_dir).ok_or(ENOENT)?.device;
         if self.files.get(&id).ok_or(ENOENT)?.device != to_device {
@@ -1358,6 +1385,7 @@ impl World {
         if self.cfg.faults.read_only_media {
             return Err(EROFS);
         }
+        self.refused(name)?;
         let d = self.dirs.get_mut(dir).ok_or(ENOENT)?;
         d.entries.remove(name).map(|_| ()).ok_or(ENOENT)
     }

@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use format2_util::*;
 use store_io_buf::{BufPool, PoolConfig};
-use store_io_core::error::{Capability, CorruptionKind, Error, Named, NotWrittenCause};
+use store_io_core::error::{
+    Capability, CorruptionKind, Error, Named, NotWrittenCause, Op, OsError, OsErrorSource,
+};
 use store_io_engine::{
     CONTAINER, COPY_LOCK, CopyOptions, CopyReport, SWAP_LOCK, Store, SwapOptions, SwapReport,
     copy_store, swap_into,
@@ -752,6 +754,39 @@ fn test_a_failed_sync_after_the_rename() {
         if has(&p, TO, stamp::FILE_NAME) {
             swap(&p, None, false).unwrap();
         }
+        assert_swapped(&p, st.copy_volume);
+    }
+}
+
+/// The rename refused at a held source: busy only where that is known to
+/// come before any change, else unknown. Run again, the swap is made.
+#[test]
+fn test_a_held_source_is_busy_only_where_that_is_known() {
+    let held = OsError {
+        code: 32,
+        source: OsErrorSource::Win32,
+    };
+    for known in [true, false] {
+        let p = SimPlatform::new(SimConfig::volatile(8295));
+        drop(source(&p));
+        copy(&p);
+        let st = stamp_in(&p);
+        p.with_world(|w| {
+            w.set_refusals_known(known);
+            w.set_refuse_name(Some((CONTAINER, held)));
+        });
+        let e = swap(&p, None, false).unwrap_err();
+        p.with_world(|w| w.set_refuse_name(None));
+        assert!(has(&p, TO, CONTAINER) && has(&p, TO, stamp::FILE_NAME));
+        match e {
+            Error::NotWritten {
+                cause: NotWrittenCause::NameBusy,
+                ..
+            } => assert!(known),
+            Error::DurabilityUnknown { op: Op::Rename, .. } => assert!(!known),
+            e => panic!("{known}: {e:?}"),
+        }
+        assert!(!swap(&p, None, false).unwrap().resumed);
         assert_swapped(&p, st.copy_volume);
     }
 }

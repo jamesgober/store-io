@@ -734,6 +734,10 @@ impl Platform for SimPlatform {
         w.unlink(&dir.path, name.as_str())
     }
 
+    fn refused_unchanged(&self, _dir: &SimDir, raw: OsError) -> bool {
+        lock(&self.world).refusals_known && store_io_core::errno::is_name_busy(raw)
+    }
+
     fn sync_dir(&self, dir: &SimDir) -> RawResult<()> {
         step(&self.world)?;
         let mut w = lock(&self.world);

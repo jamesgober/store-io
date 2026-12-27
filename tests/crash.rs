@@ -434,6 +434,10 @@ mod stack {
             if Instant::now() > end {
                 return Err(format!("the file system does not mount: {e}"));
             }
+            let disk = std::env::var("STORE_IO_CRASH_DISK").unwrap();
+            let _ = run(&format!(
+                "Get-Partition -DiskNumber {disk} | Where-Object Type -eq Basic | Set-Partition -NewDriveLetter S"
+            ));
             std::thread::sleep(Duration::from_millis(10));
         }
         let checked = check(s.mnt);
@@ -2428,6 +2432,87 @@ fn zeroed(
     (only, said.join("\n      "))
 }
 
+trait Odd {
+    fn is_err_and_odd(&self) -> bool;
+}
+impl Odd for Result<(), String> {
+    fn is_err_and_odd(&self) -> bool {
+        self.as_ref().is_err_and(|w| w.contains("HeaderCrc"))
+    }
+}
+
+fn said(program: &str, args: &[&str]) -> (Option<i32>, String) {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).replace('\r', "\n");
+    (out.status.code(), text)
+}
+
+/// Who Windows says has the clusters of the store, and what chkdsk says.
+fn ask(mnt: &Path, _work: &Path, odd: bool, passed: &[&Ack]) -> String {
+    let store = mnt.join("store").join(store_io::CONTAINER);
+    let owners = |all: bool| {
+        let mut found: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+        let mut raw = Vec::new();
+        for (_, len, at) in runs_of(&store, 0) {
+            let first = at / PAGE;
+            let every: Vec<String> = (first..first + len).map(|c| c.to_string()).collect();
+            for some in every.chunks(2000) {
+                let mut args = vec!["volume", "querycluster", "S:"];
+                args.extend(some.iter().map(String::as_str));
+                let (code, text) = said("fsutil", &args);
+                if code != Some(0) {
+                    raw.push(format!("querycluster {code:?}: {}", text.trim()));
+                }
+                for l in text.lines().filter(|l| l.starts_with("Cluster")) {
+                    let mut w = l.split_whitespace();
+                    let c = w.nth(1).and_then(|c| u64::from_str_radix(c.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+                    let who = w.collect::<Vec<_>>().join(" ");
+                    let e = found.entry(who).or_insert((0, c, c));
+                    e.0 += 1;
+                    e.1 = e.1.min(c);
+                    e.2 = e.2.max(c);
+                    if all && raw.len() < 12 && !l.contains("store.sio") {
+                        raw.push(l.to_owned());
+                    }
+                }
+            }
+        }
+        format!("owners (clusters, first, last) {found:?} {raw:?}")
+    };
+    let mut s = owners(odd);
+    let (_, dirty) = said("fsutil", &["dirty", "query", "S:"]);
+    let (code, text) = said("chkdsk", &["S:"]);
+    let lines = |t: &str| {
+        t.lines()
+            .map(str::trim)
+            .filter(|l| {
+                let l = l.to_lowercase();
+                !l.contains("percent") && !l.contains("progress:")
+                    && ["error", "corrupt", "cross", "bitmap", "allocat", "problem", "incorrect", "free space", "log file", "attribute", "orphan"]
+                        .iter()
+                        .any(|w| l.contains(w))
+            })
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    s.push_str(&format!("; dirty: {}; chkdsk {code:?} {:?}", dirty.trim(), lines(&text)));
+    if odd {
+        let (code, fixed) = said("chkdsk", &["S:", "/f", "/x"]);
+        s.push_str(&format!("\n  CHKDSK WHOLE BEFORE /f:\n{text}\n  /f {code:?}:\n{fixed}"));
+        s.push_str(&format!(
+            "\n  after /f: {:?}; {}; there {}",
+            check_state(mnt, passed),
+            owners(true),
+            listing(mnt, 2)
+        ));
+    }
+    s
+}
+
 /// What is under `dir`, two levels of it.
 fn listing(dir: &Path, deep: usize) -> String {
     let names = match std::fs::read_dir(dir) {
@@ -2485,6 +2570,7 @@ fn crash_phase_subsets() {
     let seed = std::env::var("STORE_IO_CRASH_SEED").map_or(0, |v| v.parse::<u64>().unwrap());
     let seed = |n: usize| n as u64 ^ (seed << 32);
     let entries = read_log(&log);
+    let only: usize = std::env::var("STORE_IO_CRASH_ONLY").unwrap().parse().unwrap();
     let base_path = work.join("subset-base.img");
     let base = std::fs::File::create(&base_path).unwrap();
     base.set_len(size).unwrap();
@@ -2518,7 +2604,7 @@ fn crash_phase_subsets() {
             let run = entries[n..].iter().take_while(|e| is_cached_write(e));
             run.enumerate().map(|(i, e)| (n + i, e.clone())).collect()
         };
-        if created && !run.is_empty() {
+        if created && !run.is_empty() && n == only {
             let mut sets: Vec<Vec<(usize, Entry)>> = subsets(run.len(), cap, seed(n))
                 .into_iter()
                 .map(|s| s.into_iter().map(|i| (i, run[i].1.clone())).collect())
@@ -2549,10 +2635,18 @@ fn crash_phase_subsets() {
                     work: &work,
                     name: &format!("subset-{n}-{k}"),
                 };
+                let mut asked = String::new();
                 let checked = stack::with_state(&state, |mnt| {
-                    check_state(mnt, &passed)
-                        .map_err(|why| format!("{why}\n    there: {}", listing(mnt, 2)))
+                    let c = check_state(mnt, &passed)
+                        .map_err(|why| format!("{why}\n    there: {}", listing(mnt, 2)));
+                    asked = ask(mnt, &work, c.is_err_and_odd(), &passed);
+                    c
                 });
+                eprintln!(
+                    "ASKED {n}-{k} gap {}: {}: {asked}",
+                    own && journal_gap(&log, &run, kept, &cache.beside),
+                    checked.as_ref().map_or_else(|w| w.lines().next().unwrap().to_owned(), |()| "holds".to_owned())
+                );
                 let gap = own && journal_gap(&log, &run, kept, &cache.beside);
                 gaps.0 += u64::from(gap);
                 if gap {

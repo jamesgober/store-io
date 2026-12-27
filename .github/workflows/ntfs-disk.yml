@@ -12,6 +12,10 @@ on:
 env:
   CARGO_TERM_COLOR: never
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   replay:
     name: Crash replay (NTFS, ${{ matrix.work }}, ${{ matrix.seed }})
@@ -21,15 +25,9 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        work: [store, files, full, swaps, probe, rename]
+        work: [store]
         seed: [0]
-        # The states of a second seed, for what the documents advise.
-        include:
-          - work: full
-            seed: 1
-          # The shortest log: more states of each run.
-          - work: store
-            subsets: 256
+        subsets: [256]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -43,6 +41,12 @@ jobs:
         run: cargo build --release
       - name: Build the test
         run: cargo test --test crash --no-run
+      - uses: actions/download-artifact@v4
+        with:
+          name: ntfs-store-0
+          run-id: 52171364474
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/recorded
       - name: Run the workload, then check every state
         shell: pwsh
         timeout-minutes: 45

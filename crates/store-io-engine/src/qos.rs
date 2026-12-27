@@ -1001,7 +1001,7 @@ impl Qos {
 
 /// What a store's device pacing reports ([`crate::Store::qos`], PLANNING
 /// R5.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct QosReport {
     /// Pacing is on for the store's device group.

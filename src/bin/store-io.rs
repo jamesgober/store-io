@@ -269,11 +269,17 @@ fn copy(from: &str, to: &str, flags: CopyFlags) -> Result<bool, store_io::Error>
     for name in &r.superseded {
         out!("  possibly superseded: {name} (another region's newer data may cover its bytes)");
     }
+    for name in &r.maybe_older {
+        out!(
+            "  possibly older: slot {name} (a newer commit may be lost: check it against your own records)"
+        );
+    }
     Ok(!(r.omitted.is_empty()
         && r.lost_pages.is_empty()
         && r.stale_pages.is_empty()
         && r.verified_up_to.is_empty()
-        && r.superseded.is_empty()))
+        && r.superseded.is_empty()
+        && r.maybe_older.is_empty()))
 }
 
 /// Checks; `Ok(true)` for a complete copy.

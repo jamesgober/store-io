@@ -133,7 +133,7 @@ pub enum OtherSlot {
 
 /// What a copy could not carry across: each count is zero for a copy of
 /// every region of a source with nothing uncertain.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Losses {
     /// Regions left out (unavailable, or of a kind the copy cannot make).
@@ -159,7 +159,7 @@ impl Losses {
 }
 
 /// A source stamp.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceStamp {
     /// The copy's own volume id.
     pub copy_volume: [u8; 16],

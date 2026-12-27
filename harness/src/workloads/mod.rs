@@ -172,7 +172,7 @@ pub enum Step {
 }
 
 /// Counter snapshot at one instant.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Snap {
     /// store-io flush-domain counters, for store-io points.
     pub domain: Option<DomainStats>,
@@ -235,7 +235,7 @@ impl Delta {
     /// `after - before`.
     #[must_use]
     pub fn between(before: &Snap, after: &Snap) -> Self {
-        let d = match (before.domain, after.domain) {
+        let d = match (&before.domain, &after.domain) {
             (Some(b), Some(a)) => Some((
                 a.flushes.saturating_sub(b.flushes),
                 a.led.saturating_sub(b.led),

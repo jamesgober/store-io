@@ -915,7 +915,7 @@ M = [
  ('crates/store-io-engine/src/open.rs', 'platform.queue(cfg).ok().map(|q| (q, cfg.depth as usize))', '(cfg.depth == 0).then(|| platform.queue(cfg).ok()).flatten().map(|q| (q, cfg.depth as usize))', F2O),
  # E2b/E3 C7 review: a header version newer than the winner's that does
  # not read is reported as a possibly lost recycle or slot commit
- ('crates/store-io-engine/src/open2.rs', '                if newer || (damaged && report.clean_close) || erased {', '                if (newer && false) || (damaged && report.clean_close) || erased {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if doubt.newer || (doubt.damaged && report.clean_close) || doubt.erased {', '                if (doubt.newer && false) || (doubt.damaged && report.clean_close) || doubt.erased {', SLOT_DAMAGE_T),
  # E2b/E3 C7: recycle in format 2 moves the region generation on and
  # writes the entry's extents only; a slot commit in format 2 carries
  # the object after the fixed part; neither takes format 1's path
@@ -2095,17 +2095,18 @@ M = [
  (STREAM_SRC, '            offset: self.parts[part].locate(at, len),', '            offset: self.parts[self.cur].locate(at, len),', STREAM_T),
  (STREAM_SRC, '                    Item::Bad {\n                        part,\n                        start: s,\n                        end: e,\n                    }', '                    Item::Bad {\n                        part: self.cur,\n                        start: s,\n                        end: e,\n                    }', STREAM_T),
 # REVIEW (independent review of 0.5.0)
-# No entry: open2's predecessor test by generation (`n.generation < info.generation`): an older
-# copy whose header verifies stores the CRC the winner records as its predecessor, which the
-# CRC clause already accepts; the generation clause only covers a gapped or restored pair,
-# where it keeps a false report away (report-only, nothing decides on it).
+# No entry: `PairRead::doubt`'s predecessor test by generation (`n.generation < info.generation`):
+# an older copy whose header verifies stores the CRC the winner records as its predecessor, which
+# the CRC clause already accepts; the generation clause only covers a gapped or restored pair,
+# where it keeps a false doubt away. Nor `newer` in `Doubt::any`, left out of it: a copy with a
+# newer header that was not chosen is always `damaged` too.
  ('crates/store-io-engine/src/v2.rs', '    if vm.table_pages > max_table_pages(vm.base.log2_table_slot_size) {', '    if vm.table_pages > max_table_pages(vm.base.log2_table_slot_size) && false {', V2_LIB),
  ('crates/store-io-engine/src/directory.rs', '        if len > self.max_object {', '        if len > self.max_object && false {', DIR_T),
  ('crates/store-io-engine/src/directory.rs', '        if data.len() as u64 > self.max_object {', '        if data.len() as u64 > self.max_object && false {', DIR_T),
  ('crates/store-io-win/src/sys.rs', '        Err(e) if is_unsupported(e) => basic().map(|attrs| (attrs, 0)),', '        Err(e) if is_unsupported(e) && false => basic().map(|attrs| (attrs, 0)),', WIN_LIB),
- ('crates/store-io-engine/src/open2.rs', '                let damaged = damaged_copy(status) && !predecessor;', '                let damaged = damaged_copy(status) && !predecessor && false;', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                let damaged = damaged_copy(status) && !predecessor;', '                let damaged = damaged_copy(status) && !(predecessor && false);', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                if newer || (damaged && report.clean_close) || erased {', '                if newer || (damaged && (report.clean_close || true)) || erased {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '        let damaged = damaged_copy(status) && !predecessor;', '        let damaged = damaged_copy(status) && !predecessor && false;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '        let damaged = damaged_copy(status) && !predecessor;', '        let damaged = damaged_copy(status) && !(predecessor && false);', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if doubt.newer || (doubt.damaged && report.clean_close) || doubt.erased {', '                if doubt.newer || (doubt.damaged && (report.clean_close || true)) || doubt.erased {', SLOT_DAMAGE_T),
  ("crates/store-io-engine/src/pace.rs", '        let parts = parts_of(self.key());', '        let parts: Vec<Rc<dyn Collect>> = parts_of(self.key()).into_iter().filter(|_| false).collect();', PACE_T),
  ("crates/store-io-engine/src/pace.rs", '                        if self.issuer.would_admit((self.clock)(), self.leave) {', '                        if self.issuer.would_admit((self.clock)(), self.leave) && false {', PACE_T),
  ("crates/store-io-engine/src/pace.rs", '            if !self.issuer.pacing((self.clock)()).0 {', '            if false {', PACE_T),
@@ -3307,12 +3308,12 @@ M = [
  (FILE_SINK_SRC, '                self.stage_cut = span_cut(self.at, self.limit);', '                self.stage_cut = span_cut(self.at, self.base);', FILE_SINK_LIB),
  (FILE_SINK_SRC, '        // What is staged first (whole blocks: no padding written).\n        self.drain_stage(false)?;', '        // What is staged first (whole blocks: no padding written).', FILE_SINK_LIB),
  # An erased header copy is reported, a never written one is not.
- ('crates/store-io-engine/src/open2.rs', '                if newer || (damaged && report.clean_close) || erased {', '                if newer || (damaged && report.clean_close) || (erased && false) {', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                if newer || (damaged && report.clean_close) || erased {', '                if newer || (damaged && report.clean_close) || (erased && report.clean_close) {', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && !(other == 1 && info.generation == 1 && false);', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && other != 1;', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && info.generation == 1;', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                let erased = status == store_io_format::slot::SlotStatus::Blank', '                let erased = (status == store_io_format::slot::SlotStatus::Blank || true)', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if doubt.newer || (doubt.damaged && report.clean_close) || doubt.erased {', '                if doubt.newer || (doubt.damaged && report.clean_close) || (doubt.erased && false) {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if doubt.newer || (doubt.damaged && report.clean_close) || doubt.erased {', '                if doubt.newer || (doubt.damaged && report.clean_close) || (doubt.erased && report.clean_close) {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '&& !(other == 1 && info.generation == 1);', '&& !(other == 1 && info.generation == 1 && false);', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '&& !(other == 1 && info.generation == 1);', '&& other != 1;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '&& !(other == 1 && info.generation == 1);', '&& info.generation == 1;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '        let erased = status == SlotStatus::Blank', '        let erased = (status == SlotStatus::Blank || true)', SLOT_DAMAGE_T),
     # 0.7: the options that replaced arguments and handle builders.
     (DIR_SRC, "            create: false,\n", "            create: true,\n", OPTIONS_T),
     (DIR_SRC, "platform.open_dir(path, opts.create)", "platform.open_dir(path, true)", DIR_ENGINE_T),
@@ -3449,14 +3450,20 @@ RESUME_T = ['-p', 'store-io-engine', '--test', 'resume']
 SLOT_LIB_T = ['-p', 'store-io-engine', '--lib', 'slot_handle::']
 M += [
  ('crates/store-io-engine/src/region.rs', '        self.state.frontier.as_ref().filter(|_| known)', '        self.state.frontier.as_ref().filter(|_| known || true)', RESUME_T),
- ('crates/store-io-engine/src/open2.rs', '                c.maybe_older = newer || damaged || erased;', '                c.maybe_older = damaged || erased;', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                c.maybe_older = newer || damaged || erased;', '                c.maybe_older = newer || erased;', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                c.maybe_older = newer || damaged || erased;', '                c.maybe_older = newer || damaged;', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                c.maybe_older = newer || damaged || erased;', '                c.maybe_older = newer || (damaged && report.clean_close) || erased;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '        self.damaged || self.erased', '        self.damaged', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '        self.damaged || self.erased', '        self.erased', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '        let predecessor = info.generation > 1\n            && self', '        let predecessor = info.generation > 0\n            && self', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', 'SlotStatus::Blank && !(other == 1 && info.generation == 1);', 'SlotStatus::Blank;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                c.maybe_older = doubt.any();', '                c.maybe_older = doubt.any() && report.clean_close;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open.rs', '            let maybe_older = header.doubt().any();', '            let maybe_older = false;', ['-p', 'store-io-engine', '--test', 'format1']),
+ ('crates/store-io-engine/src/slot_handle.rs', 'if matches!(e, Error::DurabilityUnknown { .. }) {', 'if matches!(e, Error::DurabilityUnknown { .. }) && false {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/copy.rs', '            if h.maybe_older {', '            if h.maybe_older && false {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/export.rs', '                if maybe_older {', '                if maybe_older && false {', ['-p', 'store-io-engine', '--test', 'export']),
+ ('crates/store-io-engine/src/region.rs', '&& self.state.gate.check().is_ok();', '&& (self.state.gate.check().is_ok() || true);', ['-p', 'store-io-engine', '--test', 'format2_recycle']),
  ('crates/store-io-engine/src/slot_handle.rs', '            .store(false, std::sync::atomic::Ordering::Release);', '            .store(true, std::sync::atomic::Ordering::Release);', SLOT_DAMAGE_T),
  ('crates/store-io-engine/src/slot_handle.rs', '    let payload = h.payload.as_deref().ok_or_else(|| metadata(c))?;', '    let Some(payload) = h.payload.as_deref() else { return Ok(None) };', SLOT_LIB_T),
  ('crates/store-io-engine/src/slot_handle.rs', '    let object = payload.get(REGION_META_LEN..).ok_or_else(|| metadata(c))?;', '    let Some(object) = payload.get(REGION_META_LEN..) else { return Ok(None) };', SLOT_LIB_T),
- ('crates/store-io-engine/src/receipt.rs', '        self.offset + at.0', '        self.offset.max(at.0)', ['-p', 'store-io-engine', '--test', 'batch']),
+ ('crates/store-io-engine/src/receipt.rs', '        self.offset + at.0', '        self.offset + at.0 / 2', ['-p', 'store-io-engine', '--test', 'batch']),
  ('crates/store-io-engine/src/directory.rs', '            label: known.map(|d| d.label),', '            label: None,', DIR_T),
  ('crates/store-io-engine/src/directory.rs', '            class: known.map(|d| d.class),', '            class: known.map_or(Some(DurabilityClass::PowerSafe), |d| Some(d.class)),', DIR_T),
  (MULTI_SRC, '        self.0.iter().filter(|r| r.is_ok()).count()', '        self.0.len()', MULTI_T),

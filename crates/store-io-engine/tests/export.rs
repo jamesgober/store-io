@@ -479,6 +479,31 @@ fn test_a_slot_object_too_large_at_its_turn_is_refused() {
     assert_eq!(sink.regions.len(), 1);
 }
 
+/// The report names each slot whose object may be older than the last one
+/// committed: here the newest copy's header is damaged.
+#[test]
+fn test_the_report_names_a_slot_that_may_be_older() {
+    let (p, s) = store(2009, opts());
+    for name in ["whole", "hurt"] {
+        let slot = s.provision_slot(name).unwrap();
+        slot.commit(format!("{name} one").as_bytes()).unwrap();
+        slot.commit(format!("{name} two").as_bytes()).unwrap();
+    }
+    drop(s);
+    let m = format2_util::media(&p);
+    let at = m.windows(8).position(|w| w == b"hurt two").unwrap() / B as usize * B as usize;
+    let mut b = m[at..at + B as usize].to_vec();
+    b[100] ^= 0x5a;
+    format2_util::put(&p, at as u64, &b);
+    let s = Store::open_readonly(p, Path::new(DIR), opts()).unwrap();
+    let mut sink = VecSink::default();
+    let r = export(&s, &mut sink).unwrap();
+    assert!(r.complete);
+    assert_eq!(r.maybe_older, ["hurt"]);
+    assert_eq!(region_named(&sink, "hurt").1, b"hurt one");
+    assert_eq!(region_named(&sink, "whole").1, b"whole two");
+}
+
 /// A media error fails the export at once, the range named, the report's
 /// offset the bytes the sink took before it.
 #[test]

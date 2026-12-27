@@ -55,6 +55,9 @@ fn test_recycle_moves_the_region_generation_on() {
         cause(&log.append_durable(&[2u8; B as usize]).unwrap_err()),
         Some(NotWrittenCause::StaleGeneration)
     );
+    // Where that one ended says nothing of what is there now.
+    assert_eq!((log.tail(), log.durable_through()), (None, None));
+    assert_eq!(next.tail(), Some(0));
     // The new one starts again at 0.
     let (pos, _) = next.append_durable(&[3u8; B as usize]).unwrap();
     assert_eq!(pos.offset(), 0);

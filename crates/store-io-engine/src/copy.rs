@@ -183,6 +183,10 @@ pub struct CopyReport {
     /// commit handed its space to a region it created). The source held
     /// each read-only; the copy's is writable.
     pub superseded: Vec<String>,
+    /// The slots, by name, whose object may be older than the last one
+    /// committed in the source ([`Slot::may_be_older`](crate::Slot::may_be_older)).
+    /// The copy's slot does not say so again: its object is a new commit.
+    pub maybe_older: Vec<String>,
     /// The source stamp written beside the copy: which copy this reports,
     /// for [`swap_into`](crate::swap_into)'s `expect`.
     pub(crate) stamp: SourceStamp,
@@ -193,7 +197,7 @@ impl CopyReport {
     /// it (each count saturated at `u32::MAX`): all zero for a whole copy.
     #[must_use]
     pub fn losses(&self) -> Losses {
-        self.stamp.losses
+        self.stamp.losses.clone()
     }
 }
 
@@ -274,6 +278,8 @@ pub(crate) struct HeaderFacts {
     pub(crate) fill_key: [u8; 16],
     pub(crate) capped: bool,
     pub(crate) object: Option<Vec<u8>>,
+    /// The slot's object may be older than the last one committed.
+    pub(crate) maybe_older: bool,
     pub(crate) shadow: Option<ShadowFacts>,
 }
 
@@ -297,6 +303,7 @@ pub(crate) struct CopyPlan {
     pub(crate) stale_pages: Vec<u32>,
     pub(crate) verified_up_to: Vec<crate::report::VerifiedUpTo>,
     pub(crate) superseded: Vec<String>,
+    pub(crate) maybe_older: Vec<String>,
     pub(crate) block: u64,
     pub(crate) source_format: u16,
 }
@@ -683,6 +690,7 @@ where
         stale_pages,
         verified_up_to,
         superseded,
+        maybe_older,
         block,
         source_format,
     } = plan;
@@ -777,6 +785,7 @@ where
         stale_pages,
         verified_up_to,
         superseded,
+        maybe_older,
         stamp,
     })
 }
@@ -1006,8 +1015,10 @@ where
         let header = r
             .header
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Under the header lock: what is said of this object.
+        let maybe_older = r.maybe_older.load(std::sync::atomic::Ordering::Acquire);
+        let header = header.clone();
         if r.gate.live().is_err() {
             return Err(refused(NotWrittenCause::StaleGeneration, Some(r.id)));
         }
@@ -1039,6 +1050,7 @@ where
             fill_key,
             capped,
             object,
+            maybe_older,
             shadow: None,
         })
     }
@@ -1075,6 +1087,7 @@ where
             fill_key: st.fill_key,
             capped: false,
             object: None,
+            maybe_older: false,
             shadow: Some(ShadowFacts {
                 geometry: st.geometry,
                 root: now.root_used().to_vec(),
@@ -1304,12 +1317,16 @@ where
         }
         let mut facts = Vec::with_capacity(held.len());
         let (mut verified_up_to, mut superseded) = (Vec::new(), Vec::new());
+        let mut maybe_older = Vec::new();
         for (r, h) in held.iter().zip(headers) {
             if h.object
                 .as_ref()
                 .is_some_and(|o| o.len() > max_object(log2))
             {
                 return Err(refused(NotWrittenCause::TooLarge, Some(r.id)));
+            }
+            if h.maybe_older {
+                maybe_older.push(r.name.as_str().to_owned());
             }
             let f = self.facts_for_copy(&meta, r, &all, h)?;
             if let Some((_, recorded)) = &f.full {
@@ -1331,6 +1348,7 @@ where
             stale_pages,
             verified_up_to,
             superseded,
+            maybe_older,
             block,
             source_format: report.format,
         })
@@ -1664,6 +1682,7 @@ mod tests {
             stale_pages: Vec::new(),
             verified_up_to: Vec::new(),
             superseded: Vec::new(),
+            maybe_older: Vec::new(),
             block: 4096,
             source_format: store_io_format::slot::FORMAT_2,
         };

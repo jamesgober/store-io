@@ -341,9 +341,9 @@ impl From<BatchError> for Error {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DirectoryReceipt {
-    /// The durability class of the directory's device. `None` where no file
-    /// was opened through the handle yet, so that nothing is known of the
-    /// device: a `remove`, a `sync` or an empty batch as its first use.
+    /// The durability class of the directory's device. `None` until a
+    /// `replace` or a `replace_batch` with an object has probed the device:
+    /// a `remove`, a `sync` or an empty batch before that.
     pub class: Option<DurabilityClass>,
     /// Why the class is trusted; `None` as for `class`.
     pub label: Option<ReceiptLabel>,

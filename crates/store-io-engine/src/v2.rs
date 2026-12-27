@@ -43,7 +43,7 @@ pub enum SlotDamage {
 }
 
 /// A metadata slot an open found damaged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DamagedSlot {
     /// The pair: `None` for the volume record, `Some(p)` for table page `p`.
@@ -155,7 +155,7 @@ impl core::fmt::Display for MetadataReport {
         if self.frozen {
             writeln!(f, "allocation       frozen")?;
         }
-        if let Some(r) = self.read_only_reason {
+        if let Some(r) = &self.read_only_reason {
             writeln!(f, "read-only        {r}")?;
         }
         if self.retried_reads > 0 {

@@ -159,7 +159,7 @@ manifest.commit(&encoded)?;                           // one block write, one fl
 let current: Option<Vec<u8>> = manifest.read()?;
 ```
 
-After a crash or damage the slot may hold an older version than the last one you committed, and `manifest.may_be_older()` says when that is possible: its other copy does not read, and nothing shows that it was the older one. A power cut during a commit that never returned looks the same as damage to one that did, so compare with what your own records say was committed.
+After a crash or damage the slot may hold an older version than the last one you committed, and `manifest.may_be_older()` says when that is possible: its other copy does not read, and nothing shows that it was the older one. A power cut during a commit that never returned looks the same as damage to one that did. So keep a version number of your own in the object, and compare it with what your own records say was committed. One loss no byte shows: a slot's very first commit whose block reads back as zeros is the same as a slot never committed.
 
 A **directory** holds small objects as ordinary files, for formats other tools must read (a `CURRENT` pointer, a configuration):
 
@@ -516,7 +516,7 @@ The limits. None is a difference between the stores; each is something nobody ha
 
 | `CheckLimit` | What was not shown |
 |---|---|
-| `Format1` | A format-1 store does not say when it serves an older copy of its table, of a slot or of a region's header because the newer one is damaged. The copy then holds the older version too, and the two compare the same. Check what matters in it against your own records. |
+| `Format1` | The report of a format-1 store does not say when it serves an older copy of its table or of a region's header because the newer one is damaged (a slot's handle and the copy's report do: `may_be_older()`, `maybe_older`). The copy then holds the older version too, and the two compare the same. Check what matters in it against your own records. |
 | `SharedBlocks`, `SharingUnknown` | The copy shares blocks with another file, or whether it does could not be read: both stores may have read the same blocks, and a device that loses them loses them for both. |
 | `NoStamp`, `StampDamaged` | No source stamp that reads: an import, or a copy made before 0.6.3. What it left out is not known. |
 | `OpenedSince` | The copy was opened for writing since it was made: somebody used it. Without a stamp, also a plain file copy of a store that was reopened after its creation. |
@@ -615,6 +615,7 @@ Every usable region is copied by its data size. A region of a stale page is copi
 - `stale_pages`: each one's newest commit is given up in the copy too.
 - `lost_pages`: their regions are unknown, none copied.
 - `omitted`: the entries left out (the source's report says why).
+- `maybe_older` (any copy): the slots whose object may be older than the last one committed, because the source's newest copy is damaged. The copy's slot holds a new commit and does not say so again.
 - `superseded`: the regions that may hold another region's bytes. The source served them read-only; in the copy they are writable, so check them against your own records.
 
 Which way: a damaged header with nothing stale is (1); a page torn by a crash, where you accept losing its last commit, is (2), then (1) for what it leaves unavailable; anything with a lost page, or that (1) and (2) refuse, is (3). Keep the old store until you have checked the result.

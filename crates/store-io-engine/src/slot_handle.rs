@@ -77,7 +77,8 @@ where
     ///
     /// After a crash or damage this may be an older object than the last one
     /// committed, or `None` where the first commit was lost: ask
-    /// [`Self::may_be_older`].
+    /// [`Self::may_be_older`], and ask it first where another handle may
+    /// commit meanwhile.
     ///
     /// # Errors
     ///
@@ -95,11 +96,17 @@ where
 
     /// Whether a newer object than [`Self::read`] gives may have been
     /// committed and lost: the slot's other copy is damaged or blank, and
-    /// nothing shows that it was the older one. A crash during a commit that
-    /// gave no receipt looks the same as damage to an object that had one,
-    /// so this says only that the last receipt has to be checked. False
-    /// again once a commit through this open replaced the copy. In container
-    /// format 1 it is always false: that format cannot tell.
+    /// nothing shows that it was the older one; or a commit through this
+    /// open ended `DurabilityUnknown`. A crash during a commit that gave no
+    /// receipt looks the same as damage to an object that had one, so this
+    /// does not say that anything was lost. To find out, keep a version
+    /// number of your own in the object and compare it with your records (a
+    /// receipt's generation is used again after a lost commit).
+    ///
+    /// False again once a commit replaced the copy, whichever handle made
+    /// it: ask before you read. One loss it cannot see: a slot's very first
+    /// commit whose block reads back as zeros is the same as a slot never
+    /// committed.
     #[must_use]
     pub fn may_be_older(&self) -> bool {
         self.state
@@ -164,7 +171,15 @@ where
             &policy,
             &s.inner.domain,
         )
-        .inspect_err(|_| s.wake_frontiers())?;
+        .inspect_err(|e| {
+            if matches!(e, Error::DurabilityUnknown { .. }) {
+                // The new object may be the one the next open finds.
+                self.state
+                    .maybe_older
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            s.wake_frontiers();
+        })?;
         *header = written;
         // The commit took the place of the copy in doubt.
         self.state

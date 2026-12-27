@@ -165,7 +165,7 @@ pub fn swap_into<P: Platform>(
         return Err(refused(NotWrittenCause::LossyCopy));
     }
     let report = |resumed| SwapReport {
-        losses: stamp.losses,
+        losses: stamp.losses.clone(),
         resumed,
     };
 

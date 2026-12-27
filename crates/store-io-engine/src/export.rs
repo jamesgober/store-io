@@ -479,6 +479,10 @@ pub struct ExportReport {
     /// but its file not yet durable (`FileSink` syncs its region files in
     /// batches, D-190); `bytes` then counts it, `regions` does not.
     pub offset: u64,
+    /// The slots exported, by name, whose object may be older than the last
+    /// one committed ([`Slot::may_be_older`](crate::Slot::may_be_older)): an
+    /// import's slot does not say so again.
+    pub maybe_older: Vec<String>,
     /// Whether the store was open for writing.
     pub writable: bool,
     /// Every region ended and the sink's `finish` returned `Ok`.
@@ -957,12 +961,14 @@ where
     /// Slot `r`'s committed object at its turn, read under its header lock
     /// (a slot is never recycled or released: its gate stays live), refused
     /// as the plan refuses one a format-2 slot cannot hold.
-    fn object_at_turn(&self, r: &LiveRegion, block: u64) -> Result<Option<Vec<u8>>, Error> {
+    /// With it, whether it may be older than the last one committed.
+    fn object_at_turn(&self, r: &LiveRegion, block: u64) -> Result<(Option<Vec<u8>>, bool), Error> {
         let header = r
             .header
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let maybe_older = r.maybe_older.load(Ordering::Acquire);
+        let header = header.clone();
         let object = committed_object(&header, &self.inner.layout, crate::io::ctx(r))?;
         if object
             .as_ref()
@@ -970,7 +976,7 @@ where
         {
             return Err(refused(NotWrittenCause::TooLarge, Some(r.id)));
         }
-        Ok(object)
+        Ok((object, maybe_older))
     }
 
     /// Exports region `f` (of the plan) at its turn.
@@ -989,7 +995,13 @@ where
         r.gate.live().map_err(|why| retired_error(why, r))?;
         let id = Some(r.id);
         let (durable_len, object, part) = match (f.kind, &f.full) {
-            (RegionKind::Slot, _) => (None, self.object_at_turn(r, block)?, None),
+            (RegionKind::Slot, _) => {
+                let (object, maybe_older) = self.object_at_turn(r, block)?;
+                if maybe_older {
+                    report.maybe_older.push(f.name.clone());
+                }
+                (None, object, None)
+            }
             // By container offset: its capacity's runs, then its extra
             // extent.
             (_, Some((ranges, _))) => (

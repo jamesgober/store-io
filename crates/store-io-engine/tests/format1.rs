@@ -132,6 +132,49 @@ fn header_slot(m: &[u8], region_id: u32) -> Option<usize> {
         .max_by_key(|&at| u64::from_le_bytes(m[at + 56..at + 64].try_into().unwrap()))
 }
 
+/// A slot of a format-1 store whose newest copy is damaged says that what it
+/// serves may be older, and so does the report of the copy that leaves the
+/// format; a damaged older copy, and a slot never committed, do not.
+#[test]
+fn test_a_format_1_slot_says_when_it_may_be_older() {
+    for (k, newest) in [true, false].into_iter().enumerate() {
+        let p = SimPlatform::new(SimConfig::volatile(1350 + k as u64));
+        let o = opts().with_container_format(FORMAT_1);
+        let s = Store::create(p.clone(), Path::new(DIR), o).unwrap();
+        s.provision_slot("never").unwrap();
+        let slot = s.provision_slot("m").unwrap();
+        slot.commit(b"version one").unwrap();
+        slot.commit(b"version two").unwrap();
+        drop((slot, s));
+        let m = media(&p);
+        let value: &[u8] = if newest {
+            b"version two"
+        } else {
+            b"version one"
+        };
+        let at = m.windows(value.len()).position(|w| w == value).unwrap() / B as usize * B as usize;
+        let mut b = m[at..at + B as usize].to_vec();
+        b[100] ^= 0x5a;
+        format2_util::put(&p, at as u64, &b);
+        let s = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
+        let slot = s.slot("m").unwrap();
+        let read = slot.read().unwrap().unwrap();
+        let served: &[u8] = if newest {
+            b"version one"
+        } else {
+            b"version two"
+        };
+        assert_eq!(read, served);
+        assert_eq!(slot.may_be_older(), newest);
+        assert!(!s.slot("never").unwrap().may_be_older());
+        drop((slot, s));
+        let o = CopyOptions::default().with_store(opts());
+        let r = copy_store(p.clone(), Path::new(DIR), Path::new(NEW), o).unwrap();
+        let older: &[String] = if newest { &["m".into()] } else { &[] };
+        assert_eq!(r.maybe_older, older);
+    }
+}
+
 /// A format-1 region whose header slot is valid but says the wrong thing
 /// (released while its entry is ready, another region's id, a payload that
 /// does not decode) is unavailable with that reason, on a real damaged

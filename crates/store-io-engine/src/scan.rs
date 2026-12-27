@@ -85,7 +85,7 @@ pub enum ScanItem<'a> {
 
 /// How a scan ended.
 #[must_use = "a scan that stopped early says so only here"]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct ScanSummary {
     /// One past the last byte delivered, as data or as unreadable.

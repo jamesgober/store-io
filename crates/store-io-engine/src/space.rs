@@ -28,7 +28,7 @@ use crate::region::{AppendRegion, PageRegion, Slot};
 use crate::store::{Meta, Store, lock_meta};
 
 /// Usage of one tag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct TagSpace {
     /// The tag.

@@ -299,6 +299,7 @@ where
                     ),
                 )
             });
+            let maybe_older = header.doubt().any();
             regions.push(Arc::new(LiveRegion {
                 id: RegionId::from_raw(u64::from(e.region_id)),
                 name: e.name,
@@ -310,7 +311,7 @@ where
                 ),
                 header_at: [e.offset, e.offset + layout.block()],
                 header: Mutex::new(header),
-                maybe_older: std::sync::atomic::AtomicBool::new(false),
+                maybe_older: std::sync::atomic::AtomicBool::new(maybe_older),
                 frontier,
                 positioned: std::sync::atomic::AtomicBool::new(false),
                 force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),

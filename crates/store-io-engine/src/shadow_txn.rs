@@ -57,7 +57,7 @@ use crate::store::{LiveRegion, durable_write_fated};
 
 /// What a commit made durable: the version it committed and its receipt
 /// (a dependent write may name it).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ShadowCommit {
     /// The version committed: the region's root used from now on.

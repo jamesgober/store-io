@@ -182,6 +182,73 @@ fn test_a_commit_settles_whether_a_slot_may_be_older() {
     assert!(lost.is_empty(), "{lost:?}");
 }
 
+/// The first commit lost, its header damaged so that it seems to store the
+/// checksum 0 that a first version names as its predecessor's: a first
+/// version has no predecessor.
+#[test]
+fn test_a_first_version_has_no_predecessor() {
+    let p = SimPlatform::new(SimConfig::volatile(910));
+    let s = create(&p);
+    let _r = s.provision_slot("manifest").unwrap().commit(V1).unwrap();
+    drop(s);
+    let copy = copy_holding(&p, V1);
+    let mut b = media(&p)[copy..copy + B].to_vec();
+    b[8..12].fill(0);
+    put(&p, copy as u64, &b);
+    let (read, lost, _) = reported(&p, true);
+    assert_eq!(read, None);
+    assert_eq!(lost, vec![0]);
+}
+
+/// The one loss no byte shows (docs/API.md): a slot's first commit whose
+/// block reads back as zeros is a slot never committed.
+#[test]
+fn test_a_first_commit_erased_is_a_slot_never_committed() {
+    let p = SimPlatform::new(SimConfig::volatile(911));
+    let s = create(&p);
+    let _r = s.provision_slot("manifest").unwrap().commit(V1).unwrap();
+    drop(s);
+    put(&p, copy_holding(&p, V1) as u64, &[0; B]);
+    let (read, lost, _) = reported(&p, false);
+    assert_eq!(read, None);
+    assert!(lost.is_empty(), "{lost:?}");
+}
+
+/// The older copy damaged after a crash: the served version names it as its
+/// predecessor, so nothing newer can have been there.
+#[test]
+fn test_a_damaged_older_slot_copy_after_a_crash_loses_nothing() {
+    let p = two_commits(912, false);
+    damage_header(&p, copy_holding(&p, V1));
+    let (read, lost, clean) = reported(&p, false);
+    assert!(!clean);
+    assert_eq!(read.as_deref(), Some(V2));
+    assert!(lost.is_empty(), "{lost:?}");
+}
+
+/// A commit whose flush fails may be durable or not: every handle of the
+/// slot still reads the object before it, and says that it may be older.
+#[test]
+fn test_a_commit_in_doubt_leaves_the_slot_in_doubt() {
+    let p = SimPlatform::new(SimConfig::volatile(913));
+    let s = create(&p);
+    let (one, two) = (s.provision_slot("manifest").unwrap(), s.slot("manifest"));
+    let two = two.unwrap();
+    let _r = one.commit(V1).unwrap();
+    assert!(!two.may_be_older());
+    p.with_world(|w| {
+        let next = w.flushes() + 1;
+        w.faults_mut().fail_flush = Some(next);
+    });
+    let e = one.commit(V2).unwrap_err();
+    let doubt = matches!(e, store_io_core::error::Error::DurabilityUnknown { .. });
+    assert!(doubt, "{e:?}");
+    for slot in [&one, &two] {
+        assert_eq!(slot.read().unwrap().as_deref(), Some(V1));
+        assert!(slot.may_be_older());
+    }
+}
+
 /// The comparison `docs/GUIDE.md` section 14 gives for a source's removal.
 mod guide {
     use store_io_core::error::Error;
@@ -211,7 +278,10 @@ fn test_the_guide_s_comparison_refuses_a_source_serving_an_older_slot() {
         }
         let to = Path::new("/copy");
         let o = CopyOptions::default().with_store(opts());
-        copy_store(p.clone(), Path::new(DIR), to, o).unwrap();
+        let r = copy_store(p.clone(), Path::new(DIR), to, o).unwrap();
+        // The copy's slot holds a new commit: only the report says it.
+        let older: &[String] = if damaged { &["manifest".into()] } else { &[] };
+        assert_eq!(r.maybe_older, older);
         let src = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
         let dst = Store::open(p.clone(), to, opts()).unwrap();
         let value = src.slot("manifest").unwrap().read().unwrap();
@@ -237,7 +307,10 @@ fn test_the_guide_s_comparison_refuses_a_source_that_crashed() {
         }
         let to = Path::new("/copy");
         let o = CopyOptions::default().with_store(opts());
-        copy_store(p.clone(), Path::new(DIR), to, o).unwrap();
+        let r = copy_store(p.clone(), Path::new(DIR), to, o).unwrap();
+        // The copy's slot holds a new commit: only the report says it.
+        let older: &[String] = if damaged { &["manifest".into()] } else { &[] };
+        assert_eq!(r.maybe_older, older);
         let same = || {
             let src = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
             let dst = Store::open(p.clone(), to, opts()).unwrap();

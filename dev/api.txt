@@ -578,11 +578,8 @@ impl Copy for store_io::BatchOffset
 impl Copy for store_io::ByteRange
 impl Copy for store_io::Capability
 impl Copy for store_io::CertId
-impl Copy for store_io::CopyLosses
 impl Copy for store_io::CopySide
 impl Copy for store_io::CorruptionKind
-impl Copy for store_io::DamagedSlot
-impl Copy for store_io::DomainStats
 impl Copy for store_io::DurabilityClass
 impl Copy for store_io::DurableOpen
 impl Copy for store_io::DurableReceipt
@@ -603,28 +600,19 @@ impl Copy for store_io::NumaPolicy
 impl Copy for store_io::Op
 impl Copy for store_io::OsError
 impl Copy for store_io::OsErrorSource
-impl Copy for store_io::Outstanding
 impl Copy for store_io::Packed
-impl Copy for store_io::QosReport
-impl Copy for store_io::ReadOnlyReason
 impl Copy for store_io::Reason
 impl Copy for store_io::ReceiptLabel
 impl Copy for store_io::RegionId
 impl Copy for store_io::RegionKind
 impl Copy for store_io::RegionPos
 impl Copy for store_io::ReserveTag
-impl Copy for store_io::ScanSummary
-impl Copy for store_io::SetStats
 impl Copy for store_io::ShadowCause
-impl Copy for store_io::ShadowCommit
 impl Copy for store_io::ShadowLoss
 impl Copy for store_io::ShareBlocks
 impl Copy for store_io::SlotDamage
-impl Copy for store_io::TagSpace
 impl Copy for store_io::VolumeId
-impl Copy for store_io::evidence::AtomicFields
 impl Copy for store_io::evidence::Bus
-impl Copy for store_io::evidence::FsFacts
 impl Copy for store_io::evidence::FsKind
 impl Copy for store_io::evidence::Hypervisor
 impl Copy for store_io::evidence::OsCacheMode
@@ -632,7 +620,6 @@ impl Copy for store_io::evidence::PlatformKind
 impl Copy for store_io::evidence::Privilege
 impl Copy for store_io::evidence::SharedExtents
 impl Copy for store_io::evidence::StackLayer
-impl Copy for store_io::evidence::Timings
 impl Copy for store_io::evidence::Tri
 impl Copy for store_io::observe::Counter
 impl Copy for store_io::observe::Histogram
@@ -1663,6 +1650,7 @@ store_io::CopyProblem::Shadow { name: alloc::string::String, page: core::option:
 store_io::CopyProblem::Unproved
 store_io::CopyReport.bytes: u64
 store_io::CopyReport.lost_pages: alloc::vec::Vec<u32>
+store_io::CopyReport.maybe_older: alloc::vec::Vec<alloc::string::String>
 store_io::CopyReport.omitted: alloc::vec::Vec<store_io::RegionId>
 store_io::CopyReport.regions: usize
 store_io::CopyReport.shared_bytes: u64
@@ -1733,6 +1721,7 @@ store_io::ExportOptions.regions: core::option::Option<alloc::vec::Vec<alloc::str
 store_io::ExportReport.bytes: u64
 store_io::ExportReport.complete: bool
 store_io::ExportReport.facts: store_io::VolumeFacts
+store_io::ExportReport.maybe_older: alloc::vec::Vec<alloc::string::String>
 store_io::ExportReport.offset: u64
 store_io::ExportReport.region: core::option::Option<alloc::string::String>
 store_io::ExportReport.regions: usize

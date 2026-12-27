@@ -339,7 +339,7 @@ pub struct StalePage {
 }
 
 /// Why a store opened for writing takes no writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ReadOnlyReason {
     /// The volume record is damaged and a table page holds a damaged copy.

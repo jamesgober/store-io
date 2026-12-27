@@ -43,7 +43,7 @@
   | `Directory::replace`, `replace_batch`, `remove`, `sync` returned `()` | `DirectoryReceipt`: the durability class and label |
   | `NotFound { what: Slot }` for a missing file of a `Directory` (**not found by the compiler**) | `Named::File` |
   | Tuples in `MetadataReport` (`invalid_entries`, `extra_extents`, `stale_page_agreement`), text in `read_only_reason` | `EntryAt`, `ExtraExtent`, `StalePage`, `ReadOnlyReason` |
-  | `ClassDecision`, `SwapReport`, `UnshareReport`, `Unavailable` were `Copy` | `Clone` |
+  | Reports and what they hold were `Copy` (`ClassDecision`, `SwapReport`, `UnshareReport`, `Unavailable`, `QosReport`, `DomainStats`, `SetStats`, `ScanSummary`, `TagSpace`, `DamagedSlot`, `CopyLosses`, `Outstanding`, `ShadowCommit`, `evidence::FsFacts`, `AtomicFields`, `Timings`) | `Clone` |
 
 - `Packed`, `Reservation`, `UnshareReport`, `Completion`, `ScanSummary` and
   `ShadowTransaction` warn when they are not used.
@@ -66,8 +66,12 @@
 ### Added
 
 - `Slot::may_be_older()`: whether a newer version than the one read may have
-  been committed and lost. After a crash a slot whose newest copy was
-  damaged served the version before it and nothing said so.
+  been committed and lost. After a crash, and always in format 1, a slot
+  whose newest copy had a damaged header served the version before it and
+  nothing said so.
+- `CopyReport::maybe_older` and `ExportReport::maybe_older`: the slots, by
+  name, for which the source said so (the copy's own slot holds a new
+  commit). `store-io copy` lists them and exits with 3.
 - `Reason::CertificateDiffers`: the drive's model has a certificate, but
   none covers this firmware, capacity, block format, file system and
   stack. The class and label stay what the evidence gives.

@@ -298,7 +298,7 @@ fn test_a_release_takes_its_usage_off_the_tag() {
     let mut r = s.reserve_for(4, 2 * (2 * B + CAP)).unwrap();
     let a = r.provision_page_region("a", CAP).unwrap();
     drop(r);
-    let tag = |s: &Store<SimPlatform>| s.space().tags.iter().find(|t| t.tag == 4).copied().unwrap();
+    let tag = |s: &Store<SimPlatform>| s.space().tags.iter().find(|t| t.tag == 4).cloned().unwrap();
     assert_eq!(tag(&s).physical, 2 * B + CAP);
     a.release().unwrap();
     assert_eq!((tag(&s).physical, tag(&s).logical), (0, 0));

@@ -631,16 +631,20 @@ where
         Ok(at)
     }
 
-    /// The append frontier, once the append position is known.
+    /// The append frontier, once the append position is known and while this
+    /// handle's region is the one on disk.
     fn known_frontier(&self) -> Option<&crate::frontier::AppendFrontier> {
-        let known = self.state.positioned.load(Ordering::Acquire);
+        let known =
+            self.state.positioned.load(Ordering::Acquire) && self.state.gate.check().is_ok();
         self.state.frontier.as_ref().filter(|_| known)
     }
 
     /// Where the next append will start. `None`: not known. A reopened
     /// region does not know where its data ends until [`Self::resume_at`]
     /// says so, and on a read-only open it never does: scan it to find the
-    /// end. It is not an empty region, which says `Some(0)`.
+    /// end. An empty region whose position is known says `Some(0)`. Nor is
+    /// it known through a handle from before a recycle or a release: take a
+    /// new one.
     #[must_use]
     pub fn tail(&self) -> Option<u64> {
         self.known_frontier()

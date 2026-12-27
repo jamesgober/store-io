@@ -127,6 +127,44 @@ impl PairRead {
         self.twin || !matches!(other, SlotStatus::Valid(_) | SlotStatus::Blank)
     }
 
+    /// Whether the copy that was not chosen may have held a newer version
+    /// (either format).
+    pub(crate) fn doubt(&self) -> Doubt {
+        let Some((won, info)) = self.report.winner_info() else {
+            return Doubt::default();
+        };
+        let (other, status) = match won {
+            SlotIndex::A => (1, self.report.b),
+            SlotIndex::B => (0, self.report.a),
+        };
+        // Its header verifies with a newer generation, its version unread (a
+        // torn write explains the survivor, so the winner is still
+        // Confirmed): a recycle or slot commit possibly lost (spec §8).
+        let newer = self.facts[other]
+            .and_then(|f| f.numbered)
+            .is_some_and(|n| n.generation > info.generation);
+        // A written copy that does not verify is damage or a torn write;
+        // either way it may have held the newest version, unless it is
+        // provably the winner's predecessor (independent review F-2, D-162).
+        // The first version has none.
+        let predecessor = info.generation > 1
+            && self.facts[other].is_some_and(|f| {
+                f.stored_header_crc32c == info.prev_header_crc32c
+                    || f.numbered.is_some_and(|n| n.generation < info.generation)
+            });
+        let damaged = damaged_copy(status) && !predecessor;
+        // Every pair starts in slot A at generation 1 and alternates: no
+        // history leaves the other slot blank, but for slot B before its
+        // first write (as for the metadata pairs, spec §7). An erased copy
+        // may have held the newest version.
+        let erased = status == SlotStatus::Blank && !(other == 1 && info.generation == 1);
+        Doubt {
+            newer,
+            damaged,
+            erased,
+        }
+    }
+
     /// A pair never written (both slots blank).
     pub(crate) fn blank() -> PairRead {
         PairRead {
@@ -137,6 +175,45 @@ impl PairRead {
             twin: false,
         }
     }
+}
+
+/// What shows that a pair's other copy may have held a newer version
+/// ([`PairRead::doubt`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Doubt {
+    /// Its header verifies with a newer generation.
+    pub(crate) newer: bool,
+    /// It was written and does not verify, and nothing shows that it was
+    /// the older one.
+    pub(crate) damaged: bool,
+    /// It is blank and cannot be so.
+    pub(crate) erased: bool,
+}
+
+impl Doubt {
+    /// Whether anything does. A copy with a newer header (`newer`) that was
+    /// not chosen does not verify, so it is `damaged` too.
+    pub(crate) fn any(self) -> bool {
+        self.damaged || self.erased
+    }
+}
+
+/// Whether a slot of a region header pair was written and no longer
+/// verifies: damage after a clean close (D-162). A blank slot is judged by
+/// [`PairRead::doubt`]; a newer format's or a wrongly sized one is refused elsewhere.
+fn damaged_copy(status: SlotStatus) -> bool {
+    use SlotStatus as S;
+    matches!(
+        status,
+        S::ReadError
+            | S::BadMagic
+            | S::BadHeaderCrc
+            | S::Malformed
+            | S::Foreign
+            | S::WrongObject
+            | S::Misplaced
+            | S::BadPayloadCrc
+    )
 }
 
 /// One slot as written: its index, the status the validator gives the exact

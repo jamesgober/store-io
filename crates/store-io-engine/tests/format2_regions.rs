@@ -354,7 +354,8 @@ fn test_a_512_byte_append_region_opens_the_store_read_only_writing_nothing() {
         s.report()
             .metadata
             .read_only_reason
-            .is_some_and(|w| w == ReadOnlyReason::SmallBlocks && w.to_string().contains("512")),
+            .as_ref()
+            .is_some_and(|w| *w == ReadOnlyReason::SmallBlocks && w.to_string().contains("512")),
         "{:?}",
         s.report().metadata.read_only_reason
     );

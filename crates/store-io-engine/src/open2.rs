@@ -473,43 +473,17 @@ pub(crate) fn check_regions<Q: Queue>(
                 short,
                 shadow: None,
             };
-            if let (Some(bytes), Some((won, info))) =
+            if let (Some(bytes), Some((_, info))) =
                 (c.header.payload.as_deref(), c.header.report.winner_info())
             {
-                // The other slot's header verifies with a newer generation,
-                // its version unread (a torn write explains the survivor, so
-                // the winner is still Confirmed): a recycle or slot commit
-                // possibly lost (spec §8).
-                let other = usize::from(1 - won.as_u8());
-                let newer = c.header.facts[other]
-                    .and_then(|f| f.numbered)
-                    .is_some_and(|n| n.generation > info.generation);
-                // After a clean close a written copy that does not verify is
-                // damage, or a torn write an earlier crash left that no later
-                // write of the pair replaced; either way it may have held the
-                // newest version, unless it is provably the winner's
-                // predecessor (independent review F-2, D-162).
-                let status = if other == 0 {
-                    c.header.report.a
-                } else {
-                    c.header.report.b
-                };
-                let predecessor = c.header.facts[other].is_some_and(|f| {
-                    f.stored_header_crc32c == info.prev_header_crc32c
-                        || f.numbered.is_some_and(|n| n.generation < info.generation)
-                });
-                let damaged = damaged_copy(status) && !predecessor;
-                // Every pair starts in slot A at generation 1 and alternates:
-                // no history leaves the other slot blank, but for slot B
-                // before its first write (as for the metadata pairs, spec
-                // §7). An erased copy may have held the newest version.
-                let erased = status == store_io_format::slot::SlotStatus::Blank
-                    && !(other == 1 && info.generation == 1);
-                // A crash explains a damaged copy as a torn write no caller has
-                // a receipt for, so the report names it only after a clean
-                // close; a slot's handle says it either way.
-                c.maybe_older = newer || damaged || erased;
-                if newer || (damaged && report.clean_close) || erased {
+                // Every written copy that does not verify may have held the
+                // newest version. A crash explains a damaged one as a torn
+                // write no caller has a receipt for, so the report names it
+                // only after a clean close; a slot's handle says it either
+                // way.
+                let doubt = c.header.doubt();
+                c.maybe_older = doubt.any();
+                if doubt.newer || (doubt.damaged && report.clean_close) || doubt.erased {
                     pushed(
                         &mut report.lost_header_writes,
                         RegionId::from_raw(id),
@@ -911,22 +885,4 @@ pub(crate) fn check_regions<Q: Queue>(
         holds,
         stale_extra,
     })
-}
-
-/// Whether a slot of a region header pair was written and no longer
-/// verifies: damage after a clean close (D-162). A blank slot is judged by
-/// the caller; a newer format's or a wrongly sized one is refused elsewhere.
-fn damaged_copy(status: store_io_format::slot::SlotStatus) -> bool {
-    use store_io_format::slot::SlotStatus as S;
-    matches!(
-        status,
-        S::ReadError
-            | S::BadMagic
-            | S::BadHeaderCrc
-            | S::Malformed
-            | S::Foreign
-            | S::WrongObject
-            | S::Misplaced
-            | S::BadPayloadCrc
-    )
 }

@@ -621,9 +621,9 @@ pub(crate) fn report_agrees(before: &Judged, report: &store_io_engine::StoreRepo
             "{what}: writable where the judgement forbids it"
         );
         // A read-only open asked for gives no reason.
-        if let Some(reason) = m.read_only_reason {
+        if let Some(reason) = &m.read_only_reason {
             assert_eq!(
-                reason,
+                *reason,
                 store_io_engine::ReadOnlyReason::DamagedMetadata,
                 "{what}: read only as the judgement says"
             );

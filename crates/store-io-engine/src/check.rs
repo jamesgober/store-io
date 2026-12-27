@@ -535,7 +535,9 @@ impl CopyCheck {
         let opened = match read_stamp(p, &inner.dir, &name(stamp::FILE_NAME)?) {
             Ok(s) if s.copy_volume == now.volume => {
                 if !s.losses.is_empty() {
-                    self.found(CopyProblem::Lossy { losses: s.losses });
+                    self.found(CopyProblem::Lossy {
+                        losses: s.losses.clone(),
+                    });
                 }
                 now != closed_view(&s, &now)
             }

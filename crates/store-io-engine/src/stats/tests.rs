@@ -77,7 +77,7 @@ fn test_an_operation_in_flight_ages_from_the_first_query_that_sees_it() {
         age: Duration::ZERO,
         flush: false,
     };
-    assert_eq!(s.oldest_outstanding(), Some(first));
+    assert_eq!(s.oldest_outstanding(), Some(first.clone()));
     p.with_world(|w| w.advance_clock(5_000));
     assert_eq!(
         s.oldest_outstanding(),

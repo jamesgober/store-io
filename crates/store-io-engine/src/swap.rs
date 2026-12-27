@@ -124,7 +124,9 @@ impl SwapOptions {
 /// `copy` runs, a writer or reader holds the copy, or a writer holds
 /// the source; `NotWritten(NoStamp)` if `copy` holds no source stamp
 /// (a finished swap removed it); `Corruption(Metadata)` for a stamp that
-/// does not decode; `NotWritten(SourceChanged)` for a store that differs
+/// does not decode, or a [`SWAPPING`] that does not where no store is beside
+/// it (delete that file, then put the copy in place by hand);
+/// `NotWritten(SourceChanged)` for a store that differs
 /// from the stamp, or an `expect` of another copy;
 /// `NotWritten(LossyCopy)` for losses not accepted; `Unsupported {
 /// Platform }` if the two directories are on different file systems or
@@ -138,7 +140,8 @@ impl SwapOptions {
 /// failure before the rename (nothing moved), or while removing the
 /// copy's name or the stamp after it (the swap is made: run it again to
 /// finish); `DurabilityUnknown` if the rename or a directory sync after
-/// it failed (run the swap again). The swap lock's file is created in
+/// it failed, or [`SWAPPING`] was written short before it (run the swap
+/// again). The swap lock's file is created in
 /// `store` (and kept) before any check, a refused call included.
 pub fn swap_into<P: Platform>(
     platform: P,

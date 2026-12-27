@@ -96,7 +96,7 @@
   two steps. The window is very small, and the new file was whole under
   its temporary name, but `Directory::replace` and `replace_batch` promised
   the old or the new after any crash. Now the finished file first gets a
-  free name, `CURRENT.newehp3` for `CURRENT` (four characters computed
+  free name, `CURRENT.new9pvx` for `CURRENT` (four characters computed
   from the name); opening the directory, or a `replace` or a `remove` of
   the name, finishes what a crash left, and a `read` finds it before that.
   `swap_into` had the same gap: a store cut short there is now reported

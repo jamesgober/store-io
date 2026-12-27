@@ -1057,7 +1057,7 @@ impl Directory {
     /// case-insensitive file system compares names (case folded, ignorable
     /// code points dropped), empty, ending in `.` or a space, or the
     /// directory's own `.sio-lock`, a name ending in `.sio-tmp`, or one a
-    /// replaced file has for a moment on Windows (`CURRENT.newehp3`: the
+    /// replaced file has for a moment on Windows (`CURRENT.new9pvx`: the
     /// name, `.new` and four characters computed from the name).
     /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
     /// cannot be flushed (found at open; nothing is written).

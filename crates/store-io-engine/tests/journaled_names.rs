@@ -19,14 +19,14 @@ use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 const DIR: &str = "/conf";
 /// The name a new `x` has before its rename over the old one. On disk after
 /// a crash: it must stay what it is.
-const READY_X: &str = "x.newn4y5";
+const READY_X: &str = "x.new9194";
 
 fn ready(name: &str) -> String {
     let code = match name {
-        "x" => "n4y5",
-        "a" => "r784",
-        "b" => "ta0b",
-        "c" => "43nk",
+        "x" => "9194",
+        "a" => "42z5",
+        "b" => "6fqa",
+        "c" => "r62j",
         n => panic!("no code known for {n}"),
     };
     format!("{name}.new{code}")
@@ -232,7 +232,7 @@ fn test_every_cut_of_a_batch_leaves_each_file_old_or_new() {
     assert!(between > 0, "no cut between the two changes of a rename");
 }
 
-/// A world cut in a replace of `x`, with `x.newn4y5` there: `gap`, and `x`
+/// A world cut in a replace of `x`, with `x.new9194` there: `gap`, and `x`
 /// gone; else beside it.
 fn cut_replace(seed: u64, gap: bool, old: &[u8], new: &[u8]) -> SimPlatform {
     let base = world(seed, &[("x", old)]);
@@ -384,7 +384,7 @@ fn test_a_refused_rename_leaves_nothing_that_comes_back() {
 fn test_only_the_name_itself_is_taken() {
     let p = world(9608, &[("x", b"old")]);
     let d = open(&p);
-    for n in [READY_X, "X.NEWN4Y5", "CURRENT.newehp3", "current.newehp3"] {
+    for n in [READY_X, "X.NEW9194", "CURRENT.new9pvx", "current.new9pvx"] {
         let e = d.replace(n, b"1").unwrap_err();
         assert!(
             matches!(
@@ -399,10 +399,10 @@ fn test_only_the_name_itself_is_taken() {
     }
     let theirs = [
         "x.new",
-        "x.newn4y6",
-        "y.newn4y5",
+        "x.new9190",
+        "y.new9194",
         "z.newest",
-        "x.newn4y5.txt",
+        "x.new9194.txt",
     ];
     for n in theirs {
         d.replace(n, n.as_bytes()).unwrap();

@@ -65,7 +65,7 @@ const TEMP_SUFFIX: &str = ".sio-tmp";
 /// What stands in every name a file has between its last write and the
 /// rename over the name it is to have, where the file system makes that
 /// rename in steps ([`Platform::replaces_in_steps`]): the name, this, and
-/// [`code`] of the name (`CURRENT.newehp3`). It says: whole, and to become
+/// [`code`] of the name (`CURRENT.new9pvx`). It says: whole, and to become
 /// that name. Where the name is gone, a crash fell between the steps, and
 /// this file is the one it names; beside the name it means nothing. No
 /// longer than [`TEMP_SUFFIX`] with the code ([`NAME_MAX`]).
@@ -78,11 +78,20 @@ const READY_MARK: &str = ".new";
 const CODE_LEN: usize = 4;
 
 /// The code of the object name `name` in its ready name: 20 bits of the
-/// CRC-32C of the name folded, 5 a character. It is on disk after a crash:
-/// never change it.
+/// CRC-32C of `store-io ` and the ASCII characters of the name folded, 5 a
+/// character. It is on disk after a crash: never change it.
+///
+/// Two spellings that Windows takes for one file must give one code, or a
+/// leftover of the one is missed by a remove of the other and comes back:
+/// so the case is folded, and the other characters (`Ä` and `ä`, whose
+/// folding is a table that grows) are left out. The whole name stands before
+/// the code and keeps different files apart.
 fn code(name: &str) -> String {
     const DIGITS: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
-    let sum = store_io_format::crc32c::crc32c(fold(name).as_bytes());
+    // Begun with something, so that a name without ASCII has no plain code.
+    let mut ascii = format!("store-io {}", fold(name));
+    ascii.retain(|c| c.is_ascii());
+    let sum = store_io_format::crc32c::crc32c(ascii.as_bytes());
     [27, 22, 17, 12]
         .iter()
         .map(|&shift| char::from(DIGITS[(sum >> shift) as usize & 31]))

@@ -1323,21 +1323,54 @@ fn test_a_replace_cut_between_its_steps_is_finished() {
     drop(open());
     let put = |n: &str, b: &[u8]| std::fs::write(t.path().join(n), b).unwrap();
     let there = |n: &str| t.path().join(n).exists();
-    put("a.newr784", b"new a");
+    put("a.new42z5", b"new a");
     put("b", b"old b");
-    put("b.newta0b", b"new b");
+    put("b.new6fqa", b"new b");
     put("c.newer", b"no name of ours");
     let d = open();
     assert_eq!(d.read("a").unwrap(), b"new a");
     assert_eq!(d.read("b").unwrap(), b"old b");
-    assert!(there("a") && !there("a.newr784") && there("b.newta0b"));
+    assert!(there("a") && !there("a.new42z5") && there("b.new6fqa"));
     assert!(there("c.newer"));
     d.remove("a").unwrap();
-    assert!(!there("a") && !there("a.newr784"));
+    assert!(!there("a") && !there("a.new42z5"));
     assert!(matches!(d.read("a"), Err(Error::NotFound { .. })));
     d.replace("b", b"newer b").unwrap();
     assert_eq!(d.read("b").unwrap(), b"newer b");
-    assert!(!there("b.newta0b"));
+    assert!(!there("b.new6fqa"));
+}
+
+/// Names differ in case only by what a caller types: every spelling that
+/// Windows takes for the file finds what a cut replace left of it, and a
+/// remove by another spelling leaves nothing that comes back.
+#[cfg(windows)]
+#[test]
+fn test_a_cut_replace_is_found_by_every_spelling_of_the_name() {
+    let t = TempDir::new("dirstepscase");
+    let (opts, _) = options_for(t.path());
+    let open = || Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
+    drop(open());
+    for (made, asked, other) in [
+        ("CURRENT", "current", "CURRENT.new9pvx"),
+        ("Äx", "äx", "Äx.new9194"),
+        ("дом", "ДОМ", "дом.newanmm"),
+    ] {
+        let d = open();
+        d.replace(made, b"old").unwrap();
+        let left = t.path().join(other);
+        std::fs::write(&left, b"new").unwrap();
+        // Beside the file it is not it, and goes with it.
+        assert_eq!(d.read(asked).unwrap(), b"old");
+        d.remove(asked).unwrap();
+        assert!(!left.exists(), "{made}: the leftover stays");
+        assert!(matches!(open().read(made), Err(Error::NotFound { .. })));
+        // Alone it is the file.
+        std::fs::write(&left, b"new").unwrap();
+        assert_eq!(d.read(asked).unwrap(), b"new", "{made} as {asked}");
+        d.remove(asked).unwrap();
+        assert!(!left.exists());
+        assert!(matches!(open().read(made), Err(Error::NotFound { .. })));
+    }
 }
 
 /// Several handles that find one leftover at once, each finishing it: every
@@ -1349,7 +1382,7 @@ fn test_a_cut_replace_finished_by_several_at_once_is_always_there() {
     let (opts, _) = options_for(t.path());
     let open = || Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
     drop(open());
-    let (file, left) = (t.path().join("a"), t.path().join("a.newr784"));
+    let (file, left) = (t.path().join("a"), t.path().join("a.new42z5"));
     for round in 0..100u32 {
         let _none = std::fs::remove_file(&file);
         std::fs::write(&left, round.to_le_bytes()).unwrap();

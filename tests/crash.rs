@@ -2456,3 +2456,275 @@ fn test_the_log_reader_reads_writes_discards_and_marks() {
     );
     let _cleanup = std::fs::remove_dir_all(&dir);
 }
+
+// ----- what a rename over a file leaves on NTFS ----------------------------
+
+/// Whether a file renamed over is always its old or its new version after a
+/// power cut: several ways to rename, while another thread has NTFS write its
+/// journal all the time, so that the cut can fall between any two steps the
+/// journal holds. Recorded, not asserted.
+#[cfg(windows)]
+mod renames {
+    use super::{Entry, State, apply, env_path, read_log, stack};
+    use std::collections::BTreeMap;
+    use std::io::Write as _;
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const WRITE_THROUGH: u32 = 0x8000_0000;
+    const DELETE: u32 = 0x0001_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const LEN: usize = 9000;
+
+    #[allow(non_snake_case)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetFileInformationByHandle(
+            h: *mut core::ffi::c_void,
+            class: i32,
+            info: *const core::ffi::c_void,
+            len: u32,
+        ) -> i32;
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        fn ReplaceFileW(
+            to: *const u16,
+            from: *const u16,
+            backup: *const u16,
+            flags: u32,
+            a: *const core::ffi::c_void,
+            b: *const core::ffi::c_void,
+        ) -> i32;
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Way {
+        /// By handle: the class, its flags, write-through or not.
+        Handle(i32, u32, bool),
+        Move,
+        Replace,
+    }
+
+    const WAYS: [(&str, Way, bool, usize); 7] = [
+        (
+            "posix, nothing else running",
+            Way::Handle(22, 3, false),
+            false,
+            12,
+        ),
+        ("posix (as store-io)", Way::Handle(22, 3, false), true, 40),
+        ("posix, write-through", Way::Handle(22, 3, true), false, 12),
+        ("legacy", Way::Handle(3, 1, false), true, 40),
+        ("legacy, write-through", Way::Handle(3, 1, true), false, 12),
+        ("MoveFileEx, write-through", Way::Move, false, 12),
+        ("ReplaceFile", Way::Replace, true, 40),
+    ];
+
+    fn wide(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    fn write(path: &Path, byte: u8, flags: u32) -> std::fs::File {
+        let mut f = std::fs::OpenOptions::new()
+            .access_mode(GENERIC_WRITE | DELETE)
+            .share_mode(7)
+            .custom_flags(flags)
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        f.write_all(&[byte; LEN]).unwrap();
+        f.sync_all().unwrap();
+        f
+    }
+
+    fn rename(way: Way, temp: &Path, to: &Path, byte: u8) {
+        let done = match way {
+            Way::Handle(class, flags, through) => {
+                let f = write(temp, byte, if through { WRITE_THROUGH } else { 0 });
+                let name = wide(to);
+                let bytes = (name.len() - 1) * 2;
+                let mut rec = vec![0u8; 20 + bytes + 2];
+                rec[..4].copy_from_slice(&flags.to_le_bytes());
+                rec[16..20].copy_from_slice(&(bytes as u32).to_le_bytes());
+                for (i, c) in name.iter().enumerate() {
+                    rec[20 + i * 2..22 + i * 2].copy_from_slice(&c.to_le_bytes());
+                }
+                // SAFETY: a live handle; the record is laid out as
+                // FILE_RENAME_INFO and its length is given.
+                unsafe {
+                    SetFileInformationByHandle(
+                        f.as_raw_handle(),
+                        class,
+                        rec.as_ptr().cast(),
+                        rec.len() as u32,
+                    )
+                }
+            }
+            Way::Move => {
+                drop(write(temp, byte, 0));
+                // SAFETY: both paths end in a zero.
+                unsafe { MoveFileExW(wide(temp).as_ptr(), wide(to).as_ptr(), 1 | 8) }
+            }
+            Way::Replace => {
+                drop(write(temp, byte, 0));
+                // SAFETY: both paths end in a zero; the rest may be null.
+                unsafe {
+                    ReplaceFileW(
+                        wide(to).as_ptr(),
+                        wide(temp).as_ptr(),
+                        core::ptr::null(),
+                        0,
+                        core::ptr::null(),
+                        core::ptr::null(),
+                    )
+                }
+            }
+        };
+        assert!(done != 0, "{way:?}: {}", std::io::Error::last_os_error());
+    }
+
+    #[test]
+    #[ignore = "run by the NTFS replay job"]
+    fn rename_probe_write() {
+        let dir = env_path("STORE_IO_FLUSH_DIR");
+        let dm = std::env::var("STORE_IO_FLUSH_DM").unwrap();
+        for (w, (_, way, busy, rounds)) in WAYS.into_iter().enumerate() {
+            let sub = dir.join(format!("w{w}"));
+            let noise = dir.join(format!("n{w}"));
+            std::fs::create_dir(&sub).unwrap();
+            std::fs::create_dir(&noise).unwrap();
+            drop(write(&sub.join("f"), 1, 0));
+            stack::sync_dir(&sub);
+            stack::sync_dir(&dir);
+            let over = AtomicBool::new(false);
+            std::thread::scope(|s| {
+                if busy {
+                    s.spawn(|| {
+                        // A name made through a write-through handle: the
+                        // journal is written at once.
+                        for i in 0.. {
+                            if over.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let _made = std::fs::OpenOptions::new()
+                                .write(true)
+                                .create(true)
+                                .custom_flags(WRITE_THROUGH)
+                                .open(noise.join(format!("{}", i % 50)));
+                            let _gone =
+                                std::fs::remove_file(noise.join(format!("{}", (i + 25) % 50)));
+                        }
+                    });
+                }
+                for i in 1..=rounds {
+                    stack::mark(&dm, &format!("rn-{w}-{i}-try"));
+                    rename(way, &sub.join("f.tmp"), &sub.join("f"), i as u8 + 1);
+                    stack::sync_dir(&sub);
+                    stack::mark(&dm, &format!("rn-{w}-{i}-ok"));
+                }
+                over.store(true, Ordering::Relaxed);
+            });
+        }
+        stack::mark(&dm, "rn-end");
+    }
+
+    /// A file as it is found: `None` for no such name.
+    fn version(p: &Path) -> Option<String> {
+        let d = match std::fs::read(p) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => return Some(format!("error {e}")),
+        };
+        Some(if d.len() == LEN && d.iter().all(|b| *b == d[0]) {
+            d[0].to_string()
+        } else {
+            format!("torn, {} bytes", d.len())
+        })
+    }
+
+    #[test]
+    #[ignore = "run by the NTFS replay job"]
+    fn rename_probe_replay() {
+        let log_path = env_path("STORE_IO_FLUSH_LOG");
+        let log = std::fs::File::open(&log_path).unwrap();
+        let size: u64 = std::env::var("STORE_IO_FLUSH_SIZE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let (mnt, work) = (
+            env_path("STORE_IO_FLUSH_MNT"),
+            env_path("STORE_IO_FLUSH_WORK"),
+        );
+        let entries = read_log(&log);
+        let base_path = work.join("rename-base.img");
+        let base = std::fs::File::create(&base_path).unwrap();
+        base.set_len(size).unwrap();
+        // The way, the round, and whether it is under way.
+        let mut now: Option<(usize, u8, bool)> = None;
+        let mut rows: BTreeMap<(usize, String), u32> = BTreeMap::new();
+        for (n, e) in entries.iter().enumerate() {
+            apply(&log, &base, e);
+            if let Some(m) = e.mark.as_deref() {
+                if m == "rn-end" {
+                    break;
+                }
+                let p: Vec<&str> = m.split('-').collect();
+                if p[0] == "rn" {
+                    now = Some((p[1].parse().unwrap(), p[2].parse().unwrap(), p[3] == "try"));
+                }
+                continue;
+            }
+            let Some((w, round, true)) = now else {
+                continue;
+            };
+            if !journal(&log, e) {
+                continue;
+            }
+            let state = State {
+                log: &log,
+                log_path: &log_path,
+                base: &base_path,
+                extra: &[],
+                fs: "ntfs",
+                mnt: &mnt,
+                work: &work,
+                name: "rename-state",
+            };
+            let mut found = (None, None);
+            stack::with_state(&state, |mnt| {
+                let sub = mnt.join(format!("w{w}"));
+                found = (version(&sub.join("f")), version(&sub.join("f.tmp")));
+                Ok(())
+            })
+            .unwrap();
+            let (old, new) = (round.to_string(), (round + 1).to_string());
+            let name = |v: &Option<String>| match v {
+                None => "gone".to_owned(),
+                Some(v) if *v == old => "old".to_owned(),
+                Some(v) if *v == new => "new".to_owned(),
+                Some(v) => v.clone(),
+            };
+            let row = format!("file {}, temporary {}", name(&found.0), name(&found.1));
+            if found.0.is_none() {
+                eprintln!("entry {n}, {}, round {round}: {row}", WAYS[w].0);
+            }
+            *rows.entry((w, row)).or_default() += 1;
+        }
+        eprintln!("### A file renamed over on NTFS, after each write of the journal");
+        for ((w, row), n) in &rows {
+            eprintln!("| {} | {row} | {n} |", WAYS[*w].0);
+        }
+    }
+
+    fn journal(log: &std::fs::File, e: &Entry) -> bool {
+        let mut first = [0; 4];
+        e.len > 0 && {
+            stack::read_at(log, &mut first, e.data);
+            first == *b"RCRD"
+        }
+    }
+}

@@ -5,8 +5,9 @@
 # Starts the iSCSI service, adds a disk and formats it: for a CI machine, never
 # for one somebody uses. Refuses to run outside GitHub Actions.
 param(
-    # The workload: store, files, or probe (flush sharing).
-    [Parameter(Mandatory)][ValidateSet('store', 'files', 'probe')][string]$Work,
+    # The workload: store, files, probe (flush sharing), or
+    # rename (what a rename over a file leaves).
+    [Parameter(Mandatory)][ValidateSet('store', 'files', 'probe', 'rename')][string]$Work,
     # At most this many states of each run of cached writes.
     [int]$Subsets = 16,
     [int]$Mib = 512
@@ -70,10 +71,10 @@ try {
 
     $env:STORE_IO_CRASH_DM = $control
     $env:STORE_IO_CRASH_DISK = "$n"
-    if ($Work -eq 'probe') {
+    if ($Work -in 'probe', 'rename') {
         $env:STORE_IO_FLUSH_DM = $control
         $env:STORE_IO_FLUSH_DIR = 'S:\'
-        Phase flush_probe_write
+        Phase $(if ($Work -eq 'probe') { 'flush_probe_write' } else { 'renames::rename_probe_write' })
     } else {
         $env:STORE_IO_CRASH_DIR = 'S:\'
         $env:STORE_IO_CRASH_ACKS = "$w\acks"
@@ -92,13 +93,13 @@ try {
         } | Group-Object | Sort-Object Count -Descending |
         Format-Table Count, Name -AutoSize | Out-Host
 
-    if ($Work -eq 'probe') {
+    if ($Work -in 'probe', 'rename') {
         $env:STORE_IO_FLUSH_LOG = "$w\log.img"
         $env:STORE_IO_FLUSH_SIZE = "$($Mib * 1MB)"
         $env:STORE_IO_FLUSH_MNT = 'S:\'
         $env:STORE_IO_FLUSH_WORK = $w
         $env:STORE_IO_FLUSH_FS = 'ntfs'
-        Phase flush_probe_replay
+        Phase $(if ($Work -eq 'probe') { 'flush_probe_replay' } else { 'renames::rename_probe_replay' })
     } else {
         $env:STORE_IO_CRASH_LOG = "$w\log.img"
         $env:STORE_IO_CRASH_SIZE = "$($Mib * 1MB)"

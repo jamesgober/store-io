@@ -19,7 +19,8 @@
   a file another handle or process had just removed: rarely, under load,
   the open meets the file in the instant its delete ends. It returns
   `NotFound`, as documented. Nothing was changed or lost by it, and a
-  second call gave the right answer. Every open of a file by name now looks
+  second call gave the right answer (0.7.1 and earlier reported it as
+  `DurabilityUnknown` and poisoned the handle). Every open of a file by name now looks
   the name up again there, up to 16 times in all and without waiting; a
   file that really refuses access is still reported at once as `AccessDenied`.
 

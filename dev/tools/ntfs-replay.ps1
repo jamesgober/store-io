@@ -108,22 +108,7 @@ try {
         $env:STORE_IO_CRASH_SUBSETS = "$Subsets"
         Phase crash_phase_replay
         "every state after $($clock.Elapsed.TotalSeconds) s"
-        try { Phase crash_phase_subsets } catch {
-            # What NTFS itself said of the states it mounted.
-            Get-WinEvent -MaxEvents 4000 -FilterHashtable @{ LogName = 'System'; ProviderName = 'Ntfs', 'Microsoft-Windows-Ntfs' } |
-                Where-Object Level -in 1, 2, 3 | Sort-Object TimeCreated |
-                Select-Object -Last 40 | ForEach-Object { "$($_.TimeCreated) $($_.Id) $($_.Message)" } | Out-Host
-            # Every write and flush as Windows sent it.
-            Get-Content "$w\trace.txt" | Where-Object { $_ -match '^scsi (2a|8a|35|91)(..)(.{8})' } | ForEach-Object {
-                $m = $Matches; $how = $_ -replace '^.*; ', ''
-                if ($m[1] -in '35', '91') { "flush $($m[2]) ($how)" } else {
-                    $_ -match 'expects (\d+)' | Out-Null
-                    $fua = if ([Convert]::ToInt32($m[2], 16) -band 8) { ' durable' } else { '' }
-                    "write $([Convert]::ToInt64($m[3], 16) * 512)+$($Matches[1])$fua ($how)"
-                }
-            } | Out-Host
-            throw
-        }
+        Phase crash_phase_subsets
     }
     "over after $($clock.Elapsed.TotalSeconds) s"
 } finally {

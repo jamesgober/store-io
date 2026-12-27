@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        work: [files, store]
+        work: [store, files, probe]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable

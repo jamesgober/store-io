@@ -274,7 +274,7 @@ A receipt **proves**:
 A receipt **does not** prove:
 
 - **More than the class.** `FlushRequired` relies on the device honouring flushes; `PowerSafe` relies on the device's power-loss protection as reported by its own evidence, or as shown by a power-cut certificate on store-io's list (none yet). An `Overridden` receipt proves only that the most conservative primitive was issued.
-- **That the bytes are correct.** store-io does not frame or checksum caller data. Your records need their own length and checksum, and the region generation if you recycle.
+- **That the bytes are correct.** In append regions, page regions and the files of a `Directory`, store-io does not frame or checksum caller data: an old or foreign page there is returned as it is (slots and shadow regions are checked, each in its way: [the guide, section 3](./GUIDE.md#3-append-regions-and-page-regions)). Your records need their own length and checksum, and the region generation if you recycle.
 - **That the bytes stay readable.** Later media errors are reported by reads and scans (`Corruption(MediaError)`, `ScanItem::Unreadable`), never hidden.
 - **Anything about writes it does not cover.** A write that completed but was not yet covered by a receipt may be lost, or, if it overwrote a page in place, found torn after a crash. Writes of other regions, other generations and other opens are outside its scope, even when the same flush happened to make them durable.
 - **That the write was untorn.** `untorn()` is `false` on every receipt today (section 12).

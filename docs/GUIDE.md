@@ -95,6 +95,16 @@ A position belongs to one region and one generation of it: passing it to another
 
 ---
 
+**Which kind checks its bytes?** On every system and every drive:
+
+| Kind | store-io checks what it reads back | An old, foreign or damaged page there |
+|---|---|---|
+| Append region, page region, a file of a `Directory` | no | is returned as it is: finding it is up to you |
+| Slot ([section 6](#6-small-objects-slots-and-directory-files)) | yes | is never returned if damaged or foreign; the version before the last is, where the last one is lost, and `may_be_older()` says when that is possible |
+| Shadow region ([section 18](#18-shadow-paging-transactions-on-pages)) | yes, each page against the checksum its parent holds | is an error, also when the page is right in itself but older or from another place |
+
+So for pages, choose a shadow region if you want them checked. In the kinds of the first row, give each record or page a checksum of your own that also covers what makes it the current one: its place, and a number that grows with each write. A checksum of the bytes alone passes an old page.
+
 ## 4. Durable now, or batched
 
 There are three ways to make writes durable. Each costs exactly what it says:

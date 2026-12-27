@@ -12,6 +12,18 @@
 //! directory synced only at `finish`, so a directory without a whole
 //! `regions.info` is never taken for a backup.
 //!
+//! **Lanes** (D-217, [`FileSinkOptions::lanes`]). Asked for, the export's
+//! bytes go to `lane-00.data`, `lane-01.data`, ... instead: every region's
+//! stream in stripes of 256 KiB, in turn over the lanes (format
+//! `exportlanes`, which places them), and `regions.info` is version 2. For
+//! NTFS, whose writes past a file's valid data are one at a time per file:
+//! the queue is then the platform's worker threads (`Owner::Pool`), and
+//! nothing is gathered (below). What the rest says of a region's file holds
+//! of its stripes: a write goes to one stripe, every write of a region is
+//! done before its end, no two regions share a write block (each stripe's
+//! room is rounded up to it), and a batch's sync flushes every lane written
+//! since the last.
+//!
 //! **What it is pushed is checked**, as a public type a caller may drive
 //! by hand or wrap: the calls in order (`begin`, then for each region
 //! `region`, its `data`, `end_region`, then `finish`), each region's info

@@ -195,6 +195,28 @@ write("export_info", "slots", info(False, [
     (info_record(b"none", 3, 1, 0, 0, 1, 0, 0, 0, 0, 0), 0),
 ]))
 
+# The same regions striped over three lanes (version 2, docs/FORMAT.md, E5):
+# the lanes' lengths counted stripe by stripe, as the document states it.
+def striped(plain, items, lanes, export_id, stripe_log2=18, align_log2=12):
+    ends, k = [0] * lanes, 0
+    for _, n in items:
+        for at in range(0, n, 1 << stripe_log2):
+            here = min(n - at, 1 << stripe_log2)
+            ends[k % lanes] += -(-here >> align_log2) << align_log2
+            k += 1
+    head = bytearray(plain[:64])
+    struct.pack_into("<H", head, 8, 2)
+    head[48:64] = export_id
+    section = struct.pack("<HBBI", lanes, stripe_log2, align_log2, 0)
+    section += b"".join(struct.pack("<Q", e) for e in ends)
+    body = bytes(head) + section + plain[64:-4]
+    return body + struct.pack("<I", crc32c(body))
+
+
+write("export_info", "striped", striped(
+    info(True, items, (9,), (3,), (1, 2), ((b"pages", 77),)), items, 3, b"an export's id.."))
+write("export_info", "striped-empty", striped(info(False, []), [], 16, bytes(range(1, 17))))
+
 # source_stamp: the source stamp (docs/FORMAT.md, Part IV): a whole copy of
 # a clean source, a lossy one, a format-1 source (meta_seq 0, never clean)
 # whose other volume slot is blank, and one whose other slot is damaged.

@@ -1356,8 +1356,9 @@ pub fn swap_into(
 }
 
 /// A sink writing an export into the existing, empty directory `dir`: one
-/// data file per region and a `regions.info` record, restorable only once
-/// the export returned `Ok`.
+/// data file per region (or, with [`FileSinkOptions::lanes`], every region
+/// striped over that many files) and a `regions.info` record, restorable
+/// only once the export returned `Ok`.
 ///
 /// ```no_run
 /// let store = store_io::Store::open("data/orders")?;

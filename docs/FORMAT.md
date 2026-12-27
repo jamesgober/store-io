@@ -1686,7 +1686,7 @@ A reader that wants to be stricter than store-io can add these checks; store-io 
 
 # Part III: The export record (`regions.info`)
 
-A file export (`FileSink`, from 0.6) writes a directory: one data file per exported region, holding the region's bytes as exported, and `regions.info`, the record described here, which says what each data file is and how to restore it. The data file of the region at position `i` of the record, counted from 0, is `region-` and `i` in decimal, at least five digits with leading zeros, then `.data`: `region-00000.data`, `region-00001.data`. `FileSource` reads the record back for `import`. The record is not part of a container and is never read by an open. Shadow regions (kind 4) are not exported: an export of a store that has one is refused unless it names other regions.
+A file export (`FileSink`, from 0.6) writes a directory: one data file per exported region, holding the region's bytes as exported, and `regions.info`, the record described here, which says what each data file is and how to restore it. The data file of the region at position `i` of the record, counted from 0, is `region-` and `i` in decimal, at least five digits with leading zeros, then `.data`: `region-00000.data`, `region-00001.data`. From 0.8 an export can instead stripe every region over several files, its lanes: `lane-` and the lane's number, two digits, then `.data`; its record is version 2, and E5 says what differs. `FileSource` reads the record back for `import`. The record is not part of a container and is never read by an open. Shadow regions (kind 4) are not exported: an export of a store that has one is refused unless it names other regions.
 
 ## E1. Layout
 
@@ -1695,6 +1695,7 @@ Integers are little-endian. The record is, in order:
 | Part | Size | Content |
 |---|---|---|
 | header | 64 | E2 |
+| lanes | version 1: none; version 2: 8 + 8 per lane | E5 |
 | omitted | `omitted_count` &times; 8 | u64 region ids of the entries the export left out (unavailable, or of a kind this version does not know), strictly ascending |
 | lost | `lost_count` &times; 4 | u32 indices of the source's lost table pages, strictly ascending |
 | stale | `stale_count` &times; 4 | u32 indices of its stale table pages, strictly ascending, none of them lost |
@@ -1707,7 +1708,7 @@ Integers are little-endian. The record is, in order:
 | Offset | Size | Type | Field | Meaning |
 |---|---|---|---|---|
 | 0 | 8 | bytes | `magic` | `SIOXINFO` |
-| 8 | 2 | u16 | `version` | `1` |
+| 8 | 2 | u16 | `version` | `1`: a data file per region; `2`: striped over lanes (E5) |
 | 10 | 2 | u16 | `flags` | bit 0 (`0x0001`): exported from a writable open (its regions read while in use); every other bit must be `0` |
 | 12 | 1 | u8 | `block_log2` | The source's block size as a power of two, `9` to `16` |
 | 13 | 3 | bytes | reserved | must be `0` |
@@ -1718,7 +1719,7 @@ Integers are little-endian. The record is, in order:
 | 36 | 4 | u32 | `lost_count` | |
 | 40 | 4 | u32 | `stale_count` | |
 | 44 | 4 | u32 | `verified_count` | |
-| 48 | 16 | bytes | reserved | must be `0` |
+| 48 | 16 | bytes | reserved; version 2: `export_id` | Version 1: must be `0`. Version 2: random, made for this export, never all `0`; also in the head of each of its lanes |
 
 ## E3. Region record (128 bytes)
 
@@ -1736,8 +1737,8 @@ Integers are little-endian. The record is, in order:
 | 72 | 8 | u64 | `durable_len` | An append region's durable length as exported, at most `data_size`; `0` unless `durable` |
 | 80 | 4 | u32 | `object_len` | A slot's committed object's length, `0` for an empty one; `0` unless `object` |
 | 84 | 4 | bytes | reserved | must be `0` |
-| 88 | 8 | u64 | `stream_len` | The length of its data file: a slot's `object_len`; an append region's `durable_len` when `durable` is set; else `data_size` |
-| 96 | 32 | bytes | reserved | must be `0` in version 1 |
+| 88 | 8 | u64 | `stream_len` | The length of its data file (version 2: of its bytes in the lanes): a slot's `object_len`; an append region's `durable_len` when `durable` is set; else `data_size` |
+| 96 | 32 | bytes | reserved | must be `0` in versions 1 and 2 |
 
 | `flags` bit | Name | Meaning |
 |---|---|---|
@@ -1747,7 +1748,7 @@ Integers are little-endian. The record is, in order:
 | 3 (`0x0008`) | superseded | Its bytes may be another region's: possibly superseded (section 15), or on a page that is Unconfirmed or possibly accepted while another page is one of those or Lost |
 | 4 (`0x0010`) | object | A slot with a committed object, an empty one included (clear: none committed); only on a slot |
 
-The record is followed by its span CRCs: one u32 CRC-32C per 1 MiB (2^20 bytes) of its data file, in order, the last covering what is left: `ceil(stream_len / 2^20)` of them, none for an empty file. A reader checks each span of a data file against its CRC as it reads it, whatever its read sizes.
+The record is followed by its span CRCs: one u32 CRC-32C per 1 MiB (2^20 bytes) of its data file (version 2: of its bytes in stream order, whichever lanes hold them), in order, the last covering what is left: `ceil(stream_len / 2^20)` of them, none for an empty region. A reader checks each span against its CRC as it reads it, whatever its read sizes.
 
 ## E4. Decoding
 
@@ -1755,10 +1756,10 @@ A reader takes nothing on trust. The checks, whose order decides only which fail
 
 1. It refuses a file longer than 1 GiB before reading it, and one shorter than the header and the CRC.
 2. It checks the magic and the version (a foreign file, or another version whose framing it does not know, is named as such), then the CRC over every byte before it.
-3. It checks the header's flags, `block_log2` and every reserved byte.
+3. It checks the header's flags, `block_log2` and every reserved byte, and in version 2 the lanes section (E5).
 4. It bounds each list by the bytes left before using its count, checks each verified name, and checks each list's order (above).
 5. For each region it decodes the record: the name by section 11's rules, a known kind and fill, no unknown flag, each reserved byte zero, `cap`, `durable_len` and `object_len` zero unless their flags say otherwise, and the fields agreeing with each other and the kind as the table above gives them. Then it bounds the region's span count by the bytes left.
-6. Nothing may follow the last region but the CRC.
+6. Nothing may follow the last region but the CRC. In version 2 the regions must fill the lanes exactly (E5).
 
 A record that passes has exactly one encoding: decoding and encoding it again gives the same bytes. What needs the whole record, or what the framing cannot say, is the restore's to check:
 
@@ -1766,7 +1767,7 @@ A record that passes has exactly one encoding: decoding and encoding it again gi
 - each region's `data_size`, and its `cap` when capped, is a multiple of the block size, its `object_len` is at most `B - 192`, and `2B` plus the larger of `cap` and `data_size` does not overflow;
 - each name is used once;
 - each verified name names a region copied in full, with its verified length at most that region's `stream_len`;
-- each data file is `stream_len` bytes long before its spans are checked;
+- each data file is `stream_len` bytes long before its spans are checked; in version 2, each lane is its length long and its head is right (E5) before any region is read;
 - `2B` plus each region's data, summed as for `total`, never passes `total`;
 - the target can hold the block size.
 
@@ -1774,7 +1775,44 @@ A record that passes has exactly one encoding: decoding and encoding it again gi
 
 A restore checks the counts, and the target's free space against `total`, before it creates anything. It then builds the store under a temporary name, and what fails later (the target's block size, a region's record, a span's CRC) leaves no store under the target's own name.
 
-Source: [`crates/store-io-format/src/exportinfo.rs`](../crates/store-io-format/src/exportinfo.rs); fuzz target `fuzz/fuzz_targets/export_info.rs`.
+## E5. An export striped over lanes (version 2, from 0.8)
+
+There is no file per region. The regions' bytes are in `lane-00.data` to `lane-NN.data`, 1 to 16 files. store-io writes this only when asked for (`FileSinkOptions::lanes`).
+
+The lanes section follows the header:
+
+| Offset | Size | Type | Field | Meaning |
+|---|---|---|---|---|
+| 0 | 2 | u16 | `lane_count` | `N`, `1` to `16` |
+| 2 | 1 | u8 | `stripe_log2` | The stripe `S` as a power of two, `16` to `20`; store-io writes `18` (256 KiB) |
+| 3 | 1 | u8 | `align_log2` | The alignment `A` as a power of two, `9` to `16`, at least `block_log2` |
+| 4 | 4 | bytes | reserved | must be `0` |
+| 8 | `N` &times; 8 | u64 | `lane_len` | Per lane, its length after its head: a multiple of `A`, at most 2^63 - 1 - 65536 |
+
+**Where a region's bytes are.** A region's `stream_len` bytes are cut into stripes of `S` from its own start, the last one of what is left; an empty region has none. The stripes of all the regions are numbered through in the record's order: `k` = 0 for the first stripe of the first region that has one, and on without a gap from region to region. Stripe `k` is in lane `k mod N`, at that lane's end so far, which then moves on by the stripe's length rounded up to `A`. The first stripe in a lane is at 65536, right after its head. So the places follow from the regions' lengths. At the end every lane's end must be 65536 plus its `lane_len` exactly, which is also its file's length. The bytes between a stripe and the next multiple of `A` are written as `0`; no CRC covers them and a reader does not look at them.
+
+In other words, with `f` the number of stripes of the regions before it, modulo `N`, and `E` the lanes' ends then, byte `x` of a region is stripe `i = floor(x / S)` of it, in lane `(f + i) mod N`, at `E[lane] + floor(i / N) * S + x mod S`.
+
+**A lane's head** (65536 bytes at its start):
+
+| Offset | Size | Type | Field | Meaning |
+|---|---|---|---|---|
+| 0 | 8 | bytes | `magic` | `SIOXLANE` |
+| 8 | 2 | u16 | `version` | `1` |
+| 10 | 2 | u16 | `lane` | Its number, from `0` |
+| 12 | 2 | u16 | `lane_count` | As in `regions.info` |
+| 14 | 2 | bytes | reserved | must be `0` |
+| 16 | 16 | bytes | `export_id` | As in `regions.info` |
+| 32 | 65500 | bytes | reserved | must be `0` |
+| 65532 | 4 | u32 | `crc` | CRC-32C of every byte before it |
+
+A reader checks every field, so a lane of another export, or two exchanged, are refused before a byte of a region is used. A head whose CRC is right and whose version is not known is one of a newer store-io (`Unsupported(FormatVersion)`).
+
+**What a writer keeps to.** `regions.info` is written only once every lane and its name are durable. No two regions share a block of `A` bytes, so with `A` at least the device's block, bytes flushed for one region are never written again for another.
+
+Readers before 0.7.1 answer version 2 with `Corruption(Metadata)`, 0.7.1 with `Unsupported(FormatVersion)`.
+
+Source: [`crates/store-io-format/src/exportinfo.rs`](../crates/store-io-format/src/exportinfo.rs) and [`exportlanes.rs`](../crates/store-io-format/src/exportlanes.rs); fuzz target `fuzz/fuzz_targets/export_info.rs`.
 
 ---
 

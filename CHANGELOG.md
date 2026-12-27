@@ -28,6 +28,18 @@
   A copy or import that succeeds removes it. The cost: two more directory
   syncs a call. If the mark cannot be made durable the call ends with
   `Io` and nothing is renamed.
+- Engine and facade: **an export to files can stripe every region over
+  several of them**, `FileSinkOptions::with_lanes(n)`, 1 to 16. NTFS writes
+  a new file one write at a time, so an export of one file at a time keeps
+  a device at one write in flight; several files are written at once. The
+  default stays one data file per region, on every system. With lanes
+  `regions.info` is version 2 ([FORMAT, E5](./docs/FORMAT.md)): 0.8 reads
+  both, 0.7.1 answers it `Unsupported(FormatVersion)`, and older versions
+  `Corruption(Metadata)`.
+- Windows: a queue of `Owner::Pool` runs its operations on worker threads
+  of its own, each file's one at a time in submit order, different files'
+  at once (it was taken as `Owner::Thread`). An export with lanes on NTFS
+  or ReFS writes through one.
 
 ### Changed
 

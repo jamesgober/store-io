@@ -1473,11 +1473,21 @@ mod tests {
         if !std::path::Path::new(fuzz).join("seeds.py").exists() {
             return;
         }
-        for (seed, regions) in [("three-regions", 3), ("empty", 0), ("slots", 2)] {
+        let seeds = [
+            ("three-regions", 3, 0),
+            ("empty", 0, 0),
+            ("slots", 2, 0),
+            // Made by the format document's rule, not by this crate's.
+            ("striped", 3, 3),
+            ("striped-empty", 0, 16),
+        ];
+        for (seed, regions, lanes) in seeds {
             let path = format!("{fuzz}/corpus/export_info/{seed}");
             let b = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
             let info = decode(&b).unwrap_or_else(|e| panic!("{seed}: {e}"));
             assert_eq!(info.regions().count(), regions, "{seed}");
+            let got = info.lanes.map_or(0, |l| l.lens().len());
+            assert_eq!(got, lanes, "{seed}");
             let mut again = vec![0u8; b.len()];
             assert_eq!(encode_into(&info, &mut again).unwrap(), b.len());
             assert_eq!(again, b, "{seed}");

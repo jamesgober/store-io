@@ -277,9 +277,11 @@ impl core::fmt::Display for CopyProblem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CheckLimit {
-    /// The store is of format 1, which records neither a clean close nor
-    /// an older version served for a damaged newer one: check what matters
-    /// in it against your own records.
+    /// The store is of format 1, which records no clean close, and whose
+    /// report does not name an older version of its table or of a region's
+    /// header served for a damaged newer one (a slot's handle does:
+    /// [`Slot::may_be_older`](crate::Slot::may_be_older)): check what
+    /// matters in it against your own records.
     #[non_exhaustive]
     Format1 {
         /// Which store.
@@ -313,7 +315,7 @@ impl core::fmt::Display for CheckLimit {
         match self {
             Self::Format1 { side } => write!(
                 f,
-                "the {side} is of format 1, which does not say when it serves an older version for a damaged newer one"
+                "the {side} is of format 1, whose report does not say when it serves an older version for a damaged newer one"
             ),
             Self::SharedBlocks => write!(
                 f,

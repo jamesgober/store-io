@@ -27,7 +27,10 @@ const USAGE: &str = "usage:
                           --accept-stale-pages copies a store whose table is
                           damaged (frozen, or with unavailable regions) as far
                           as it can, and lists what it left out or could not
-                          verify (exit status 3 when it lists anything)
+                          verify;
+                          any copy lists the slots that may hold an older
+                          version than the last one committed;
+                          exit status 3, the copy made, when it lists anything
   store-io check <copy> <source>
                           compare the copy in <copy> with the store in <source>
                           it was made from, every byte, changing neither:

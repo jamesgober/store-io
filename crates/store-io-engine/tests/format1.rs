@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 mod format2_util;
 
-use store_io_core::error::{Capability, Error};
+use store_io_core::error::{Capability, CorruptionKind, Error};
 use store_io_engine::{CONTAINER, CopyOptions, Store, StoreOptions, Unavailable, copy_store};
 use store_io_format::crc32c::crc32c;
 use store_io_format::meta::{RegionMeta, RegionState};
@@ -173,6 +173,50 @@ fn test_a_format_1_slot_says_when_it_may_be_older() {
         let older: &[String] = if newest { &["m".into()] } else { &[] };
         assert_eq!(r.maybe_older, older);
     }
+}
+
+/// A read of the table or of a slot's header that fails once is made again:
+/// no region is missing, a healthy slot does not say that it may be older,
+/// and the report counts it.
+#[test]
+fn test_a_format_1_metadata_read_that_fails_once_is_made_again() {
+    let (mut retried, mut refused) = (0, 0);
+    for k in 1..=12u64 {
+        let p = SimPlatform::new(SimConfig::volatile(1360));
+        let o = opts().with_container_format(FORMAT_1);
+        let s = Store::create(p.clone(), Path::new(DIR), o).unwrap();
+        let slot = s.provision_slot("m").unwrap();
+        slot.commit(b"version one").unwrap();
+        slot.commit(b"version two").unwrap();
+        drop((slot, s));
+        p.with_world(|w| {
+            let n = w.reads() + k;
+            w.faults_mut().fail_read = Some((n, 5));
+        });
+        let s = match Store::open_readonly(p, Path::new(DIR), opts()) {
+            Ok(s) => s,
+            // The volume record's own read: the open says so, to be tried
+            // again.
+            Err(e) => {
+                let media = matches!(
+                    e,
+                    Error::Corruption {
+                        kind: CorruptionKind::MediaError,
+                        ..
+                    }
+                );
+                assert!(media, "read {k}: {e:?}");
+                refused += 1;
+                continue;
+            }
+        };
+        let slot = s.slot("m").unwrap();
+        assert_eq!(slot.read().unwrap().as_deref(), Some(&b"version two"[..]));
+        assert!(!slot.may_be_older(), "read {k}");
+        retried += s.report().metadata.retried_reads;
+    }
+    assert_eq!(retried, 4, "both copies of the table and of the header");
+    assert!(refused <= 3, "{refused} opens refused");
 }
 
 /// A format-1 region whose header slot is valid but says the wrong thing

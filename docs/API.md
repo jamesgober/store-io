@@ -143,7 +143,7 @@ On a one-node machine placement binds to the only node, which changes nothing: n
 | `recycle() -> Result<AppendRegion>` | Starts the next generation with its append position at 0; returns its handle. |
 | `release(self) -> Result<()>` | Gives the region's space back. |
 | `generation() -> Generation` | The generation this handle writes. |
-| `tail() -> Option<u64>`, `durable_through() -> Option<u64>` | Where the next append starts, and the offset before which every byte is durable. `None`: not known, after a reopen until `resume_at`, and always on a read-only open. An empty region whose position is known says `Some(0)`. `None` too through a handle from before a recycle or a release. |
+| `tail() -> Option<u64>`, `durable_through() -> Option<u64>` | Where the next append starts, and the offset before which every byte is durable. `None`: not known, after a reopen until `resume_at`, and always on a read-only open. An empty region whose position is known says `Some(0)`. `None` too through a handle from before a recycle or a release, and while either is under way, one then refused included. |
 | `size()`, `capacity()`, `block_size()` | The data area's size as provisioned or grown (not how much was written), how far it grows without new space, the block size. |
 | `set_force_data_sync(bool)`, `force_data_sync()` | Every barrier on the region issues a data sync, even on a power-safe store (also on page regions and slots). Runtime only: set it again after each open. |
 
@@ -216,7 +216,7 @@ While any handle lives, the region refuses every other way to move its tail: `ap
 | Item | Description |
 |---|---|
 | `commit(&[u8]) -> Result<DurableReceipt>` | Commits a new version: one block write, one barrier. |
-| `read() -> Result<Option<Vec<u8>>>` | The current version, or `None` if none was ever committed. `Corruption(Metadata)` for a header that does not decode. |
+| `read() -> Result<Option<Vec<u8>>>` | The current version, or `None` if none was ever committed. After a crash or damage it may be an older one, or `None` where the first was lost: `may_be_older()`. `Corruption(Metadata)` for a header that does not decode. |
 | `may_be_older() -> bool` | Whether a newer version than `read` gives may have been committed and lost: the other copy is damaged or blank, and nothing shows it was the older one; or a commit through this open ended `DurabilityUnknown`. A crash during a commit that gave no receipt looks the same as damage to one that had it, so it does not say that anything was lost: keep a version number of your own in the object and compare it with your records (a receipt's generation is used again after a lost commit). False after the next commit, whichever handle made it: ask before you read. One loss it cannot see: a slot's very first commit whose block reads back as zeros. |
 | `capacity() -> usize` | The largest payload: the block size less 192 bytes of headers (3,904 bytes at 4 KiB; a format-1 slot, less 176), and at most about 64 KiB whatever the block size. |
 
@@ -397,7 +397,8 @@ store-io info <store>   a store's report, regions and space (read-only)
 store-io copy [--override-refusal] [--accept-stale-pages] <old> <new>
                         copy the store in <old> into a new format-2 store in <new>
                         (--accept-stale-pages: a damaged table copied as far as it
-                        can be; exit status 3 when it lists what it could not vouch for)
+                        can be; any copy: exit status 3, the copy made, when it lists
+                        what it could not vouch for)
 store-io check <copy> <source>
                         compare a copy with the store it was made from, changing
                         neither (exit status 3 when it is not complete; what it

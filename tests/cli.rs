@@ -62,6 +62,44 @@ fn cli(args: &[&str]) -> (bool, String, String) {
     )
 }
 
+/// A copy is made of a store whose slot's newest version is damaged, and
+/// says so: the slot named, exit status 3.
+#[test]
+fn test_copy_names_a_slot_that_may_be_older() {
+    let t = TempDir::new("copy-older");
+    let probe = store_io::probe(t.path()).unwrap();
+    let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
+    let opts = StoreOptions::default().with_trust(Trust::default().with_override_refusal(refused));
+    let (old, new) = (t.path().join("old"), t.path().join("new"));
+    {
+        let s = Store::create(&old, opts).unwrap();
+        let slot = s.provision_slot("manifest").unwrap();
+        for v in ["version one", "version two"] {
+            let _r = slot.commit(v.as_bytes()).unwrap();
+        }
+    }
+    let file = old.join("store.sio");
+    let mut b = std::fs::read(&file).unwrap();
+    let at = b.windows(11).position(|w| w == b"version two").unwrap() / 4096 * 4096;
+    b[at + 100] ^= 0x5a;
+    std::fs::write(&file, b).unwrap();
+    let mut args = vec!["copy"];
+    if refused {
+        args.push("--override-refusal");
+    }
+    args.extend([old.to_str().unwrap(), new.to_str().unwrap()]);
+    let out = Command::new(env!("CARGO_BIN_EXE_store-io"))
+        .args(&args)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(stdout.contains("possibly older: slot manifest"), "{stdout}");
+    let s = Store::open_readonly(&new).unwrap();
+    let read = s.slot("manifest").unwrap().read().unwrap();
+    assert_eq!(read.as_deref(), Some(&b"version one"[..]));
+}
+
 #[test]
 fn test_copy_copies_a_store_and_refuses_a_second_time() {
     let t = TempDir::new("copy");

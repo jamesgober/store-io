@@ -615,7 +615,7 @@ Every usable region is copied by its data size. A region of a stale page is copi
 - `stale_pages`: each one's newest commit is given up in the copy too.
 - `lost_pages`: their regions are unknown, none copied.
 - `omitted`: the entries left out (the source's report says why).
-- `maybe_older` (any copy): the slots whose object may be older than the last one committed, because the source's newest copy is damaged. The copy's slot holds a new commit and does not say so again.
+- `maybe_older` (any copy): the slots whose object may be older than the last one committed, because its other copy in the source does not read (damage, or a commit cut short that never returned). The copy's slot holds a new commit and does not say so again.
 - `superseded`: the regions that may hold another region's bytes. The source served them read-only; in the copy they are writable, so check them against your own records.
 
 Which way: a damaged header with nothing stale is (1); a page torn by a crash, where you accept losing its last commit, is (2), then (1) for what it leaves unavailable; anything with a lost page, or that (1) and (2) refuse, is (3). Keep the old store until you have checked the result.

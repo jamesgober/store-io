@@ -318,4 +318,36 @@ mod tests {
             assert!(bad(read(&h)), "format {format}: a payload cut short");
         }
     }
+
+    /// The store poisoned by another call while a commit's block is on its
+    /// way: the block may be there, so the commit's fate is unknown and the
+    /// slot may be older. A commit refused after that wrote nothing.
+    #[test]
+    fn test_a_commit_overtaken_by_a_failure_is_in_doubt() {
+        use store_io_core::error::{FirstCause, Op};
+        let p = SimPlatform::new(SimConfig::volatile(9110));
+        let s = Store::create(p.clone(), Path::new("/s"), StoreOptions::default()).unwrap();
+        let (slot, other) = (
+            s.provision_slot("m").unwrap(),
+            s.provision_slot("o").unwrap(),
+        );
+        let _r = slot.commit(b"one").unwrap();
+        let _r = other.commit(b"one").unwrap();
+        let inner = std::sync::Arc::downgrade(&s.inner);
+        p.with_world(|w| {
+            w.set_submit_probe(Some(std::sync::Arc::new(move || {
+                if let Some(s) = inner.upgrade() {
+                    s.domain.poison(FirstCause::new(Some(Op::FlushData), None));
+                }
+            })));
+        });
+        let e = slot.commit(b"two").unwrap_err();
+        assert!(matches!(e, Error::DurabilityUnknown { .. }), "{e:?}");
+        p.with_world(|w| w.set_submit_probe(None));
+        assert_eq!(slot.read(), Ok(Some(b"one".to_vec())));
+        assert!(slot.may_be_older());
+        let e = other.commit(b"two").unwrap_err();
+        assert!(matches!(e, Error::Poisoned { .. }), "{e:?}");
+        assert!(!other.may_be_older());
+    }
 }

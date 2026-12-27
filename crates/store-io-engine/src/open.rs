@@ -25,6 +25,7 @@ use crate::layout::Layout;
 use crate::slots::{PairRead, read_pair};
 use crate::space::Accounting;
 use crate::store::*;
+use crate::v2::read_retried;
 
 impl<P: Platform> Store<P>
 where
@@ -233,7 +234,10 @@ where
         };
         let tat = pair_table(volume, &layout);
         let mut q = queues.get(0);
-        let table_pair = read_pair(&mut q, &file, &pool, &tat)?;
+        // A read that failed is made again: the copy it was of may be the
+        // newest, and nothing in this format says that an older one is served.
+        let mut retried_reads = 0;
+        let table_pair = read_retried(&mut q, &file, &pool, &tat, &mut retried_reads)?;
         let table_bytes = winner_payload(&table_pair)?;
         let table = decode_table(&table_bytes, layout.block()).map_err(|_| corrupt())?;
         let next_region_id = table.next_region_id;
@@ -264,7 +268,7 @@ where
                 continue;
             }
             let at = pair_region(volume, &layout, e);
-            let header = read_pair(&mut q, &file, &pool, &at)?;
+            let header = read_retried(&mut q, &file, &pool, &at, &mut retried_reads)?;
             let (Some(bytes), Some((_, info))) =
                 (header.payload.clone(), header.report.winner_info())
             else {
@@ -351,7 +355,10 @@ where
             io: platform.io_path(),
             unavailable,
             format: store_io_format::slot::FORMAT_1,
-            metadata: MetadataReport::default(),
+            metadata: MetadataReport {
+                retried_reads,
+                ..MetadataReport::default()
+            },
             flushes_in_flight: 1,
             shared_bytes,
         };

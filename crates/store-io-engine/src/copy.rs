@@ -1016,8 +1016,11 @@ where
             .header
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Under the header lock: what is said of this object.
-        let maybe_older = r.maybe_older.load(std::sync::atomic::Ordering::Acquire);
+        // Under the header lock: what is said of this object. (Another
+        // region's header holds none: what a recycle or growth cut short
+        // left there is the open's to report.)
+        let maybe_older =
+            r.kind == RegionKind::Slot && r.maybe_older.load(std::sync::atomic::Ordering::Acquire);
         let header = header.clone();
         if r.gate.live().is_err() {
             return Err(refused(NotWrittenCause::StaleGeneration, Some(r.id)));

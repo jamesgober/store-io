@@ -994,12 +994,11 @@ where
         let r = &f.source;
         r.gate.live().map_err(|why| retired_error(why, r))?;
         let id = Some(r.id);
+        let mut maybe_older = false;
         let (durable_len, object, part) = match (f.kind, &f.full) {
             (RegionKind::Slot, _) => {
-                let (object, maybe_older) = self.object_at_turn(r, block)?;
-                if maybe_older {
-                    report.maybe_older.push(f.name.clone());
-                }
+                let object;
+                (object, maybe_older) = self.object_at_turn(r, block)?;
                 (None, object, None)
             }
             // By container offset: its capacity's runs, then its extra
@@ -1061,7 +1060,11 @@ where
         if let Some((len, loc)) = part {
             self.export_bytes(r, len, loc, stream, sink, report)?;
         }
-        sink.end_region().map_err(sunk(id))
+        sink.end_region().map_err(sunk(id))?;
+        if maybe_older {
+            report.maybe_older.push(f.name.clone());
+        }
+        Ok(())
     }
 
     /// Streams `[0, len)` of `r` (read as `loc` places it) to the sink.

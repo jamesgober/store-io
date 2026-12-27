@@ -72,6 +72,26 @@ fn test_recycle_moves_the_region_generation_on() {
     audit(&p);
 }
 
+/// What a recycle cut short left in a log's header is no slot's older
+/// object: a copy does not list it.
+#[test]
+fn test_a_torn_recycle_is_no_older_slot_in_a_copy() {
+    let p = fresh(1090);
+    let s = open(&p);
+    let log = s.provision_append_region("log", CAP).unwrap();
+    drop(log.recycle().unwrap());
+    crash_open(&p, s);
+    let at = (BASE + B) as usize;
+    let mut b = media(&p)[at..at + B as usize].to_vec();
+    b[100] ^= 0x5a;
+    put(&p, BASE + B, &b);
+    let to = std::path::Path::new("/copy");
+    let o = store_io_engine::CopyOptions::default().with_store(opts());
+    let r = store_io_engine::copy_store(p, std::path::Path::new(DIR), to, o).unwrap();
+    assert_eq!(r.regions, 1);
+    assert!(r.maybe_older.is_empty(), "{:?}", r.maybe_older);
+}
+
 /// Recycle writes exactly the entry's extents (an extra one, left by a
 /// growth cut short, is dropped) and keeps the may-ignore flags, fill and
 /// key.

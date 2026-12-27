@@ -643,8 +643,8 @@ where
     /// region does not know where its data ends until [`Self::resume_at`]
     /// says so, and on a read-only open it never does: scan it to find the
     /// end. An empty region whose position is known says `Some(0)`. Nor is
-    /// it known through a handle from before a recycle or a release: take a
-    /// new one.
+    /// it known through a handle from before a recycle or a release (take a
+    /// new one), nor while either is under way, one then refused included.
     #[must_use]
     pub fn tail(&self) -> Option<u64> {
         self.known_frontier()
@@ -712,7 +712,12 @@ where
             ));
         }
         // The durable prefix as of the call (R5.5).
-        let end = range.end.min(self.durable_through().unwrap_or(0));
+        let durable = self
+            .state
+            .frontier
+            .as_ref()
+            .map_or(0, crate::frontier::AppendFrontier::durable);
+        let end = range.end.min(durable);
         let start = range.start.min(end);
         Ok(crate::StreamRange::new(
             &self.store,

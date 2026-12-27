@@ -80,6 +80,16 @@
 - `DeviceFacts::capacity`: the disk's or namespace's size in bytes (Linux,
   Windows; 0 when unknown).
 
+### Fixed
+
+- A commit, recycle, release, growth or provisioning whose header was
+  already written when another call's flush failed returns
+  `DurabilityUnknown`. It returned `Poisoned`, which says that nothing was
+  written.
+- Format 1: a read of the region table or of a region's header that fails
+  once is made again, as in format 2. One failed read could show the store
+  as an older table had it, a region made since missing.
+
 ## [0.8.1] - 2026-12-27
 
 ### Fixed

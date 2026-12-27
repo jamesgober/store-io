@@ -1012,7 +1012,7 @@ pub(crate) fn durable_write<P: Platform>(
     policy: &Policy,
     domain: &Domain,
 ) -> Result<(Written, u64), Error> {
-    durable_write_fated::<P>(q, file, pool, at, next, policy, domain).map_err(WriteFate::error)
+    durable_write_fated::<P>(q, file, pool, at, next, policy, domain).map_err(WriteFate::fate_error)
 }
 
 /// How a [`durable_write_fated`] failed: before its slot write reached the
@@ -1029,16 +1029,9 @@ pub(crate) enum WriteFate {
 }
 
 impl WriteFate {
-    /// The error as [`durable_write`] returns it.
-    pub(crate) fn error(self) -> Error {
-        match self {
-            Self::Refused(e) | Self::Unknown(e) => e,
-        }
-    }
-
-    /// The error for a caller that must report the slot's fate: an
-    /// unknown fate is always `DurabilityUnknown` (a barrier that found
-    /// the store poisoned meanwhile included).
+    /// The error to return: an unknown fate is always `DurabilityUnknown`
+    /// (a barrier that found the store poisoned meanwhile included), never
+    /// `Poisoned`, which says that nothing was written.
     pub(crate) fn fate_error(self) -> Error {
         match self {
             Self::Refused(e) => e,

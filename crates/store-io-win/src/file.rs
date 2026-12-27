@@ -40,9 +40,12 @@ static NEXT_FILE_ID: AtomicU64 = AtomicU64::new(1);
 /// What a queue does a file's I/O through: a handle of the queue's own (a
 /// file object belongs to one completion port), and the file's flush
 /// handle. The file owns it ([`FileInner::queues`]); a queue holds it only
-/// while an operation of its own is in the kernel. So nothing keeps a file
-/// open that its opener let go.
+/// while an operation of its own is under way, until its completion is
+/// reaped. So no queue keeps a file open for longer than that once its
+/// opener let go. On cache lines of its own: every operation counts a
+/// reference here, and the queues of one file are used by many threads.
 #[derive(Debug)]
+#[repr(align(128))]
 pub(crate) struct QueueFile {
     pub(crate) handle: Handle,
     /// The file's synchronous flush handle (never the overlapped one above:

@@ -500,7 +500,7 @@ pub enum Error {
     /// and are durable, then the next was refused for `cause` before it
     /// changed anything, and no later one was tried. This call poisoned
     /// nothing. Today only `Directory::replace_batch` returns it, when a
-    /// rename meets a name another handle is removing (`NameBusy`, Windows)
+    /// rename meets a name another handle holds (`NameBusy`, Windows)
     /// after `done` renames, which it flushes first.
     ///
     /// Not `NotWritten`: `done` targets changed, so the batch is not
@@ -612,7 +612,7 @@ impl fmt::Display for Error {
                 what: Capability::FormatVersion,
             } => write!(
                 f,
-                "unsupported: FormatVersion (a newer on-disk format, or a format-1 store \
+                "unsupported: FormatVersion (a store or an export of a newer format, or a format-1 store \
                  opened for writing: format 1 is read-only; copy it to format 2 with \
                  copy_store or `store-io copy`)"
             ),

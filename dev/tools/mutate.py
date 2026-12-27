@@ -2788,14 +2788,14 @@ M = [
  (SWAP_SRC, '            finish(p, &sdir, &cdir, &stamp_name)?;\n            return Ok(report(true));\n        }\n        (Some(c)', '            finish(p, &sdir, &cdir, &stamp_name)?;\n            return Ok(report(false));\n        }\n        (Some(c)', SWAPT),
  (SWAP_SRC, '            p.unlink(&cdir, &container)\n                .map_err(|raw| io(Op::Unlink, raw))?;\n', '            let _ = &container;\n', SWAPT),
  (SWAP_SRC, '        (Some(c), Some(s)) if c == s => {', '        (Some(c), Some(s)) if c == s && false => {', SWAPT),
- (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;', 'locked_container(p, &cdir, &container, FileMode::ReadWrite, true)?;', SWAPT),
- (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;', 'locked_container(p, &cdir, &container, FileMode::ReadOnly, false)?;', SWAPT),
+ (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, &cdir, &container, FileMode::ReadWrite, true).map_err(held)?;', SWAPT),
+ (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, &cdir, &container, FileMode::ReadOnly, false).map_err(held)?;', SWAPT),
  (SWAP_SRC, '        generation: stamp.copy_generation,', '        generation: stamp.copy_generation + 1,', SWAPT),
  (SWAP_SRC, '        owner_generation: stamp.copy_owner_generation,', '        owner_generation: stamp.copy_owner_generation + 1,', SWAPT),
  (SWAP_SRC, '        clean: true,', '        clean: false,', SWAPT),
  (SWAP_SRC, '            generation: stamp.copy_other_generation,', '            generation: stamp.copy_other_generation + 1,', SWAPT),
  (SWAP_SRC, '    if c != closed_view(&stamp, &c) {', '    if false && c != closed_view(&stamp, &c) {', SWAPT),
- (SWAP_SRC, 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true)?;', 'locked_container(p, &sdir, &container, FileMode::ReadOnly, false)?;', SWAPT),
+ (SWAP_SRC, 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true).map_err(held)?;', 'locked_container(p, &sdir, &container, FileMode::ReadOnly, false).map_err(held)?;', SWAPT),
  (SWAP_SRC, '    if identity_at(p, &sdir, &container)? != Some(sid) || sid != stamped {', '    if sid != stamped {', SWAPT),
  (SWAP_SRC, '    if identity_at(p, &sdir, &container)? != Some(sid) || sid != stamped {', '    if identity_at(p, &sdir, &container)? != Some(sid) || (sid != stamped && false) {', SWAPT),
  (SWAP_SRC, '        volume: stamp.source_file_volume,', '        volume: stamp.source_file_volume ^ 1,', SWAPT),
@@ -3395,11 +3395,17 @@ M = [
  ('crates/store-io-core/src/errno.rs', '            OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0043,', '            OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0022,', ERRNO_T),
  # A queue's handles belong to the file, and a held name is busy.
  ('crates/store-io-win/src/queue.rs', '                    e.held = None;\n', '', ["-p", "store-io-win", "--test", "ntfs"]),
- ('crates/store-io-win/src/queue.rs', '                    e.held = Some(own);\n', '', ["-p", "store-io-win", "--test", "ntfs"]),
- ('crates/store-io-win/src/queue.rs', '            file.forget(&self.own);', '            let _ = (&file, &self.own);', WIN_LIB),
+ ('crates/store-io-win/src/queue.rs', '                    e.held = Some(own);\n', '                    e.held = Some(own).filter(|_| false);\n', ["-p", "store-io-win", "--test", "ntfs"]),
+ ('crates/store-io-win/src/queue.rs', '            file.forget(&self.own);', '            file.forget(&Weak::new());', WIN_LIB),
  ('crates/store-io-win/src/queue.rs', '            .or_else(|| self.own.upgrade())', '            .or_else(|| self.own.upgrade().filter(|_| false))', ["-p", "store-io-win", "--test", "ntfs"]),
  ('crates/store-io-win/src/queue.rs', '        self.held.is_none() && self.own.strong_count() == 0', '        self.held.is_none() && false', ["-p", "store-io-win", "--test", "ntfs"]),
  ('crates/store-io-win/src/file.rs', '                .position(|q| core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));', '                .position(|q| !core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));', WIN_LIB),
+ ('crates/store-io-engine/src/directory.rs', '            Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                return Err(not_written(', '            Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                return Err(not_written(', ["-p", "store-io", "--features", "engine", "--test", "native", "test_a_file_held_without"]),
+ ('crates/store-io-engine/src/swap.rs', '        Some(Err(raw)) if is_name_busy(raw) =>', '        Some(Err(raw)) if is_name_busy(raw) && false =>', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
+ ('crates/store-io-engine/src/file_source.rs', '            InfoError::Version => Error::unsupported(Capability::FormatVersion),', '            InfoError::Version if false => Error::unsupported(Capability::FormatVersion),', ["-p", "store-io-engine", "--test", "import"]),
+ ('crates/store-io-engine/src/swap.rs', '        } if is_name_busy(raw) => refused(NotWrittenCause::NameBusy),', '        } if is_name_busy(raw) && false => refused(NotWrittenCause::NameBusy),', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
+ (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
+ (SWAP_SRC, 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true).map_err(held)?;', 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true)?;', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
 ]
 
 def kill_stuck_tests():
@@ -3450,7 +3456,7 @@ def platform_of(f, pkgs):
         return "linux"
     if f.startswith("crates/store-io-posix/src/mac/"):
         return "darwin"
-    if f.startswith("crates/store-io-win/"):
+    if f.startswith("crates/store-io-win/") or "test_a_file_held_without" in pkgs:
         return "win32"
     # The POSIX backend's sources compile only there, whichever package's
     # tests an entry runs (a native suite of the root crate, say).

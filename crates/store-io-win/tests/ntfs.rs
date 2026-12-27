@@ -650,10 +650,22 @@ fn test_a_queue_lets_a_closed_file_go() {
         assert_eq!((q.open_files(), other.open_files()), (0, 0), "{n}");
         drop(alone(&n).unwrap());
     }
-    // Closed with writes under way.
+    // Closed with writes in the kernel: overwrites, which NTFS leaves
+    // pending (a write past the valid data length may finish inside its
+    // submit).
+    let mut pending = 0;
     for i in 0..200u64 {
-        let f = fx.p.create_file(&fx.dir, &name("w.sio")).unwrap();
-        fx.p.allocate(&f, 4 << 20).unwrap();
+        // A name of its own: a scanner may hold the last round's file.
+        let w = format!("w{i}.sio");
+        let f = fx.p.create_file(&fx.dir, &name(&w)).unwrap();
+        fx.p.allocate(&f, 4 * BLOCK as u64).unwrap();
+        for at in 0..4 {
+            let at = at * BLOCK as u64;
+            assert_eq!(
+                write_block(&mut other, &f, &fx.pool, at, 0xEE, false),
+                Ok(BLOCK)
+            );
+        }
         for at in 0..4 {
             let mut buf = fx.pool.take(BLOCK).unwrap();
             buf.as_mut_slice().fill(i as u8);
@@ -666,6 +678,7 @@ fn test_a_queue_lets_a_closed_file_go() {
             q.submit(op, at).unwrap();
         }
         drop(f);
+        pending += usize::from(q.kernel_pending() > 0);
         let mut out = CompletionBuf::with_capacity(4);
         while q.in_flight() > 0 {
             q.wait(1, &mut out).unwrap();
@@ -674,10 +687,11 @@ fn test_a_queue_lets_a_closed_file_go() {
             }
         }
         assert_eq!(q.open_files(), 0);
-        let seen = std::fs::read(fx.path.join("w.sio")).unwrap();
+        let seen = std::fs::read(fx.path.join(&w)).unwrap();
         assert!(seen[..4 * BLOCK].iter().all(|b| *b == i as u8));
-        fx.p.unlink(&fx.dir, &name("w.sio")).unwrap();
+        let _cleanup = fx.p.unlink(&fx.dir, &name(&w));
     }
+    assert!(pending > 0, "no file was closed with a write in the kernel");
     // The queue gone first: the file keeps none of its handles.
     let f = fx.p.create_file(&fx.dir, &name("q.sio")).unwrap();
     fx.p.allocate(&f, BLOCK as u64).unwrap();

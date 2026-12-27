@@ -502,7 +502,7 @@ impl<P: Platform> Directory<P> {
     /// anything reached the device (the target is untouched).
     /// `NotWritten(NameBusy)` (Windows) when another handle or process holds
     /// the name: the rename over it failed and changed nothing, the new
-    /// file is cleaned up, and the handle is not poisoned; replace again.
+    /// file is removed (best effort), and the handle is not poisoned; replace again.
     /// It has the file open without sharing deletes, or it is removing it:
     /// a removed name stays until the remover's handle closes, or
     /// on a volume without POSIX delete semantics until the file's last
@@ -1017,8 +1017,8 @@ impl<P: Platform> Directory<P> {
             Err(raw) if store_io_core::errno::is_not_found(raw) => {
                 return Err(Error::not_found(Named::Slot));
             }
-            // Open elsewhere without sharing deletes (Windows): the file
-            // was never opened for the delete, so nothing changed.
+            // Open elsewhere without sharing deletes (Windows): the open
+            // for the delete was refused, so nothing changed.
             Err(raw) if store_io_core::errno::is_name_busy(raw) => {
                 return Err(not_written(
                     NotWrittenCause::NameBusy,

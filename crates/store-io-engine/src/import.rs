@@ -151,7 +151,8 @@ fn sourced(call: &CallState, e: SinkError) -> Error {
 /// nothing renamed (but see `DurabilityUnknown` below): the source's errors (in `source`; a
 /// [`FileSource`](crate::FileSource)'s `Corruption(Metadata)` for a
 /// directory that is not a whole export or a span that does not match its
-/// CRC); `NotWritten(InvalidOptions)` for a header or region the target
+/// CRC, `Unsupported(FormatVersion)` for an export a newer store-io wrote
+/// in a layout this one does not read); `NotWritten(InvalidOptions)` for a header or region the target
 /// cannot take ([`RegionInfo::validate`], a name twice, sizes past the
 /// header's total), bytes out of order, short or long, or more or fewer
 /// regions than the header counts; `NotWritten(Misaligned)` if the target's

@@ -12,8 +12,8 @@
 //! the same file, and each reaps exactly its own completions. The per-file
 //! handle is created on a file's first use by a queue (a setup event, not a
 //! per-operation cost) and belongs to the file (`crate::file::QueueFile`):
-//! it closes with the file, at the latest when the queue's last operation on
-//! it completes, or when the queue drops or needs the entry for another
+//! it closes with the file, at the latest when the completion of the queue's
+//! last operation on it is reaped, or when the queue drops or needs the entry for another
 //! file. A handle kept longer would hold a replaced or removed file's blocks
 //! and refuse openers that do not share writes.
 //!

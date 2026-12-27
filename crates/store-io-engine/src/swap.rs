@@ -21,7 +21,7 @@
 
 use std::path::Path;
 
-use store_io_core::errno::{is_cross_device, is_not_found};
+use store_io_core::errno::{is_cross_device, is_name_busy, is_not_found};
 use store_io_core::error::{Capability, Error, ErrorContext, Named, NotWrittenCause, Op};
 use store_io_format::stamp::{self, Losses, OtherSlot, SourceStamp};
 use store_io_platform::{FileIdentity, FileMode, FileName, IoOp, Platform, QueueConfig};
@@ -113,7 +113,9 @@ impl SwapOptions {
 /// from the stamp, or an `expect` of another copy;
 /// `NotWritten(LossyCopy)` for losses not accepted; `Unsupported {
 /// Platform }` if the two directories are on different file systems or
-/// the platform cannot rename across them (nothing moved); `Io` for a
+/// the platform cannot rename across them (nothing moved);
+/// `NotWritten(NameBusy)` while another program has the source or the copy
+/// open without sharing deletes (Windows; nothing moved: run it again); `Io` for a
 /// failure before the rename (nothing moved), or while removing the
 /// copy's name or the stamp after it (the swap is made: run it again to
 /// finish); `DurabilityUnknown` if the rename or a directory sync after
@@ -192,14 +194,16 @@ pub fn swap_into<P: Platform>(
     }
 
     // The copy, locked exclusively, as it was closed.
-    let (copy, _copy_held) = locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;
+    let (copy, _copy_held) =
+        locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;
     let c = read_volume(p, &cdir, &copy)?;
     if c != closed_view(&stamp, &c) {
         return Err(refused(NotWrittenCause::SourceChanged));
     }
 
     // The source, locked shared: the file its name holds now, the stamp's.
-    let (source, _source_held) = locked_container(p, &sdir, &container, FileMode::ReadOnly, true)?;
+    let (source, _source_held) =
+        locked_container(p, &sdir, &container, FileMode::ReadOnly, true).map_err(held)?;
     let sid = p.file_identity(&source).map_err(|raw| io(Op::Open, raw))?;
     // The file it locked is the one its name holds (nothing renamed over it
     // before the lock), and the stamp's.
@@ -234,10 +238,24 @@ pub fn swap_into<P: Platform>(
         Some(Err(raw)) if is_cross_device(raw) => {
             return Err(Error::unsupported(Capability::Platform));
         }
+        // A program holds the source open without sharing deletes, or is
+        // removing it (Windows): nothing moved.
+        Some(Err(raw)) if is_name_busy(raw) => return Err(refused(NotWrittenCause::NameBusy)),
         Some(Err(raw)) => return Err(unknown(Op::Rename, raw)),
     }
     finish(p, &sdir, &cdir, &stamp_name)?;
     Ok(report(false))
+}
+
+/// An open refused because another program holds the file (Windows), before
+/// anything moved: busy, as the rename's own refusal is.
+fn held(e: Error) -> Error {
+    match e {
+        Error::Io {
+            op: Op::Open, raw, ..
+        } if is_name_busy(raw) => refused(NotWrittenCause::NameBusy),
+        e => e,
+    }
 }
 
 /// After the rename: the source's directory synced (the new store's name

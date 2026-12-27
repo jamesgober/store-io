@@ -31,19 +31,35 @@
 
 ### Fixed
 
-- Directory, Windows: `replace`, `replace_batch` and `remove` at a file
-  another program has open without sharing deletes changed nothing but
-  returned `DurabilityUnknown` and poisoned the handle. They now return
-  `NotWritten(NameBusy)` (a batch that already renamed some files,
-  `PartlyApplied`), the temporary files removed and the handle usable.
-- Windows: a queue kept its own handle to each of the last 64 files it
-  used until the queue closed. A `Directory` so held the replaced and
-  removed versions of its files, with their disk space, and refused other
-  programs that open a file without sharing writes. The handles now close
-  with the file. Containers were not affected: a store has one file.
 - CLI: `store-io copy` exited with 0 instead of 3 when its output was a
   pipe closed early (`| head`) and the copy had left something out. A
   closed pipe no longer ends a command or changes its exit status.
+
+## [0.7.1] - 2026-12-26
+
+### Fixed
+
+- Windows: a file that another program holds open without sharing deletes
+  (virus scanners, indexers and backup tools do so for a moment) stopped
+  `Directory::replace`, `replace_batch` and `remove` with
+  `DurabilityUnknown` and poisoned the handle, though nothing had changed.
+  They now return `NotWritten(NameBusy)` (a batch that already renamed some
+  files, `PartlyApplied`): nothing was changed, the temporary files are
+  removed (best effort) and the handle stays usable. Call again after a
+  moment; store-io does not retry by itself. `swap_into` had the same
+  fault without a handle to poison, and answers the same for the old store
+  or the copy so held: nothing moved, run it again. In every version from
+  0.3.0 (`swap_into` from 0.6.3).
+- Windows: a queue kept its own handle to up to 64 of the files it used
+  until the queue closed. A `Directory` so held replaced and removed
+  versions of its files, with their disk space, and refused other programs
+  that open a file without sharing writes; a `FileSink` held its finished
+  data files the same way until it closed. Those handles now close with
+  the file. A container was not affected: a store has one file. In every
+  version from 0.3.0 (`FileSink` from 0.6.0).
+- An export written by a newer store-io in a layout this version does not
+  read is `Unsupported(FormatVersion)`, not `Corruption(Metadata)`: it is
+  not damaged. No such layout exists yet.
 
 ## [0.7.0] - 2026-12-26
 
@@ -3738,7 +3754,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/jamesgober/store-io/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/jamesgober/store-io/compare/v0.6.8...v0.7.0
 [0.6.8]: https://github.com/jamesgober/store-io/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/jamesgober/store-io/compare/v0.6.6...v0.6.7

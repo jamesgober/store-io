@@ -1038,7 +1038,7 @@ impl Directory {
     /// anything reached the device (the target is untouched).
     /// `NotWritten(NameBusy)` (Windows) when another handle or process holds
     /// the name: the rename over it failed and changed nothing, the new
-    /// file is cleaned up, and the handle is not poisoned; replace again.
+    /// file is removed (best effort), and the handle is not poisoned; replace again.
     /// It has the file open without sharing deletes, or it is removing it:
     /// a removed name stays until the remover's handle closes, or
     /// on a volume without POSIX delete semantics until the file's last
@@ -1331,7 +1331,9 @@ pub fn check_copy(
 /// and its stamp, and copy again); `NotWritten(InvalidOptions)` for one
 /// directory given twice;
 /// `NotWritten(NoStamp)`, `NotWritten(LossyCopy)`; `Unsupported` for two
-/// file systems; `DurabilityUnknown` if the rename or a directory sync
+/// file systems; `NotWritten(NameBusy)` while another program has the
+/// source or the copy open without sharing deletes (Windows; nothing
+/// moved, run it again); `DurabilityUnknown` if the rename or a directory sync
 /// after it failed (run it again).
 pub fn swap_into(
     copy_dir: impl AsRef<Path>,

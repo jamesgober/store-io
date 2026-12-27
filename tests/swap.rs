@@ -170,3 +170,44 @@ fn test_the_native_backend_refuses_a_held_or_changed_source() {
     assert!(dst.join(store_io::CONTAINER).exists());
     assert!(dst.join("store.sio.source").exists());
 }
+
+/// The old store or its copy open in a program that does not share deletes
+/// (a backup or a scanner): the swap is refused with nothing moved, and works once it is
+/// closed.
+#[cfg(windows)]
+#[test]
+fn test_a_file_held_without_delete_sharing_stops_a_swap_unmoved() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = TempDir::new("held");
+    let (src, dst) = (t.0.join("src"), t.0.join("dst"));
+    std::fs::create_dir_all(&src).unwrap();
+    let opts = options_for(&src);
+    store(&src, &opts, 0x44);
+    copy(&src, &dst, &opts);
+    // The old store with FILE_SHARE_READ | FILE_SHARE_WRITE and with no
+    // sharing at all, then the copy.
+    for (dir, share) in [(&src, 3), (&src, 0), (&dst, 3), (&dst, 0)] {
+        let holder = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share)
+            .open(dir.join(store_io::CONTAINER))
+            .unwrap();
+        let e = swap_into(&dst, &src, SwapOptions::default()).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                Error::NotWritten {
+                    cause: NotWrittenCause::NameBusy,
+                    ..
+                }
+            ),
+            "{dir:?} {share}: {e:?}"
+        );
+        assert!(dst.join(store_io::CONTAINER).exists());
+        assert!(dst.join("store.sio.source").exists());
+        drop(holder);
+    }
+    let r = swap_into(&dst, &src, SwapOptions::default()).unwrap();
+    assert!(!r.resumed);
+    assert_eq!(page(&Store::open_with(&src, opts).unwrap()), 0x44);
+}

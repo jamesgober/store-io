@@ -1137,6 +1137,19 @@ fn test_file_source_bounds_and_order() {
     let p = fresh(4040);
     put_file(&p, OUT, REGIONS_INFO, &[1, 2]);
     corrupt(source(&p).header().unwrap_err());
+    // Another version: said so when the record is whole, damage when not.
+    let p = fresh(4044);
+    let mut raw = info_of(&p);
+    raw[8..10].copy_from_slice(&2u16.to_le_bytes());
+    put_file(&p, OUT, REGIONS_INFO, &raw);
+    let e = import_files(&p).unwrap_err().error;
+    assert!(matches!(e, Error::Corruption { .. }), "{e:?}");
+    put_file(&p, OUT, REGIONS_INFO, &reseal(raw));
+    let e = import_files(&p).unwrap_err().error;
+    assert_eq!(
+        e,
+        Error::unsupported(store_io_core::error::Capability::FormatVersion)
+    );
     // A region count past the format's table (sealed).
     let p = fresh(4041);
     let mut raw = info_of(&p);

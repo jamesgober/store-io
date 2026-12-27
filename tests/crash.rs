@@ -727,129 +727,6 @@ fn full_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
     eprintln!("{} acknowledgements and attempts marked", acks.n);
 }
 
-/// A store swapped in, once as `swap_into` does it and once with the old
-/// store kept under a second name: what is left of the two when NTFS gives
-/// up its journal.
-#[test]
-#[ignore = "run by the NTFS workflow"]
-fn crash_phase_swaps_write() {
-    swaps_workload(
-        &env_path("STORE_IO_CRASH_DIR"),
-        &env_path("STORE_IO_CRASH_ACKS"),
-        std::env::var("STORE_IO_CRASH_DM").ok(),
-    );
-}
-
-/// The name [`swaps_workload`] keeps the old store under.
-const BEFORE: &str = "store.sio.before";
-
-fn swaps_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
-    let volume = root.to_string_lossy()[..2].to_owned();
-    let on_ci = dm.is_some();
-    let mut acks = Acks {
-        file: std::fs::File::create(acks_path).unwrap(),
-        dm,
-        n: 0,
-        began: std::time::Instant::now(),
-    };
-    acks.note("swaps");
-    for k in 0..8 {
-        let mut said = format!("swapped {k}");
-        for way in ["plain", "kept"] {
-            let (to, from) = (
-                root.join(format!("{way}-{k}")),
-                root.join(format!("{way}-{k}-next")),
-            );
-            drop(make_log(&to));
-            copy_store(&to, &from, CopyOptions::default().with_store(small_opts())).unwrap();
-            if way == "kept" {
-                let old = to.join(store_io::CONTAINER);
-                std::fs::hard_link(old, to.join(BEFORE)).unwrap();
-            }
-            said += &format!(" {} {}", volume_of(&to), volume_of(&from));
-            swap_into(&from, &to, SwapOptions::default()).unwrap();
-        }
-        acks.note(&said);
-        if on_ci {
-            // NTFS writes its tables in place, as it does now and then.
-            let all = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(format!(r"\\.\{volume}"))
-                .unwrap();
-            all.sync_all().unwrap();
-        }
-    }
-    eprintln!("{} acknowledgements and attempts marked", acks.n);
-}
-
-/// What was left of the stores swapped, by way and kind.
-static LEFT_OF: std::sync::Mutex<BTreeMap<(&str, String), u64>> =
-    std::sync::Mutex::new(BTreeMap::new());
-
-/// The volume of the store in `dir`, or why there is none.
-fn volume_in(dir: &Path) -> Result<String, &'static str> {
-    match Store::open_readonly_with(dir, small_opts()) {
-        Ok(s) if s.frozen() || !s.unavailable_regions().is_empty() => Err("damaged"),
-        Ok(s) => Ok(s.volume().to_string()),
-        Err(Error::NotFound { .. }) => Err("gone"),
-        Err(Error::NotWritten {
-            cause: store_io::NotWrittenCause::SwapUnfinished,
-            ..
-        }) => Err("unfinished"),
-        Err(_) => Err("damaged"),
-    }
-}
-
-/// Every swap acknowledged is there; and if not, what is.
-fn check_swaps(root: &Path, passed: &[&Ack]) -> Result<(), String> {
-    let mut why = Vec::new();
-    for a in passed {
-        let Ack::Swapped(k, volumes) = a else {
-            continue;
-        };
-        for (way, [old, new]) in ["plain", "kept"].into_iter().zip(volumes) {
-            let to = root.join(format!("{way}-{k}"));
-            let copy = root.join(format!("{way}-{k}-next"));
-            let found = volume_in(&to);
-            if found.as_ref() == Ok(new) {
-                continue;
-            }
-            let mut left = match &found {
-                Ok(v) if v == old => "the old store in place".to_owned(),
-                Ok(_) => "another store in place".to_owned(),
-                Err(e) => format!("the place {e}"),
-            };
-            if volume_in(&copy).as_ref() == Ok(new) {
-                left += ", the copy whole";
-            }
-            if way == "kept" {
-                let aside = std::env::temp_dir().join("sio-before");
-                std::fs::create_dir_all(&aside).unwrap();
-                let kept = std::fs::copy(to.join(BEFORE), aside.join(store_io::CONTAINER))
-                    .is_ok_and(|_| volume_in(&aside).as_ref() == Ok(old));
-                std::fs::remove_dir_all(&aside).unwrap();
-                left += if kept {
-                    ", the old one kept whole"
-                } else {
-                    ", the old one not kept"
-                };
-            }
-            *LEFT_OF
-                .lock()
-                .unwrap()
-                .entry((way, left.clone()))
-                .or_default() += 1;
-            why.push(format!("{way}: {left}"));
-        }
-    }
-    if why.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("{LOST}{}", why.join("; ")))
-    }
-}
-
 // ----- the second workload: files made, replaced and renamed ----------------------
 
 /// The marks of the second workload: what must hold of a file or a store
@@ -1244,21 +1121,25 @@ fn read_files(dir: &Path) -> Result<Found, String> {
     let named = |name: &str| dir.join(name).exists();
     let mut before = None;
     if !cut.is_empty() {
-        let held: Vec<std::fs::File> = cut.iter().map(|(_, r)| hold(&dir.join(r))).collect();
+        let held: std::io::Result<Vec<std::fs::File>> =
+            cut.iter().map(|(_, r)| hold(&dir.join(r))).collect();
+        let held = held.map_err(|e| format!("a file under its other name: {e}"))?;
         before = Some(read()?);
         if let Some((name, _)) = cut.iter().find(|(n, _)| named(n)) {
-            return Err(format!("file {name} was held, and got its name"));
+            return Err(format!("{NEVER}file {name} was held, and got its name"));
         }
         drop(held);
     }
     let after = read()?;
     if before.is_some_and(|b| b != after) {
-        return Err("a file reads otherwise once it has its name back".to_owned());
+        return Err(format!(
+            "{NEVER}a file reads otherwise once it has its name back"
+        ));
     }
     let whole = cut.iter().filter(|(n, _)| after[n].is_some());
     if let Some((name, _)) = whole.clone().find(|(n, _)| !named(n)) {
         return Err(format!(
-            "file {name} is read, and has not got its name back"
+            "{NEVER}file {name} is read, and has not got its name back"
         ));
     }
     FINISHED[0].fetch_add(u64::from(whole.count() > 0), Ordering::Relaxed);
@@ -1266,7 +1147,7 @@ fn read_files(dir: &Path) -> Result<Found, String> {
 }
 
 /// `path` open so that nobody can rename it meanwhile.
-fn hold(path: &Path) -> std::fs::File {
+fn hold(path: &Path) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     #[cfg(windows)]
     {
@@ -1274,13 +1155,10 @@ fn hold(path: &Path) -> std::fs::File {
         // FILE_SHARE_READ and FILE_SHARE_WRITE, not FILE_SHARE_DELETE.
         o.share_mode(3);
     }
-    o.read(true).open(path).unwrap()
+    o.read(true).open(path)
 }
 
 fn finished() -> String {
-    for ((way, left), n) in LEFT_OF.lock().unwrap().iter() {
-        eprintln!("a swap acknowledged and lost, {way}: {n} times {left}");
-    }
     let [files, swaps] = FINISHED.each_ref().map(|n| n.load(Ordering::Relaxed));
     format!(
         "{files} states had a file between the two steps of its rename, and {swaps} a swap: each \
@@ -1302,12 +1180,13 @@ fn finish_swap(root: &Path) -> Result<(), String> {
     if !cut {
         return Ok(());
     }
-    FINISHED[1].fetch_add(1, Ordering::Relaxed);
-    let gone = !from.join(store_io::CONTAINER).exists();
     match swap_into(&from, &to, SwapOptions::default()) {
-        Ok(r) if r.resumed => Ok(()),
-        Ok(_) => Err("the swap began anew".to_owned()),
-        Err(e) => Err(format!("{}the swap run again: {e}", if_lost(gone))),
+        Ok(r) if r.resumed => {
+            FINISHED[1].fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        Ok(_) => Err(format!("{NEVER}the swap began anew")),
+        Err(e) => Err(format!("the swap run again: {e}")),
     }
 }
 
@@ -1320,13 +1199,12 @@ fn place_of(dir: &Path) -> Result<Place, String> {
         Err(e) => return Err(format!("its file: {e}")),
         Ok(_) => {}
     }
-    let store = Store::open_readonly_with(dir, small_opts())
-        .map_err(|e| format!("{}open: {e}", store_lost(dir, &e)))?;
+    let store = Store::open_readonly_with(dir, small_opts()).map_err(|e| format!("open: {e}"))?;
     if store.frozen() {
         return Err(format!("frozen: {:?}", store.report().metadata));
     }
     if !store.unavailable_regions().is_empty() {
-        return Err(format!("{LOST}a region unavailable"));
+        return Err("a region unavailable".to_owned());
     }
     let mut names: Vec<String> = store.regions().into_iter().map(|r| r.name).collect();
     names.sort();
@@ -1343,8 +1221,7 @@ fn place_of(dir: &Path) -> Result<Place, String> {
         .read(pages.pos(0).map_err(|e| e.to_string())?, &mut back)
         .map_err(|e| format!("pages: {e}"))?;
     if back != want {
-        let how = how(&back, &want);
-        return Err(format!("{}pages {how}", if_lost(how == "lost")));
+        return Err(format!("pages {}", how(&back, &want)));
     }
     let want = store_bytes("wal");
     let mut back = vec![0u8; want.len()];
@@ -1356,8 +1233,7 @@ fn place_of(dir: &Path) -> Result<Place, String> {
     }
     wal.read(0, &mut back).map_err(|e| format!("wal: {e}"))?;
     if back != want {
-        let how = how(&back, &want);
-        return Err(format!("{}wal {how}", if_lost(how == "lost")));
+        return Err(format!("wal {}", how(&back, &want)));
     }
     let slot = store.slot("value").map_err(|e| format!("slot: {e}"))?;
     let value = slot
@@ -1410,13 +1286,12 @@ fn read_export(dir: &Path) -> Result<Result<(), String>, SinkError> {
 /// How each pair's record is found in the store in `dir`: "whole", or how it
 /// went wrong.
 fn records_in(dir: &Path, want: fn(u64) -> Vec<u8>) -> Result<Vec<&'static str>, String> {
-    let store = Store::open_readonly_with(dir, small_opts())
-        .map_err(|e| format!("{}open: {e}", store_lost(dir, &e)))?;
+    let store = Store::open_readonly_with(dir, small_opts()).map_err(|e| format!("open: {e}"))?;
     if store.frozen() {
         return Err(format!("frozen: {:?}", store.report().metadata));
     }
     if !store.unavailable_regions().is_empty() {
-        return Err(format!("{LOST}a region unavailable"));
+        return Err("a region unavailable".to_owned());
     }
     let log = store
         .append_region("log")
@@ -1439,10 +1314,18 @@ fn records_in(dir: &Path, want: fn(u64) -> Vec<u8>) -> Result<Vec<&'static str>,
 /// Checks the pairs over two stores, of which `pairs` were attempted: what
 /// was acknowledged is there, and an index record written after its value is
 /// never there without it.
-fn check_pairs(root: &Path, pairs: &BTreeMap<u64, Got>) -> Result<(), String> {
-    let values =
-        records_in(&root.join("values"), value_record).map_err(|e| format!("values: {e}"))?;
-    let index = records_in(&root.join("index"), index_record).map_err(|e| format!("index: {e}"))?;
+fn check_pairs(root: &Path, pairs: &BTreeMap<u64, Got>, why: &mut Vec<String>) {
+    let mut read = |name: &str, want| {
+        let found = records_in(&root.join(name), want);
+        found.unwrap_or_else(|e| {
+            why.push(format!("{name}: {e}"));
+            Vec::new()
+        })
+    };
+    let (values, index) = (read("values", value_record), read("index", index_record));
+    if values.is_empty() || index.is_empty() {
+        return;
+    }
     for (&i, &got) in pairs {
         let found = (values[i as usize], index[i as usize]);
         let (value, entry) = (found.0 == "whole", found.1 == "whole");
@@ -1452,34 +1335,35 @@ fn check_pairs(root: &Path, pairs: &BTreeMap<u64, Got>) -> Result<(), String> {
             Got::Both => !(value && entry),
         };
         if lost {
-            return Err(format!(
-                "{}pair {i} acknowledged ({got:?}): value {}, index {}",
-                if_lost(found.0 != "altered" && (got != Got::Both || found.1 != "altered")),
+            why.push(format!(
+                "pair {i} acknowledged ({got:?}): value {}, index {}",
                 if got == Got::Nothing { "-" } else { found.0 },
                 if got == Got::Both { found.1 } else { "-" }
             ));
         }
         if dependent(i) && entry && !value {
-            return Err(format!(
-                "{}pair {i}: its index record names a value that is {}",
-                if_lost(found.0 == "lost"),
+            why.push(format!(
+                "pair {i}: its index record names a value that is {}",
                 found.0
             ));
         }
     }
-    Ok(())
 }
 
 /// Checks one crash state of the second workload: each file and store is as
 /// last acknowledged or as the change attempted after it makes it, whole
 /// either way; an export acknowledged reads back whole, and one that was
 /// not is refused or whole, never wrong; the pairs as [`check_pairs`] says.
+/// An error says all that is wrong, a line each.
 fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
     type Versions = (Option<u64>, Option<Option<u64>>);
     let mut files: BTreeMap<&str, Versions> = BTreeMap::new();
     let mut stores: BTreeMap<&str, (Place, Option<Place>)> = BTreeMap::new();
     let mut exports: BTreeMap<&str, bool> = BTreeMap::new();
     let mut pairs: BTreeMap<u64, Got> = BTreeMap::new();
+    let mut why: Vec<String> = Vec::new();
+    // Every value a store's slot was given, or was about to be.
+    let mut values = std::collections::BTreeSet::from([0]);
     for m in passed {
         match m {
             Made::Ready => {}
@@ -1496,6 +1380,9 @@ fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
                 };
             }
             Made::Store { name, is, acked } => {
+                if let Place::Whole(_, v) = is {
+                    values.insert(*v);
+                }
                 let s = stores.entry(name).or_insert((Place::Gone, None));
                 if *acked {
                     *s = (is.clone(), None);
@@ -1512,66 +1399,71 @@ fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
         }
     }
     if !pairs.is_empty() || passed.contains(&&Made::Ready) {
-        check_pairs(root, &pairs)?;
+        check_pairs(root, &pairs, &mut why);
     }
-    let mut found = read_files(&root.join("dir"))?;
+    let mut found = read_files(&root.join("dir")).unwrap_or_else(|e| {
+        why.push(e);
+        files.clear();
+        Found::new()
+    });
     for (name, (was, tried)) in files {
         let found = found.remove(name).flatten();
         let is = |v: Option<u64>| found == v.map(|v| file_bytes(name, v));
         if !is(was) && !tried.is_some_and(is) {
-            // An older version, or one whose length went back, is lost.
-            let lost = found
-                .as_ref()
-                .is_none_or(|b| (0..VERSIONS).any(|v| how(b, &file_bytes(name, v)) == "lost"));
-            return Err(format!(
-                "{}file {name} ({:?} bytes) {}: neither acknowledged {was:?} nor attempted {tried:?}",
-                if_lost(lost),
-                found.map(|b| b.len()),
-                if lost { "lost" } else { "altered" }
+            why.push(format!(
+                "file {name} ({:?} bytes): neither acknowledged {was:?} nor attempted {tried:?}",
+                found.map(|b| b.len())
             ));
         }
     }
     if stores.contains_key("next") {
-        finish_swap(root)?;
+        why.extend(finish_swap(root).err());
     }
     for (name, (was, tried)) in stores {
-        let found = place_of(&root.join(name)).map_err(|e| format!("store {name}: {e}"))?;
+        let found = match place_of(&root.join(name)) {
+            Ok(found) => found,
+            Err(e) => {
+                why.push(format!("store {name}: {e}"));
+                continue;
+            }
+        };
         // A copy comes into place with its source stamp, which a swap needs
         // and removes only once the copy has left.
         if matches!(name, "copied" | "next")
             && found != Place::Gone
             && !root.join(name).join(STAMP).exists()
         {
-            return Err(format!("{LOST}store {name} has no source stamp"));
+            why.push(format!("store {name} has no source stamp"));
         }
         if !was.allows(&found) && !tried.as_ref().is_some_and(|t| t.allows(&found)) {
-            // Another store under the name, or none, is a rename lost; an
-            // older state of the same one is not.
-            let volume = |p: &Place| match p {
-                Place::Whole(v, _) => v.clone(),
-                Place::Gone => None,
-            };
-            return Err(format!(
-                "{}store {name} is {found:?}: acknowledged {was:?}, attempted {tried:?}",
-                if_lost(volume(&found).is_none() || volume(&found) != volume(&was))
+            // A slot checks its bytes: whatever is lost, it holds a value
+            // committed once.
+            let never = matches!(found, Place::Whole(_, v) if !values.contains(&v));
+            let never = if never { NEVER } else { "" };
+            why.push(format!(
+                "{never}store {name} is {found:?}: acknowledged {was:?}, attempted {tried:?}"
             ));
         }
     }
     for (name, acked) in exports {
-        let dir = root.join(name);
-        match read_export(&dir) {
+        match read_export(&root.join(name)) {
             Ok(Ok(())) => {}
-            Ok(Err(why)) => return Err(format!("{}export {name}: {why}", export_lost(&dir))),
+            // Each of its bytes is checked: damage is refused, never read.
+            Ok(Err(e)) => why.push(format!("{NEVER}export {name}: {e}")),
             Err(_) if !acked => {}
-            Err(e) => {
-                return Err(format!(
-                    "{}export {name} acknowledged, not readable: {e}",
-                    export_lost(&dir)
-                ));
-            }
+            Err(e) => why.push(format!("export {name} acknowledged, not readable: {e}")),
         }
     }
-    Ok(())
+    all_of(&why)
+}
+
+/// Nothing wrong, or all that is, a line each.
+fn all_of(why: &[String]) -> Result<(), String> {
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("\n"))
+    }
 }
 
 // ----- replay and check ---------------------------------------------------------
@@ -1596,17 +1488,12 @@ enum Ack {
     Region(String, Held),
     /// A mark of the second workload.
     Made(Made),
-    /// The workload of the swaps begins.
-    Swaps,
-    /// Round `.0` of them acknowledged: of each way the volumes of the old
-    /// store and of the new.
-    Swapped(u64, [[String; 2]; 2]),
 }
 
 /// Whether the states from this mark on are checked: the workload's
 /// store, or the second workload's files, are there.
 fn starts_checking(a: &Ack) -> bool {
-    matches!(a, Ack::Created | Ack::Swaps | Ack::Made(Made::Ready))
+    matches!(a, Ack::Created | Ack::Made(Made::Ready))
 }
 
 /// What a store holds of a changed region.
@@ -1637,11 +1524,6 @@ fn parse_acks(text: &str) -> BTreeMap<String, Ack> {
         let num = |k: usize| w[k].parse::<u64>().unwrap();
         let ack = match w[1] {
             "created" => Ack::Created,
-            "swaps" => Ack::Swaps,
-            "swapped" => {
-                let v = |k: usize| w[k].to_owned();
-                Ack::Swapped(num(2), [[v(3), v(4)], [v(5), v(6)]])
-            }
             "append" => Ack::Append {
                 i: num(2),
                 offset: num(3),
@@ -1673,8 +1555,12 @@ fn parse_acks(text: &str) -> BTreeMap<String, Ack> {
     out
 }
 
+/// Begins what no lost write explains, whoever lost it.
+const NEVER: &str = "never written: ";
+
 /// Checks one crash state: the store opens read-only and every
-/// acknowledgement passed so far holds.
+/// acknowledgement passed so far holds. An error says all that is wrong, a
+/// line each.
 fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
     let made: Vec<&Made> = passed
         .iter()
@@ -1687,18 +1573,11 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
         assert_eq!(made.len(), passed.len(), "a log is of one workload");
         return check_files(mnt, &made);
     }
-    if let Some(Ack::Swaps) = passed.first() {
-        return check_swaps(mnt, passed);
-    }
-    let dir = mnt.join("store");
-    let lost = |e: &Error| store_lost(&dir, e);
-    let store = Store::open_readonly(&dir).map_err(|e| format!("{}open: {e}", lost(&e)))?;
-    let wal = store
-        .append_region("wal")
-        .map_err(|e| format!("{}wal: {e}", lost(&e)))?;
-    let pages = store
-        .page_region("pages")
-        .map_err(|e| format!("{}pages: {e}", lost(&e)))?;
+    let store = Store::open_readonly(mnt.join("store")).map_err(|e| format!("open: {e}"))?;
+    let mut why: Vec<String> = Vec::new();
+    let mut region = |name: &str, e: Error| why.push(format!("{name}: {e}"));
+    let wal = store.append_region("wal").map_err(|e| region("wal", e));
+    let pages = store.page_region("pages").map_err(|e| region("pages", e));
     let mut last_slot = None;
     let mut tried = None;
     // Each changed region's acknowledged state, and the state a change
@@ -1706,27 +1585,29 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
     let mut acked: BTreeMap<&str, Held> = BTreeMap::new();
     let mut pending: BTreeMap<&str, Held> = BTreeMap::new();
     for a in passed {
+        let mut back = vec![0u8; RECORD];
         match a {
             Ack::Created => {}
             Ack::Append { i, offset } => {
-                let mut back = vec![0u8; RECORD];
-                wal.read(*offset, &mut back)
-                    .map_err(|e| format!("{}record {i}: {e}", lost(&e)))?;
-                if back != record(*i) {
-                    let how = how(&back, &record(*i));
-                    let lost = if_lost(how == "lost");
-                    return Err(format!("{lost}record {i} at {offset} {how}"));
+                let Ok(wal) = &wal else { continue };
+                match wal.read(*offset, &mut back) {
+                    Err(e) => why.push(format!("record {i}: {e}")),
+                    Ok(_) if back == record(*i) => {}
+                    Ok(_) => why.push(format!(
+                        "record {i} at {offset} {}",
+                        how(&back, &record(*i))
+                    )),
                 }
             }
             Ack::Page { offset, seed } => {
-                let mut back = vec![0u8; RECORD];
-                pages
-                    .read(pages.pos(*offset).map_err(|e| e.to_string())?, &mut back)
-                    .map_err(|e| format!("{}page {offset}: {e}", lost(&e)))?;
-                if back != record(*seed) {
-                    let how = how(&back, &record(*seed));
-                    let lost = if_lost(how == "lost");
-                    return Err(format!("{lost}page at {offset} {how}"));
+                let Ok(pages) = &pages else { continue };
+                let read = pages
+                    .pos(*offset)
+                    .and_then(|pos| pages.read(pos, &mut back));
+                match read {
+                    Err(e) => why.push(format!("page {offset}: {e}")),
+                    Ok(_) if back == record(*seed) => {}
+                    Ok(_) => why.push(format!("page at {offset} {}", how(&back, &record(*seed)))),
                 }
             }
             Ack::SlotTry(v) => tried = Some(*v),
@@ -1739,13 +1620,11 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
                 acked.insert(name.as_str(), *state);
                 pending.remove(name.as_str());
             }
-            Ack::Made(_) | Ack::Swaps | Ack::Swapped(..) => {
-                return Err(format!("{a:?} in the first workload's log"));
-            }
+            Ack::Made(_) => return Err(format!("{NEVER}{a:?} in the first workload's log")),
         }
     }
     if store.frozen() {
-        return Err(format!("frozen: {:?}", store.report().metadata));
+        why.push(format!("frozen: {:?}", store.report().metadata));
     }
     let unavailable = store.unavailable_regions();
     for (name, was) in &acked {
@@ -1755,38 +1634,48 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
             match store.page_region(name) {
                 Ok(r) => Held::Served(r.size(), r.generation().get()),
                 Err(Error::NotFound { .. }) => Held::Gone,
-                Err(e) => return Err(format!("region {name}: {e}")),
+                Err(e) => {
+                    why.push(format!("region {name}: {e}"));
+                    continue;
+                }
             }
         };
         if found != *was && pending.get(name) != Some(&found) {
-            return Err(format!(
-                "{}region {name} is {found:?}: acknowledged {was:?}, attempted {:?}",
-                if_lost(found == Held::Unavailable),
+            why.push(format!(
+                "region {name} is {found:?}: acknowledged {was:?}, attempted {:?}",
                 pending.get(name)
             ));
         }
     }
-    if let Some(u) = unavailable
-        .iter()
-        .find(|u| !acked.contains_key(u.name.as_str()))
-    {
-        return Err(format!("{LOST}region unavailable: {u:?}"));
+    for u in &unavailable {
+        if !acked.contains_key(u.name.as_str()) {
+            why.push(format!("region unavailable: {u:?}"));
+        }
     }
-    let slot = store.slot("manifest").map_err(|e| format!("slot: {e}"))?;
-    let value = slot
-        .read()
-        .map_err(|e| format!("slot: {e}"))?
-        .map(|b| u64::from_le_bytes(b.as_slice().try_into().unwrap_or([0xFF; 8])));
+    let value = match store.slot("manifest").and_then(|slot| slot.read()) {
+        Ok(v) => v.map(|b| u64::from_le_bytes(b.as_slice().try_into().unwrap_or([0xFF; 8]))),
+        Err(e) => {
+            why.push(format!("slot: {e}"));
+            return all_of(&why);
+        }
+    };
     // The last acknowledged value, or the one of a commit attempted after
     // it; before any acknowledgement, empty is allowed too.
     let allowed =
         |v: Option<u64>| v == last_slot || (v.is_some() && v == tried && tried > last_slot);
     if !allowed(value) {
-        return Err(format!(
-            "slot holds {value:?}: last acknowledged {last_slot:?}, last attempted {tried:?}"
+        // The rounds are committed in turn. A slot checks its bytes, so even
+        // where the last commits are lost it holds one of them.
+        let never = if value > tried.max(last_slot) {
+            NEVER
+        } else {
+            ""
+        };
+        why.push(format!(
+            "{never}slot holds {value:?}: last acknowledged {last_slot:?}, last attempted {tried:?}"
         ));
     }
-    Ok(())
+    all_of(&why)
 }
 
 #[test]
@@ -1815,10 +1704,8 @@ fn crash_phase_replay() {
         })
         .expect("the log has no mark for the store's creation");
     let mut passed: Vec<&Ack> = Vec::new();
-    // On NTFS a page of its journal may be durable by itself while an earlier
-    // one is still in the cache, here all lost.
+    // On NTFS: what was still in the cache, here all lost.
     let mut cache = Cache::default();
-    let mut gaps = (0u64, 0u64);
     let own = entries.iter().any(|e| e.flags & HELD != 0);
     let (mut states, mut flushes, mut marks) = (0u64, 0u64, 0u64);
     for (n, e) in entries.iter().enumerate() {
@@ -1850,10 +1737,8 @@ fn crash_phase_replay() {
             work: &work,
             name: &format!("state-{n}"),
         };
-        let gap = own && journal_gap(&log, &cache.held, &[], &cache.beside);
-        gaps.0 += u64::from(gap);
         if let Err(why) = stack::with_state(&state, |mnt| check_state(mnt, &passed)) {
-            let why = format!(
+            panic!(
                 "crash state after entry {n} of {} (flags {:#x}, mark {:?}, {} flushes before \
                  it left a write in the cache): {why}",
                 entries.len(),
@@ -1861,9 +1746,6 @@ fn crash_phase_replay() {
                 e.mark,
                 cache.left
             );
-            assert!(gap && given_up(&why), "{why}");
-            eprintln!("{why}\n    NTFS's journal, a later page of it kept and an earlier one lost");
-            gaps.1 += 1;
         }
         states += 1;
         if states % 100 == 0 {
@@ -1895,11 +1777,7 @@ fn crash_phase_replay() {
     );
     eprintln!("{}", finished());
     if own {
-        eprintln!(
-            "{} of these states keep a page of NTFS's journal and lose an earlier one: {} lost \
-             something; {} flushes left a write in the cache",
-            gaps.0, gaps.1, cache.left
-        );
+        eprintln!("{} flushes left a write in the cache", cache.left);
     }
     assert!(states > 0);
 }
@@ -2112,19 +1990,28 @@ fn cuts_short(
 /// written before it: `run`, of which it keeps `kept` (each with its place
 /// in `run`), and the writes durable `beside` it.
 ///
-/// NTFS writes the pages of its journal, then the last of them, and flushes
-/// only after both. A drive with a volatile write cache may keep the second
-/// write and lose the first, and NTFS then gives up what the journal held:
-/// changes that were durable long before the cut. No call of a program
-/// changes that, so what NTFS gives up in such a state ([`given_up`]) is
-/// counted, not asserted. A page written again later is not missing: the
-/// later one has what it had.
+/// Both pages were in the cache at once, so a drive may keep either without
+/// the other. The order of those writes is not store-io's to choose: a state
+/// that fails, and holds once the gap alone is closed
+/// ([`caused_by_the_gap`]), is counted, not asserted. A page written again
+/// later is not missing: the later one has what it had.
 fn journal_gap(
     log: &std::fs::File,
     run: &[(usize, Entry)],
     kept: &[(usize, Entry)],
     beside: &[(usize, Entry)],
 ) -> bool {
+    first_gap(&journal_pages(log, run, kept, beside)).is_some()
+}
+
+/// Every page of NTFS's journal in the cache or durable `beside` it, in the
+/// order written: the write, the place, and whether the state has it.
+fn journal_pages(
+    log: &std::fs::File,
+    run: &[(usize, Entry)],
+    kept: &[(usize, Entry)],
+    beside: &[(usize, Entry)],
+) -> Vec<(usize, u64, bool)> {
     let mut pages: Vec<(usize, u64, bool)> = Vec::new();
     let mut add = |n: usize, e: &Entry, has: &dyn Fn(u64) -> bool| {
         for from in (0..e.len).step_by(PAGE as usize) {
@@ -2145,29 +2032,126 @@ fn journal_gap(
         add(*n, e, &|_| true);
     }
     pages.sort_by_key(|p| p.0);
-    (0..pages.len()).any(|l| {
+    pages
+}
+
+/// The first of these pages that is missing before one that is there.
+fn first_gap(pages: &[(usize, u64, bool)]) -> Option<usize> {
+    (0..pages.len()).find(|l| {
         let after = || pages[l + 1..].iter().filter(|p| p.2);
-        !pages[l].2 && after().all(|p| p.1 != pages[l].1) && after().next().is_some()
+        !pages[*l].2 && after().all(|p| p.1 != pages[*l].1) && after().next().is_some()
     })
 }
 
-/// Begins what a check says of a name or a length that went back, with what
-/// that alone explains: all that NTFS loses when it gives up its journal.
-const LOST: &str = "a name or a length lost: ";
-
-/// More than any file of the second workload has.
-const VERSIONS: u64 = 16;
-
-/// Whether what a check found is that and nothing else. Whatever does not
-/// say so is not: a store that finds itself damaged, bytes nobody wrote, a
-/// volume that does not mount.
-fn given_up(why: &str) -> bool {
-    why.contains(LOST)
+/// A state whose journal has a gap, with the gap closed and all else as it
+/// was: once with every write of the journal up to the last one kept, whole,
+/// and once without what was kept after the first one missing, unless that is durable
+/// by itself.
+fn closed(
+    log: &std::fs::File,
+    run: &[(usize, Entry)],
+    kept: &[(usize, Entry)],
+    beside: &[(usize, Entry)],
+) -> Vec<Vec<(usize, Entry)>> {
+    let pages = journal_pages(log, run, kept, beside);
+    let journal = |n: usize| pages.iter().any(|p| p.0 == n);
+    let last = pages.iter().filter(|p| p.2).map(|p| p.0).next_back();
+    let mut more = Vec::new();
+    for (i, (n, e)) in run.iter().enumerate() {
+        if journal(*n) && Some(*n) <= last {
+            more.push((i, e.clone()));
+        } else {
+            more.extend(kept.iter().filter(|k| k.0 == i).cloned());
+        }
+    }
+    let mut out = vec![more];
+    let mut fewer = kept.to_vec();
+    loop {
+        let pages = journal_pages(log, run, &fewer, beside);
+        let Some(gap) = first_gap(&pages) else {
+            out.push(fewer);
+            break;
+        };
+        let (missing, at, _) = pages[gap];
+        let had = fewer.len();
+        fewer.retain(|(i, e)| {
+            let n = run[*i].0;
+            !journal(n) || n < missing || (n == missing && e.at < at)
+        });
+        if fewer.len() == had {
+            break;
+        }
+    }
+    assert!(out.iter().all(|k| !journal_gap(log, run, k, beside)));
+    out
 }
 
-/// What a check found without the numbers in it, to count the same ones.
+/// Whether the gap in NTFS's journal alone made a state fail as `why` says:
+/// the state fails again, and holds everything once only the gap is closed,
+/// either way. If not, what was found instead.
+fn caused_by_the_gap(
+    state: &State<'_>,
+    passed: &[&Ack],
+    run: &[(usize, Entry)],
+    kept: &[(usize, Entry)],
+    beside: &[(usize, Entry)],
+    why: &str,
+) -> Result<(), String> {
+    if why.contains(NEVER) {
+        return Err("no lost write explains it".to_owned());
+    }
+    // What is looked at once more is not counted once more.
+    let counted = FINISHED.each_ref().map(|n| n.load(Ordering::Relaxed));
+    let caused = holds_without_the_gap(state, passed, run, kept, beside);
+    for (now, was) in FINISHED.iter().zip(counted) {
+        now.store(was, Ordering::Relaxed);
+    }
+    caused
+}
+
+fn holds_without_the_gap(
+    state: &State<'_>,
+    passed: &[&Ack],
+    run: &[(usize, Entry)],
+    kept: &[(usize, Entry)],
+    beside: &[(usize, Entry)],
+) -> Result<(), String> {
+    match stack::with_state(state, |mnt| check_state(mnt, passed)) {
+        Ok(()) => return Err("mounted again, the same state holds".to_owned()),
+        Err(why) if why.contains(NEVER) => return Err(format!("mounted again: {why}")),
+        Err(_) => {}
+    }
+    for kept in closed(state.log, run, kept, beside) {
+        let extra: Vec<&Entry> = kept.iter().map(|k| &k.1).collect();
+        let state = State {
+            extra: &extra,
+            ..*state
+        };
+        let places: Vec<usize> = kept.iter().map(|k| k.0).collect();
+        stack::with_state(&state, |mnt| check_state(mnt, passed)).map_err(|e| {
+            format!("without the gap, keeping writes {places:?}, it fails too: {e}")
+        })?;
+    }
+    Ok(())
+}
+
+/// Each state once: a torn write may be drawn twice.
+fn each_once(sets: &mut Vec<Vec<(usize, Entry)>>) {
+    let mut seen = std::collections::BTreeSet::new();
+    sets.retain(|s| {
+        let key: Vec<_> = s.iter().map(|(i, e)| (*i, e.at, e.len)).collect();
+        seen.insert(key)
+    });
+}
+
+/// What a check found without the numbers in it, each kind of failure once, to
+/// count the same ones.
 fn kind(why: &str) -> String {
-    let line = why.lines().next().unwrap_or_default();
+    let lines: std::collections::BTreeSet<String> = why.lines().map(without_numbers).collect();
+    lines.into_iter().collect::<Vec<_>>().join("; ")
+}
+
+fn without_numbers(line: &str) -> String {
     line.split_inclusive(|c: char| !c.is_ascii_alphanumeric())
         .map(|w| {
             let end = w.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
@@ -2180,40 +2164,6 @@ fn kind(why: &str) -> String {
         .collect()
 }
 
-/// [`LOST`] if `lost`.
-fn if_lost(lost: bool) -> &'static str {
-    if lost { LOST } else { "" }
-}
-
-/// [`LOST`] if this error of the store in `dir` is that its container is
-/// gone, is too short, or begins with zeros, its valid length gone back.
-fn store_lost(dir: &Path, e: &Error) -> &'static str {
-    if_lost(
-        matches!(e, Error::NotFound { .. })
-            || e.to_string().contains("Truncated")
-            || std::fs::read(dir.join(store_io::CONTAINER))
-                .is_ok_and(|b| b.iter().take(4096).all(|b| *b == 0)),
-    )
-}
-
-/// [`LOST`] if a file of the export in `dir` is gone or ends early, or in
-/// zeros it was not given.
-fn export_lost(dir: &Path) -> &'static str {
-    let mut wal = store_bytes("wal");
-    wal.resize(1 << 20, 0);
-    let went_back = |name: &str, want: &[u8]| {
-        std::fs::read(dir.join(name)).map_or(true, |b| b != want && how(&b, want) == "lost")
-    };
-    let info = std::fs::read(dir.join("regions.info")).unwrap_or_default();
-    if_lost(
-        info.is_empty()
-            || info.ends_with(&[0; 16])
-            || went_back("region-00000.data", &store_bytes("pages"))
-            || went_back("region-00001.data", &wal)
-            || went_back("region-00002.data", &0u64.to_le_bytes()),
-    )
-}
-
 /// How `found`, which should be `want`, went wrong: "lost" if it is `want`
 /// up to a place and nothing but zeros after it, as a file is whose valid
 /// length went back; else "altered".
@@ -2224,293 +2174,6 @@ fn how(found: &[u8], want: &[u8]) -> &'static str {
     } else {
         "altered"
     }
-}
-
-/// A run of a file's clusters: the first page of the file it holds, how many,
-/// and where they lie on the device.
-type Run = (u64, u64, u64);
-
-/// Where the file at `path` lies on the device, whose NTFS begins at `part`.
-fn runs_of(path: &Path, part: u64) -> Vec<Run> {
-    let out = std::process::Command::new("fsutil")
-        .args(["file", "queryextents"])
-        .arg(path)
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| {
-            let mut n = l
-                .split_whitespace()
-                .filter_map(|w| u64::from_str_radix(w.strip_prefix("0x")?, 16).ok());
-            Some((n.next()?, n.next()?, part + n.next()?.checked_mul(PAGE)?))
-        })
-        .collect()
-}
-
-/// Where the NTFS of the device in `image` begins; its clusters are pages.
-fn ntfs_at(image: &Path) -> u64 {
-    let f = std::fs::File::open(image).unwrap();
-    let mut b = [0; 16];
-    let at = (1..64)
-        .map(|m| m << 20)
-        .find(|at| {
-            stack::read_at(&f, &mut b, *at);
-            b[3..11] == *b"NTFS    "
-        })
-        .expect("an NTFS volume");
-    let cluster = u64::from(u16::from_le_bytes([b[11], b[12]])) * u64::from(b[13]);
-    assert_eq!(cluster, PAGE, "bytes a cluster");
-    at
-}
-
-/// The page at `place` of the device a state is, before anything mounts it.
-fn before_mount(state: &State<'_>, place: u64) -> Vec<u8> {
-    let mut page = vec![0; PAGE as usize];
-    let base = std::fs::File::open(state.base).unwrap();
-    stack::read_at(&base, &mut page, place);
-    for e in state.extra {
-        // A write need not begin or end where a page does.
-        let (from, to) = (place.max(e.at), (place + PAGE).min(e.at + e.len));
-        if from < to {
-            let into = &mut page[(from - place) as usize..(to - place) as usize];
-            stack::read_at(state.log, into, e.data + (from - e.at));
-        }
-    }
-    page
-}
-
-/// What Windows' check of the volume at `mnt` finds, changing nothing, or
-/// with `repair` putting it right: whether it found it sound.
-fn chkdsk(mnt: &Path, repair: bool) -> (bool, String) {
-    let drive = mnt.to_str().unwrap().trim_end_matches('\\');
-    let mut check = std::process::Command::new("chkdsk");
-    check.arg(drive).stdin(std::process::Stdio::null());
-    if repair {
-        check.args(["/f", "/x"]);
-    }
-    let out = check.output().unwrap();
-    let said: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .split(['\r', '\n'])
-        .map(str::trim)
-        .filter(|l| {
-            let l = l.to_lowercase();
-            [
-                "corrupt", "correct", "delet", "insert", "bitmap", "problems",
-            ]
-            .iter()
-            .any(|w| l.contains(w))
-        })
-        .map(str::to_owned)
-        .collect();
-    let code = out.status.code();
-    // 0: sound; 1: repaired; 2 and 3: something is left to do.
-    assert!(matches!(code, Some(0..=3)), "chkdsk {drive}: {code:?}");
-    (code == Some(0), format!("{code:?} {said:?}"))
-}
-
-/// What a state holds: each container's bytes, and where every file lies.
-struct Contents {
-    containers: BTreeMap<PathBuf, Vec<u8>>,
-    runs: BTreeMap<PathBuf, Vec<Run>>,
-}
-
-impl Contents {
-    fn of(state: &State<'_>, part: u64) -> Self {
-        let mut c = Self {
-            containers: BTreeMap::new(),
-            runs: BTreeMap::new(),
-        };
-        let read = stack::with_state(state, |mnt| {
-            let mut dirs = vec![mnt.to_owned()];
-            while let Some(d) = dirs.pop() {
-                let Ok(names) = std::fs::read_dir(&d) else {
-                    continue;
-                };
-                for path in names.flatten().map(|n| n.path()) {
-                    let short = path.strip_prefix(mnt).unwrap().to_owned();
-                    if path.is_dir() {
-                        dirs.push(path);
-                        continue;
-                    }
-                    c.runs.insert(short.clone(), runs_of(&path, part));
-                    if path.ends_with(store_io::CONTAINER) {
-                        if let Ok(b) = std::fs::read(&path) {
-                            c.containers.insert(short, b);
-                        }
-                    }
-                }
-            }
-            Ok(())
-        });
-        read.unwrap();
-        c
-    }
-
-    /// The file whose clusters hold `place` of the device, and which page of
-    /// it that is.
-    fn owners(&self, place: u64) -> Vec<String> {
-        let mut all = Vec::new();
-        for (path, runs) in &self.runs {
-            for (first, len, at) in runs {
-                if (*at..at + len * PAGE).contains(&place) {
-                    let within = first * PAGE + (place - at);
-                    all.push(format!("{} at {within}", path.display()));
-                }
-            }
-        }
-        all
-    }
-
-    /// Clusters that two files of the state have: writing to one would change
-    /// the other.
-    fn shared(&self) -> Vec<String> {
-        let mut all: Vec<(u64, u64, &PathBuf)> = Vec::new();
-        for (path, runs) in &self.runs {
-            all.extend(runs.iter().map(|(_, len, at)| (*at, at + len * PAGE, path)));
-        }
-        all.sort();
-        all.windows(2)
-            .filter(|w| w[1].0 < w[0].1)
-            .map(|w| format!("{} and {}", w[0].2.display(), w[1].2.display()))
-            .collect()
-    }
-
-    fn place(&self, name: &Path, at: u64) -> Option<u64> {
-        let page = at / PAGE;
-        let runs = self.runs.get(name)?;
-        let r = runs.iter().find(|r| (r.0..r.0 + r.1).contains(&page))?;
-        Some(r.2 + (page - r.0) * PAGE)
-    }
-}
-
-/// Every write of the page `page` anywhere on the device before entry `n`,
-/// and every write of the place `place`, with whether it wrote that page.
-fn history(log: &std::fs::File, before: &[Entry], page: &[u8], place: Option<u64>) -> String {
-    let (mut same, mut there) = (Vec::new(), Vec::new());
-    let mut got = vec![0; PAGE as usize];
-    for (n, e) in before.iter().enumerate() {
-        if !(is_cached_write(e) || is_durable_write(e)) {
-            continue;
-        }
-        for from in (0..e.len / PAGE).map(|p| p * PAGE) {
-            stack::read_at(log, &mut got, e.data + from);
-            let is = got == page;
-            if is {
-                same.push((n, e.at + from));
-            }
-            if Some(e.at + from) == place {
-                there.push((n, is));
-            }
-        }
-    }
-    let ends = |v: &[(usize, u64)]| format!("{:?} of {}", &v[..v.len().min(4)], v.len());
-    format!(
-        "written (entry, place) {}; its place {place:?} written (entry, the same page) {there:?}",
-        ends(&same)
-    )
-}
-
-/// Whether NTFS alone explains a damaged store: each page of each container
-/// in `state` is as in the state that keeps all of the cache, `whole`, or
-/// none of it, `none`, or zeros, its valid length gone back; or it lay whole
-/// on the device before the mount and was written over since, by Windows,
-/// which took the clusters for free. What was compared, and of any other page
-/// where in the log, of which `before` is the part passed, it was ever
-/// written. The number: the pages written over.
-fn explained(
-    state: &State<'_>,
-    whole: &State<'_>,
-    none: &State<'_>,
-    before: &[Entry],
-) -> (bool, usize, String) {
-    let part = ntfs_at(state.base);
-    let found = Contents::of(state, part);
-    let refs = [Contents::of(whole, part), Contents::of(none, part)];
-    let (mut only, mut taken, mut said) = (true, 0, Vec::new());
-    let shared = found.shared();
-    if !shared.is_empty() {
-        only = false;
-        said.push(format!("TWO FILES ON THE SAME CLUSTERS: {shared:?}"));
-    }
-    for (name, bytes) in &found.containers {
-        let (mut zeros, mut odd) = (Vec::new(), Vec::new());
-        for (i, page) in bytes.chunks(PAGE as usize).enumerate() {
-            let at = i * PAGE as usize;
-            let same = |r: &Contents| {
-                r.containers
-                    .get(name)
-                    .and_then(|b| b.get(at..at + page.len()))
-                    == Some(page)
-            };
-            if !refs.iter().any(same) {
-                let zero = page.iter().all(|b| *b == 0);
-                if zero { &mut zeros } else { &mut odd }.push(at);
-            }
-        }
-        // Right on the device, until NTFS mounted it.
-        let was_right = |at: usize| {
-            let was = before_mount(state, found.place(name, at as u64)?);
-            let right = |r: &Contents| {
-                let page = r.containers.get(name)?.get(at..at + was.len())?;
-                Some(page == was)
-            };
-            Some(refs.iter().any(|r| right(r) == Some(true)))
-        };
-        let over = odd.iter().filter(|at| was_right(**at) == Some(true));
-        let over = over.count();
-        only &= over == odd.len();
-        taken += over;
-        said.push(format!(
-            "{}: {} bytes at {:?}, whole {:?}, {} pages zeros in place of data (from {:?}), \
-             {} other pages, {over} of them right on the device before the mount",
-            name.display(),
-            bytes.len(),
-            found.runs.get(name),
-            refs[0].runs.get(name),
-            zeros.len(),
-            zeros.first(),
-            odd.len(),
-        ));
-        for at in odd {
-            let page = &bytes[at..bytes.len().min(at + PAGE as usize)];
-            let place = found.place(name, at as u64);
-            said.push(format!(
-                "odd page at {at}: {} ..., {} zeros; {}; in the whole state that place is of {:?}",
-                page[..24.min(page.len())].escape_ascii(),
-                page.iter().filter(|b| **b == 0).count(),
-                history(state.log, before, page, place),
-                place.map(|p| refs[0].owners(p))
-            ));
-        }
-    }
-    (only, taken, said.join("\n      "))
-}
-
-/// What Windows' own check says of the volume of a state whose check `held`,
-/// and what is left of the state once it was repaired: in short, and in full.
-fn after_repair(mnt: &Path, passed: &[&Ack], held: bool) -> (String, String) {
-    let say = |ok| if ok { "holds" } else { "lost something" };
-    let (sound, found) = chkdsk(mnt, false);
-    if sound {
-        let what = format!("{}, the volume sound", say(held));
-        return (what.clone(), what);
-    }
-    let (_, done) = chkdsk(mnt, true);
-    // The second look at a state counts nothing.
-    let counted = LEFT_OF.lock().unwrap().clone();
-    let again = check_state(mnt, passed);
-    *LEFT_OF.lock().unwrap() = counted;
-    let what = format!(
-        "{}, the volume damaged; repaired: {}",
-        say(held),
-        say(again.is_ok())
-    );
-    let full = format!(
-        "{what}\n    found: {found}\n    repair: {done}\n    then: {again:?}\n    there: {}",
-        listing(mnt, 2)
-    );
-    (what, full)
 }
 
 /// What is under `dir`, two levels of it.
@@ -2585,9 +2248,6 @@ fn crash_phase_subsets() {
     // Out of order in NTFS's journal: such states, and those that lost
     // something.
     let mut gaps = (0u64, 0u64);
-    // What Windows' own check says of the volume of each such state, and what
-    // its repair leaves.
-    let mut volumes: BTreeMap<String, u64> = BTreeMap::new();
     let own = entries.iter().any(|e| e.flags & HELD != 0);
     assert_eq!(own, cfg!(windows), "a log of the other kind");
     let mut cache = Cache::default();
@@ -2620,10 +2280,11 @@ fn crash_phase_subsets() {
                         .map(|(i, r)| (i, r.1))
                         .collect(),
                 );
-                let mut torn = torn(&run, cap / 8, seed(n));
-                torn.extend(cuts_short(&log, &run, &mut done));
-                tears += torn.len() as u64;
-                sets.extend(torn);
+                let whole = sets.len();
+                sets.extend(torn(&run, cap / 8, seed(n)));
+                sets.extend(cuts_short(&log, &run, &mut done));
+                each_once(&mut sets);
+                tears += (sets.len() - whole) as u64;
             }
             for (k, kept) in sets.iter().enumerate() {
                 let extra: Vec<&Entry> = kept.iter().map(|k| &k.1).collect();
@@ -2638,47 +2299,25 @@ fn crash_phase_subsets() {
                     name: &format!("subset-{n}-{k}"),
                 };
                 let gap = own && journal_gap(&log, &run, kept, &cache.beside);
+                let mut there = String::new();
                 let checked = stack::with_state(&state, |mnt| {
-                    let held = check_state(mnt, &passed)
-                        .map_err(|why| format!("{why}\n    there: {}", listing(mnt, 2)));
-                    if gap {
-                        let what = after_repair(mnt, &passed, held.is_ok());
-                        let of = volumes.entry(what.0).or_insert_with(|| {
-                            eprintln!("crash before entry {n}, chkdsk: {}", what.1);
-                            0
-                        });
-                        *of += 1;
-                    }
-                    held
+                    check_state(mnt, &passed).inspect_err(|_| there = listing(mnt, 2))
                 });
                 gaps.0 += u64::from(gap);
                 if gap {
                     *gaps_at.entry(now - from).or_default() += 1;
                 }
                 states += 1;
-                let Err(mut why) = checked else {
+                let Err(why) = checked else {
                     continue;
                 };
-                let mut excused = gap && given_up(&why);
-                if gap && !excused && (why.contains("corruption") || why.contains("altered")) {
-                    let all: Vec<&Entry> = run.iter().map(|r| &r.1).collect();
-                    let whole = State {
-                        extra: &all,
-                        ..state
-                    };
-                    let none = State {
-                        extra: &[],
-                        ..state
-                    };
-                    let (only, taken, said) = explained(&state, &whole, &none, &entries[..n]);
-                    // Bytes that carry no checksum: only this explains them.
-                    excused = only && (taken > 0 || why.contains("corruption"));
-                    if taken > 0 {
-                        why = format!("Windows wrote over it after the cut: {why}");
-                    }
-                    why = format!("{why}\n    compared: {said}");
-                }
-                gaps.1 += u64::from(excused);
+                let caused = if gap {
+                    caused_by_the_gap(&state, &passed, &run, kept, &cache.beside, &why)
+                } else {
+                    Err("no gap in NTFS's journal".to_owned())
+                };
+                let excused = caused.is_ok();
+                gaps.1 += u64::from(gap);
                 let same = kinds.entry((excused, kind(&why))).or_default();
                 same.push((n, now - from));
                 // The first of a kind in full, the others counted.
@@ -2699,17 +2338,18 @@ fn crash_phase_subsets() {
                 let held: Vec<String> = run.iter().map(|e| describe(&log, &e.1)).collect();
                 eprintln!(
                     "crash before entry {n} keeping writes {which:?} of the {} cached: {why}\n    \
-                     writes: {}\n    the last acknowledged: {:?}\n    \
+                     there: {there}\n    writes: {}\n    the last acknowledged: {:?}\n    \
                      flushes before it that left a write in the cache: {}\n    {}",
                     run.len(),
                     held.join("\n            "),
                     passed.last(),
                     cache.left,
-                    match (gap, excused) {
-                        (_, true) =>
-                            "NTFS's journal, a later page of it kept and an earlier one lost",
-                        (true, _) => "NTFS'S JOURNAL HAS A GAP, BUT THAT DOES NOT EXPLAIN IT",
-                        _ => "NOT THE JOURNAL",
+                    match caused {
+                        Ok(()) =>
+                            "NTFS's journal, a later page of it kept and an earlier one lost: \
+                             without that, all holds"
+                                .to_owned(),
+                        Err(e) => format!("NOT EXPLAINED: {e}"),
                     }
                 );
             }
@@ -2741,9 +2381,6 @@ fn crash_phase_subsets() {
             gaps.0, gaps.1
         );
         eprintln!("such states by when (ms after the first state): {gaps_at:?}");
-        for (what, n) in &volumes {
-            eprintln!("  chkdsk, {n} of these states: {what}");
-        }
     }
     eprintln!("{}", finished());
     eprintln!(
@@ -2805,6 +2442,15 @@ fn test_the_cache_the_tears_and_the_journals_gap() {
     assert_eq!((c.beside.len(), c.beside[0].0), (1, 2));
     // The durable page came after page 10, which is missing in "none".
     assert!(journal_gap(&log, &c.held, &[], &c.beside));
+    // Closed with all three written before it kept too; it cannot be lost.
+    let keeps = |kept: &[(usize, Entry)]| -> Vec<(usize, u64)> {
+        kept.iter().map(|(i, e)| (*i, e.at / PAGE)).collect()
+    };
+    let shut = closed(&log, &c.held, &[], &c.beside);
+    assert_eq!(
+        (shut.len(), keeps(&shut[0])),
+        (1, vec![(0, 10), (1, 12), (2, 20)])
+    );
     let all: Vec<_> = c
         .held
         .iter()
@@ -2863,6 +2509,15 @@ fn test_the_cache_the_tears_and_the_journals_gap() {
         (2, run[2].1.clone()),
     ];
     assert!(journal_gap(&log, &run, &last, &[]));
+    // Closed with that write whole, and with what came after page 10 lost.
+    let shut = closed(&log, &run, &last, &[]);
+    let whole: Vec<_> = (0..3).map(|i| (i, run[i].1.clone())).collect();
+    assert_eq!(shut, [whole.clone(), whole[..1].to_vec()]);
+    // Of 32 drawn, and one more of them, eight are left.
+    let mut sets = torn.clone();
+    sets.push(torn[0].clone());
+    each_once(&mut sets);
+    assert_eq!(sets.len(), 8);
 
     assert_eq!(
         (how(b"ab\0\0", b"abcd"), how(b"abx\0", b"abcd")),
@@ -2944,13 +2599,10 @@ fn test_the_files_workload_passes_and_its_checker_sees_losses() {
     assert!(starts_checking(passed[0]));
     check_state(&root, &passed).unwrap();
 
-    // Only names and lengths that went back are told as such.
-    let found = |what: &str, wants: &str, lost: bool| {
+    let fails = |what: &str, wants: &str| {
         let why = check_state(&root, &passed).expect_err(what);
         assert!(why.contains(wants), "{what}: {why}");
-        assert_eq!(given_up(&why), lost, "{what}: {why}");
     };
-    let fails = |what: &str, wants: &str| found(what, wants, true);
     let container = |d: &str| root.join(d).join(store_io::CONTAINER);
     // An acknowledged replace undone, a removed file back, one missing.
     let one = root.join("dir/one");
@@ -2968,7 +2620,7 @@ fn test_the_files_workload_passes_and_its_checker_sees_losses() {
     fails("a file cut short", "file one");
     bytes[half - 1] ^= 1;
     std::fs::write(&one, &bytes).unwrap();
-    found("a file altered", "file one", false);
+    fails("a file altered", "file one");
     std::fs::write(&one, file_bytes("one", 3)).unwrap();
     std::fs::write(root.join("dir/four"), file_bytes("four", 3)).unwrap();
     fails("a removed file back", "file four");
@@ -3016,9 +2668,31 @@ fn test_the_files_workload_passes_and_its_checker_sees_losses() {
     let mut bytes = whole.clone();
     bytes[page] ^= 1;
     std::fs::write(container("a"), &bytes).unwrap();
-    found("a container altered", "store a", false);
+    fails("a container altered", "store a");
     std::fs::write(container("a"), &whole).unwrap();
     check_state(&root, &passed).unwrap();
+    // A slot's value never committed is no loss.
+    let store = Store::open_with(root.join("a"), small_opts()).unwrap();
+    store
+        .slot("value")
+        .unwrap()
+        .commit(&7u64.to_le_bytes())
+        .unwrap();
+    drop(store);
+    fails("a value nobody wrote", "never written: store a is");
+    std::fs::write(container("a"), &whole).unwrap();
+    check_state(&root, &passed).unwrap();
+    // All that is wrong is said, not the first of it.
+    std::fs::write(container("a"), &bytes).unwrap();
+    let four = root.join("dir/four");
+    std::fs::write(&four, b"four").unwrap();
+    let why = check_state(&root, &passed).unwrap_err();
+    assert_eq!(why.lines().count(), 2, "{why}");
+    let kinds = "file four (Some(#) bytes): neither acknowledged None nor attempted None; \
+                 store a: pages altered";
+    assert_eq!(kind(&why), kinds);
+    std::fs::remove_file(&four).unwrap();
+    std::fs::write(container("a"), &whole).unwrap();
     // An export's record gone, its data cut short, then changed.
     let info = root.join("exported").join(store_io::REGIONS_INFO);
     std::fs::rename(&info, &aside).unwrap();
@@ -3030,35 +2704,8 @@ fn test_the_files_workload_passes_and_its_checker_sees_losses() {
     fails("an export cut short", "export exported");
     bytes[100] ^= 1;
     std::fs::write(&data, bytes).unwrap();
-    found("an export altered", "export exported", false);
+    fails("an export altered", "export exported");
     std::fs::remove_dir_all(&base).unwrap();
-}
-
-/// While a change is under way, what was there and what it makes are both
-/// right, and nothing else is.
-#[test]
-fn test_the_swaps_pass_and_what_is_left_is_told_apart() {
-    let root = std::env::temp_dir().join(format!("sio-crash-swaps-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    let marks = root.join("acks");
-    swaps_workload(&root, &marks, None);
-    let acks = parse_acks(&std::fs::read_to_string(&marks).unwrap());
-    let passed: Vec<&Ack> = (0..acks.len()).map(|n| &acks[&format!("a{n}")]).collect();
-    assert_eq!(passed.len(), 9);
-    check_state(&root, &passed).unwrap();
-    let store = |dir: &str| root.join(dir).join(store_io::CONTAINER);
-    let says = |what: &str| {
-        let why = check_state(&root, &passed).unwrap_err();
-        assert_eq!(why, format!("{LOST}{what}"));
-    };
-    std::fs::rename(store("plain-3"), store("plain-3-next")).unwrap();
-    says("plain: the place gone, the copy whole");
-    std::fs::rename(store("plain-3-next"), store("plain-3")).unwrap();
-    std::fs::remove_file(store("kept-5")).unwrap();
-    says("kept: the place gone, the old one kept whole");
-    std::fs::rename(root.join("kept-5").join(BEFORE), store("kept-5")).unwrap();
-    says("kept: the old store in place, the old one not kept");
-    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -3695,7 +3342,7 @@ fn test_the_log_reader_reads_writes_discards_and_marks() {
 /// journal holds. Recorded, not asserted.
 #[cfg(windows)]
 mod renames {
-    use super::{Cache, Entry, HELD, State, apply, env_path, journal_gap, read_log, stack};
+    use super::{Cache, Entry, HELD, State, apply, env_path, read_log, stack};
     use std::collections::BTreeMap;
     use std::io::Write as _;
     use std::os::windows::ffi::OsStrExt as _;
@@ -3996,23 +3643,19 @@ mod renames {
                 Some(v) if *v == new => "new".to_owned(),
                 Some(v) => v.clone(),
             };
-            // The journal's own order lost by the cache: nothing a way of
-            // renaming can help.
-            let gap = journal_gap(&log, &cache.held, &[], &cache.beside);
-            let row = format!(
-                "file {}, temporary {}{}",
-                name(&found.0),
-                name(&found.1),
-                if gap { ", a gap in the journal" } else { "" }
-            );
+            let other = match WAYS[w].1 {
+                Way::StoreIo => "before the open its name",
+                _ => "temporary",
+            };
+            let row = format!("file {}, {other} {}", name(&found.0), name(&found.1));
             // The ways that keep the file, whichever name it has.
             let held = |v: &Option<String>| ["old", "new"].contains(&name(v).as_str());
             match WAYS[w].1 {
                 Way::TwoNames => assert!(
-                    gap || held(&found.0) || (found.0.is_none() && name(&found.1) == "new"),
+                    held(&found.0) || (found.0.is_none() && name(&found.1) == "new"),
                     "entry {n}, round {round}: {row}"
                 ),
-                Way::StoreIo => assert!(gap || held(&found.0), "entry {n}, round {round}: {row}"),
+                Way::StoreIo => assert!(held(&found.0), "entry {n}, round {round}: {row}"),
                 _ => {}
             }
             if found.0.is_none() {

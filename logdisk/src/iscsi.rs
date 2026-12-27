@@ -13,8 +13,10 @@ use crate::scsi::{Reply, brings, perform};
 
 /// The most data in one PDU to this side.
 const TAKES: usize = 256 << 10;
-/// The most data asked for at a time.
+/// The most data in one go, asked for or sent.
 const BURST: usize = 1 << 20;
+/// That, for an initiator that does not say (RFC 7143, 13.13).
+const BURST_UNSAID: usize = 256 << 10;
 /// The most data of one command: more is refused.
 const MOST: u64 = 64 << 20;
 /// Commands the initiator may send ahead.
@@ -153,6 +155,13 @@ struct Session<'a, S> {
     status: u32,
     /// The most data in one PDU to the other side.
     gives: usize,
+    /// The most data in one go, both ways.
+    burst: usize,
+    /// The writes whose answer the initiator may not have yet: the number of
+    /// that status, and the number of the write.
+    written: VecDeque<(u32, u64)>,
+    /// How many writes it has the answer to.
+    answered: u64,
     /// Come while a command's data was waited for.
     waiting: VecDeque<Pdu>,
     /// Told of every command: its bytes and what came of it.
@@ -178,6 +187,9 @@ pub fn serve<S: Read + Write>(
         next: 0,
         status: 1,
         gives: 8192,
+        burst: BURST_UNSAID,
+        written: VecDeque::new(),
+        answered: 0,
         waiting: VecDeque::new(),
         trace,
     };
@@ -221,7 +233,7 @@ impl<S: Read + Write> Session<'_, S> {
                 return Err(odd("no login"));
             }
             self.next = p.word(24);
-            let (flags, stage) = (p.head[1], p.head[1] >> 2 & 3);
+            let (flags, stage) = (p.head[1], (p.head[1] >> 2) & 3);
             if flags & 0x40 != 0 {
                 return Err(odd("a login in pieces"));
             }
@@ -246,7 +258,11 @@ impl<S: Read + Write> Session<'_, S> {
                     "ImmediateData" => say(&mut said, &k, &v),
                     "MaxBurstLength" | "FirstBurstLength" => {
                         let n: usize = v.parse().map_err(|_| odd("a length that is none"))?;
-                        say(&mut said, &k, &n.min(BURST).to_string());
+                        let n = n.clamp(512, BURST);
+                        if k == "MaxBurstLength" {
+                            self.burst = n;
+                        }
+                        say(&mut said, &k, &n.to_string());
                     }
                     "DataPDUInOrder" | "DataSequenceInOrder" => say(&mut said, &k, "Yes"),
                     "MaxConnections" | "MaxOutstandingR2T" => say(&mut said, &k, "1"),
@@ -274,6 +290,11 @@ impl<S: Read + Write> Session<'_, S> {
                     return Ok(false);
                 }
                 say(&mut said, "TargetPortalGroupTag", "1");
+                // What an earlier session wrote is over.
+                if let Some(t) = self.target {
+                    let disk = t.disk.lock().unwrap_or_else(PoisonError::into_inner);
+                    self.answered = disk.counts.writes;
+                }
             }
             (self.trace)(&format!("login stage {stage}: {:?}", pairs(&p.data)?));
             r.data = said;
@@ -337,6 +358,14 @@ impl<S: Read + Write> Session<'_, S> {
         let target = self.target.ok_or_else(|| odd("a command to no target"))?;
         let mut cdb = [0; 16];
         cdb.copy_from_slice(&p.head[32..48]);
+        // The status it waits for next: it has every one before.
+        while let Some(&(status, write)) = self.written.front() {
+            if p.word(28).wrapping_sub(status) as i32 <= 0 {
+                break;
+            }
+            self.answered = write;
+            self.written.pop_front();
+        }
         let expected = p.word(20) as usize;
         let brought = match brings(&cdb) {
             Some(n) if n <= MOST && n == expected as u64 => self.data_of(p, expected)?,
@@ -362,7 +391,7 @@ impl<S: Read + Write> Session<'_, S> {
             Reply::Data(d) => format!("{} bytes", d.len()),
             Reply::Sense(k, a, q) => format!("REFUSED {k:x}/{a:02x}/{q:02x}"),
         };
-        let bytes: String = cdb.iter().map(|b| format!("{b:02x}")).collect();
+        let bytes = format!("{:032x}", u128::from_be_bytes(cdb));
         // How it was sent: its queue attribute (2: ordered), and whether the
         // initiator had every answer before it, so knew what was over.
         let (queued, knew) = (p.head[1] & 7, p.word(28) == self.status);
@@ -384,9 +413,13 @@ impl<S: Read + Write> Session<'_, S> {
         }
     }
 
-    fn perform(&self, t: &Target, cdb: &[u8; 16], data: &[u8]) -> Reply {
+    fn perform(&mut self, t: &Target, cdb: &[u8; 16], data: &[u8]) -> Reply {
         let mut disk = t.disk.lock().unwrap_or_else(PoisonError::into_inner);
-        perform(&mut disk, &t.serial, cdb, data)
+        let reply = perform(&mut disk, &t.serial, cdb, data, self.answered);
+        if brings(cdb).is_some() {
+            self.written.push_back((self.status, disk.counts.writes));
+        }
+        reply
     }
 
     /// A command's data: what came with it, and what is asked for now.
@@ -397,7 +430,7 @@ impl<S: Read + Write> Session<'_, S> {
         let mut data = p.data.clone();
         let mut asked = 0;
         while data.len() < expected {
-            let burst = (expected - data.len()).min(BURST);
+            let burst = (expected - data.len()).min(self.burst);
             let mut r = Pdu::new(0x31, 0x80).like(p, 8..20);
             r.set(20, asked + 1);
             r.set(36, asked);
@@ -431,9 +464,9 @@ impl<S: Read + Write> Session<'_, S> {
     fn data_in(&mut self, p: &Pdu, cdb: &[u8; 16], mut d: Vec<u8>, expected: usize) -> Result<()> {
         // A command that says how much it wants gets no more.
         let wanted = match cdb[0] {
-            0x12 => usize::from(cdb[3]) << 8 | usize::from(cdb[4]),
+            0x12 => (usize::from(cdb[3]) << 8) | usize::from(cdb[4]),
             0x03 | 0x1A => usize::from(cdb[4]),
-            0x5A => usize::from(cdb[7]) << 8 | usize::from(cdb[8]),
+            0x5A => (usize::from(cdb[7]) << 8) | usize::from(cdb[8]),
             0x9E => u32::from_be_bytes([cdb[10], cdb[11], cdb[12], cdb[13]]) as usize,
             0xA0 => u32::from_be_bytes([cdb[6], cdb[7], cdb[8], cdb[9]]) as usize,
             _ => usize::MAX,
@@ -445,19 +478,23 @@ impl<S: Read + Write> Session<'_, S> {
         if d.is_empty() {
             return self.respond(p, None, expected);
         }
-        let pieces = d.len().div_ceil(self.gives);
-        for (i, piece) in d.chunks(self.gives).enumerate() {
-            let last = i + 1 == pieces;
-            let mut r = Pdu::new(0x25, 0).like(p, 16..20);
+        let (mut at, mut number) = (0, 0);
+        while at < d.len() {
+            // Each burst ends with a message that says so.
+            let burst = (at / self.burst + 1) * self.burst;
+            let end = (at + self.gives).min(burst).min(d.len());
+            let last = end == d.len();
+            let mut r = Pdu::new(0x25, if end == burst { 0x80 } else { 0 }).like(p, 16..20);
             if last {
                 r.head[1] = 0x81 | flag;
                 r.set(44, left);
             }
             r.set(20, u32::MAX);
-            r.set(36, i as u32);
-            r.set(40, (i * self.gives) as u32);
-            r.data = piece.to_vec();
+            r.set(36, number);
+            r.set(40, at as u32);
+            r.data = d[at..end].to_vec();
             self.send(r, last)?;
+            (at, number) = (end, number + 1);
         }
         Ok(())
     }

@@ -4,7 +4,7 @@ use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
 
-use store_io_logdisk::disk::{Disk, FLUSH, FUA, MAGIC, MARK, SECTOR};
+use store_io_logdisk::disk::{Disk, FLUSH, FUA, HELD, MAGIC, MARK, SECTOR};
 use store_io_logdisk::iscsi::{Pdu, Target, serve};
 
 const NAME: &str = "iqn.test:disk";
@@ -12,11 +12,14 @@ const NAME: &str = "iqn.test:disk";
 struct Initiator {
     stream: TcpStream,
     command: u32,
+    /// The number of the status it waits for next.
+    status: u32,
 }
 
 impl Initiator {
     fn say(&mut self, mut p: Pdu) {
         p.set(24, self.command);
+        p.set(28, self.status);
         if p.head[0] & 0x40 == 0 && p.kind() != 0x05 {
             self.command += 1;
         }
@@ -26,6 +29,10 @@ impl Initiator {
     fn hear(&mut self, kind: u8) -> Pdu {
         let p = Pdu::read(&mut self.stream).unwrap().expect("an answer");
         assert_eq!(p.kind(), kind, "{p:?}");
+        // Data has a status only where it says so; a wish for data none.
+        if kind != 0x31 && (kind != 0x25 || p.head[1] & 1 != 0) {
+            self.status = p.word(24) + 1;
+        }
         p
     }
 
@@ -75,7 +82,11 @@ fn session(name: &str, with: impl FnOnce(&mut Initiator)) -> Vec<u8> {
             let (stream, _) = listener.accept().unwrap();
             serve(&stream, &targets, "127.0.0.1:1", &|_| ())
         });
-        let mut i = Initiator { stream, command: 7 };
+        let mut i = Initiator {
+            stream,
+            command: 7,
+            status: 0,
+        };
         with(&mut i);
         drop(i);
         served.join().unwrap().unwrap();
@@ -112,7 +123,7 @@ fn test_a_session_writes_reads_and_leaves_its_log() {
     let log = session("session.log", |i| {
         let said = i.login(&format!(
             "InitiatorName=a\nSessionType=Normal\nTargetName={NAME}\nInitialR2T=No\n\
-             MaxRecvDataSegmentLength=65536\nX-odd=1\n"
+             MaxRecvDataSegmentLength=65536\nMaxBurstLength=1000000\nX-odd=1\n"
         ));
         assert_eq!(
             (said.head[1] & 0x83, said.head[36], said.head[15]),
@@ -122,6 +133,7 @@ fn test_a_session_writes_reads_and_leaves_its_log() {
         for has in [
             "TargetPortalGroupTag=1\0",
             "InitialR2T=Yes\0",
+            "MaxBurstLength=1000000\0",
             "X-odd=NotUnderstood\0",
         ] {
             assert!(text.contains(has), "{text:?}");
@@ -137,15 +149,18 @@ fn test_a_session_writes_reads_and_leaves_its_log() {
         let write = [0x2A, 0, 0, 0, 1, 0, 0, 0x18, 0];
         i.command(2, 0x20, &write, big.len() as u32, &big[..1000]);
         let first = i.hear(0x31);
-        assert_eq!((first.word(40), first.word(44)), (1000, 1 << 20));
+        assert_eq!((first.word(40), first.word(44)), (1000, 1_000_000));
         i.command(3, 0, &[0x35], 0, &[]);
         i.data_out(&first, &big);
-        for _ in 0..2 {
+        for _ in 0..3 {
             let r = i.hear(0x31);
             i.data_out(&r, &big);
         }
         assert_eq!(i.hear(0x21).word(16), 2);
+        // The flush: sent before the write was answered, so not of it.
         assert_eq!(i.hear(0x21).word(16), 3);
+        i.command(9, 0, &[0x35], 0, &[]);
+        assert_eq!(i.hear(0x21).word(16), 9);
 
         // Read back, in pieces the initiator takes; the last has the status.
         i.command(
@@ -160,7 +175,9 @@ fn test_a_session_writes_reads_and_leaves_its_log() {
             let d = i.hear(0x25);
             assert_eq!(d.word(40) as usize, back.len());
             back.extend(d.data);
-            assert_eq!(d.head[1], if back.len() == big.len() { 0x81 } else { 0 });
+            let ends = back.len() % 1_000_000 == 0;
+            let whole = back.len() == big.len();
+            assert_eq!(d.head[1], u8::from(whole) | (u8::from(ends || whole) << 7));
         }
         assert!(back == big);
 
@@ -189,6 +206,8 @@ fn test_a_session_writes_reads_and_leaves_its_log() {
         entries(&log),
         [
             (9, 1, FUA, name("")),
+            (256, 6144, HELD, name("")),
+            (0, 0, FLUSH, name("")),
             (256, 6144, 0, name("")),
             (0, 0, FLUSH, name("")),
             (0, 0, MARK, name("the end")),

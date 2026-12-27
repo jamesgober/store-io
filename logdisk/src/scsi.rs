@@ -19,7 +19,7 @@ const BAD_RANGE: Reply = Reply::Sense(5, 0x21, 0);
 const FAILED: Reply = Reply::Sense(4, 0x44, 0);
 
 fn be(b: &[u8]) -> u64 {
-    b.iter().fold(0, |n, b| n << 8 | u64::from(*b))
+    b.iter().fold(0, |n, b| (n << 8) | u64::from(*b))
 }
 
 /// First sector and sectors of a command that names a range.
@@ -131,7 +131,9 @@ fn capacity(disk: &Disk) -> Vec<u8> {
 }
 
 /// Performs a command of the disk at LUN 0. `data`: what it brought.
-pub fn perform(disk: &mut Disk, serial: &str, cdb: &[u8; 16], data: &[u8]) -> Reply {
+/// `answered`: how many writes the initiator knew to be over when it sent
+/// the command, all that a flush covers.
+pub fn perform(disk: &mut Disk, serial: &str, cdb: &[u8; 16], data: &[u8], answered: u64) -> Reply {
     match cdb[0] {
         // Is it ready, start or stop it, reserve or release it.
         0x00 | 0x1B | 0x16 | 0x17 | 0x56 | 0x57 => DONE,
@@ -174,7 +176,7 @@ pub fn perform(disk: &mut Disk, serial: &str, cdb: &[u8; 16], data: &[u8]) -> Re
             disk.write(at, data, fua).map_or(FAILED, |()| DONE)
         }
         // Its range is a hint: all is flushed.
-        0x35 | 0x91 => disk.flush().map_or(FAILED, |()| DONE),
+        0x35 | 0x91 => disk.flush(answered).map_or(FAILED, |()| DONE),
         // Verify, without data to compare.
         0x2F | 0x8F if cdb[1] & 0x06 == 0 => {
             let (at, count) = range(cdb);
@@ -196,6 +198,10 @@ mod tests {
         let mut c = [0; 16];
         c[..b.len()].copy_from_slice(b);
         c
+    }
+
+    fn ask(d: &mut Disk, cdb: &[u8; 16], data: &[u8]) -> Reply {
+        perform(d, "1", cdb, data, u64::MAX)
     }
 
     fn disk() -> Disk {
@@ -233,8 +239,8 @@ mod tests {
         ] {
             assert_eq!(brings(&cdb(write)), Some(512));
             assert_eq!(brings(&cdb(read)), None);
-            assert_eq!(perform(&mut d, "1", &cdb(write), &sector(n)), DONE);
-            assert_eq!(data(perform(&mut d, "1", &cdb(read), &[])), sector(n));
+            assert_eq!(ask(&mut d, &cdb(write), &sector(n)), DONE);
+            assert_eq!(data(ask(&mut d, &cdb(read), &[])), sector(n));
         }
         assert_eq!((d.counts.writes, d.counts.fua), (4, 1));
         assert_eq!(d.read(0x107, 1), sector(2));
@@ -247,36 +253,36 @@ mod tests {
         let mut d = disk();
         // One sector past the end, and less data than said.
         let past = cdb(&[0x2A, 0, 0, 0, 3, 0xE7, 0, 0, 2]);
-        assert_eq!(perform(&mut d, "1", &past, &[1; 1024]), BAD_RANGE);
+        assert_eq!(ask(&mut d, &past, &[1; 1024]), BAD_RANGE);
         let end = cdb(&[0x2A, 0, 0, 0, 3, 0xE7, 0, 0, 1]);
-        assert_eq!(perform(&mut d, "1", &end, &[1; 511]), BAD_FIELD);
+        assert_eq!(ask(&mut d, &end, &[1; 511]), BAD_FIELD);
         assert_eq!(d.counts.writes, 0);
-        assert_eq!(perform(&mut d, "1", &end, &[1; 512]), DONE);
+        assert_eq!(ask(&mut d, &end, &[1; 512]), DONE);
         // Unmap, write same, persistent reservations.
         for op in [0x42, 0x41, 0x93, 0x5E, 0x5F] {
-            assert_eq!(perform(&mut d, "1", &cdb(&[op]), &[]), BAD_COMMAND);
+            assert_eq!(ask(&mut d, &cdb(&[op]), &[]), BAD_COMMAND);
         }
     }
 
     #[test]
     fn test_the_disk_says_it_has_a_cache_and_takes_durable_writes() {
         let mut d = disk();
-        let short = data(perform(&mut d, "1", &cdb(&[0x1A, 0, 0x08, 0, 255]), &[]));
+        let short = data(ask(&mut d, &cdb(&[0x1A, 0, 0x08, 0, 255]), &[]));
         assert_eq!(short[0] as usize, short.len() - 1);
         assert_eq!((short[2], short[3], short[12], short[14]), (0x10, 8, 8, 4));
-        let long = data(perform(&mut d, "1", &cdb(&[0x5A, 8, 0x3F]), &[]));
+        let long = data(ask(&mut d, &cdb(&[0x5A, 8, 0x3F]), &[]));
         assert_eq!(long[1] as usize, long.len() - 2);
         assert_eq!((long[3], long[7], long[8], long[10]), (0x10, 0, 8, 4));
         // It cannot be turned off.
-        let change = data(perform(&mut d, "1", &cdb(&[0x5A, 8, 0x48]), &[]));
+        let change = data(ask(&mut d, &cdb(&[0x5A, 8, 0x48]), &[]));
         assert_eq!(change[10], 0);
-        let big = data(perform(&mut d, "1", &cdb(&[0x9E, 0x10]), &[]));
+        let big = data(ask(&mut d, &cdb(&[0x9E, 0x10]), &[]));
         assert_eq!((be(&big[..8]), be(&big[8..12]), big.len()), (999, 512, 32));
         for page in [0, 0x80, 0x83, 0xB0, 0xB1, 0xB2] {
-            let p = data(perform(&mut d, "1", &cdb(&[0x12, 1, page]), &[]));
+            let p = data(ask(&mut d, &cdb(&[0x12, 1, page]), &[]));
             assert_eq!((p[1], p[3] as usize), (page, p.len() - 4));
         }
-        let id = data(perform(&mut d, "1", &cdb(&[0x12]), &[]));
+        let id = data(ask(&mut d, &cdb(&[0x12]), &[]));
         assert_eq!((id.len(), id[4]), (36, 31));
     }
 }

@@ -14,6 +14,10 @@ pub const FLUSH: u64 = 1 << 0;
 pub const FUA: u64 = 1 << 1;
 /// An entry's flag: a mark, whose name is in the entry.
 pub const MARK: u64 = 1 << 3;
+/// An entry's flag, not one of `dm-log-writes`: a write the cache took here.
+/// It is durable only where it is logged again without this flag, whole or
+/// in the parts that nothing durable has since gone over.
+pub const HELD: u64 = 1 << 16;
 
 /// A log in the format of `dm-log-writes`: a super block, then for each
 /// entry a sector that describes it and the data written.
@@ -64,6 +68,9 @@ pub struct Counts {
     pub written: u64,
     /// Flushes.
     pub flushes: u64,
+    /// Writes a flush found in the cache and left there: the initiator had
+    /// no answer to them yet when it sent the flush.
+    pub left: u64,
 }
 
 /// A disk in memory, and the log of what was done to it.
@@ -71,14 +78,15 @@ pub struct Counts {
 /// The log is in the order things became durable, as `dm-log-writes` keeps
 /// it: a write that asked for it at once, any other only with the flush
 /// after it, a mark at once. So the disk rebuilt up to an entry holds what a
-/// power cut there is sure to have kept, and nothing of the cache.
+/// power cut there is sure to have kept, and nothing of the cache. What the
+/// cache held at any entry is told by the entries marked [`HELD`].
 #[derive(Debug)]
 pub struct Disk {
     data: Vec<u8>,
     log: Option<Log>,
-    /// Written since the last flush, in order: the cache, while there is a
-    /// log.
-    cached: Vec<(u64, Vec<u8>)>,
+    /// Written and not durable, in order: the number of the write, its
+    /// sector and its data. The cache, while there is a log.
+    cached: Vec<(u64, u64, Vec<u8>)>,
     /// What it was asked.
     pub counts: Counts,
 }
@@ -148,45 +156,51 @@ impl Disk {
         self.counts.written += data.len() as u64;
         let at = sector as usize * SECTOR;
         self.data[at..at + data.len()].copy_from_slice(data);
-        if self.log.is_none() {
+        if self.log.is_none() || data.is_empty() {
             return Ok(());
         }
         if fua {
             self.supersede(sector, sector + (data.len() / SECTOR) as u64);
             return self.note(sector, data, FUA, "");
         }
-        self.cached.push((sector, data.to_vec()));
-        Ok(())
+        self.cached
+            .push((self.counts.writes, sector, data.to_vec()));
+        self.note(sector, data, HELD, "")
     }
 
     /// Sectors `from..to` of the cache are gone: something newer there is
     /// durable, and what was cached before it can never come back.
     fn supersede(&mut self, from: u64, to: u64) {
         let mut kept = Vec::with_capacity(self.cached.len());
-        for (at, data) in self.cached.drain(..) {
+        for (write, at, data) in self.cached.drain(..) {
             let end = at + (data.len() / SECTOR) as u64;
             if end <= from || to <= at {
-                kept.push((at, data));
+                kept.push((write, at, data));
                 continue;
             }
             if at < from {
-                kept.push((at, data[..(from - at) as usize * SECTOR].to_vec()));
+                kept.push((write, at, data[..(from - at) as usize * SECTOR].to_vec()));
             }
             if to < end {
-                kept.push((to, data[(to - at) as usize * SECTOR..].to_vec()));
+                kept.push((write, to, data[(to - at) as usize * SECTOR..].to_vec()));
             }
         }
         self.cached = kept;
     }
 
-    /// Everything written is durable once this returns.
+    /// The first `answered` writes are durable once this returns: those the
+    /// initiator knew to be over when it sent the flush. A real disk owes it
+    /// no more, so what else the cache holds stays there, and may be lost.
     ///
     /// # Errors
     ///
     /// The log's.
-    pub fn flush(&mut self) -> std::io::Result<()> {
+    pub fn flush(&mut self, answered: u64) -> std::io::Result<()> {
         self.counts.flushes += 1;
-        for (sector, data) in std::mem::take(&mut self.cached) {
+        let covered = self.cached.partition_point(|c| c.0 <= answered);
+        let left = self.cached.split_off(covered);
+        self.counts.left += left.len() as u64;
+        for (_, sector, data) in std::mem::replace(&mut self.cached, left) {
             self.note(sector, &data, 0, "")?;
         }
         self.note(0, &[], FLUSH, "")
@@ -291,8 +305,12 @@ mod tests {
         // are still to come.
         d.write(11, &sectors(3, 2), true).unwrap();
         d.write(10, &sectors(4, 1), false).unwrap();
-        d.flush().unwrap();
+        d.write(20, &sectors(7, 1), false).unwrap();
+        // Sent before the fifth write was answered: that one stays.
+        d.flush(4).unwrap();
         d.mark("after").unwrap();
+        d.flush(5).unwrap();
+        assert_eq!((d.counts.flushes, d.counts.left), (2, 1));
         // Never flushed: never durable.
         d.write(70, &sectors(5, 1), false).unwrap();
         assert!(!d.show(sectors(9, 100)), "it is logged");
@@ -303,14 +321,20 @@ mod tests {
         assert_eq!(
             entries(&path),
             [
+                (10, 4, HELD, text("1")),
                 (50, 1, FUA, text("2")),
                 (0, 0, MARK, text("before")),
                 (11, 2, FUA, text("3")),
+                (10, 1, HELD, text("4")),
+                (20, 1, HELD, text("7")),
                 (10, 1, 0, text("1")),
                 (13, 1, 0, text("1")),
                 (10, 1, 0, text("4")),
                 (0, 0, FLUSH, text("")),
                 (0, 0, MARK, text("after")),
+                (20, 1, 0, text("7")),
+                (0, 0, FLUSH, text("")),
+                (70, 1, HELD, text("5")),
             ]
         );
         assert_eq!(d.read(10, 1), sectors(4, 1));

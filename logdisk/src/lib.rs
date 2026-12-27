@@ -6,10 +6,11 @@
 //! `dm-log-writes`, which the crash replay (`tests/crash.rs`) reads.
 //!
 //! The disk has a write cache and says so: a write is durable once a flush
-//! after it ended, or at once if it asked for that itself (FUA). Commands
-//! are performed one at a time. So the log's order is one the initiator
-//! allowed, and what was unflushed at any point is what a real cache might
-//! have lost.
+//! ended that was sent after the write was answered, or at once if it asked
+//! for that itself (FUA). Commands are performed one at a time. So the log's
+//! order is one the initiator allowed. Unlike `dm-log-writes`, the log also
+//! says when the cache took a write ([`disk::HELD`]): what it held at any
+//! point is what a power cut there might have lost, or kept.
 //!
 //! Only what Windows asks of a disk is answered (RFC 7143, SPC-4, SBC-3):
 //! one connection a session, no digests, no authentication.

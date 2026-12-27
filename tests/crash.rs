@@ -63,7 +63,8 @@
 //!
 //! On Windows the same phases run on NTFS, by the workflow "NTFS on a logged
 //! disk": Windows mounts a disk of ours over iSCSI (`logdisk/`), which keeps
-//! the same log and then becomes each state, so that NTFS recovers its own
+//! such a log, and in it also when its cache took a write, and then becomes
+//! each state, so that NTFS recovers its own
 //! journal. What marks the log and mounts a state is in the module `stack`.
 //!
 //! The phases are `#[ignore]`d: they make sense only inside that job. The
@@ -98,6 +99,9 @@ const FLUSH: u64 = 1 << 0;
 const FUA: u64 = 1 << 1;
 const DISCARD: u64 = 1 << 2;
 const MARK: u64 = 1 << 3;
+/// Only in the log of `logdisk/`: a write the cache took here, durable where
+/// it is logged again.
+const HELD: u64 = 1 << 16;
 
 /// One logged event, in the order the device completed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,9 +160,10 @@ fn read_log(log: &std::fs::File) -> Vec<Entry> {
 }
 
 /// Applies one entry to the device image: a write's data, a discard as
-/// zeroes (what a discarding device may return), nothing for the rest.
+/// zeroes (what a discarding device may return), nothing for the rest (a
+/// write only held in a cache among it).
 fn apply(log: &std::fs::File, image: &std::fs::File, e: &Entry) {
-    if e.len == 0 {
+    if e.len == 0 || e.flags & HELD != 0 {
         return;
     }
     let mut buf = vec![0u8; e.len as usize];
@@ -1024,7 +1029,7 @@ fn place_of(dir: &Path) -> Result<Place, String> {
         .read(pages.pos(0).map_err(|e| e.to_string())?, &mut back)
         .map_err(|e| format!("pages: {e}"))?;
     if back != want {
-        return Err("pages altered".to_owned());
+        return Err(format!("pages {}", how(&back, &want)));
     }
     let want = store_bytes("wal");
     let mut back = vec![0u8; want.len()];
@@ -1036,14 +1041,14 @@ fn place_of(dir: &Path) -> Result<Place, String> {
     }
     wal.read(0, &mut back).map_err(|e| format!("wal: {e}"))?;
     if back != want {
-        return Err("wal altered".to_owned());
+        return Err(format!("wal {}", how(&back, &want)));
     }
     let slot = store.slot("value").map_err(|e| format!("slot: {e}"))?;
     let value = slot
         .read()
         .map_err(|e| format!("slot: {e}"))?
         .and_then(|b| b.as_slice().try_into().ok().map(u64::from_le_bytes))
-        .ok_or("the slot is empty or altered")?;
+        .ok_or("the slot is empty, or not of its length")?;
     Ok(Place::Whole(Some(store.volume().to_string()), value))
 }
 
@@ -1086,8 +1091,9 @@ fn read_export(dir: &Path) -> Result<Result<(), String>, SinkError> {
     })
 }
 
-/// The pairs whose record is whole in the store in `dir`.
-fn records_in(dir: &Path, want: fn(u64) -> Vec<u8>) -> Result<Vec<bool>, String> {
+/// How each pair's record is found in the store in `dir`: "whole", or how it
+/// went wrong.
+fn records_in(dir: &Path, want: fn(u64) -> Vec<u8>) -> Result<Vec<&'static str>, String> {
     let store = Store::open_readonly_with(dir, small_opts()).map_err(|e| format!("open: {e}"))?;
     if store.frozen() || !store.unavailable_regions().is_empty() {
         return Err("frozen, or a region unavailable".to_owned());
@@ -1099,7 +1105,14 @@ fn records_in(dir: &Path, want: fn(u64) -> Vec<u8>) -> Result<Vec<bool>, String>
     log.read(0, &mut back).map_err(|e| format!("log: {e}"))?;
     Ok((0..PAIRS)
         .zip(back.chunks(RECORD))
-        .map(|(i, got)| got == want(i))
+        .map(|(i, got)| {
+            let want = want(i);
+            if got == want {
+                "whole"
+            } else {
+                how(got, &want)
+            }
+        })
         .collect())
 }
 
@@ -1111,7 +1124,8 @@ fn check_pairs(root: &Path, pairs: &BTreeMap<u64, Got>) -> Result<(), String> {
         records_in(&root.join("values"), value_record).map_err(|e| format!("values: {e}"))?;
     let index = records_in(&root.join("index"), index_record).map_err(|e| format!("index: {e}"))?;
     for (&i, &got) in pairs {
-        let (value, entry) = (values[i as usize], index[i as usize]);
+        let found = (values[i as usize], index[i as usize]);
+        let (value, entry) = (found.0 == "whole", found.1 == "whole");
         let lost = match got {
             Got::Nothing => false,
             Got::Value => !value,
@@ -1119,7 +1133,9 @@ fn check_pairs(root: &Path, pairs: &BTreeMap<u64, Got>) -> Result<(), String> {
         };
         if lost {
             return Err(format!(
-                "pair {i} acknowledged ({got:?}): value {value}, index {entry}"
+                "pair {i} acknowledged ({got:?}): value {}, index {}",
+                if got == Got::Nothing { "-" } else { found.0 },
+                if got == Got::Both { found.1 } else { "-" }
             ));
         }
         if dependent(i) && entry && !value {
@@ -1183,9 +1199,15 @@ fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
         };
         let is = |v: Option<u64>| found == v.map(|v| file_bytes(name, v));
         if !is(was) && !tried.is_some_and(is) {
+            // An older version, or one whose length went back, is lost.
+            let newest = was.max(tried.flatten()).unwrap_or(0);
+            let lost = found
+                .as_ref()
+                .is_none_or(|b| (0..=newest).any(|v| how(b, &file_bytes(name, v)) == "lost"));
             return Err(format!(
-                "file {name} ({:?} bytes) is neither acknowledged {was:?} nor attempted {tried:?}",
-                found.map(|b| b.len())
+                "file {name} ({:?} bytes) {}: neither acknowledged {was:?} nor attempted {tried:?}",
+                found.map(|b| b.len()),
+                if lost { "lost" } else { "altered" }
             ));
         }
     }
@@ -1328,7 +1350,10 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
                 wal.read(*offset, &mut back)
                     .map_err(|e| format!("record {i}: {e}"))?;
                 if back != record(*i) {
-                    return Err(format!("record {i} at {offset} lost or altered"));
+                    return Err(format!(
+                        "record {i} at {offset} {}",
+                        how(&back, &record(*i))
+                    ));
                 }
             }
             Ack::Page { offset, seed } => {
@@ -1337,7 +1362,7 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
                     .read(pages.pos(*offset).map_err(|e| e.to_string())?, &mut back)
                     .map_err(|e| format!("page {offset}: {e}"))?;
                 if back != record(*seed) {
-                    return Err(format!("page at {offset} lost or altered"));
+                    return Err(format!("page at {offset} {}", how(&back, &record(*seed))));
                 }
             }
             Ack::SlotTry(v) => tried = Some(*v),
@@ -1435,7 +1460,8 @@ fn crash_phase_replay() {
         if e.flags & (FLUSH | FUA) != 0 {
             flushes += 1;
         }
-        if n < created {
+        // A write only held changes nothing yet.
+        if n < created || e.flags & HELD != 0 {
             continue;
         }
         // The device as it stood after entry `n`, mounted as after a crash.
@@ -1494,7 +1520,16 @@ fn crash_phase_replay() {
 /// not FUA, not a flush, discard or mark. dm-log-writes logs such writes at
 /// the flush that makes them durable, as one run just before it.
 fn is_cached_write(e: &Entry) -> bool {
-    e.len > 0 && e.flags & (FLUSH | FUA | DISCARD | MARK) == 0
+    e.len > 0 && e.flags & (FLUSH | FUA | DISCARD | MARK | HELD) == 0
+}
+
+/// splitmix64: well mixed from any seed (an entry index is small).
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 /// Which members of a run of `k` cached writes a crash before their flush
@@ -1523,15 +1558,8 @@ fn subsets(k: usize, cap: usize, seed: u64) -> Vec<Vec<usize>> {
         add(vec![i], &mut out);
         add((0..k).filter(|j| *j != i).collect(), &mut out);
     }
-    // splitmix64: well mixed from any seed (an entry index is small).
     let mut state = seed;
-    let mut next = || {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    };
+    let mut next = || splitmix(&mut state);
     // Bounded: duplicates are skipped, never retried for ever.
     for _ in 0..cap.saturating_mul(8) {
         if out.len() == cap {
@@ -1556,22 +1584,165 @@ fn describe(log: &std::fs::File, e: &Entry) -> String {
     format!("{} bytes at {}: {}", e.len, e.at, kinds.join(" | "))
 }
 
-/// Whether the state that keeps the writes `kept` of `run` holds a page of
-/// NTFS's journal and lost one written before it.
+/// Bytes of a page: NTFS's journal is made of them.
+const PAGE: u64 = 4096;
+
+/// What a volatile cache held, read from a log that says so (`HELD`). Each
+/// write with its place in the log, in order.
+#[derive(Debug, Default)]
+struct Cache {
+    held: Vec<(usize, Entry)>,
+    /// Durable by themselves (FUA) since the oldest write held was taken.
+    beside: Vec<(usize, Entry)>,
+    /// Something changed, or was acknowledged, since the states were last
+    /// checked.
+    fresh: bool,
+}
+
+impl Cache {
+    /// Goes past entry `n` of the log.
+    fn pass(&mut self, n: usize, e: &Entry) {
+        if e.flags & HELD != 0 {
+            self.held.push((n, e.clone()));
+        } else if e.flags & FUA != 0 && e.len > 0 {
+            // What it goes over can never come back, as `logdisk/` has it.
+            let (from, to) = (e.at, e.at + e.len);
+            let mut kept = Vec::new();
+            for (n, h) in self.held.drain(..) {
+                let end = h.at + h.len;
+                if end <= from || to <= h.at {
+                    kept.push((n, h));
+                    continue;
+                }
+                if h.at < from {
+                    kept.push((n, piece(&h, 0, from - h.at)));
+                }
+                if to < end {
+                    kept.push((n, piece(&h, to - h.at, end - to)));
+                }
+            }
+            self.held = kept;
+            self.beside.push((n, e.clone()));
+        } else if is_cached_write(e) {
+            // A flush covers the oldest: durable in the order they came.
+            let (_, h) = self.held.remove(0);
+            assert_eq!((h.at, h.len), (e.at, e.len), "entry {n} was not held");
+            return;
+        }
+        let oldest = self.held.first().map_or(usize::MAX, |h| h.0);
+        self.beside.retain(|b| b.0 > oldest);
+        self.fresh = true;
+    }
+}
+
+/// `len` bytes of a write, from its byte `from` on.
+fn piece(e: &Entry, from: u64, len: u64) -> Entry {
+    Entry {
+        at: e.at + from,
+        len,
+        data: e.data + from,
+        ..e.clone()
+    }
+}
+
+/// States that tear a write of `run`: a write of several pages of which only
+/// the first or only the last ones arrived, what came before it whole, and
+/// of what came after it some. At most `cap`, seeded.
+fn torn(run: &[(usize, Entry)], cap: usize, seed: u64) -> Vec<Vec<(usize, Entry)>> {
+    let long: Vec<usize> = (0..run.len()).filter(|i| run[*i].1.len > PAGE).collect();
+    let mut state = seed;
+    let mut next = || splitmix(&mut state);
+    let mut out = Vec::new();
+    for _ in 0..if long.is_empty() { 0 } else { cap } {
+        let w = long[next() as usize % long.len()];
+        let e = &run[w].1;
+        let pages = e.len.div_ceil(PAGE);
+        let cut = (1 + next() % (pages - 1)) * PAGE;
+        let part = if next() >> 63 == 0 {
+            piece(e, 0, cut)
+        } else {
+            piece(e, cut, e.len - cut)
+        };
+        let mut kept = run[..w].to_vec();
+        kept.push((w, part));
+        kept.extend(
+            (w + 1..run.len())
+                .filter(|_| next() >> 63 == 1)
+                .map(|i| (i, run[i].1.clone())),
+        );
+        for (i, k) in kept[..w].iter_mut().enumerate() {
+            k.0 = i;
+        }
+        out.push(kept);
+    }
+    out
+}
+
+/// Whether a state holds a page of NTFS's journal and lost another one
+/// written before it: `run`, of which it keeps `kept` (each with its place
+/// in `run`), and the writes durable `beside` it.
 ///
 /// NTFS writes the pages of its journal, then the last of them, and flushes
 /// only after both. A drive with a volatile write cache may keep the second
 /// write and lose the first, and NTFS then gives up what the journal held:
 /// changes that were durable long before the cut. No call of a program
-/// changes that, so such a state is counted, not asserted.
-fn journal_gap(log: &std::fs::File, run: &[&Entry], kept: &[usize]) -> bool {
-    let journal = |e: &Entry| {
-        let mut first = [0; 4];
-        stack::read_at(log, &mut first, e.data);
-        cfg!(windows) && first == *b"RCRD"
+/// changes that, so what NTFS gives up in such a state ([`given_up`]) is
+/// counted, not asserted. A page written again later is not missing: the
+/// later one has what it had.
+fn journal_gap(
+    log: &std::fs::File,
+    run: &[(usize, Entry)],
+    kept: &[(usize, Entry)],
+    beside: &[(usize, Entry)],
+) -> bool {
+    let mut pages: Vec<(usize, u64, bool)> = Vec::new();
+    let mut add = |n: usize, e: &Entry, has: &dyn Fn(u64) -> bool| {
+        for from in (0..e.len).step_by(PAGE as usize) {
+            let mut first = [0; 4];
+            stack::read_at(log, &mut first, e.data + from);
+            if first == *b"RCRD" {
+                pages.push((n, e.at + from, has(e.at + from)));
+            }
+        }
     };
-    let lost = (0..run.len()).find(|i| !kept.contains(i) && journal(run[*i]));
-    lost.is_some_and(|l| kept.iter().any(|k| *k > l && journal(run[*k])))
+    for (i, (n, e)) in run.iter().enumerate() {
+        add(*n, e, &|at| {
+            kept.iter()
+                .any(|(k, p)| *k == i && p.at <= at && at < p.at + p.len)
+        });
+    }
+    for (n, e) in beside {
+        add(*n, e, &|_| true);
+    }
+    pages.sort_by_key(|p| p.0);
+    (0..pages.len()).any(|l| {
+        let after = || pages[l + 1..].iter().filter(|p| p.2);
+        !pages[l].2 && after().all(|p| p.1 != pages[l].1) && after().next().is_some()
+    })
+}
+
+/// Whether what a check found is what NTFS loses when it gives up its
+/// journal: names and lengths. Not that the file system does not mount, that
+/// the store finds itself damaged, or that bytes are there which nobody
+/// wrote.
+fn given_up(why: &str) -> bool {
+    let damaged = why.contains("corruption") && !why.contains("Truncated");
+    !damaged
+        && !["altered", "does not mount", "frozen"]
+            .iter()
+            .any(|w| why.contains(w))
+}
+
+/// How `found`, which should be `want`, went wrong: "lost" if it is `want`
+/// up to a place and nothing but zeros after it, as a file is whose valid
+/// length went back; else "altered".
+fn how(found: &[u8], want: &[u8]) -> &'static str {
+    let same = found.iter().zip(want).take_while(|(a, b)| a == b).count();
+    if found[same..].iter().all(|b| *b == 0) {
+        "lost"
+    } else {
+        "altered"
+    }
 }
 
 /// What is under `dir`, two levels of it.
@@ -1601,6 +1772,12 @@ fn listing(dir: &Path, deep: usize) -> String {
 /// keeping only some of them: the store opens and every acknowledgement
 /// passed before the run holds. `STORE_IO_CRASH_SUBSETS` caps the subsets
 /// per run (default 16).
+///
+/// A log of `dm-log-writes` has the runs as they became durable. One of
+/// `logdisk/` has what the cache held: there the states are those just
+/// before each write or flush that made something durable, those that lose a
+/// write durable by itself and keep a cached one from before it among them,
+/// and some that tear a write.
 #[test]
 #[ignore = "run by the crash-replay CI job"]
 fn crash_phase_subsets() {
@@ -1624,74 +1801,116 @@ fn crash_phase_subsets() {
     base.set_len(size).unwrap();
     let mut passed: Vec<&Ack> = Vec::new();
     let mut created = false;
-    let (mut runs, mut states, mut largest) = (0u64, 0u64, 0usize);
+    let (mut runs, mut states, mut tears, mut largest) = (0u64, 0u64, 0u64, 0usize);
     let mut failed = Vec::new();
     // Out of order in NTFS's journal: such states, and those that lost
     // something.
     let mut gaps = (0u64, 0u64);
+    let own = entries.iter().any(|e| e.flags & HELD != 0);
+    assert_eq!(own, cfg!(windows), "a log of the other kind");
+    let mut cache = Cache::default();
     let mut n = 0;
-    while n < entries.len() && failed.len() < 12 {
-        let e = &entries[n];
-        if created && is_cached_write(e) {
-            let end = n + entries[n..]
-                .iter()
-                .take_while(|e| is_cached_write(e))
-                .count();
-            let run: Vec<&Entry> = entries[n..end].iter().collect();
-            for s in subsets(run.len(), cap, n as u64) {
-                let kept: Vec<&Entry> = s.iter().map(|i| run[*i]).collect();
+    // One past the last entry: what the cache held at the end.
+    while n <= entries.len() && failed.len() < 12 {
+        let e = entries.get(n);
+        let durable = e.is_none_or(|e| is_cached_write(e) || e.flags & FUA != 0);
+        let run: Vec<(usize, Entry)> = if own {
+            if created && durable && std::mem::take(&mut cache.fresh) {
+                cache.held.clone()
+            } else {
+                Vec::new()
+            }
+        } else {
+            let run = entries[n..].iter().take_while(|e| is_cached_write(e));
+            run.enumerate().map(|(i, e)| (n + i, e.clone())).collect()
+        };
+        if created && !run.is_empty() {
+            let mut sets: Vec<Vec<(usize, Entry)>> = subsets(run.len(), cap, n as u64)
+                .into_iter()
+                .map(|s| s.into_iter().map(|i| (i, run[i].1.clone())).collect())
+                .collect();
+            if own {
+                // Whole too, for what comes next may be durable by itself.
+                sets.push(
+                    run.iter()
+                        .cloned()
+                        .enumerate()
+                        .map(|(i, r)| (i, r.1))
+                        .collect(),
+                );
+                let torn = torn(&run, cap / 8, n as u64);
+                tears += torn.len() as u64;
+                sets.extend(torn);
+            }
+            for (k, kept) in sets.iter().enumerate() {
+                let extra: Vec<&Entry> = kept.iter().map(|k| &k.1).collect();
                 let state = State {
                     log: &log,
                     log_path: &log_path,
                     base: &base_path,
-                    extra: &kept,
+                    extra: &extra,
                     fs: &fs,
                     mnt: &mnt,
                     work: &work,
-                    name: "subset",
+                    name: &format!("subset-{n}-{k}"),
                 };
-                let check = || {
-                    stack::with_state(&state, |mnt| {
-                        check_state(mnt, &passed)
-                            .map_err(|why| format!("{why}\n    there: {}", listing(mnt, 2)))
-                    })
-                };
-                let out_of_order = journal_gap(&log, &run, &s);
-                gaps.0 += u64::from(out_of_order);
-                if let Err(why) = check() {
-                    let held: Vec<String> = run.iter().map(|e| describe(&log, e)).collect();
-                    eprintln!(
-                        "crash keeping writes {s:?} of the {} cached before entry {end}: {why}\n    \
-                         writes: {}\n    the last acknowledged: {:?}\n    {}",
-                        run.len(),
-                        held.join("\n            "),
-                        passed.last(),
-                        if out_of_order {
-                            "NTFS's journal, a later page of it kept and an earlier one lost"
-                        } else {
-                            "NOT THE JOURNAL"
-                        }
-                    );
-                    if out_of_order {
-                        gaps.1 += 1;
-                    } else {
-                        failed.push((end, s));
-                    }
-                }
+                let checked = stack::with_state(&state, |mnt| {
+                    check_state(mnt, &passed)
+                        .map_err(|why| format!("{why}\n    there: {}", listing(mnt, 2)))
+                });
+                let gap = own && journal_gap(&log, &run, kept, &cache.beside);
+                gaps.0 += u64::from(gap);
                 states += 1;
+                let Err(why) = checked else {
+                    continue;
+                };
+                let excused = gap && given_up(why.lines().next().unwrap_or_default());
+                let which: Vec<String> = kept
+                    .iter()
+                    .map(|(i, e)| {
+                        let of = &run[*i].1;
+                        if e.len == of.len {
+                            i.to_string()
+                        } else {
+                            format!("{i} (bytes {}+{})", e.at - of.at, e.len)
+                        }
+                    })
+                    .collect();
+                let held: Vec<String> = run.iter().map(|e| describe(&log, &e.1)).collect();
+                eprintln!(
+                    "crash before entry {n} keeping writes {which:?} of the {} cached: {why}\n    \
+                     writes: {}\n    the last acknowledged: {:?}\n    {}",
+                    run.len(),
+                    held.join("\n            "),
+                    passed.last(),
+                    match (gap, excused) {
+                        (_, true) =>
+                            "NTFS's journal, a later page of it kept and an earlier one lost",
+                        (true, _) => "NTFS'S JOURNAL HAS A GAP, BUT THAT DOES NOT EXPLAIN IT",
+                        _ => "NOT THE JOURNAL",
+                    }
+                );
+                if excused {
+                    gaps.1 += 1;
+                } else {
+                    failed.push((n, which));
+                }
             }
             runs += 1;
             largest = largest.max(run.len());
-            for w in &run {
-                apply(&log, &base, w);
-            }
-            n = end;
+        }
+        if !own && !run.is_empty() {
+            run.iter().for_each(|w| apply(&log, &base, &w.1));
+            n += run.len();
             continue;
         }
-        apply(&log, &base, e);
-        if let Some(a) = e.mark.as_deref().and_then(|m| acks.get(m)) {
-            created |= starts_checking(a);
-            passed.push(a);
+        if let Some(e) = e {
+            apply(&log, &base, e);
+            cache.pass(n, e);
+            if let Some(a) = e.mark.as_deref().and_then(|m| acks.get(m)) {
+                created |= starts_checking(a);
+                passed.push(a);
+            }
         }
         n += 1;
     }
@@ -1702,10 +1921,10 @@ fn crash_phase_subsets() {
             gaps.0, gaps.1
         );
     }
-    assert!(failed.is_empty(), "states that lost something: {failed:?}");
     eprintln!(
-        "{states} subset states checked over {runs} runs of cached writes (largest {largest}, at most {cap} subsets each)"
+        "{states} subset states checked over {runs} runs of cached writes (largest {largest}, at most {cap} subsets each), {tears} of them with a torn write"
     );
+    assert!(failed.is_empty(), "states that lost something: {failed:?}");
     assert!(created, "the log has no mark for the store's creation");
     assert_eq!(
         passed.len(),
@@ -1713,6 +1932,109 @@ fn crash_phase_subsets() {
         "acknowledgements missing from the log"
     );
     assert!(states > 0, "no run of cached writes was enumerated");
+}
+
+/// The cache read back from a log, what a flush leaves in it and what a
+/// durable write goes over; a write torn; and when NTFS's journal has a gap.
+#[test]
+fn test_the_cache_the_tears_and_the_journals_gap() {
+    let path = std::env::temp_dir().join(format!("sio-crash-cache-{}", std::process::id()));
+    // Pages of data: two of the journal, one other, one of the journal.
+    let mut data = Vec::new();
+    for first in [*b"RCRD", *b"RCRD", *b"FILE", *b"RCRD"] {
+        data.extend(first);
+        data.resize(data.len().next_multiple_of(PAGE as usize), 0);
+    }
+    std::fs::write(&path, &data).unwrap();
+    let log = std::fs::File::open(&path).unwrap();
+    let e = |flags, at: u64, pages: u64, from: u64| Entry {
+        flags,
+        at: at * PAGE,
+        len: pages * PAGE,
+        data: from * PAGE,
+        mark: None,
+    };
+    let mut c = Cache::default();
+    c.pass(0, &e(HELD, 10, 3, 0));
+    c.pass(1, &e(HELD, 20, 1, 3));
+    // Over the middle page of the first.
+    c.pass(2, &e(FUA, 11, 1, 1));
+    let held = |c: &Cache| -> Vec<(usize, u64, u64, u64)> {
+        let of = |(n, e): &(usize, Entry)| (*n, e.at / PAGE, e.len / PAGE, e.data / PAGE);
+        c.held.iter().map(of).collect()
+    };
+    assert_eq!(held(&c), [(0, 10, 1, 0), (0, 12, 1, 2), (1, 20, 1, 3)]);
+    assert_eq!(c.beside.len(), 1);
+    // The durable page came after page 10, which is missing in "none".
+    assert!(journal_gap(&log, &c.held, &[], &c.beside));
+    let all: Vec<_> = c
+        .held
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (i, h.1.clone()))
+        .collect();
+    assert!(!journal_gap(&log, &c.held, &all, &c.beside));
+    // Page 20 kept, page 10 not; and the other way round, the end missing.
+    assert!(journal_gap(&log, &c.held, &all[2..], &[]));
+    assert!(!journal_gap(&log, &c.held, &all[..2], &[]));
+    // Written again later: nothing is missing.
+    let again = [(0, e(HELD, 10, 1, 0)), (1, e(HELD, 10, 1, 3))];
+    assert!(!journal_gap(&log, &again, &[(1, again[1].1.clone())], &[]));
+    // A flush that covers the first two.
+    c.pass(3, &e(0, 10, 1, 0));
+    c.pass(4, &e(0, 12, 1, 2));
+    assert!(std::mem::take(&mut c.fresh), "since the last check");
+    c.pass(5, &e(FLUSH, 0, 0, 0));
+    assert!(c.fresh && c.beside.len() == 1);
+    assert_eq!(held(&c), [(1, 20, 1, 3)]);
+
+    let run = [
+        (7, e(HELD, 10, 1, 0)),
+        (8, e(HELD, 30, 3, 0)),
+        (9, e(HELD, 40, 1, 3)),
+    ];
+    let torn = torn(&run, 32, 5);
+    assert_eq!(torn.len(), 32);
+    let mut cuts = std::collections::BTreeSet::new();
+    for t in &torn {
+        assert_eq!((t[0].0, &t[0].1), (0, &run[0].1), "whole before it");
+        let (i, part) = &t[1];
+        assert!(*i == 1 && part.len < run[1].1.len && part.at - part.data == 30 * PAGE);
+        assert!(t.len() == 2 || t[2] == (2, run[2].1.clone()));
+        cuts.insert((part.at / PAGE, part.len / PAGE, t.len()));
+    }
+    assert_eq!(
+        cuts.len(),
+        8,
+        "first or last pages, with and without the rest"
+    );
+    // A piece from the middle of the journal's pages: page 31 is missing.
+    let last = [
+        (0, run[0].1.clone()),
+        (1, piece(&run[1].1, 2 * PAGE, PAGE)),
+        (2, run[2].1.clone()),
+    ];
+    assert!(journal_gap(&log, &run, &last, &[]));
+
+    assert_eq!(
+        (how(b"ab\0\0", b"abcd"), how(b"abx\0", b"abcd")),
+        ("lost", "altered")
+    );
+    assert_eq!(
+        (how(b"", b"abcd"), how(b"abcd", b"ab")),
+        ("lost", "altered")
+    );
+    for (why, fine) in [
+        ("store a is Gone: acknowledged Whole", true),
+        ("wal: corruption: Truncated region r0", true),
+        ("open: corruption: Metadata", false),
+        ("record 3 at 0 altered", false),
+        ("the file system does not mount: x", false),
+    ] {
+        assert_eq!(given_up(why), fine, "{why}");
+    }
+    drop(log);
+    std::fs::remove_file(&path).unwrap();
 }
 
 #[test]
@@ -2467,7 +2789,7 @@ fn test_the_log_reader_reads_writes_discards_and_marks() {
 /// journal holds. Recorded, not asserted.
 #[cfg(windows)]
 mod renames {
-    use super::{Entry, State, apply, env_path, read_log, stack};
+    use super::{Entry, HELD, State, apply, env_path, read_log, stack};
     use std::collections::BTreeMap;
     use std::io::Write as _;
     use std::os::windows::ffi::OsStrExt as _;
@@ -2701,9 +3023,11 @@ mod renames {
         // The way, the round, and whether it is under way.
         let mut now: Option<(usize, u8, bool)> = None;
         let mut rows: BTreeMap<(usize, String), u32> = BTreeMap::new();
+        let mut marks: Vec<String> = Vec::new();
         for (n, e) in entries.iter().enumerate() {
             apply(&log, &base, e);
             if let Some(m) = e.mark.as_deref() {
+                marks.push(m.to_owned());
                 if m == "rn-end" {
                     break;
                 }
@@ -2716,7 +3040,7 @@ mod renames {
             let Some((w, round, true)) = now else {
                 continue;
             };
-            if !journal(&log, e) {
+            if e.flags & HELD != 0 || !journal(&log, e) {
                 continue;
             }
             let state = State {
@@ -2768,6 +3092,20 @@ mod renames {
             }
             *rows.entry((w, row)).or_default() += 1;
         }
+        // What was not looked at is not proved.
+        let mut expected: Vec<String> = Vec::new();
+        for (w, (_, _, _, rounds)) in WAYS.iter().enumerate() {
+            for i in 1..=*rounds {
+                expected.extend([format!("rn-{w}-{i}-try"), format!("rn-{w}-{i}-ok")]);
+            }
+            assert!(
+                rows.keys().any(|(of, _)| *of == w),
+                "no state of: {}",
+                WAYS[w].0
+            );
+        }
+        expected.push("rn-end".to_owned());
+        assert_eq!(marks, expected, "the probe's marks, in order");
         eprintln!("### A file renamed over on NTFS, after each write of the journal");
         for ((w, row), n) in &rows {
             eprintln!("| {} | {row} | {n} |", WAYS[*w].0);

@@ -88,8 +88,11 @@ try {
     # A write the initiator split or a flag it dropped would show here.
     Get-Content "$w\trace.txt" | Where-Object { $_ -match '^scsi (..)(..)' } |
         ForEach-Object {
+            $op = $Matches[1]
             $fua = if ($Matches[1] -in '2a', '8a' -and ([Convert]::ToInt32($Matches[2], 16) -band 8)) { ' durable' } else { '' }
-            "$($Matches[1])$fua$(if ($_ -match 'REFUSED .*') { ' ' + $Matches[0] })"
+            # A flush sent while a write had no answer yet does not cover it.
+            $early = if ($Matches[1] -in '35', '91' -and $_ -match 'beside others$') { ' beside others' } else { '' }
+            "$op$fua$early$(if ($_ -match 'REFUSED .*') { ' ' + $Matches[0] })"
         } | Group-Object | Sort-Object Count -Descending |
         Format-Table Count, Name -AutoSize | Out-Host
 

@@ -66,21 +66,20 @@ try {
     }
     $n = $disk.Number
     if ($disk.IsOffline) { Set-Disk -Number $n -IsOffline $false }
-    $env:STORE_IO_CRASH_DM = $control
-    $env:STORE_IO_CRASH_DISK = "$n"
-    Set-Disk -Number $n -IsOffline $true
-    if ((Order 'close') -ne 'closed') { throw 'the log did not close' }
-    $r = "$env:RUNNER_TEMP\recorded"
-    $env:STORE_IO_CRASH_LOG = "$r\log.img"
-    $env:STORE_IO_CRASH_ACKS = "$r\acks"
-    $env:STORE_IO_CRASH_SIZE = "$($Mib * 1MB)"
-    $env:STORE_IO_CRASH_MNT = 'S:\'
-    $env:STORE_IO_CRASH_WORK = $w
-    $env:STORE_IO_CRASH_FS = 'ntfs'
-    $env:STORE_IO_CRASH_SUBSETS = "$Subsets"
-    $env:STORE_IO_CRASH_SEED = "$Seed"
-    $env:STORE_IO_CRASH_ONLY = '2370'
-    Phase crash_phase_subsets
+    Initialize-Disk -Number $n -PartitionStyle GPT
+    New-Partition -DiskNumber $n -UseMaximumSize -DriveLetter S | Out-Null
+    Format-Volume -DriveLetter S -FileSystem NTFS | Out-Null
+    "formatted: $(Order 'counts')"
+    Get-Disk | Format-Table Number, FriendlyName, BusType, Size, PartitionStyle -AutoSize | Out-Host
+    & dev/tools/disk-told.ps1 -Disks (Get-Disk).Number
+    Get-PhysicalDisk | ForEach-Object { $_ | Get-StorageAdvancedProperty -ErrorAction SilentlyContinue } | Format-Table -AutoSize | Out-Host
+    foreach ($t in 'crash_phase_write', 'crash_phase_files_write') {
+        & dev/tools/disk-asked.ps1 -Letter S -Test $t -Dm $control
+        "after ${t}: $(Order 'counts')"
+        & dev/tools/disk-asked.ps1 -Letter D -Test $t
+        & dev/tools/disk-asked.ps1 -Letter C -Test $t
+    }
+    Get-Content "$w\trace.txt" | Where-Object { $_ -match '^scsi (1a|5a)' } | Select-Object -First 6
     "over after $($clock.Elapsed.TotalSeconds) s"
 } finally {
     if (-not $server.HasExited) { $server.Kill() }

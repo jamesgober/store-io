@@ -1398,7 +1398,7 @@ fn test_a_read_only_file_is_access_denied_not_unknown() {
 include!("include/same_contents.rs");
 
 /// This comparison is written with the public reads alone, apart from
-/// `check_copy`, so each is a check of the other; the engine's tests of
+/// `verify_copy`, so each is a check of the other; the engine's tests of
 /// damaged sources have the same one. (A packaged crate has neither file.)
 #[test]
 fn test_both_comparisons_are_one() {
@@ -1564,8 +1564,8 @@ fn test_a_foreign_container_never_looks_like_a_finished_copy() {
     assert!(!to.join("store.sio.source").exists(), "no stamp left");
     run().unwrap();
     let check = || {
-        let o = store_io::CheckOptions::default().with_store(opts.clone());
-        store_io::check_copy(&to, &from, o).unwrap()
+        let o = store_io::VerifyOptions::default().with_store(opts.clone());
+        store_io::verify_copy(&from, &to, o).unwrap()
     };
     let c = check();
     assert!(c.is_complete(), "{:?}", c.problems);

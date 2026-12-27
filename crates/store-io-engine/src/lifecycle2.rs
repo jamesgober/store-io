@@ -244,7 +244,7 @@ where
         let c = ctx(r);
         let metadata = || Error::Corruption {
             kind: store_io_core::error::CorruptionKind::Metadata,
-            ctx: c,
+            ctx: c.clone(),
         };
         let bytes = header.payload.as_deref().ok_or_else(metadata)?;
         let view = decode_region_header(bytes, inner.layout.log2_block, u64::MAX)

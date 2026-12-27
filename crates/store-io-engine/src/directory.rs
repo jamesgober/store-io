@@ -493,7 +493,9 @@ impl<P: Platform> Directory<P> {
 
     fn writable(&self) -> Result<(), Error> {
         if let Some(first) = self.poisoned.get() {
-            return Err(Error::Poisoned { first: *first });
+            return Err(Error::Poisoned {
+                first: first.clone(),
+            });
         }
         match self.dir_flush {
             None => Ok(()),
@@ -585,7 +587,9 @@ impl<P: Platform> Directory<P> {
         if let Some(first) = self.poisoned.get() {
             drop(file);
             let _cleanup = self.platform.unlink(&self.dir, &temp);
-            return Err(Error::Poisoned { first: *first });
+            return Err(Error::Poisoned {
+                first: first.clone(),
+            });
         }
         // No handle of ours on the target while it is renamed over (a
         // legacy rename fails on an open target), and none kept after.
@@ -736,7 +740,9 @@ impl<P: Platform> Directory<P> {
         // The commit point, as for `replace`.
         if let Some(first) = self.poisoned.get() {
             cleanup(files);
-            return Err(BatchError::before(Error::Poisoned { first: *first }));
+            return Err(BatchError::before(Error::Poisoned {
+                first: first.clone(),
+            }));
         }
         // From here on the directory may name either version of each file.
         let mut renamed = 0;
@@ -862,8 +868,8 @@ impl<P: Platform> Directory<P> {
     fn fill(&self, file: &P::File, data: &[u8]) -> Result<(), Error> {
         let c = ErrorContext::default();
         let len = data.len() as u64;
-        let padded =
-            align_up(len, BLOCK).ok_or_else(|| not_written(NotWrittenCause::TooLarge, c))?;
+        let padded = align_up(len, BLOCK)
+            .ok_or_else(|| not_written(NotWrittenCause::TooLarge, c.clone()))?;
         self.platform
             .allocate(file, padded)
             .map_err(|raw| crate::store::space_err(Op::Allocate, raw, 0))?;
@@ -873,7 +879,7 @@ impl<P: Platform> Directory<P> {
             let mut buf = self
                 .pool
                 .take(piece_len)
-                .map_err(|_| not_written(NotWrittenCause::PoolExhausted, c))?;
+                .map_err(|_| not_written(NotWrittenCause::PoolExhausted, c.clone()))?;
             let dst = buf.as_mut_slice();
             dst[..piece.len()].copy_from_slice(piece);
             zero_tail(&mut dst[piece.len()..]);
@@ -888,7 +894,7 @@ impl<P: Platform> Directory<P> {
             )
             .map_err(|(_b, raw)| {
                 raw.map_or_else(
-                    || not_written(NotWrittenCause::QueueFull, c),
+                    || not_written(NotWrittenCause::QueueFull, c.clone()),
                     |r| io(Op::Write, r),
                 )
             })?;
@@ -967,7 +973,8 @@ impl<P: Platform> Directory<P> {
         if len > self.max_object {
             return Err(not_written(NotWrittenCause::TooLarge, c));
         }
-        let len = usize::try_from(len).map_err(|_| not_written(NotWrittenCause::TooLarge, c))?;
+        let len =
+            usize::try_from(len).map_err(|_| not_written(NotWrittenCause::TooLarge, c.clone()))?;
         let mut out = vec![0u8; len];
         let mut lane = self.queue.get(0);
         let mut at = 0usize;
@@ -977,7 +984,7 @@ impl<P: Platform> Directory<P> {
             let buf = self
                 .pool
                 .take(padded)
-                .map_err(|_| not_written(NotWrittenCause::PoolExhausted, c))?;
+                .map_err(|_| not_written(NotWrittenCause::PoolExhausted, c.clone()))?;
             let ran = run(
                 &mut lane,
                 IoOp::Read {
@@ -988,7 +995,7 @@ impl<P: Platform> Directory<P> {
             )
             .map_err(|(_b, raw)| {
                 raw.map_or_else(
-                    || not_written(NotWrittenCause::QueueFull, c),
+                    || not_written(NotWrittenCause::QueueFull, c.clone()),
                     |r| io(Op::Read, r),
                 )
             })?;
@@ -1001,7 +1008,7 @@ impl<P: Platform> Directory<P> {
                 if store_io_core::errno::is_media_error(raw) {
                     Error::Corruption {
                         kind: CorruptionKind::MediaError,
-                        ctx: c,
+                        ctx: c.clone(),
                     }
                 } else {
                     io(Op::Read, raw)

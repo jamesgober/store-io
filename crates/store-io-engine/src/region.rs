@@ -396,7 +396,7 @@ where
         }
         // Everything that can fail without touching the device happens first:
         // the first piece is staged before any space is reserved.
-        let mut stream = s.stage(data, c)?;
+        let mut stream = s.stage(data, c.clone())?;
         let (mut lane, reserved, before) =
             s.lane_and_reservation_with(&self.state, f, data.len() as u64, c, before_reserve)?;
         on_reserved(before);
@@ -580,8 +580,9 @@ where
     }
 
     /// Moves the append position forward to `offset` (rounded up to a block),
-    /// typically after recovery found where valid data ends. Never moves
-    /// backwards, and only while no append is in flight.
+    /// typically after recovery found where valid data ends
+    /// ([`Self::recover`] does both). Never moves backwards, and only while
+    /// no append is in flight.
     ///
     /// The skipped range counts as durable: a writable open flushed the
     /// device before reading anything, so whatever recovery found is on
@@ -598,18 +599,7 @@ where
     /// `NotWritten(InvalidOptions)` while the region is claimed for write
     /// combining ([`Self::combining`]), `Poisoned`.
     pub fn resume_at(&self, offset: u64) -> Result<u64, Error> {
-        if self.store.inner.read_only || self.state.is_read_only() {
-            return Err(Error::NotWritten {
-                cause: NotWrittenCause::ReadOnly,
-                ctx: ctx(&self.state),
-            });
-        }
-        // A poison landing after this check is harmless: a failed append
-        // leaves the prefix below the tail (refused below), a failed flush
-        // leaves the durable point below it (not raised).
-        if let Some(first) = self.store.inner.domain.poisoned() {
-            return Err(Error::Poisoned { first });
-        }
+        self.may_resume()?;
         let _pass = self.pass()?;
         let at = self
             .frontier()?
@@ -630,6 +620,24 @@ where
             .positioned
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(at)
+    }
+
+    /// Whether the append position may be set at all: refused read-only and
+    /// on a poisoned store, as [`Self::resume_at`] says.
+    pub(crate) fn may_resume(&self) -> Result<(), Error> {
+        if self.store.inner.read_only || self.state.is_read_only() {
+            return Err(Error::NotWritten {
+                cause: NotWrittenCause::ReadOnly,
+                ctx: ctx(&self.state),
+            });
+        }
+        // A poison landing after this check is harmless: a failed append
+        // leaves the prefix below the tail (refused below), a failed flush
+        // leaves the durable point below it (not raised).
+        if let Some(first) = self.store.inner.domain.poisoned() {
+            return Err(Error::Poisoned { first });
+        }
+        Ok(())
     }
 
     /// The append frontier, once the append position is known and while this

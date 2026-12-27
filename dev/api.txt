@@ -124,6 +124,7 @@ fn store_io::AppendRegion::grow(self: &Self, new_size: u64) -> core::result::Res
 fn store_io::AppendRegion::read(self: &Self, offset: u64, out: &mut [u8]) -> core::result::Result<usize, store_io::Error>
 fn store_io::AppendRegion::read_stream(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
 fn store_io::AppendRegion::read_stream_with(self: &Self, range: core::ops::range::Range<u64>, opts: store_io::StreamOptions) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
+fn store_io::AppendRegion::recover(self: &Self, from: u64, record_at: impl core::ops::function::FnMut(u64, &[u8]) -> core::option::Option<usize>) -> core::result::Result<u64, store_io::Error>
 fn store_io::AppendRegion::recycle(self: &Self) -> core::result::Result<Self, store_io::Error>
 fn store_io::AppendRegion::release(self: Self) -> core::result::Result<(), store_io::Error>
 fn store_io::AppendRegion::resume_at(self: &Self, offset: u64) -> core::result::Result<u64, store_io::Error>
@@ -134,7 +135,6 @@ fn store_io::AppendRegion::size(self: &Self) -> u64
 fn store_io::AppendRegion::stream_range(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::StreamRange<'_, P>, store_io::Error>
 fn store_io::AppendRegion::sync_through(self: &Self, ticket: &store_io::WriteTicket) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
 fn store_io::AppendRegion::tail(self: &Self) -> core::option::Option<u64>
-fn store_io::CheckOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
 fn store_io::Chunk::bytes(self: &Self) -> &[u8]
 fn store_io::Chunk::offset(self: &Self) -> u64
 fn store_io::Chunk::range_index(self: &Self) -> usize
@@ -399,9 +399,9 @@ fn store_io::Submitter::write_after(self: &mut Self, region: &store_io::PageRegi
 fn store_io::SwapOptions::with_accept_losses(self: Self, accept: bool) -> Self
 fn store_io::SwapOptions::with_expect(self: Self, report: store_io::CopyReport) -> Self
 fn store_io::Unavailable::corruption_kind(self: &Self) -> store_io::CorruptionKind
+fn store_io::VerifyOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
 fn store_io::WriteTicket::end(self: &Self) -> u64
 fn store_io::WriteTicket::pos(self: &Self) -> store_io::RegionPos
-fn store_io::check_copy(copy: impl core::convert::AsRef<std::path::Path>, source: impl core::convert::AsRef<std::path::Path>, opts: store_io::CheckOptions) -> core::result::Result<store_io::CopyCheck, store_io::Error>
 fn store_io::copy_store(from: impl core::convert::AsRef<std::path::Path>, to: impl core::convert::AsRef<std::path::Path>, opts: store_io::CopyOptions) -> core::result::Result<store_io::CopyReport, store_io::Error>
 fn store_io::evidence::DeviceId::add_name(self: &mut Self, raw: &str)
 fn store_io::evidence::DeviceId::node(node: store_io::evidence::DeviceNode) -> Self
@@ -434,7 +434,8 @@ fn store_io::submit::IoBuf::set_len(self: &mut Self, len: usize) -> bool
 fn store_io::submit::SubmitterConfig::with_class(self: Self, class: store_io::IoClass) -> Self
 fn store_io::submit::SubmitterConfig::with_depth(self: Self, depth: u32) -> Self
 fn store_io::submit::Waker::wake(self: &Self)
-fn store_io::swap_into(copy_dir: impl core::convert::AsRef<std::path::Path>, source_dir: impl core::convert::AsRef<std::path::Path>, opts: store_io::SwapOptions) -> core::result::Result<store_io::SwapReport, store_io::Error>
+fn store_io::swap_into(copy: impl core::convert::AsRef<std::path::Path>, store: impl core::convert::AsRef<std::path::Path>, opts: store_io::SwapOptions) -> core::result::Result<store_io::SwapReport, store_io::Error>
+fn store_io::verify_copy(from: impl core::convert::AsRef<std::path::Path>, to: impl core::convert::AsRef<std::path::Path>, opts: store_io::VerifyOptions) -> core::result::Result<store_io::CopyCheck, store_io::Error>
 impl !Send for store_io::FileSink<P>
 impl !Send for store_io::FileSource<P>
 impl !Send for store_io::ReadStream<P>
@@ -451,7 +452,6 @@ impl Clone for store_io::ByteRange
 impl Clone for store_io::Capability
 impl Clone for store_io::CertId
 impl Clone for store_io::CheckLimit
-impl Clone for store_io::CheckOptions
 impl Clone for store_io::ClassDecision
 impl Clone for store_io::CombiningRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Clone for store_io::CopyAttribute
@@ -548,6 +548,7 @@ impl Clone for store_io::Unavailable
 impl Clone for store_io::UnavailableRegion
 impl Clone for store_io::UnshareReport
 impl Clone for store_io::VerifiedUpTo
+impl Clone for store_io::VerifyOptions
 impl Clone for store_io::VolumeFacts
 impl Clone for store_io::VolumeId
 impl Clone for store_io::evidence::AtomicFields
@@ -583,9 +584,7 @@ impl Copy for store_io::CorruptionKind
 impl Copy for store_io::DurabilityClass
 impl Copy for store_io::DurableOpen
 impl Copy for store_io::DurableReceipt
-impl Copy for store_io::ErrorContext
 impl Copy for store_io::FillPattern
-impl Copy for store_io::FirstCause
 impl Copy for store_io::Generation
 impl Copy for store_io::Healed
 impl Copy for store_io::IoClass
@@ -633,7 +632,6 @@ impl Debug for store_io::ByteRange
 impl Debug for store_io::Capability
 impl Debug for store_io::CertId
 impl Debug for store_io::CheckLimit
-impl Debug for store_io::CheckOptions
 impl Debug for store_io::Chunk
 impl Debug for store_io::ClassDecision
 impl Debug for store_io::CombiningRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
@@ -745,6 +743,7 @@ impl Debug for store_io::Unavailable
 impl Debug for store_io::UnavailableRegion
 impl Debug for store_io::UnshareReport
 impl Debug for store_io::VerifiedUpTo
+impl Debug for store_io::VerifyOptions
 impl Debug for store_io::VolumeFacts
 impl Debug for store_io::VolumeId
 impl Debug for store_io::WriteTicket
@@ -778,7 +777,6 @@ impl Debug for store_io::submit::SubmitterConfig
 impl Debug for store_io::submit::Waker<W>
 impl Debug for store_io::submit::WriteMode
 impl Debug for store_io::submit::Written
-impl Default for store_io::CheckOptions
 impl Default for store_io::CopyLosses
 impl Default for store_io::CopyOptions
 impl Default for store_io::DirectoryOptions
@@ -807,6 +805,7 @@ impl Default for store_io::StreamOptions
 impl Default for store_io::SwapOptions
 impl Default for store_io::TagSpace
 impl Default for store_io::Trust
+impl Default for store_io::VerifyOptions
 impl Default for store_io::VolumeFacts
 impl Default for store_io::evidence::AtomicFields
 impl Default for store_io::evidence::Bus
@@ -1143,7 +1142,6 @@ impl Send for store_io::ByteRange
 impl Send for store_io::Capability
 impl Send for store_io::CertId
 impl Send for store_io::CheckLimit
-impl Send for store_io::CheckOptions
 impl Send for store_io::Chunk
 impl Send for store_io::ClassDecision
 impl Send for store_io::CombiningRegion<P>
@@ -1250,6 +1248,7 @@ impl Send for store_io::Unavailable
 impl Send for store_io::UnavailableRegion
 impl Send for store_io::UnshareReport
 impl Send for store_io::VerifiedUpTo
+impl Send for store_io::VerifyOptions
 impl Send for store_io::VolumeFacts
 impl Send for store_io::VolumeId
 impl Send for store_io::WriteTicket
@@ -1291,7 +1290,6 @@ impl Sync for store_io::ByteRange
 impl Sync for store_io::Capability
 impl Sync for store_io::CertId
 impl Sync for store_io::CheckLimit
-impl Sync for store_io::CheckOptions
 impl Sync for store_io::Chunk
 impl Sync for store_io::ClassDecision
 impl Sync for store_io::CombiningRegion<P>
@@ -1398,6 +1396,7 @@ impl Sync for store_io::Unavailable
 impl Sync for store_io::UnavailableRegion
 impl Sync for store_io::UnshareReport
 impl Sync for store_io::VerifiedUpTo
+impl Sync for store_io::VerifyOptions
 impl Sync for store_io::VolumeFacts
 impl Sync for store_io::VolumeId
 impl Sync for store_io::WriteTicket
@@ -1439,7 +1438,6 @@ impl Unpin for store_io::ByteRange
 impl Unpin for store_io::Capability
 impl Unpin for store_io::CertId
 impl Unpin for store_io::CheckLimit
-impl Unpin for store_io::CheckOptions
 impl Unpin for store_io::Chunk
 impl Unpin for store_io::ClassDecision
 impl Unpin for store_io::CombiningRegion<P>
@@ -1551,6 +1549,7 @@ impl Unpin for store_io::Unavailable
 impl Unpin for store_io::UnavailableRegion
 impl Unpin for store_io::UnshareReport
 impl Unpin for store_io::VerifiedUpTo
+impl Unpin for store_io::VerifyOptions
 impl Unpin for store_io::VolumeFacts
 impl Unpin for store_io::VolumeId
 impl Unpin for store_io::WriteTicket
@@ -1604,7 +1603,6 @@ store_io::CheckLimit::SharedBlocks
 store_io::CheckLimit::SharingUnknown
 store_io::CheckLimit::SourceUnproved
 store_io::CheckLimit::StampDamaged
-store_io::CheckOptions.store: store_io::StoreOptions
 store_io::ClassDecision.class: store_io::DurabilityClass
 store_io::ClassDecision.durable_open: store_io::DurableOpen
 store_io::ClassDecision.label: store_io::ReceiptLabel
@@ -1829,6 +1827,7 @@ store_io::NotWrittenCause::StaleGeneration
 store_io::NotWrittenCause::SwapPending
 store_io::NotWrittenCause::TooLarge
 store_io::NotWrittenCause::TooManyInFlight
+store_io::NotWrittenCause::WrongWayRound
 store_io::NumaPolicy::DeviceNode
 store_io::NumaPolicy::Off
 store_io::NumaReport.arena: store_io::NodePlacement
@@ -2037,6 +2036,7 @@ store_io::UnshareReport.shared_bytes_after: core::option::Option<u64>
 store_io::UnshareReport.unshared_bytes: u64
 store_io::VerifiedUpTo.len: u64
 store_io::VerifiedUpTo.name: alloc::string::String
+store_io::VerifyOptions.store: store_io::StoreOptions
 store_io::VolumeFacts.lost_pages: alloc::vec::Vec<u32>
 store_io::VolumeFacts.omitted: alloc::vec::Vec<store_io::RegionId>
 store_io::VolumeFacts.stale_pages: alloc::vec::Vec<u32>
@@ -2205,7 +2205,6 @@ struct store_io::BatchError  (can grow)
 struct store_io::BatchOffset
 struct store_io::ByteRange
 struct store_io::CertId
-struct store_io::CheckOptions  (can grow)
 struct store_io::Chunk
 struct store_io::ClassDecision  (can grow)
 struct store_io::CombiningRegion<P: store_io_platform::Platform>
@@ -2284,6 +2283,7 @@ struct store_io::Trust  (can grow)
 struct store_io::UnavailableRegion  (can grow)
 struct store_io::UnshareReport  (can grow)
 struct store_io::VerifiedUpTo  (can grow)
+struct store_io::VerifyOptions  (can grow)
 struct store_io::VolumeFacts  (can grow)
 struct store_io::VolumeId
 struct store_io::WriteTicket

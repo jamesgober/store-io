@@ -1026,9 +1026,10 @@ pub(crate) fn in_doubt(e: Error, first: Option<FirstCause>) -> Error {
         Error::Poisoned { first } => Some(first),
         _ => first,
     };
+    let (op, raw) = first.map_or((None, None), |f| (f.op, f.raw));
     Error::DurabilityUnknown {
-        op: first.and_then(|f| f.op).unwrap_or(Op::FlushData),
-        raw: first.and_then(|f| f.raw),
+        op: op.unwrap_or(Op::FlushData),
+        raw,
         ctx: ErrorContext::default(),
     }
 }

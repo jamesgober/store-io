@@ -61,8 +61,7 @@
 //!
 //! `docs/GUIDE.md` in the repository walks through every part: append and
 //! page regions, batches, many writers, small objects, recovery with
-//! [`AppendRegion::scan`] and `resume_at`, the device report, errors and
-//! space.
+//! [`AppendRegion::recover`], the device report, errors and space.
 //!
 //! ## Container format
 //!
@@ -138,14 +137,15 @@ pub mod evidence {
 /// Directory mode's options and a failed batch's report ([`Directory`]).
 pub use store_io_engine::{BatchError, DirectoryOptions, DirectoryReceipt};
 pub use store_io_engine::{
-    BatchOffset, CONTAINER, COPY_LOCK, COPY_UNPROVED, COPYING, CheckLimit, CheckOptions,
-    CommitHold, CopyAttribute, CopyCheck, CopyDoubt, CopyLosses, CopyOptions, CopyProblem,
-    CopyReport, CopySide, DamagedSlot, DomainStats, DurableReceipt, Each, EntryAt, ExtraExtent,
-    Healed, MAX_SET_STORES, MetadataReport, Outstanding, Packed, QosReport, ReadOnlyReason,
-    RegionEntry, RegionKind, RegionOptions, RegionPos, Repair, SWAP_LOCK, ScanItem, ScanOptions,
-    ScanSummary, SetStats, ShadowCause, ShadowCommit, ShadowLoss, ShadowOptions, ShadowRollback,
-    ShareBlocks, SlotDamage, SpaceReport, StalePage, StoreOptions, StoreReport, SwapOptions,
-    SwapReport, TagSpace, Unavailable, UnavailableRegion, UnshareReport, VerifiedUpTo, WriteTicket,
+    BatchOffset, CONTAINER, COPY_LOCK, COPY_UNPROVED, COPYING, CheckLimit, CommitHold,
+    CopyAttribute, CopyCheck, CopyDoubt, CopyLosses, CopyOptions, CopyProblem, CopyReport,
+    CopySide, DamagedSlot, DomainStats, DurableReceipt, Each, EntryAt, ExtraExtent, Healed,
+    MAX_SET_STORES, MetadataReport, Outstanding, Packed, QosReport, ReadOnlyReason, RegionEntry,
+    RegionKind, RegionOptions, RegionPos, Repair, SWAP_LOCK, ScanItem, ScanOptions, ScanSummary,
+    SetStats, ShadowCause, ShadowCommit, ShadowLoss, ShadowOptions, ShadowRollback, ShareBlocks,
+    SlotDamage, SpaceReport, StalePage, StoreOptions, StoreReport, SwapOptions, SwapReport,
+    TagSpace, Unavailable, UnavailableRegion, UnshareReport, VerifiedUpTo, VerifyOptions,
+    WriteTicket,
 };
 /// A read stream's items and options ([`ReadStream`]).
 pub use store_io_engine::{Chunk, StreamOptions};
@@ -205,8 +205,8 @@ mod native;
 pub use native::{
     AppendBatch, AppendRegion, CombiningRegion, Directory, FileSink, FileSource, PageBatch,
     PageRegion, ReadStream, Reservation, ShadowRegion, ShadowSnapshot, ShadowTransaction, Slot,
-    Store, StoreSet, StoreSetIter, StoreSink, StreamRange, Submitter, check_copy, copy_store,
-    file_sink, file_source, import, probe, store_sink, swap_into,
+    Store, StoreSet, StoreSetIter, StoreSink, StreamRange, Submitter, copy_store, file_sink,
+    file_source, import, probe, store_sink, swap_into, verify_copy,
 };
 
 /// What [`probe`] found out about a directory's device.

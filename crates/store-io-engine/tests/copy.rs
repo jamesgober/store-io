@@ -285,7 +285,7 @@ fn test_refusals_create_nothing() {
     write_regions(&p, 0, &[r]);
     let e = copy(&p, DIR, OTHER).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::NotReady, ctx } if ctx.region.is_some()),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::NotReady, ref ctx } if ctx.region.is_some()),
         "{e:?}"
     );
     assert!(files(&p, OTHER).is_empty());
@@ -300,7 +300,7 @@ fn test_refusals_create_nothing() {
     write_regions(&p, 0, &[fine, newer]);
     let e = copy(&p, DIR, OTHER).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::NotReady, ctx } if ctx.region.is_some()),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::NotReady, ref ctx } if ctx.region.is_some()),
         "{e:?}"
     );
     assert!(files(&p, OTHER).is_empty());
@@ -332,7 +332,7 @@ fn test_refusals_create_nothing() {
     drop((slot, s));
     let e = copy(&p, DIR, OTHER).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::TooLarge, ctx } if ctx.region.is_some()),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::TooLarge, ref ctx } if ctx.region.is_some()),
         "{e:?}"
     );
     assert!(files(&p, OTHER).is_empty());
@@ -477,7 +477,7 @@ fn test_sizes_that_would_change_are_refused() {
     p.with_world(|w| w.set_evidence(Some(ev)));
     let e = copy(&p, OTHER, DIR).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::Misaligned, ctx } if ctx.region.is_none()),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::Misaligned, ref ctx } if ctx.region.is_none()),
         "{e:?}"
     );
     assert_eq!(files(&p, DIR), [COPYING], "left for the next copy");
@@ -503,7 +503,7 @@ fn test_sizes_that_would_change_are_refused() {
     drop(s);
     let e = copy(&p, DIR, OTHER).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::Misaligned, ctx } if ctx.region.map(|r| r.get()) == Some(odd_id)),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::Misaligned, ref ctx } if ctx.region.map(|r| r.get()) == Some(odd_id)),
         "{e:?}"
     );
 }

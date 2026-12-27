@@ -133,6 +133,7 @@ COMBINE_LIB = ["-p", "store-io-engine", "--lib", "combine::"]
 SWAPT = ["-p", "store-io-engine", "--test", "swap"]
 CHECK_SRC = "crates/store-io-engine/src/check.rs"
 CHECKT = ["-p", "store-io-engine", "--test", "check"]
+RECOVERT = ["-p", "store-io-engine", "--test", "recover"]
 CHECK_LIB = ["-p", "store-io-engine", "--lib", "check::"]
 COPYT = ["-p", "store-io-engine", "--test", "copy"]
 STAMPT = ["-p", "store-io-engine", "--test", "copy_stamp"]
@@ -1044,7 +1045,7 @@ M = [
  # is reserved once told to give up
  ('crates/store-io-engine/src/frontier.rs', '        let _moved = self\n            .durable\n            .compare_exchange(tail, new, Ordering::SeqCst, Ordering::SeqCst);', '        let _moved = self.durable.fetch_max(new, Ordering::SeqCst);'),
  ('crates/store-io-engine/src/frontier.rs', '        let _moved = self\n            .synced\n            .compare_exchange(tail, new, Ordering::SeqCst, Ordering::SeqCst);', '        let _moved = self.synced.fetch_max(new, Ordering::SeqCst);'),
- ('crates/store-io-engine/src/region.rs', '        if let Some(first) = self.store.inner.domain.poisoned() {\n            return Err(Error::Poisoned { first });\n        }\n        let _pass = self.pass()?;\n        let at = self', '        let _pass = self.pass()?;\n        let at = self'),
+ ('crates/store-io-engine/src/region.rs', '        if let Some(first) = self.store.inner.domain.poisoned() {\n            return Err(Error::Poisoned { first });\n        }\n        Ok(())', '        Ok(())'),
  ('crates/store-io-engine/src/frontier.rs', '            if give_up() {\n                return Err(NotWrittenCause::TooManyInFlight);\n            }\n            // The prefix', '            // The prefix'),
  ('crates/store-io-engine/src/frontier.rs', '                    if !self.wait_completed(p + 1, &give_up) {', '                    if !self.wait_completed(p.max(self.prefix.load(Ordering::SeqCst)) + 1, &give_up) {', LOOM_ENGINE, LOOM),
  ('crates/store-io-engine/src/frontier.rs', '        if self.waiters.fetch_or(0, Ordering::AcqRel) > 0 {', '        if self.waiters.load(Ordering::SeqCst) > 0 {', LOOM_ENGINE, LOOM),
@@ -1736,7 +1737,7 @@ M = [
  (SUB_SRC, "        on_reserved(passes);", "        let _keep = (passes, &on_reserved);", AFTER_RACE),
  (SUB_SRC, "        drop(passes);\n        self.issue(\n            req,", "        let _keep = passes;\n        self.issue(\n            req,", AFTER_RACE),
  # AFTER: a Submitter page write's hook before its buffer is cut to a run.
- (SUB_SRC, "        let passes = admit!(before_issue(), buf);\n        // A background write is admitted by pacing before it is issued.\n        let charge = admit!(self.admit_first(c), buf);\n        let (offset, split) = first_piece(state, pos.offset, &mut buf, self.piece_max);", "        let (offset, split) = first_piece(state, pos.offset, &mut buf, self.piece_max);\n        let passes = admit!(before_issue(), buf);\n        // A background write is admitted by pacing before it is issued.\n        let charge = admit!(self.admit_first(c), buf);", EXTENTS_T),
+ (SUB_SRC, "        let passes = admit!(before_issue(), buf);\n        // A background write is admitted by pacing before it is issued.\n        let charge = admit!(self.admit_first(c.clone()), buf);\n        let (offset, split) = first_piece(state, pos.offset, &mut buf, self.piece_max);", "        let (offset, split) = first_piece(state, pos.offset, &mut buf, self.piece_max);\n        let passes = admit!(before_issue(), buf);\n        // A background write is admitted by pacing before it is issued.\n        let charge = admit!(self.admit_first(c.clone()), buf);", EXTENTS_T),
  # MULTI (V2b): a set barrier matches each ticket to its store and region;
  # no flush where none is needed; receipts by each ticket's kind; a failed
  # store's tickets only what is published; set-wide dependent writes.
@@ -1922,7 +1923,7 @@ M = [
  (SUB_SRC, '        let admitted = if self.issue && self.table.parked.is_empty() {', '        let admitted = if (self.issue || true) && self.table.parked.is_empty() {', QOS_STORE_T),
  (SUB_SRC, '                None if force && self.queue.in_flight() == 0 => {', '                None if force || true => {', QOS_STORE_T),
  (SUB_SRC, '                if let Some(first) = self.store.inner.domain.poisoned() {\n                    let _done = self', '                if let Some(first) = self.store.inner.domain.poisoned().filter(|_| false) {\n                    let _done = self', QOS_STORE_T),
- (SUB_SRC, '        let charge = admit!(self.admit_first(c), buf);\n        let (at, split)', '        let charge = admit!(Ok::<_, Error>(None), buf);\n        let (at, split)', QOS_STORE_T),
+ (SUB_SRC, '        let charge = admit!(self.admit_first(c.clone()), buf);\n        let (at, split)', '        let charge = admit!(Ok::<_, Error>(None), buf);\n        let (at, split)', QOS_STORE_T),
  (SUB_SRC, 'let (at, split) = first_piece(state, offset, &mut buf, self.piece_max);', 'let (at, split) = first_piece(state, offset, &mut buf, usize::MAX);', QOS_STORE_T),
  (SUB_SRC, '+ self.core.table.parked.len() +', '+ self.core.table.parked.len() * 0 +', QOS_STORE_T),
  (SUB_SRC, '        let issue = failed.is_none();', '        let issue = failed.is_none() || true;', QOS_STORE_T),
@@ -1976,7 +1977,7 @@ M = [
  (COPY_SRC, '        if Qos::same_group(&self.inner.qos, &src.inner.qos) {', '        if Qos::same_group(&self.inner.qos, &src.inner.qos) && false {', COPY_UNIT_T),
  (COPY_SRC, '            src.inner.domain.new_pace()\n', '            src.inner.domain.new_pace().filter(|_| false)\n', QOS_STORE_T),
  (COPY_SRC, '        let chunk = pace.map_or(self.chunk(), |p| p.piece().min(self.chunk()));', '        let chunk = pace.map_or(self.chunk(), |p| p.piece().max(self.chunk()));', COPY_UNIT_T),
- (COPY_SRC, '                Some(_) => self.take_capped(piece.len(), c)?,', '                Some(_) => self.take(piece.len(), c)?,', COPY_UNIT_T),
+ (COPY_SRC, '                Some(_) => self.take_capped(piece.len(), c.clone())?,', '                Some(_) => self.take(piece.len(), c.clone())?,', COPY_UNIT_T),
  (COPY_SRC, '            let admitted = pace.map(Pace::admit).transpose()?;', '            let admitted = pace.map(Pace::admit).transpose()?.filter(|_| false);', COPY_UNIT_T),
  (COPY_SRC, '                    src.read_raw(&f.source, at, file + done, &mut buf[..n], reading)?;', '                    src.read_raw(&f.source, at, file + done, &mut buf[..n], reading.filter(|_| false))?;', COPYS),
  (SCAN_SRC, '                        None if in_flight > 0 => {\n                            free.push(buf);', '                        None if in_flight > 0 => {\n                            drop(buf);', QOS_STORE_T),
@@ -3343,7 +3344,7 @@ M = [
     ("crates/store-io-core/src/decide.rs", "        matches!(self, Self::Allowed | Self::Overridden)", "        !matches!(self, Self::RefusedUnsafe)", CORE_LIB7),
     ("crates/store-io-engine/src/store.rs", "        o if o.proceeds() => Ok(()),", "        o if !o.proceeds() => Ok(()),", DIR_ENGINE_T),
     ("crates/store-io-core/src/observe.rs", "        &self.buckets\n", "        &self.buckets[1..]\n", OBSERVE),
- # 0.8: check_copy: the two stores and the names held, the mark of a name
+ # 0.8: verify_copy: the two stores and the names held, the mark of a name
  # never proved, each doubt, limit, attribute and byte, the bounded list,
  # the sync last; and the mark's life in a copy, an import and a swap.
  (CHECK_SRC, '    if src_id == dst_id {', '    if false && src_id == dst_id {', CHECKT),
@@ -3472,12 +3473,33 @@ M += [
  ('crates/store-io-engine/src/export.rs', '        if maybe_older {', '        if maybe_older && false {', ['-p', 'store-io-engine', '--test', 'export']),
  ('crates/store-io-engine/src/region.rs', '&& self.state.gate.check().is_ok();', '&& (self.state.gate.check().is_ok() || true);', ['-p', 'store-io-engine', '--test', 'format2_recycle']),
  ('crates/store-io-engine/src/slot_handle.rs', '            .store(false, std::sync::atomic::Ordering::Release);', '            .store(true, std::sync::atomic::Ordering::Release);', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/slot_handle.rs', '    let payload = h.payload.as_deref().ok_or_else(|| metadata(c))?;', '    let Some(payload) = h.payload.as_deref() else { return Ok(None) };', SLOT_LIB_T),
+ ('crates/store-io-engine/src/slot_handle.rs', '    let payload = h.payload.as_deref().ok_or_else(|| metadata(c.clone()))?;', '    let Some(payload) = h.payload.as_deref() else { return Ok(None) };', SLOT_LIB_T),
  ('crates/store-io-engine/src/slot_handle.rs', '    let object = payload.get(REGION_META_LEN..).ok_or_else(|| metadata(c))?;', '    let Some(object) = payload.get(REGION_META_LEN..) else { return Ok(None) };', SLOT_LIB_T),
  ('crates/store-io-engine/src/receipt.rs', '        self.offset + at.0', '        self.offset + at.0 / 2', ['-p', 'store-io-engine', '--test', 'batch']),
  ('crates/store-io-engine/src/directory.rs', '            label: known.map(|d| d.label),', '            label: None,', DIR_T),
  ('crates/store-io-engine/src/directory.rs', '            class: known.map(|d| d.class),', '            class: known.map_or(Some(DurabilityClass::PowerSafe), |d| Some(d.class)),', DIR_T),
  (MULTI_SRC, '        self.0.iter().filter(|r| r.is_ok()).count()', '        self.0.len()', MULTI_T),
+ # 0.9: recover: a cut record passed over, the end only where a block
+ # begins, a length no record has, unread bytes never the end.
+ ('crates/store-io-engine/src/recover.rs', '                    let next = self.at.next_multiple_of(self.block);\n', '                    let next = self.at.next_multiple_of(self.block).min(self.at);\n', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '            if left == 0 {\n                return Ok(true);\n            }\n', '', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', 'have.len() < self.need && (have.len() as u64) < left;', 'have.len() < self.need;', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', 'have.len() < self.need && (have.len() as u64) < left;', 'false;', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                None if short => return Ok(false),\n', '                None if short && self.need > LOOK => return Ok(false),\n', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', 'if self.need > LOOK || have.is_empty() =>', 'if self.need > LOOK =>', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                Some(n) if (1..=have.len()).contains(&n) => {', '                Some(n) if n <= have.len() => {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                Some(n) if n > have.len() && n as u64 <= left => {', '                Some(n) if n > have.len() => {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                Some(n) if n > have.len() && n as u64 <= left => {', '                Some(n) if n > have.len() && (n as u64) < left => {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                    if let Some(range) = unread {\n                        return media(range);\n                    }\n                    self.need = n;', '                    if unread.is_some() {\n                        return Ok(true);\n                    }\n                    self.need = n;', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', 'unread.filter(|_| short) {', 'unread.filter(|_| false) {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                        if next == self.at || next > self.at + have.len() as u64 {', '                        if next == self.at {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                        if next == self.at || next > self.at + have.len() as u64 {', '                        if next > self.at + have.len() as u64 {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                        if next == self.at || next > self.at + have.len() as u64 {', '                        if true {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '        self.may_resume()?;\n        let mut walk', '        let mut walk', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '        self.resume_at(walk.at)\n', '        Ok(walk.at)\n', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                c.range = Some(range);\n', '                c.range = Some(range).filter(|_| false);\n', RECOVERT),
+ (CHECK_SRC, '        return Err(refused(NotWrittenCause::WrongWayRound));', '        return Err(refused(NotWrittenCause::InvalidOptions));', CHECKT),
+ ('src/bin/store-io.rs', '            match verify(source, copy) {', '            match verify(copy, source) {', ["-p", "store-io", "--features", "cli", "--test", "cli"]),
 ]
 
 def kill_stuck_tests():

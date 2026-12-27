@@ -5,10 +5,10 @@
 //! store-io info <store>   a store's device report, regions and space (read-only)
 //! store-io copy [--override-refusal] [--accept-stale-pages] <old> <new>
 //!                         copy a store into a new format-2 store
-//! store-io check <copy> <source>
+//! store-io verify <old> <new>
 //!                         compare a copy with the store it was made from
 //! store-io swap [--accept-losses] <copy> <store>
-//!                         put a copy in its source's place
+//!                         put a copy in the place of the store it was made from
 //! ```
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
@@ -31,13 +31,14 @@ const USAGE: &str = "usage:
                           any copy lists the slots that may hold an older
                           version than the last one committed;
                           exit status 3, the copy made, when it lists anything
-  store-io check <copy> <source>
-                          compare the copy in <copy> with the store in <source>
-                          it was made from, every byte, changing neither:
+  store-io verify <old> <new>
+                          compare the copy in <new> with the store in <old> it
+                          was made from, every byte, changing neither (the same
+                          two, in the same order, as `store-io copy` had):
                           exit status 0 if it is complete, 3 if not (each
                           reason on a line), 1 if the check could not finish;
                           what it cannot show is listed either way, also with
-                          exit status 0: read it before removing the source
+                          exit status 0: read it before removing <old>
   store-io swap [--accept-losses] <copy> <store>
                           put the copy in <copy> (made by `store-io copy <store>
                           <copy>`) in <store>'s place, in one rename, only if
@@ -93,19 +94,29 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         },
-        ["check", copy_dir, source] if !is_flag(copy_dir) && !is_flag(source) => {
-            match check(copy_dir, source) {
+        ["verify", from, to] if !is_flag(from) && !is_flag(to) => {
+            match verify(from, to) {
+                // Not a complete copy: exit status 3.
+                Ok(false) => return ExitCode::from(3),
+                other => other.map(drop),
+            }
+        }
+        // The name and the order of 0.8, for the scripts there are.
+        ["check", copy, source] if !is_flag(copy) && !is_flag(source) => {
+            err!(
+                "store-io: `check <copy> <source>` goes in the next release: use \
+                 `store-io verify <source> <copy>`, the order `store-io copy` has"
+            );
+            match verify(source, copy) {
                 // Not a complete copy: exit status 3.
                 Ok(false) => return ExitCode::from(3),
                 other => other.map(drop),
             }
         }
         ["swap", rest @ ..] => match rest {
-            [copy_dir, store] if !is_flag(copy_dir) && !is_flag(store) => {
-                swap(copy_dir, store, false)
-            }
-            ["--accept-losses", copy_dir, store] if !is_flag(copy_dir) && !is_flag(store) => {
-                swap(copy_dir, store, true)
+            [copy, store] if !is_flag(copy) && !is_flag(store) => swap(copy, store, false),
+            ["--accept-losses", copy, store] if !is_flag(copy) && !is_flag(store) => {
+                swap(copy, store, true)
             }
             _ => {
                 err!("{USAGE}");
@@ -285,10 +296,10 @@ fn copy(from: &str, to: &str, flags: CopyFlags) -> Result<bool, store_io::Error>
         && r.maybe_older.is_empty()))
 }
 
-/// Checks; `Ok(true)` for a complete copy.
+/// Compares; `Ok(true)` for a complete copy.
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-fn check(copy_dir: &str, source: &str) -> Result<bool, store_io::Error> {
-    let c = store_io::check_copy(copy_dir, source, store_io::CheckOptions::default())?;
+fn verify(from: &str, to: &str) -> Result<bool, store_io::Error> {
+    let c = store_io::verify_copy(from, to, store_io::VerifyOptions::default())?;
     let complete = c.is_complete();
     out!(
         "{}: {} regions, {} bytes compared",
@@ -310,9 +321,9 @@ fn check(copy_dir: &str, source: &str) -> Result<bool, store_io::Error> {
 
 /// Swaps; lists the copy's losses when there are any.
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-fn swap(copy_dir: &str, store: &str, accept_losses: bool) -> Result<(), store_io::Error> {
+fn swap(copy: &str, store: &str, accept_losses: bool) -> Result<(), store_io::Error> {
     let opts = store_io::SwapOptions::default().with_accept_losses(accept_losses);
-    let r = store_io::swap_into(copy_dir, store, opts)?;
+    let r = store_io::swap_into(copy, store, opts)?;
     out!(
         "swapped: {store} holds the copy now (its own volume id){}",
         if r.resumed {
@@ -337,12 +348,12 @@ fn swap(copy_dir: &str, store: &str, accept_losses: bool) -> Result<(), store_io
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn swap(_copy_dir: &str, _store: &str, _accept_losses: bool) -> Result<(), store_io::Error> {
+fn swap(_copy: &str, _store: &str, _accept_losses: bool) -> Result<(), store_io::Error> {
     probe("")
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn check(_copy_dir: &str, _source: &str) -> Result<bool, store_io::Error> {
+fn verify(_from: &str, _to: &str) -> Result<bool, store_io::Error> {
     probe("").map(|()| false)
 }
 

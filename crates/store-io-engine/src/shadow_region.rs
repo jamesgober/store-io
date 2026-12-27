@@ -441,7 +441,7 @@ where
             return Ok(());
         }
         let page_span = self.span(u64::from(page), 1);
-        self.read_physical(data.physical, out, page_span)?;
+        self.read_physical(data.physical, out, page_span.clone())?;
         if crc32c(out) != data.crc32c {
             return Err(Error::Corruption {
                 kind: CorruptionKind::Metadata,
@@ -547,7 +547,7 @@ where
         };
         let bad = Error::Corruption {
             kind: CorruptionKind::Metadata,
-            ctx: span,
+            ctx: span.clone(),
         };
         let cached = shadow
             .cache
@@ -563,7 +563,7 @@ where
         // A page may be 16 MiB: its buffer is reserved, never assumed.
         let mut buf: Vec<u8> = Vec::new();
         buf.try_reserve_exact(self.geometry.page_size())
-            .map_err(|_| not_written(NotWrittenCause::PoolExhausted, span))?;
+            .map_err(|_| not_written(NotWrittenCause::PoolExhausted, span.clone()))?;
         buf.resize(self.geometry.page_size(), 0);
         self.read_physical(named.physical, &mut buf, span)?;
         let got = {

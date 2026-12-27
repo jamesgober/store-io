@@ -9,13 +9,13 @@ use store_io_platform::{FileName, LinuxTier, Platform};
 use crate::observe::Snapshot;
 use crate::submit::{IoBuf, Rejected, SubmitterConfig, WriteMode};
 use crate::{
-    BatchError, CheckOptions, ClassDecision, CommitHold, CopyCheck, CopyOptions, CopyReport,
-    DirectoryReceipt, DomainStats, DurabilityClass, DurableReceipt, Each, ExportError,
-    ExportOptions, ExportReport, ExportSink, FileSinkOptions, FileSourceOptions, FirstCause,
-    ImportError, ImportOptions, ImportReport, ImportSource, IoPath, NativePlatform, Outstanding,
-    Probe, QosReport, RegionEntry, RegionId, RegionOptions, RegionPos, Repair, SetStats,
-    ShadowOptions, SpaceReport, StoreOptions, StoreReport, StoreSinkOptions, StreamOptions,
-    SwapOptions, SwapReport, UnavailableRegion, UnshareReport, VolumeId, WriteTicket,
+    BatchError, ClassDecision, CommitHold, CopyCheck, CopyOptions, CopyReport, DirectoryReceipt,
+    DomainStats, DurabilityClass, DurableReceipt, Each, ExportError, ExportOptions, ExportReport,
+    ExportSink, FileSinkOptions, FileSourceOptions, FirstCause, ImportError, ImportOptions,
+    ImportReport, ImportSource, IoPath, NativePlatform, Outstanding, Probe, QosReport, RegionEntry,
+    RegionId, RegionOptions, RegionPos, Repair, SetStats, ShadowOptions, SpaceReport, StoreOptions,
+    StoreReport, StoreSinkOptions, StreamOptions, SwapOptions, SwapReport, UnavailableRegion,
+    UnshareReport, VerifyOptions, VolumeId, WriteTicket,
 };
 
 /// The native platform on the kernel interface `tier` asks for (only
@@ -1271,7 +1271,7 @@ fn io(op: Op, raw: OsError) -> Error {
 /// `AlreadyExists` never means the copy is there: any file named
 /// `store.sio` in `to` gives it. Do not delete that file. After it, and
 /// after `DurabilityUnknown`, keep the source and copy again into another,
-/// empty directory. After an `Ok`, ask [`check_copy`], and only then remove
+/// empty directory. After an `Ok`, ask [`verify_copy`], and only then remove
 /// the source: the
 /// [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md#14-stores-made-before-05),
 /// section 14, says what its answer covers.
@@ -1288,16 +1288,17 @@ pub fn copy_store(
     )
 }
 
-/// Says whether the store in `copy` is a complete copy of the store in
-/// `source`, and if not, why: both opened read-only and compared, every
-/// region's attributes and every byte, then the copy's name made durable.
+/// Says whether the store in `to` is a complete copy of the store in
+/// `from`, and if not, why: the two paths as [`copy_store`] took them. Both
+/// are opened read-only and compared, every region's attributes and every
+/// byte, then the copy's name made durable.
 /// No byte of either is changed, so the copy can still be swapped in
 /// afterwards ([`swap_into`]).
 ///
 /// ```no_run
-/// use store_io::CheckOptions;
+/// use store_io::VerifyOptions;
 ///
-/// let c = store_io::check_copy("data/orders-2", "data/orders", CheckOptions::default())?;
+/// let c = store_io::verify_copy("data/orders", "data/orders-2", VerifyOptions::default())?;
 /// for p in &c.problems {
 ///     println!("not complete: {p}");
 /// }
@@ -1312,36 +1313,37 @@ pub fn copy_store(
 ///
 /// A yes does not say that the source itself is right, and holds only while
 /// no one writes the source: keep its writers stopped until it is gone. See
-/// [`store_io_engine::check_copy`] and the
+/// [`store_io_engine::verify_copy`] and the
 /// [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md#14-stores-made-before-05),
 /// section 14.
 ///
 /// # Errors
 ///
 /// An error is never "not a copy": the check did not finish, so keep the
-/// source. As [`store_io_engine::check_copy`]: `NotFound`; `Locked` while a
+/// source. As [`store_io_engine::verify_copy`]: `NotFound`; `Locked` while a
 /// writer holds either store, or a copy, import, swap or check runs in the
 /// copy's directory; `NotWritten(InvalidOptions)` for one store given
-/// twice, or a copy and its source the wrong way round; `Corruption` for a store that does not open or bytes its device
-/// cannot read; `NotWritten(SourceChanged)` if either was renamed away
+/// twice; `NotWritten(WrongWayRound)` for a copy given first and the store
+/// it was made from second; `Corruption` for a store that does not open or
+/// bytes its device cannot read; `NotWritten(SourceChanged)` if either was renamed away
 /// meanwhile; `Io`; `Unsupported { what: DirectoryFlush }`;
 /// `DurabilityUnknown` if the copy's directory could not be synced (copy
 /// again into another directory).
-pub fn check_copy(
-    copy: impl AsRef<Path>,
-    source: impl AsRef<Path>,
-    opts: CheckOptions,
+pub fn verify_copy(
+    from: impl AsRef<Path>,
+    to: impl AsRef<Path>,
+    opts: VerifyOptions,
 ) -> Result<CopyCheck, Error> {
-    store_io_engine::check_copy(
+    store_io_engine::verify_copy(
         platform(opts.store.linux_tier)?,
-        path_of(&copy),
-        path_of(&source),
+        path_of(&from),
+        path_of(&to),
         opts,
     )
 }
 
-/// Puts the copy in `copy_dir`, made by [`copy_store`] from the store in
-/// `source_dir`, in the source's place, in one rename, only if neither
+/// Puts the copy in `copy`, made by [`copy_store`] from the store in
+/// `store`, in that store's place, in one rename, only if neither
 /// store changed since the copy was made (copy-and-swap).
 /// The store under the source's name then has the copy's volume id.
 /// [`SwapOptions::expect`] (the copy's report, where the caller has it)
@@ -1365,14 +1367,14 @@ pub fn check_copy(
 /// access, then run it again); `DurabilityUnknown` if the rename or a directory sync
 /// after it failed (run it again).
 pub fn swap_into(
-    copy_dir: impl AsRef<Path>,
-    source_dir: impl AsRef<Path>,
+    copy: impl AsRef<Path>,
+    store: impl AsRef<Path>,
     opts: SwapOptions,
 ) -> Result<SwapReport, Error> {
     store_io_engine::swap_into(
         platform(StoreOptions::default().linux_tier)?,
-        path_of(&copy_dir),
-        path_of(&source_dir),
+        path_of(&copy),
+        path_of(&store),
         opts,
     )
 }

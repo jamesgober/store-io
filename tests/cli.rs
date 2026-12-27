@@ -281,8 +281,8 @@ fn test_swap_puts_a_copy_in_place_and_refuses_a_changed_source() {
 /// could not finish (1) with a writer in the source or no store, and its
 /// usage for wrong arguments (2).
 #[test]
-fn test_check_compares_a_copy_with_its_source() {
-    let t = TempDir::new("check");
+fn test_verify_compares_a_copy_with_its_source() {
+    let t = TempDir::new("verify");
     let probe = store_io::probe(t.path()).unwrap();
     let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
     let opts = StoreOptions::default().with_trust(Trust::default().with_override_refusal(refused));
@@ -306,7 +306,7 @@ fn test_check_compares_a_copy_with_its_source() {
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         (out.status.code(), text(&out.stdout), text(&out.stderr))
     };
-    let (code, stdout, stderr) = run(&["check", new_s, old_s]);
+    let (code, stdout, stderr) = run(&["verify", old_s, new_s]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(
         stdout.starts_with("complete: 2 regions, 65536 bytes compared"),
@@ -315,7 +315,7 @@ fn test_check_compares_a_copy_with_its_source() {
     assert!(!stdout.contains("source stamp"), "{stdout}");
     // Its stamp gone: still complete, and said.
     std::fs::remove_file(new.join("store.sio.source")).unwrap();
-    let (code, stdout, stderr) = run(&["check", new_s, old_s]);
+    let (code, stdout, stderr) = run(&["verify", old_s, new_s]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(stdout.contains("  not shown: no source stamp"), "{stdout}");
     // Changed.
@@ -323,7 +323,7 @@ fn test_check_compares_a_copy_with_its_source() {
         let s = Store::open_with(&new, opts.clone()).unwrap();
         s.slot("manifest").unwrap().commit(b"another").unwrap();
     }
-    let (code, stdout, stderr) = run(&["check", new_s, old_s]);
+    let (code, stdout, stderr) = run(&["verify", old_s, new_s]);
     assert_eq!(code, Some(3), "{stdout}{stderr}");
     assert!(stdout.starts_with("NOT complete: 2 regions"), "{stdout}");
     assert!(
@@ -332,7 +332,7 @@ fn test_check_compares_a_copy_with_its_source() {
     );
     // Its output gone (`| head`): the exit status is still the answer.
     let mut child = Command::new(env!("CARGO_BIN_EXE_store-io"))
-        .args(["check", new_s, old_s])
+        .args(["verify", old_s, new_s])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -344,7 +344,7 @@ fn test_check_compares_a_copy_with_its_source() {
     {
         let full = || std::fs::File::options().write(true).open("/dev/full");
         let ended = Command::new(env!("CARGO_BIN_EXE_store-io"))
-            .args(["check", new_s, old_s])
+            .args(["verify", old_s, new_s])
             .stdout(full().unwrap())
             .stderr(full().unwrap())
             .status()
@@ -355,20 +355,28 @@ fn test_check_compares_a_copy_with_its_source() {
     let third = t.path().join("third");
     let o = store_io::CopyOptions::default().with_store(opts.clone());
     store_io::copy_store(&old, &third, o).unwrap();
-    let (code, _, stderr) = run(&["check", old_s, third.to_str().unwrap()]);
+    let (code, _, stderr) = run(&["verify", third.to_str().unwrap(), old_s]);
     assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("the wrong way round"), "{stderr}");
+    // The name and the order it had in 0.8: the same answer, and a hint.
+    let (code, stdout, stderr) = run(&["check", third.to_str().unwrap(), old_s]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.starts_with("complete: "), "{stdout}");
+    assert!(stderr.contains("store-io verify"), "{stderr}");
+    assert_eq!(run(&["check", new_s, old_s]).0, Some(3));
+    assert_eq!(run(&["check", new_s]).0, Some(2));
     // Not finished.
     let writer = Store::open_with(&old, opts).unwrap();
-    let (code, _, stderr) = run(&["check", new_s, old_s]);
+    let (code, _, stderr) = run(&["verify", old_s, new_s]);
     assert_eq!(code, Some(1), "{stderr}");
     drop(writer);
     let none = t.path().join("none");
-    let (code, _, stderr) = run(&["check", none.to_str().unwrap(), old_s]);
+    let (code, _, stderr) = run(&["verify", old_s, none.to_str().unwrap()]);
     assert_eq!(code, Some(1), "{stderr}");
     for bad in [
-        vec!["check", new_s],
-        vec!["check", new_s, old_s, old_s],
-        vec!["check", "--bogus", old_s],
+        vec!["verify", old_s],
+        vec!["verify", old_s, new_s, new_s],
+        vec!["verify", "--bogus", old_s],
     ] {
         assert_eq!(run(&bad).0, Some(2), "{bad:?}");
     }

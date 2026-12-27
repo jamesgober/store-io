@@ -637,7 +637,7 @@ where
         // The error context of a refusal at the call: the first range's.
         let c = parts
             .first()
-            .map_or(none, |(r, w, _)| ctx_range(r, w.start, w.end));
+            .map_or(none.clone(), |(r, w, _)| ctx_range(r, w.start, w.end));
         let parts: Vec<Part> = parts
             .into_iter()
             .filter(|(_, want, _)| !want.is_empty())

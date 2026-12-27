@@ -78,8 +78,8 @@ impl SwapOptions {
     }
 }
 
-/// Puts the copy in `copy_dir` (made by [`copy_store`](crate::copy_store)
-/// from the store in `source_dir`) in the source's place: the copy's
+/// Puts the copy in `copy` (made by [`copy_store`](crate::copy_store)
+/// from the store in `store`) in the source's place: the copy's
 /// container renamed over the source's, both directories synced (the
 /// source's first), the copy's stamp removed. The store under the source's
 /// name then has the copy's volume id: receipts and tickets of the old
@@ -94,7 +94,7 @@ impl SwapOptions {
 /// (`docs/FORMAT.md` Part IV: open it for writing once, remove the copy
 /// and its stamp, and copy again).
 /// [`SwapOptions::expect`], the copy's report where the caller has it, must
-/// be that of the copy in `copy_dir`: its stamp is compared whole, so
+/// be that of the copy in `copy`: its stamp is compared whole, so
 /// another copy's report, of the same source too, is refused. A copy with
 /// losses is swapped in only with [`SwapOptions::accept_losses`]; they are
 /// returned either way.
@@ -106,9 +106,9 @@ impl SwapOptions {
 ///
 /// `NotWritten(InvalidOptions)` if the two are one directory (under any
 /// two spellings); `NotFound { Store }` if either directory is missing,
-/// or neither names a store; `Locked` while another swap into `source_dir` or a copy into
-/// `copy_dir` runs, a writer or reader holds the copy, or a writer holds
-/// the source; `NotWritten(NoStamp)` if `copy_dir` holds no source stamp
+/// or neither names a store; `Locked` while another swap into `store` or a copy into
+/// `copy` runs, a writer or reader holds the copy, or a writer holds
+/// the source; `NotWritten(NoStamp)` if `copy` holds no source stamp
 /// (a finished swap removed it); `Corruption(Metadata)` for a stamp that
 /// does not decode; `NotWritten(SourceChanged)` for a store that differs
 /// from the stamp, or an `expect` of another copy;
@@ -125,11 +125,11 @@ impl SwapOptions {
 /// copy's name or the stamp after it (the swap is made: run it again to
 /// finish); `DurabilityUnknown` if the rename or a directory sync after
 /// it failed (run the swap again). The swap lock's file is created in
-/// `source_dir` (and kept) before any check, a refused call included.
+/// `store` (and kept) before any check, a refused call included.
 pub fn swap_into<P: Platform>(
     platform: P,
-    copy_dir: &Path,
-    source_dir: &Path,
+    copy: &Path,
+    store: &Path,
     opts: SwapOptions,
 ) -> Result<SwapReport, Error> {
     let SwapOptions {
@@ -138,10 +138,10 @@ pub fn swap_into<P: Platform>(
     } = opts;
     let p = &platform;
     let cdir = p
-        .open_dir(copy_dir, false)
+        .open_dir(copy, false)
         .map_err(|raw| not_found_or(Op::Open, raw, Named::Store))?;
     let sdir = p
-        .open_dir(source_dir, false)
+        .open_dir(store, false)
         .map_err(|raw| not_found_or(Op::Open, raw, Named::Store))?;
     let container = name(CONTAINER)?;
     let stamp_name = name(stamp::FILE_NAME)?;

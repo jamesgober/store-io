@@ -199,7 +199,39 @@ store-io never decides what you keep after a crash; it gives you the bytes and g
 let store = Store::open_readonly("data/orders")?;
 ```
 
-**Scan to find where your valid data ends.** A scan hands you every byte of a region in order, keeping several large direct reads in flight. It never stops at bad data: a range the device cannot read is narrowed down to the failing sectors (512 bytes on most drives, even inside a 4 KiB store block), reported as `Unreadable`, and skipped. Every other byte is still delivered. A plain `read` that hits a bad sector fails with `Corruption(MediaError)` naming the same exact range.
+**Carry on after your last record.** After a reopen an append region refuses appends until you say where your data ends (`NotPositioned`): store-io does not know your records and never guesses. `recover` walks them and carries on after the last one. You write one function: does a record start here, and how long is it?
+
+```rust
+let store = Store::open("data/orders")?;
+let wal = store.append_region("wal")?;
+let mut last = wal.generation().get() as u32; // the checksum before the first record
+let next = wal.recover(0, |_at, bytes| {
+    // This log's records: [length: 4][checksum: 4][payload], the length of it all.
+    let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    let Some(record) = bytes.get(..length) else {
+        return Some(length); // longer than these bytes: asked again with all of it
+    };
+    let sum = u32::from_le_bytes(record.get(4..8)?.try_into().ok()?);
+    if sum != checksum(last, &record[8..]) {
+        return None; // no record of this log starts here
+    }
+    last = sum;
+    replay(&record[8..]);
+    Some(length)
+})?;
+println!("the next append starts at {next}");
+```
+
+- **It passes over a half-written record.** Your records lie back to back within one append or batch, and a new append always starts a new block. A crash can leave a cut record in the middle of a block, with the records of the next run behind it. A walk of your own that stops at the cut one loses those.
+- **It never takes unreadable bytes for the end.** If the device cannot read where a record may lie, the call is `Corruption(MediaError)` with the range, and the region stays unpositioned. Decide with a scan (below).
+- **Nothing is overwritten before your next append.** A record that was acknowledged and got damaged later looks like the end. If you keep a position you know to be durable elsewhere (a checkpoint in a slot), compare it with `next` before you append.
+
+**What your records must carry.** store-io does not frame your bytes:
+
+- **Their length, and a checksum** that a block of zeros does not pass. The rest of an append's last block is zeros; the unwritten part of a region reads as zeros, or as a keyed incompressible pattern if `StoreOptions::keyed_fill` is set.
+- **The checksum taken over the one before it too**, as above, starting from the region's generation. After a crash, records that were on their way and never acknowledged can lie past the end, whole, even where one before them is missing. A checksum of the record alone lets them back in, out of order. The generation keeps out what a recycled region held before (section 11).
+
+**Look at every byte yourself.** A scan hands you a region's bytes in order, keeping several large direct reads in flight. It works on a read-only store, and it never stops at bad data: a range the device cannot read is narrowed down to the failing sectors (512 bytes on most drives, even inside a 4 KiB store block), reported as `Unreadable`, and skipped. Every other byte is still delivered. A plain `read` that hits a bad sector fails with `Corruption(MediaError)` naming the same exact range.
 
 ```rust
 use std::ops::ControlFlow;
@@ -221,18 +253,13 @@ wal.scan(0, |item| match item {
 })?;
 ```
 
-**Resume appending after the valid data.** After a writable reopen, an append region refuses appends until you say where the valid data ends (`NotPositioned`); store-io never guesses:
+To append after what a scan found, on a store open for writing, say where it ends:
 
 ```rust
 let store = Store::open("data/orders")?;
 let wal = store.append_region("wal")?;
 wal.resume_at(end_of_valid)?;      // the next append starts at the next block boundary
 ```
-
-**What your records should carry.** store-io does not frame your bytes, so your records should carry their own length and checksum, and the region generation if you recycle regions (section 11). Two things to know when walking a log:
-
-- Each `append` ends with zero padding up to the next block boundary.
-- The unwritten part of a region reads as zeros, or as a keyed incompressible pattern if `StoreOptions::keyed_fill` is set.
 
 A writable open first flushes everything a previous, dead owner left in the device cache, so whatever you find afterwards is durable.
 
@@ -464,12 +491,12 @@ println!("{} regions, {} bytes", report.regions, report.bytes);
 | `AlreadyExists` | Do not delete that file: it may be a store in use. Copy into another, empty directory. |
 | Any other error | There is no copy. Keep the source. |
 
-The check, with every writer of the source stopped until the source is gone: `store-io check data/orders-2 data/orders`, or from code:
+The check, with every writer of the source stopped until the source is gone: `store-io verify data/orders data/orders-2`, the same two paths in the same order as the copy, or from code:
 
 ```rust
-use store_io::{CheckLimit, CheckOptions};
+use store_io::{CheckLimit, VerifyOptions};
 
-let check = store_io::check_copy("data/orders-2", "data/orders", CheckOptions::default())?;
+let check = store_io::verify_copy("data/orders", "data/orders-2", VerifyOptions::default())?;
 for problem in &check.problems {
     println!("not complete: {problem}");
 }
@@ -497,7 +524,7 @@ if check.is_complete() && decided {
 - **What it holds.** No writer can open either store while it runs, and no other copy, import or swap can work in the copy's directory (`Locked`). The locks end with the call. The copy's directory must be writable: the lock file lies there.
 - **What it costs.** Every data byte is read once from each store, in the background class: commits on the same devices go first. A shadow region that differs, or holds a damaged page, is then read again page by page, unpaced; the pages of its tree are read once more in any case.
 - **An error is not an answer.** The check did not finish (a store in use, bytes a device cannot read). Keep the source. After `DurabilityUnknown` that copy is never proved: copy again into another directory. The same goes for a copy whose check was killed in its very last step: the next check says `Unproved`.
-- **`store-io check`** exits with 0 for a complete copy, 3 for one that is not (each reason on a line), and 1 if it could not finish. It lists the limits either way, **also with exit status 0**: read them before you remove anything, and never chain the removal to the command (`check ... && rm`).
+- **`store-io verify`** exits with 0 for a complete copy, 3 for one that is not (each reason on a line), and 1 if it could not finish. It lists the limits either way, **also with exit status 0**: read them before you remove anything, and never chain the removal to the command (`verify ... && rm`).
 
 The problems, and what to do:
 

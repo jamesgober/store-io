@@ -75,7 +75,7 @@ where
         // The commit's page refusals, before any fill.
         let _entry = entry_of(&lock_meta(&inner.meta), r)?;
         let block = inner.layout.block();
-        let too_large = || not_written(NotWrittenCause::TooLarge, c);
+        let too_large = || not_written(NotWrittenCause::TooLarge, c.clone());
         let new = align_up(new_size, block).ok_or_else(too_large)?;
         // The region lock: one growth, recycle or slot commit at a time.
         let mut header = r.header.lock().unwrap_or_else(PoisonError::into_inner);
@@ -136,8 +136,11 @@ where
         let inner = &*self.inner;
         let c = ctx(r);
         let block = inner.layout.block();
-        let too_large = || not_written(NotWrittenCause::TooLarge, c);
-        let no_space = |tag| Error::NoSpace { tag, ctx: c };
+        let too_large = || not_written(NotWrittenCause::TooLarge, c.clone());
+        let no_space = |tag| Error::NoSpace {
+            tag,
+            ctx: c.clone(),
+        };
         let (len, old_cap) = (r.map.len(), r.map.capacity());
         let mut meta = lock_meta(&inner.meta);
         // Refusals before any I/O: a capped region, a full extent list, the

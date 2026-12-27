@@ -398,7 +398,7 @@ where
         // A background write's first piece is admitted by pacing before any
         // space is reserved: refused, it is `Paced` with nothing reserved
         // (R5.4); a refused reservation drops the charge.
-        let charge = admit!(self.admit_first(c), buf);
+        let charge = admit!(self.admit_first(c.clone()), buf);
         let domain = &self.store.inner.domain;
         let reserved = f
             .reserve(len as u64)
@@ -481,7 +481,7 @@ where
         let c = ctx_range(state, pos.offset, end);
         let passes = admit!(before_issue(), buf);
         // A background write is admitted by pacing before it is issued.
-        let charge = admit!(self.admit_first(c), buf);
+        let charge = admit!(self.admit_first(c.clone()), buf);
         let (offset, split) = first_piece(state, pos.offset, &mut buf, self.piece_max);
         let req = Req::Write { offset, buf };
         let kind = Kind::Page {
@@ -579,7 +579,7 @@ where
         }
         // A background read is admitted by pacing as a write is (R5.4: the
         // class is the submitter's).
-        let charge = admit!(self.admit_first(c), buf);
+        let charge = admit!(self.admit_first(c.clone()), buf);
         let (at, split) = first_piece(state, offset, &mut buf, self.piece_max);
         let req = Req::Read { offset: at, buf };
         let kind = Kind::Read {

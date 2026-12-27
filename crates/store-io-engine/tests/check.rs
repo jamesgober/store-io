@@ -1,4 +1,4 @@
-//! `check_copy` (0.8) on the simulator: a copy compared with its source,
+//! `verify_copy` (0.8) on the simulator: a copy compared with its source,
 //! neither changed; every problem and every limit it can list; the mark a
 //! copy leaves until its name is proved durable; what the check locks out;
 //! and a power cut at every step, after which the same copy still swaps in.
@@ -21,9 +21,9 @@ use format2_util::craft::{write_shadow_entries, write_tree};
 use format2_util::*;
 use store_io_core::error::{Capability, CorruptionKind, Error, NotWrittenCause, Op};
 use store_io_engine::{
-    CONTAINER, COPY_LOCK, COPY_UNPROVED, CheckLimit, CheckOptions, CopyAttribute, CopyCheck,
-    CopyDoubt, CopyOptions, CopyProblem, CopySide, RegionOptions, ShareBlocks, Store, StoreOptions,
-    SwapOptions, check_copy, copy_store, swap_into,
+    CONTAINER, COPY_LOCK, COPY_UNPROVED, CheckLimit, CopyAttribute, CopyCheck, CopyDoubt,
+    CopyOptions, CopyProblem, CopySide, RegionOptions, ShareBlocks, Store, StoreOptions,
+    SwapOptions, VerifyOptions, copy_store, swap_into, verify_copy,
 };
 use store_io_format::meta::{RegionKind, RegionState};
 use store_io_format::slot::{FORMAT_1, SlotIndex};
@@ -83,11 +83,11 @@ fn copy(p: &SimPlatform) -> Result<(), Error> {
 }
 
 fn check(p: &SimPlatform) -> Result<CopyCheck, Error> {
-    check_copy(
+    verify_copy(
         p.clone(),
-        Path::new(DIR),
         Path::new(FROM),
-        CheckOptions::default().with_store(opts()),
+        Path::new(DIR),
+        VerifyOptions::default().with_store(opts()),
     )
 }
 
@@ -387,15 +387,15 @@ fn test_the_two_given_the_wrong_way_round() {
     copy(&p).unwrap_err();
     p.with_world(|w| w.faults_mut().fail_dir_sync = None);
     let swapped = || {
-        let o = CheckOptions::default().with_store(opts());
-        check_copy(p.clone(), Path::new(FROM), Path::new(DIR), o)
+        let o = VerifyOptions::default().with_store(opts());
+        verify_copy(p.clone(), Path::new(DIR), Path::new(FROM), o)
     };
     let e = swapped().unwrap_err();
     assert!(
         matches!(
             e,
             Error::NotWritten {
-                cause: NotWrittenCause::InvalidOptions,
+                cause: NotWrittenCause::WrongWayRound,
                 ..
             }
         ),
@@ -678,11 +678,11 @@ fn test_a_lossy_copy_is_told() {
         .with_store(opts())
         .with_accept_stale_pages(true);
     copy_store(p.clone(), Path::new(DIR), Path::new("/lossy"), o).unwrap();
-    let c = check_copy(
+    let c = verify_copy(
         p.clone(),
-        Path::new("/lossy"),
         Path::new(DIR),
-        CheckOptions::default().with_store(opts()),
+        Path::new("/lossy"),
+        VerifyOptions::default().with_store(opts()),
     )
     .unwrap();
     assert!(
@@ -845,8 +845,8 @@ fn test_a_yes_makes_the_name_durable() {
     let f = p.open_file(&from, &n, FileMode::ReadWrite).unwrap();
     p.rename_across(&from, &n, &to, &n, &f).unwrap().unwrap();
     drop(f);
-    let o = CheckOptions::default().with_store(opts());
-    let c = check_copy(p.clone(), Path::new("/moved"), Path::new(FROM), o).unwrap();
+    let o = VerifyOptions::default().with_store(opts());
+    let c = verify_copy(p.clone(), Path::new(FROM), Path::new("/moved"), o).unwrap();
     assert!(c.is_complete());
     p.with_world(|w| w.crash(&CrashMode::LoseAll));
     assert!(file(&p, "/moved", CONTAINER).is_some());
@@ -895,8 +895,8 @@ fn test_what_a_check_refuses() {
     let held = p.lock_exclusive(&f).unwrap();
     assert!(matches!(check(&p), Err(Error::Locked)));
     drop((held, f));
-    let o = || CheckOptions::default().with_store(opts());
-    let e = check_copy(p.clone(), Path::new(FROM), Path::new(FROM), o()).unwrap_err();
+    let o = || VerifyOptions::default().with_store(opts());
+    let e = verify_copy(p.clone(), Path::new(FROM), Path::new(FROM), o()).unwrap_err();
     assert!(
         matches!(
             e,
@@ -908,7 +908,7 @@ fn test_what_a_check_refuses() {
         "{e:?}"
     );
     for (a, b) in [("/none", FROM), (DIR, "/none")] {
-        let e = check_copy(p.clone(), Path::new(a), Path::new(b), o()).unwrap_err();
+        let e = verify_copy(p.clone(), Path::new(b), Path::new(a), o()).unwrap_err();
         assert!(matches!(e, Error::NotFound { .. }), "{e:?}");
     }
 }
@@ -1108,11 +1108,11 @@ fn test_default_options() {
     let p = sim(9210);
     drop(source_of(&p, 2));
     copy(&p).unwrap();
-    let c = check_copy(
+    let c = verify_copy(
         p.clone(),
-        Path::new(DIR),
         Path::new(FROM),
-        CheckOptions::default().with_store(StoreOptions::default()),
+        Path::new(DIR),
+        VerifyOptions::default().with_store(StoreOptions::default()),
     )
     .unwrap();
     assert!(c.is_complete(), "{:?}", c.problems);

@@ -354,7 +354,7 @@ where
         let chunk = s.chunk();
         let before = self.writes.len();
         for (i, piece) in data.chunks(chunk).enumerate() {
-            match s.take(piece.len(), c) {
+            match s.take(piece.len(), c.clone()) {
                 Ok(mut buf) => {
                     buf.as_mut_slice().copy_from_slice(piece);
                     self.writes.push((pos.offset + (i * chunk) as u64, buf));

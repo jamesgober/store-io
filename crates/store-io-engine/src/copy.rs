@@ -663,7 +663,7 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// `AlreadyExists` never says a copy is in place: a container file of any
 /// kind gives it, another store's or one another process is deleting
 /// (Windows) included. Do not delete that file; copy into another, empty
-/// directory. After an `Ok`, ask [`check_copy`](crate::check_copy), and
+/// directory. After an `Ok`, ask [`verify_copy`](crate::verify_copy), and
 /// only then remove the source: `docs/GUIDE.md`, section 14. (To swap the
 /// copy into the source's place instead, never open it for writing: such a
 /// copy is refused.)
@@ -933,8 +933,8 @@ where
         for piece in out.chunks_mut(chunk) {
             let c = crate::io::ctx_range(r, at, at + piece.len() as u64);
             let buf = match pace {
-                Some(_) => self.take_capped(piece.len(), c)?,
-                None => self.take(piece.len(), c)?,
+                Some(_) => self.take_capped(piece.len(), c.clone())?,
+                None => self.take(piece.len(), c.clone())?,
             };
             let op = IoOp::Read {
                 file: &self.inner.file,

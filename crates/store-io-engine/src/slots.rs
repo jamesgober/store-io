@@ -765,7 +765,7 @@ pub(crate) fn write_slot<Q: Queue>(
         Some(_) => pool.take_capped(at.size(), usize::MAX),
         None => pool.take(at.size()),
     }
-    .map_err(|_| pool_err(ctx))?;
+    .map_err(|_| pool_err(ctx.clone()))?;
     let fields = SlotFields {
         volume_uuid: at.volume,
         object_id: at.object,
@@ -785,7 +785,7 @@ pub(crate) fn write_slot<Q: Queue>(
         }
         _ => Error::NotWritten {
             cause: NotWrittenCause::TooLarge,
-            ctx,
+            ctx: ctx.clone(),
         },
     })?;
     let offset = at.offset(next.index);
@@ -825,7 +825,7 @@ pub(crate) fn write_slot<Q: Queue>(
         } else {
             NotWrittenCause::QueueFull
         },
-        ctx,
+        ctx: ctx.clone(),
     })?;
     // Completed (or abandoned): the piece's charge goes with it.
     drop(charge);

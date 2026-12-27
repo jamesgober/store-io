@@ -24,16 +24,17 @@ GUIDE = [
     ("let opts = DirectoryOptions::default()", ""),
     ("meta.replace_batch(", "meta: Directory, manifest: Vec<u8>, options: Vec<u8>"),
     ("let store = Store::open_readonly(", ""),
+    ("let store = Store::open(", ""),
     ("let wal = store.append_region(", "store: Store, mut my_log: MyLog"),
     ("let store = Store::open(", "end_of_valid: u64"),
     ('println!("{}", store.report());', "store: Store"),
     ("let opts = StoreOptions::default()", ""),
     ("if store.report().shared() ==", "store: Store"),
-    ("let mut r = store.reserve(", "store: Store"),
+    ("let mut r = store.reserve_for(", "store: Store"),
     ("let opts = StoreOptions::default().with_numa(", ""),
     ("const DEPTH: usize = 32;", "store: Store, pages: PageRegion, dirty_pages: Vec<Page>"),
     ("let report = store_io::copy_store(", ""),
-    ("let check = store_io::check_copy(", ""),
+    ("let check = store_io::verify_copy(", ""),
     ("let opts = CopyOptions::default().with_share(", ""),
     ("for u in store.unavailable_regions() {", "store: Store"),
     ("let stale = store.report()", "store: Store"),
@@ -47,7 +48,7 @@ GUIDE = [
     ("let pages = store.page_region(", "store: Store"),
     ("let store = store_io::Store::open(", ""),
 ]
-README = [("let store = Store::create(", ""), ("let store = Store::open(", "")]
+README = [("let store = Store::create(", ""), ("let store = Store::open(", "mut my_log: MyLog")]
 
 HEAD = '''//! Every Rust example of `docs/GUIDE.md` and `README.md`, compiled.
 //!
@@ -75,15 +76,19 @@ impl MyLog {
     fn parse(&mut self, _offset: u64, _bytes: &[u8]) -> Parsed {
         Parsed::End
     }
+    fn record_at(&mut self, _at: u64, _bytes: &[u8]) -> Option<usize> {
+        None
+    }
     fn note_hole(&mut self, _start: u64, _end: u64) {}
 }
 struct Page {
     pos: RegionPos,
     bytes: Vec<u8>,
 }
-fn end_of_my_records(_wal: &AppendRegion) -> Result<u64, Error> {
-    Ok(0)
+fn checksum(_before: u32, _bytes: &[u8]) -> u32 {
+    0
 }
+fn replay(_payload: &[u8]) {}
 fn record(_tag: u64, _receipt: Option<DurableReceipt>) {}
 fn ship(_offset: u64, _bytes: &[u8]) {}
 const TENANT_42: u32 = 42;

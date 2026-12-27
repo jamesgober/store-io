@@ -256,7 +256,7 @@ impl<P: Platform> TargetDir<P> {
     /// commit of the call. The mark [`COPY_UNPROVED`] lies beside it from
     /// before the rename (durably) until that sync succeeded, so a store whose name
     /// may not be durable says so to whoever looks later
-    /// ([`check_copy`](crate::check_copy)).
+    /// ([`verify_copy`](crate::verify_copy)).
     ///
     /// # Errors
     ///

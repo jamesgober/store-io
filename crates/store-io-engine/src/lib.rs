@@ -69,6 +69,7 @@ mod provision2;
 mod qos;
 pub(crate) mod queue_core;
 pub mod receipt;
+mod recover;
 mod region;
 mod regionmap;
 mod repair;
@@ -107,8 +108,8 @@ mod v2;
 
 pub use batch::{AppendBatch, PageBatch};
 pub use check::{
-    CheckLimit, CheckOptions, CopyAttribute, CopyCheck, CopyDoubt, CopyProblem, CopySide,
-    check_copy,
+    CheckLimit, CopyAttribute, CopyCheck, CopyDoubt, CopyProblem, CopySide, VerifyOptions,
+    verify_copy,
 };
 pub use combine::{CombiningRegion, Packed};
 pub use completion::{SubmitterConfig, WriteMode};

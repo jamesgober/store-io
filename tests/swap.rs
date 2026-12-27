@@ -87,10 +87,10 @@ fn test_the_native_backend_swaps_a_copy_under_a_reader() {
     let report = copy(&src, &dst, &opts);
     let reader = Store::open_readonly_with(&src, opts.clone()).unwrap();
     // Checked first: a yes that leaves the copy one the swap takes.
-    let c = store_io::check_copy(
-        &dst,
+    let c = store_io::verify_copy(
         &src,
-        store_io::CheckOptions::default().with_store(opts.clone()),
+        &dst,
+        store_io::VerifyOptions::default().with_store(opts.clone()),
     )
     .unwrap();
     assert!(c.is_complete(), "{:?}", c.problems);

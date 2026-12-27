@@ -198,7 +198,7 @@ fn test_an_entry_superseding_a_live_region_is_kept_while_it_lives() {
     let writes = p.with_world(|w| w.writes());
     let e = s.release_unavailable(id).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::Overlap, ctx } if ctx.region == Some(RegionId::from_raw(0))),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::Overlap, ref ctx } if ctx.region == Some(RegionId::from_raw(0))),
         "{e:?}"
     );
     assert_eq!(
@@ -1137,7 +1137,7 @@ fn test_accepts_are_refused_where_nothing_can_be_kept() {
         page_at(&p, 0, 0).max(page_at(&p, 0, 1)) + TABLE,
     );
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::NotReady, ctx } if ctx.range.map(|r| (r.start, r.end)) == Some(named)),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::NotReady, ref ctx } if ctx.range.map(|r| (r.start, r.end)) == Some(named)),
         "{e:?}"
     );
     let e = s.accept_page_rollback(&[1, PAGES + 1]).unwrap_err();
@@ -1171,7 +1171,7 @@ fn test_accepts_are_refused_where_nothing_can_be_kept() {
     let writes = p.with_world(|w| w.writes());
     let e = s.accept_page_rollback(&[1]).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::Frozen, ctx } if ctx.region == Some(RegionId::from_raw(1 << 32))),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::Frozen, ref ctx } if ctx.region == Some(RegionId::from_raw(1 << 32))),
         "{e:?}"
     );
     assert_eq!(p.with_world(|w| w.writes()), writes);

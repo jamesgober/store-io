@@ -75,10 +75,10 @@ where
 
     /// The current committed object, or `None` if none was ever committed.
     ///
-    /// After a crash or damage this may be an older object than the last one
-    /// committed, or `None` where the first commit was lost: ask
-    /// [`Self::may_be_older`], and ask it first where another handle may
-    /// commit meanwhile.
+    /// **After a crash or damage it may be an older one, or `None` where the
+    /// first commit was lost, and this call does not say so:
+    /// [`Self::may_be_older`] does.** Ask it before you read, where another
+    /// handle may commit meanwhile.
     ///
     /// # Errors
     ///
@@ -213,8 +213,8 @@ fn format1_payload(header: &PairRead, data: &[u8], c: ErrorContext) -> Result<Ve
         .payload
         .as_ref()
         .and_then(|p| p.get(..REGION_META_LEN))
-        .ok_or_else(|| metadata(c))?;
-    let rm = RegionMeta::decode(meta_bytes).map_err(|_| metadata(c))?;
+        .ok_or_else(|| metadata(c.clone()))?;
+    let rm = RegionMeta::decode(meta_bytes).map_err(|_| metadata(c.clone()))?;
     if rm.state != Lifecycle::Ready {
         return Err(Error::NotWritten {
             cause: NotWrittenCause::NotReady,
@@ -236,9 +236,12 @@ fn format2_payload(
     data: &[u8],
     c: ErrorContext,
 ) -> Result<Vec<u8>, Error> {
-    let bytes = header.payload.as_deref().ok_or_else(|| metadata(c))?;
+    let bytes = header
+        .payload
+        .as_deref()
+        .ok_or_else(|| metadata(c.clone()))?;
     let view = store_io_format::meta2::decode_region_header(bytes, log2_block, u64::MAX)
-        .map_err(|_| metadata(c))?;
+        .map_err(|_| metadata(c.clone()))?;
     if view.header.state != Lifecycle::Ready {
         return Err(Error::NotWritten {
             cause: NotWrittenCause::NotReady,
@@ -246,7 +249,7 @@ fn format2_payload(
         });
     }
     let mut h = view.header;
-    h.object_len = u32::try_from(data.len()).map_err(|_| metadata(c))?;
+    h.object_len = u32::try_from(data.len()).map_err(|_| metadata(c.clone()))?;
     let mut out = vec![0u8; store_io_format::meta2::REGION_HEADER2_LEN + data.len()];
     let n = store_io_format::meta2::encode_region_header(&mut out, &h, &[], data)
         .map_err(|_| metadata(c))?;
@@ -269,11 +272,11 @@ pub(crate) fn committed_object(
     l: &crate::layout::Layout,
     c: ErrorContext,
 ) -> Result<Option<Vec<u8>>, Error> {
-    let (_, info) = h.report.winner_info().ok_or_else(|| metadata(c))?;
+    let (_, info) = h.report.winner_info().ok_or_else(|| metadata(c.clone()))?;
     if info.generation <= 1 {
         return Ok(None);
     }
-    let payload = h.payload.as_deref().ok_or_else(|| metadata(c))?;
+    let payload = h.payload.as_deref().ok_or_else(|| metadata(c.clone()))?;
     if l.format == store_io_format::slot::FORMAT_2 {
         // The object follows the header's fixed part, `object_len` long.
         // A slot region lists no extents, so the file length bounds

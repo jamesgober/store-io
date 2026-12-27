@@ -621,7 +621,7 @@ impl Domain {
     /// The failure that poisoned the domain, if any.
     #[must_use]
     pub fn poisoned(&self) -> Option<FirstCause> {
-        self.poison.get().copied()
+        self.poison.get().cloned()
     }
 
     /// Poisons the domain (explicitly by a caller's watchdog, or after a
@@ -810,7 +810,9 @@ impl Domain {
                 return Ok(());
             }
             if let Some(first) = self.poison.get() {
-                return Err(Error::Poisoned { first: *first });
+                return Err(Error::Poisoned {
+                    first: first.clone(),
+                });
             }
             let mut st = self.lock();
             // Re-checked under the lock: every change to `done`, `issued`

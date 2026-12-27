@@ -32,6 +32,8 @@
 
   | Before | Now |
   |---|---|
+  | `check_copy(copy, source, CheckOptions)`, the other way round from `copy_store(from, to)` | `verify_copy(from, to, VerifyOptions)`: **swap the arguments**. The wrong way round is `NotWritten(WrongWayRound)` |
+  | `store-io check <copy> <source>` | `store-io verify <old> <new>`, the order `store-io copy` has. `check` still works in 0.9, with a hint, and goes in 1.0 |
   | `AppendRegion::tail()`, `durable_through()` gave 0 when the position was not known (after a reopen, on a read-only open) | `Option<u64>`: `None` when not known |
   | `len()`, `is_empty()` of append and page regions | `size()`: the bytes provisioned, never how much was written |
   | `Slot::read() -> Option<Vec<u8>>` gave `None` for a header that does not decode | `Result<Option<Vec<u8>>>`; and `may_be_older()` |
@@ -43,7 +45,7 @@
   | `Directory::replace`, `replace_batch`, `remove`, `sync` returned `()` | `DirectoryReceipt`: the durability class and label |
   | `NotFound { what: Slot }` for a missing file of a `Directory` (**not found by the compiler**) | `Named::File` |
   | Tuples in `MetadataReport` (`invalid_entries`, `extra_extents`, `stale_page_agreement`), text in `read_only_reason` | `EntryAt`, `ExtraExtent`, `StalePage`, `ReadOnlyReason` |
-  | Reports and what they hold were `Copy` (`ClassDecision`, `SwapReport`, `UnshareReport`, `Unavailable`, `QosReport`, `DomainStats`, `SetStats`, `ScanSummary`, `TagSpace`, `DamagedSlot`, `CopyLosses`, `Outstanding`, `ShadowCommit`, `evidence::FsFacts`, `AtomicFields`, `Timings`) | `Clone` |
+  | Reports and what they hold were `Copy` (`ClassDecision`, `SwapReport`, `UnshareReport`, `Unavailable`, `QosReport`, `DomainStats`, `SetStats`, `ScanSummary`, `TagSpace`, `DamagedSlot`, `CopyLosses`, `Outstanding`, `ShadowCommit`, `evidence::FsFacts`, `AtomicFields`, `Timings`), and so were an error's `ErrorContext` and `FirstCause` | `Clone`; a pattern that takes `ctx` out of an error used afterwards says `ref ctx` |
 
 - `Packed`, `Reservation`, `UnshareReport`, `Completion`, `ScanSummary` and
   `ShadowTransaction` warn when they are not used.
@@ -65,6 +67,13 @@
 
 ### Added
 
+- **`AppendRegion::recover(from, record_at)`**: finds the end of a log
+  after a reopen and carries on there, in one call. The caller says whether
+  a record starts at a place and how long it is. It passes over a record
+  that a crash left half written in the middle of a block, behind which the
+  next run's records lie, and reports bytes the device cannot read as an
+  error, never as the end. The guide, section 7, shows it and says what a
+  log's records must carry: a checksum taken over the one before it, too.
 - `Slot::may_be_older()`: whether a newer version than the one read may have
   been committed and lost. After a crash, and always in format 1, a slot
   whose newest copy had a damaged header served the version before it and

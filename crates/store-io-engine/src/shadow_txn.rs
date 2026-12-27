@@ -310,7 +310,7 @@ where
         let got = match r.gate.enter() {
             Ok(_pass) => self
                 .base
-                .read_physical(e.physical, out, span)
+                .read_physical(e.physical, out, span.clone())
                 .and_then(|()| {
                     if crc32c(out) == e.crc32c {
                         Ok(())
@@ -522,7 +522,7 @@ where
                 .ok_or_else(|| corrupt(r))?;
             let span = self.base.span(u64::from(m) * u64::from(e), u64::from(e));
             let old = if named.written() {
-                self.base.tree_entries(Level::Map, m, named, span)?
+                self.base.tree_entries(Level::Map, m, named, span.clone())?
             } else {
                 unwritten(count)
             };

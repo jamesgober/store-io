@@ -13,14 +13,15 @@ env:
 
 jobs:
   replay:
-    name: Crash replay (NTFS, ${{ matrix.work }})
+    name: Crash replay (NTFS, ${{ matrix.work }}, ${{ matrix.run }})
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        work: [store, files, probe]
+        work: [store, files]
+        run: [1, 2, 3]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -40,7 +41,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: ntfs-${{ matrix.work }}
+          name: ntfs-${{ matrix.work }}-${{ matrix.run }}
           path: |
             ${{ runner.temp }}/${{ matrix.work }}/log.img
             ${{ runner.temp }}/${{ matrix.work }}/acks

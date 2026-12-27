@@ -17,7 +17,7 @@ use windows_sys::Win32::Foundation::{ERROR_CANT_ACCESS_FILE, GENERIC_READ, GENER
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
+    FILE_FLAG_OVERLAPPED, FILE_FLAG_WRITE_THROUGH, OPEN_EXISTING,
 };
 
 use crate::sys::{self, Handle};
@@ -107,6 +107,13 @@ impl WinFile {
             | FILE_FLAG_NO_BUFFERING
             | FILE_FLAG_OVERLAPPED
             | FILE_FLAG_OPEN_REPARSE_POINT;
+        // This handle creates, renames and resizes the file; its data goes
+        // through the queues' own. Write-through, so that NTFS puts the
+        // journal pages of such a change on the medium in their order.
+        let flags = match mode {
+            FileMode::ReadWrite => flags | FILE_FLAG_WRITE_THROUGH,
+            FileMode::ReadOnly => flags,
+        };
         let handle = sys::create_file(path, access, sys::SHARE_ALL, disposition, flags)?;
         let (attrs, _tag) = sys::attribute_tag(&handle)?;
         if attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {

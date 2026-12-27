@@ -478,6 +478,7 @@ struct Acks {
     /// What keeps the log to mark; `None` for a dry run off the CI job.
     dm: Option<String>,
     n: u64,
+    began: std::time::Instant,
 }
 
 impl Acks {
@@ -488,7 +489,8 @@ impl Acks {
     fn note(&mut self, what: &str) {
         let mark = format!("a{}", self.n);
         self.n += 1;
-        writeln!(self.file, "{mark} {what}").unwrap();
+        let ms = self.began.elapsed().as_millis();
+        writeln!(self.file, "{mark} {what} @{ms}").unwrap();
         self.file.sync_all().unwrap();
         if let Some(dm) = &self.dm {
             stack::mark(dm, &mark);
@@ -512,6 +514,7 @@ fn workload(dir: &Path, acks_path: &Path, dm: Option<String>) {
         file: std::fs::File::create(acks_path).unwrap(),
         dm,
         n: 0,
+        began: std::time::Instant::now(),
     };
     let store = Store::create(dir, opts()).unwrap();
     let wal = store.provision_append_region("wal", 8 << 20).unwrap();
@@ -677,6 +680,7 @@ fn full_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
         file: std::fs::File::create(acks_path).unwrap(),
         dm,
         n: 0,
+        began: std::time::Instant::now(),
     };
     let beside = root.join("beside");
     std::fs::create_dir(&beside).unwrap();
@@ -948,6 +952,7 @@ fn files_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
         file: std::fs::File::create(acks_path).unwrap(),
         dm,
         n: 0,
+        began: std::time::Instant::now(),
     };
     let at = |name: &str| root.join(name);
     let source = make_source(&at("a"));
@@ -1482,9 +1487,21 @@ enum Held {
     Served(u64, u64),
 }
 
+/// When each mark was made, in milliseconds of the workload.
+fn parse_times(text: &str) -> BTreeMap<&str, u64> {
+    let one = |line: &'_ str| {
+        let ms = line.rsplit_once(" @")?.1.parse().ok()?;
+        Some((line.split(' ').next()?.len(), ms))
+    };
+    text.lines()
+        .filter_map(|l| one(l).map(|(mark, ms)| (&l[..mark], ms)))
+        .collect()
+}
+
 fn parse_acks(text: &str) -> BTreeMap<String, Ack> {
     let mut out = BTreeMap::new();
     for line in text.lines() {
+        let line = line.rsplit_once(" @").map_or(line, |l| l.0);
         let w: Vec<&str> = line.split(' ').collect();
         let num = |k: usize| w[k].parse::<u64>().unwrap();
         let ack = match w[1] {
@@ -2138,7 +2155,10 @@ fn crash_phase_subsets() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(16);
-    let acks = parse_acks(&std::fs::read_to_string(env_path("STORE_IO_CRASH_ACKS")).unwrap());
+    let acks = std::fs::read_to_string(env_path("STORE_IO_CRASH_ACKS")).unwrap();
+    let (times, acks) = (parse_times(&acks), parse_acks(&acks));
+    // Of the last mark passed, and of the first state checked.
+    let (mut now, mut from) = (0, 0);
     let mnt = env_path("STORE_IO_CRASH_MNT");
     let work = env_path("STORE_IO_CRASH_WORK");
     let fs = std::env::var("STORE_IO_CRASH_FS").unwrap_or_default();
@@ -2150,8 +2170,10 @@ fn crash_phase_subsets() {
     let mut created = false;
     let (mut runs, mut states, mut tears, mut largest) = (0u64, 0u64, 0u64, 0usize);
     // Each kind of loss, and whether NTFS's journal explains it: where in the
-    // log.
-    let mut kinds: BTreeMap<(bool, String), Vec<usize>> = BTreeMap::new();
+    // log, and how long after the first state checked. And when a page of the
+    // journal was missing, lost or not.
+    let mut kinds: BTreeMap<(bool, String), Vec<(usize, u64)>> = BTreeMap::new();
+    let mut gaps_at = std::collections::BTreeSet::new();
     // Out of order in NTFS's journal: such states, and those that lost
     // something.
     let mut gaps = (0u64, 0u64);
@@ -2209,6 +2231,9 @@ fn crash_phase_subsets() {
                 });
                 let gap = own && journal_gap(&log, &run, kept, &cache.beside);
                 gaps.0 += u64::from(gap);
+                if gap {
+                    gaps_at.insert(now - from);
+                }
                 states += 1;
                 let Err(mut why) = checked else {
                     continue;
@@ -2230,7 +2255,7 @@ fn crash_phase_subsets() {
                 }
                 gaps.1 += u64::from(excused);
                 let same = kinds.entry((excused, kind(&why))).or_default();
-                same.push(n);
+                same.push((n, now - from));
                 // The first of a kind in full, the others counted.
                 if same.len() > 1 {
                     continue;
@@ -2274,8 +2299,11 @@ fn crash_phase_subsets() {
         if let Some(e) = e {
             apply(&log, &base, e);
             cache.pass(n, e);
-            if let Some(a) = e.mark.as_deref().and_then(|m| acks.get(m)) {
-                created |= starts_checking(a);
+            if let Some((m, a)) = e.mark.as_deref().and_then(|m| acks.get_key_value(m)) {
+                now = times[m.as_str()];
+                if !created && starts_checking(a) {
+                    (created, from) = (true, now);
+                }
                 passed.push(a);
             }
         }
@@ -2287,6 +2315,7 @@ fn crash_phase_subsets() {
             "{} of these states keep a page of NTFS's journal and lose an earlier one: {} lost something",
             gaps.0, gaps.1
         );
+        eprintln!("such states were at (ms after the first state): {gaps_at:?}");
     }
     eprintln!("{}", finished());
     eprintln!(
@@ -2294,7 +2323,10 @@ fn crash_phase_subsets() {
     );
     for ((excused, kind), at) in &kinds {
         let why = if *excused { "" } else { "NOT EXPLAINED, " };
-        eprintln!("  {why}{} states, before entries {at:?}: {kind}", at.len());
+        eprintln!(
+            "  {why}{} states, before entries (ms after the first state) {at:?}: {kind}",
+            at.len()
+        );
     }
     assert!(
         kinds.keys().all(|(excused, _)| *excused),

@@ -40,7 +40,15 @@
 //!    some of them: exhaustively for runs of up to six, else each alone,
 //!    all but each one, and seeded random subsets, capped per run.
 //!
-//! 4. `flush_probe_write` and `flush_probe_replay` (R5.14, exit criterion
+//! 4. `crash_phase_files_write` runs a second workload on a log of its own,
+//!    replayed by phases 2 and 3 unchanged: files of a [`Directory`]
+//!    replaced, replaced in a batch and removed, and a store copied,
+//!    exported, imported, exported straight into a store, copied and
+//!    swapped in, then written again. In every state each file and store is
+//!    as last acknowledged or as the change attempted after it makes it,
+//!    whole either way, and an export is whole or refused.
+//!
+//! 5. `flush_probe_write` and `flush_probe_replay` (R5.14, exit criterion
 //!    3), on a log of their own: whether a barrier through one file makes
 //!    another file's unsynced writes durable on this kernel and file
 //!    system. The outcomes are printed as a table, never asserted.
@@ -65,7 +73,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use store_io::submit::{Done, SubmitterConfig, WriteMode};
-use store_io::{Error, RegionOptions, Store, StoreOptions, Trust};
+use store_io::{
+    CopyOptions, Directory, DirectoryOptions, Error, FileSinkOptions, FileSourceOptions,
+    ImportOptions, ImportSource as _, RegionOptions, SinkError, Store, StoreOptions,
+    StoreSinkOptions, SwapOptions, Trust, copy_store, file_sink, file_source, import, store_sink,
+    swap_into,
+};
 
 // ----- the dm-log-writes log ---------------------------------------------------
 
@@ -361,6 +374,438 @@ fn workload(dir: &Path, acks_path: &Path, dm: Option<String>) {
     eprintln!("{} acknowledgements and attempts marked", acks.n);
 }
 
+// ----- the second workload: files made, replaced and renamed ----------------------
+
+/// The marks of the second workload: what must hold of a file or a store
+/// once its mark has been passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Made {
+    /// The directory and the source store are there: the first state checked.
+    Ready,
+    /// A change of `dir/<name>` attempted, or acknowledged: the version its
+    /// bytes are of, `None` for no such file.
+    File {
+        name: String,
+        version: Option<u64>,
+        acked: bool,
+    },
+    /// The store in `<name>`, attempted or acknowledged.
+    Store {
+        name: String,
+        is: Place,
+        acked: bool,
+    },
+    /// The export in `<name>`, attempted or acknowledged.
+    Export { name: String, acked: bool },
+}
+
+/// What a directory holds of a store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Place {
+    Gone,
+    /// A whole store of the workload's contents, of this volume (`None`: a
+    /// copy's, not known before its call returned), its slot holding this
+    /// value.
+    Whole(Option<String>, u64),
+}
+
+impl Place {
+    /// Whether `found` is what this says.
+    fn allows(&self, found: &Place) -> bool {
+        match (self, found) {
+            (Place::Whole(None, a), Place::Whole(Some(_), b)) => a == b,
+            _ => self == found,
+        }
+    }
+}
+
+fn parse_made(w: &[&str]) -> Option<Made> {
+    let (what, acked) = match w[1].strip_suffix("-try") {
+        Some(what) => (what, false),
+        None => (w[1], true),
+    };
+    Some(match what {
+        "ready" => Made::Ready,
+        "file" => Made::File {
+            name: w[2].to_owned(),
+            version: (w[3] != "gone").then(|| w[3].parse().unwrap()),
+            acked,
+        },
+        "store" => Made::Store {
+            name: w[2].to_owned(),
+            is: match w[3] {
+                "gone" => Place::Gone,
+                "any" => Place::Whole(None, w[4].parse().unwrap()),
+                v => Place::Whole(Some(v.to_owned()), w[4].parse().unwrap()),
+            },
+            acked,
+        },
+        "export" => Made::Export {
+            name: w[2].to_owned(),
+            acked,
+        },
+        _ => return None,
+    })
+}
+
+/// A file's bytes at `version`: a length and contents of its own, never a
+/// whole number of blocks.
+fn file_bytes(name: &str, version: u64) -> Vec<u8> {
+    let seed = version * 100 + name.bytes().map(u64::from).sum::<u64>();
+    let blocks = 1 + seed % 5;
+    let mut out: Vec<u8> = (0..blocks).flat_map(|b| record(seed * 8 + b)).collect();
+    out.truncate(out.len() - 1 - (seed % 700) as usize);
+    out
+}
+
+/// The file a copy carries of its source (`docs/FORMAT.md`, Part IV).
+const STAMP: &str = "store.sio.source";
+
+const STORE_PAGES: u64 = 16;
+const STORE_RECORDS: u64 = 5;
+const WAL_LEN: u64 = 1 << 20;
+
+/// The contents every store of the second workload has, its slot aside.
+fn store_bytes(region: &str) -> Vec<u8> {
+    match region {
+        "pages" => (0..STORE_PAGES).flat_map(|p| record(500 + p)).collect(),
+        "wal" => (0..STORE_RECORDS).flat_map(|r| record(900 + r)).collect(),
+        other => panic!("no region {other}"),
+    }
+}
+
+/// Few regions: a small table, so that most crash states are of the data.
+fn small_opts() -> StoreOptions {
+    opts().with_region_capacity(64)
+}
+
+fn make_source(dir: &Path) -> String {
+    let s = Store::create(dir, small_opts()).unwrap();
+    let pages = s
+        .provision_page_region("pages", STORE_PAGES * RECORD as u64)
+        .unwrap();
+    pages
+        .write_durable(pages.pos(0).unwrap(), &store_bytes("pages"))
+        .unwrap();
+    let wal = s.provision_append_region("wal", WAL_LEN).unwrap();
+    for r in store_bytes("wal").chunks(RECORD) {
+        wal.append_durable(r).unwrap();
+    }
+    s.provision_slot("value")
+        .unwrap()
+        .commit(&0u64.to_le_bytes())
+        .unwrap();
+    s.volume().to_string()
+}
+
+fn volume_of(dir: &Path) -> String {
+    Store::open_readonly(dir).unwrap().volume().to_string()
+}
+
+#[test]
+#[ignore = "run by the crash-replay CI job"]
+fn crash_phase_files_write() {
+    files_workload(
+        &env_path("STORE_IO_CRASH_DIR"),
+        &env_path("STORE_IO_CRASH_ACKS"),
+        std::env::var("STORE_IO_CRASH_DM").ok(),
+    );
+}
+
+/// The workload of [`crash_phase_files_write`], in `root`: a directory's
+/// files replaced, replaced in a batch and removed; a store copied,
+/// exported, imported, exported straight into a store, copied and swapped,
+/// then written again.
+fn files_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
+    let mut acks = Acks {
+        file: std::fs::File::create(acks_path).unwrap(),
+        dm,
+        n: 0,
+    };
+    let at = |name: &str| root.join(name);
+    let source = make_source(&at("a"));
+    let dir = Directory::open_with(
+        at("dir"),
+        DirectoryOptions::default()
+            .with_create(true)
+            .with_trust(Trust::default().with_override_refusal(true)),
+    )
+    .unwrap();
+    acks.note("ready");
+    acks.note(&format!("store a {source} 0"));
+    for version in 1..4u64 {
+        acks.note(&format!("file-try one {version}"));
+        dir.replace("one", &file_bytes("one", version)).unwrap();
+        acks.note(&format!("file one {version}"));
+        // A batch: no file is promised before all are.
+        let names = ["two", "three", "four"];
+        let bytes = names.map(|n| file_bytes(n, version));
+        for n in names {
+            acks.note(&format!("file-try {n} {version}"));
+        }
+        let items: Vec<(&str, &[u8])> = names
+            .iter()
+            .zip(&bytes)
+            .map(|(n, b)| (*n, b.as_slice()))
+            .collect();
+        dir.replace_batch(&items).unwrap();
+        for n in names {
+            acks.note(&format!("file {n} {version}"));
+        }
+        acks.note("file-try four gone");
+        dir.remove("four").unwrap();
+        acks.note("file four gone");
+    }
+    drop(dir);
+
+    let copy = || CopyOptions::default().with_store(small_opts());
+    acks.note("store-try copied any 0");
+    copy_store(at("a"), at("copied"), copy()).unwrap();
+    acks.note("store copied any 0");
+    let copied = volume_of(&at("copied"));
+    acks.note(&format!("store copied {copied} 0"));
+
+    // The sink syncs its directory, not the name that directory has.
+    std::fs::create_dir(at("exported")).unwrap();
+    sync_dir(root);
+    acks.note("export-try exported");
+    {
+        let store = Store::open_readonly_with(at("a"), small_opts()).unwrap();
+        let mut sink = file_sink(
+            at("exported"),
+            FileSinkOptions::default().with_store(small_opts()),
+        )
+        .unwrap();
+        assert!(store.export(&mut sink).unwrap().complete);
+    }
+    acks.note("export exported");
+
+    acks.note("store-try imported any 0");
+    let mut from = file_source(
+        at("exported"),
+        FileSourceOptions::default().with_store(small_opts()),
+    )
+    .unwrap();
+    import(
+        &mut from,
+        at("imported"),
+        ImportOptions::default().with_store(small_opts()),
+    )
+    .unwrap();
+    drop(from);
+    acks.note("store imported any 0");
+    let imported = volume_of(&at("imported"));
+    acks.note(&format!("store imported {imported} 0"));
+
+    acks.note("store-try straight any 0");
+    {
+        let store = Store::open_readonly_with(at("a"), small_opts()).unwrap();
+        let mut sink = store_sink(
+            at("straight"),
+            StoreSinkOptions::default().with_store(small_opts()),
+        )
+        .unwrap();
+        assert!(store.export(&mut sink).unwrap().complete);
+        assert!(sink.is_complete());
+    }
+    acks.note("store straight any 0");
+    let straight = volume_of(&at("straight"));
+    acks.note(&format!("store straight {straight} 0"));
+
+    // Copy and swap: the source's name always holds one of the two.
+    acks.note("store-try next any 0");
+    copy_store(at("a"), at("next"), copy()).unwrap();
+    acks.note("store next any 0");
+    let next = volume_of(&at("next"));
+    acks.note(&format!("store next {next} 0"));
+    // A store made from another is a new one.
+    let volumes = std::collections::BTreeSet::from([&source, &copied, &imported, &straight, &next]);
+    assert_eq!(volumes.len(), 5, "{volumes:?}");
+    acks.note("store-try next gone 0");
+    acks.note(&format!("store-try a {next} 0"));
+    swap_into(at("next"), at("a"), SwapOptions::default()).unwrap();
+    acks.note(&format!("store a {next} 0"));
+    acks.note("store next gone 0");
+
+    let store = Store::open_with(at("a"), small_opts()).unwrap();
+    acks.note(&format!("store-try a {next} 1"));
+    store
+        .slot("value")
+        .unwrap()
+        .commit(&1u64.to_le_bytes())
+        .unwrap();
+    acks.note(&format!("store a {next} 1"));
+    drop(store);
+    eprintln!("{} acknowledgements and attempts marked", acks.n);
+}
+
+/// What `dir` holds: no store, or a whole one (every byte checked). A store
+/// that does not open or whose bytes are wrong is an error, whatever was
+/// attempted.
+fn place_of(dir: &Path) -> Result<Place, String> {
+    match std::fs::symlink_metadata(dir.join(store_io::CONTAINER)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Place::Gone),
+        Err(e) => return Err(format!("its file: {e}")),
+        Ok(_) => {}
+    }
+    let store = Store::open_readonly_with(dir, small_opts()).map_err(|e| format!("open: {e}"))?;
+    if store.frozen() || !store.unavailable_regions().is_empty() {
+        return Err("frozen, or a region unavailable".to_owned());
+    }
+    let mut names: Vec<String> = store.regions().into_iter().map(|r| r.name).collect();
+    names.sort();
+    if names != ["pages", "value", "wal"] {
+        return Err(format!("its regions are {names:?}"));
+    }
+    let want = store_bytes("pages");
+    let mut back = vec![0u8; want.len()];
+    let pages = store.page_region("pages").map_err(|e| e.to_string())?;
+    if pages.len() != STORE_PAGES * RECORD as u64 {
+        return Err(format!("pages is {} bytes long", pages.len()));
+    }
+    pages
+        .read(pages.pos(0).map_err(|e| e.to_string())?, &mut back)
+        .map_err(|e| format!("pages: {e}"))?;
+    if back != want {
+        return Err("pages altered".to_owned());
+    }
+    let want = store_bytes("wal");
+    let mut back = vec![0u8; want.len()];
+    let wal = store
+        .append_region("wal")
+        .map_err(|e| format!("wal: {e}"))?;
+    if wal.len() != WAL_LEN {
+        return Err(format!("wal is {} bytes long", wal.len()));
+    }
+    wal.read(0, &mut back).map_err(|e| format!("wal: {e}"))?;
+    if back != want {
+        return Err("wal altered".to_owned());
+    }
+    let slot = store.slot("value").map_err(|e| format!("slot: {e}"))?;
+    let value = slot
+        .read()
+        .and_then(|b| b.as_slice().try_into().ok().map(u64::from_le_bytes))
+        .ok_or("the slot is empty or altered")?;
+    Ok(Place::Whole(Some(store.volume().to_string()), value))
+}
+
+/// Reads the export in `dir` whole, as an import would: an error if it does
+/// not read, `Err` inside if it reads and holds other bytes.
+fn read_export(dir: &Path) -> Result<Result<(), String>, SinkError> {
+    let Ok(mut from) = file_source(dir, FileSourceOptions::default()) else {
+        return Err(SinkError::Refused);
+    };
+    from.header()?;
+    let mut names = Vec::new();
+    while let Some(info) = from.next_region()? {
+        let mut got = Vec::new();
+        let mut buf = vec![0u8; 64 << 10];
+        loop {
+            let n = from.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&buf[..n]);
+        }
+        // A read-only store's append region is exported whole (its end is
+        // not known): its records, then what follows them.
+        let ok = match info.name.as_str() {
+            "value" => got == 0u64.to_le_bytes(),
+            "wal" => got.starts_with(&store_bytes("wal")),
+            "pages" => got == store_bytes("pages"),
+            _ => false,
+        };
+        if !ok {
+            return Ok(Err(format!("region {} altered", info.name)));
+        }
+        names.push(info.name);
+    }
+    names.sort();
+    Ok(if names == ["pages", "value", "wal"] {
+        Ok(())
+    } else {
+        Err(format!("its regions are {names:?}"))
+    })
+}
+
+/// Checks one crash state of the second workload: each file and store is as
+/// last acknowledged or as the change attempted after it makes it, whole
+/// either way; an export acknowledged reads back whole, and one that was
+/// not is refused or whole, never wrong.
+fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
+    type Versions = (Option<u64>, Option<Option<u64>>);
+    let mut files: BTreeMap<&str, Versions> = BTreeMap::new();
+    let mut stores: BTreeMap<&str, (Place, Option<Place>)> = BTreeMap::new();
+    let mut exports: BTreeMap<&str, bool> = BTreeMap::new();
+    for m in passed {
+        match m {
+            Made::Ready => {}
+            Made::File {
+                name,
+                version,
+                acked,
+            } => {
+                let f = files.entry(name).or_insert((None, None));
+                *f = if *acked {
+                    (*version, None)
+                } else {
+                    (f.0, Some(*version))
+                };
+            }
+            Made::Store { name, is, acked } => {
+                let s = stores.entry(name).or_insert((Place::Gone, None));
+                if *acked {
+                    *s = (is.clone(), None);
+                } else {
+                    s.1 = Some(is.clone());
+                }
+            }
+            Made::Export { name, acked } => {
+                exports.insert(name, *acked);
+            }
+        }
+    }
+    for (name, (was, tried)) in files {
+        let found = match std::fs::read(root.join("dir").join(name)) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("file {name}: {e}")),
+        };
+        let is = |v: Option<u64>| found == v.map(|v| file_bytes(name, v));
+        if !is(was) && !tried.is_some_and(is) {
+            return Err(format!(
+                "file {name} ({:?} bytes) is neither acknowledged {was:?} nor attempted {tried:?}",
+                found.map(|b| b.len())
+            ));
+        }
+    }
+    for (name, (was, tried)) in stores {
+        let found = place_of(&root.join(name)).map_err(|e| format!("store {name}: {e}"))?;
+        // A copy comes into place with its source stamp, which a swap needs
+        // and removes only once the copy has left.
+        if matches!(name, "copied" | "next")
+            && found != Place::Gone
+            && !root.join(name).join(STAMP).exists()
+        {
+            return Err(format!("store {name} has lost its source stamp"));
+        }
+        if !was.allows(&found) && !tried.as_ref().is_some_and(|t| t.allows(&found)) {
+            return Err(format!(
+                "store {name} is {found:?}: acknowledged {was:?}, attempted {tried:?}"
+            ));
+        }
+    }
+    for (name, acked) in exports {
+        match read_export(&root.join(name)) {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => return Err(format!("export {name}: {why}")),
+            Err(_) if !acked => {}
+            Err(e) => return Err(format!("export {name} acknowledged, not readable: {e}")),
+        }
+    }
+    Ok(())
+}
+
 // ----- replay and check ---------------------------------------------------------
 
 /// What must hold once a mark has been passed.
@@ -381,6 +826,14 @@ enum Ack {
     RegionTry(String, Held),
     /// Acknowledged: the region's state.
     Region(String, Held),
+    /// A mark of the second workload.
+    Made(Made),
+}
+
+/// Whether the states from this mark on are checked: the workload's
+/// store, or the second workload's files, are there.
+fn starts_checking(a: &Ack) -> bool {
+    matches!(a, Ack::Created | Ack::Made(Made::Ready))
 }
 
 /// What a store holds of a changed region.
@@ -421,7 +874,9 @@ fn parse_acks(text: &str) -> BTreeMap<String, Ack> {
                     Ack::RegionTry(w[2].to_owned(), state)
                 }
             }
-            other => panic!("unknown acknowledgement {other}"),
+            other => Ack::Made(
+                parse_made(&w).unwrap_or_else(|| panic!("unknown acknowledgement {other}")),
+            ),
         };
         out.insert(w[0].to_owned(), ack);
     }
@@ -458,6 +913,17 @@ fn sh(cmd: &mut Command) {
 /// Checks one crash state: the store opens read-only and every
 /// acknowledgement passed so far holds.
 fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
+    let made: Vec<&Made> = passed
+        .iter()
+        .filter_map(|a| match a {
+            Ack::Made(m) => Some(m),
+            _ => None,
+        })
+        .collect();
+    if !made.is_empty() {
+        assert_eq!(made.len(), passed.len(), "a log is of one workload");
+        return check_files(mnt, &made);
+    }
     let store = Store::open_readonly(mnt.join("store")).map_err(|e| format!("open: {e}"))?;
     let wal = store
         .append_region("wal")
@@ -501,6 +967,7 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
                 acked.insert(name.as_str(), *state);
                 pending.remove(name.as_str());
             }
+            Ack::Made(m) => return Err(format!("{m:?} in the first workload's log")),
         }
     }
     if store.frozen() {
@@ -567,7 +1034,7 @@ fn crash_phase_replay() {
         .position(|e| {
             e.mark
                 .as_deref()
-                .is_some_and(|m| acks.get(m).is_some_and(|a| matches!(a, Ack::Created)))
+                .is_some_and(|m| acks.get(m).is_some_and(starts_checking))
         })
         .expect("the log has no mark for the store's creation");
     let mut passed: Vec<&Ack> = Vec::new();
@@ -808,7 +1275,7 @@ fn crash_phase_subsets() {
         }
         apply(&log, &base, e);
         if let Some(a) = e.mark.as_deref().and_then(|m| acks.get(m)) {
-            created |= matches!(a, Ack::Created);
+            created |= starts_checking(a);
             passed.push(a);
         }
         n += 1;
@@ -871,6 +1338,149 @@ fn test_the_workload_passes_its_own_checks_without_a_crash() {
     let checked = check_state(&base, &passed);
     let _cleanup = std::fs::remove_dir_all(&base);
     checked.unwrap();
+}
+
+/// The second workload's final state satisfies its acknowledgements, and
+/// its checker sees each kind of loss it is there to see.
+#[test]
+fn test_the_files_workload_passes_and_its_checker_sees_losses() {
+    let base = std::env::var_os("HOME")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join(format!(".store-io-crash-files-{}", std::process::id()));
+    let root = base.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let acks_path = base.join("acks");
+    files_workload(&root, &acks_path, None);
+    let acks = parse_acks(&std::fs::read_to_string(&acks_path).unwrap());
+    let mut ordered: Vec<(u64, &Ack)> = acks
+        .iter()
+        .map(|(m, a)| (m[1..].parse().unwrap(), a))
+        .collect();
+    ordered.sort_by_key(|(n, _)| *n);
+    let passed: Vec<&Ack> = ordered.into_iter().map(|(_, a)| a).collect();
+    assert!(starts_checking(passed[0]));
+    check_state(&root, &passed).unwrap();
+
+    let fails = |what: &str, wants: &str| {
+        let why = check_state(&root, &passed).expect_err(what);
+        assert!(why.contains(wants), "{what}: {why}");
+    };
+    let container = |d: &str| root.join(d).join(store_io::CONTAINER);
+    // An acknowledged replace undone, a removed file back, one missing.
+    let one = root.join("dir/one");
+    std::fs::write(&one, file_bytes("one", 2)).unwrap();
+    fails("an older version", "file one");
+    std::fs::remove_file(&one).unwrap();
+    fails("a file gone", "file one");
+    std::fs::write(&one, file_bytes("one", 3)).unwrap();
+    std::fs::write(root.join("dir/four"), file_bytes("four", 3)).unwrap();
+    fails("a removed file back", "file four");
+    std::fs::remove_file(root.join("dir/four")).unwrap();
+    check_state(&root, &passed).unwrap();
+    // A copy's name lost, its stamp lost, another store in its place whose
+    // contents are the same.
+    let aside = base.join("aside");
+    let stamp = root.join("copied").join(STAMP);
+    std::fs::rename(&stamp, &aside).unwrap();
+    fails("a stamp gone", "store copied has lost");
+    std::fs::rename(&aside, &stamp).unwrap();
+    std::fs::rename(container("copied"), &aside).unwrap();
+    fails("a copy gone", "store copied");
+    std::fs::copy(container("imported"), container("copied")).unwrap();
+    fails("another store", "store copied is");
+    std::fs::remove_file(container("copied")).unwrap();
+    std::fs::rename(&aside, container("copied")).unwrap();
+    std::fs::rename(container("a"), &aside).unwrap();
+    std::fs::copy(container("imported"), container("a")).unwrap();
+    fails("a swap undone", "store a");
+    std::fs::remove_file(container("a")).unwrap();
+    std::fs::rename(&aside, container("a")).unwrap();
+    check_state(&root, &passed).unwrap();
+    // An export's record gone, then its data changed.
+    let info = root.join("exported").join(store_io::REGIONS_INFO);
+    std::fs::rename(&info, &aside).unwrap();
+    fails("an export's record gone", "export exported");
+    std::fs::rename(&aside, &info).unwrap();
+    let data = root.join("exported/region-00000.data");
+    let mut bytes = std::fs::read(&data).unwrap();
+    bytes[100] ^= 1;
+    std::fs::write(&data, bytes).unwrap();
+    fails("an export altered", "export exported");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// While a change is under way, what was there and what it makes are both
+/// right, and nothing else is.
+#[test]
+fn test_a_change_under_way_leaves_the_old_or_the_new() {
+    let root = std::env::temp_dir().join(format!("store-io-crash-try-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("dir")).unwrap();
+    let file = |version, acked| Made::File {
+        name: "one".to_owned(),
+        version,
+        acked,
+    };
+    let one = root.join("dir/one");
+    let holds = |marks: &[Made], version: Option<u64>| {
+        match version {
+            Some(v) => std::fs::write(&one, file_bytes("one", v)).unwrap(),
+            None => std::fs::remove_file(&one).unwrap(),
+        }
+        check_files(&root, &marks.iter().collect::<Vec<_>>()).is_ok()
+    };
+    // The first replace: absent, or version 1.
+    let first = [file(Some(1), false)];
+    assert!(holds(&first, Some(1)) && holds(&first, None));
+    assert!(!holds(&first, Some(2)));
+    // The second: 1 or 2. Acknowledged: 2 alone.
+    let mut marks = vec![
+        file(Some(1), false),
+        file(Some(1), true),
+        file(Some(2), false),
+    ];
+    assert!(holds(&marks, Some(1)) && holds(&marks, Some(2)));
+    assert!(!holds(&marks, Some(3)) && !holds(&marks, None));
+    marks.push(file(Some(2), true));
+    assert!(!holds(&marks, Some(1)) && holds(&marks, Some(2)));
+    // A remove: 2 or absent, then absent.
+    marks.push(file(None, false));
+    assert!(holds(&marks, Some(2)) && holds(&marks, None));
+    assert!(!holds(&marks, Some(1)));
+    marks.push(file(None, true));
+    assert!(!holds(&marks, Some(2)) && holds(&marks, None));
+
+    // A swap: either store, whole, and no third.
+    let volumes = ["old", "new", "third"].map(|n| make_source(&root.join(n)));
+    let store = |volume: &str, acked| Made::Store {
+        name: "a".to_owned(),
+        is: Place::Whole(Some(volume.to_owned()), 0),
+        acked,
+    };
+    std::fs::create_dir(root.join("a")).unwrap();
+    let at_a = root.join("a").join(store_io::CONTAINER);
+    let holds = |marks: &[Made], from: &str| {
+        std::fs::copy(root.join(from).join(store_io::CONTAINER), &at_a).unwrap();
+        let ok = check_files(&root, &marks.iter().collect::<Vec<_>>()).is_ok();
+        std::fs::remove_file(&at_a).unwrap();
+        ok
+    };
+    let mut marks = vec![store(&volumes[0], true), store(&volumes[1], false)];
+    assert!(holds(&marks, "old") && holds(&marks, "new") && !holds(&marks, "third"));
+    assert!(check_files(&root, &marks.iter().collect::<Vec<_>>()).is_err());
+    marks.push(store(&volumes[1], true));
+    assert!(!holds(&marks, "old") && holds(&marks, "new"));
+
+    // An export under way: absent, empty or unfinished.
+    let export = |acked| Made::Export {
+        name: "e".to_owned(),
+        acked,
+    };
+    assert!(check_files(&root, &[&export(false)]).is_ok());
+    std::fs::create_dir(root.join("e")).unwrap();
+    std::fs::write(root.join("e").join(store_io::REGIONS_INFO), b"").unwrap();
+    assert!(check_files(&root, &[&export(false)]).is_ok());
+    assert!(check_files(&root, &[&export(true)]).is_err());
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 // ----- flush sharing per stack (R5.14, exit criterion 3) -------------------------

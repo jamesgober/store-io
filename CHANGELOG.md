@@ -11,6 +11,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- CI: the crash replay on ext4 and XFS has a second workload, of whole
+  files made, replaced and renamed: a `Directory`'s `replace`,
+  `replace_batch` and `remove`, `copy_store`, an export and its import, an
+  export straight into a store, and `swap_into`. At every state the device
+  log shows, and at subsets of the writes a cache could still lose, each
+  file and store must be as last acknowledged or as the change under way
+  makes it, whole either way. Only the simulator had crashed these before.
+
 ## [0.8.1] - 2026-12-27
 
 ### Fixed

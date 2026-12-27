@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-27
+
 ### Added
 
 - Engine, facade and CLI: **`check_copy`** (`store-io check <copy>
@@ -3782,7 +3784,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/jamesgober/store-io/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/jamesgober/store-io/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/jamesgober/store-io/compare/v0.6.8...v0.7.0
 [0.6.8]: https://github.com/jamesgober/store-io/compare/v0.6.7...v0.6.8

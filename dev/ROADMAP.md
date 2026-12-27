@@ -191,7 +191,7 @@ No new features. The documentation brought up to date, the code cleaned and poli
 
 Exit criteria:
 - [x] Every document matches the code it describes. (Each of the five read against the code; every example in the guide and the README compiled by the tests.)
-- [ ] Every performance gate green on CI and the dev box, with the margins published. (CI: green. The dev box, Windows on NTFS: G21, an export to `FileSink`, fails at about 8% of fio's lower side against 80%, because NTFS performs a new file's writes one at a time; 0.8 is to write several files at once. G13b, N appends and one flush against fsys, passed in one run and failed in two: its points are timed one after another and that drive's speed moves several-fold; in 30 alternated rounds a point store-io writes at about the raw rate (`dev/TODO.md`). Open until then.)
+- [ ] Every performance gate green on CI and the dev box, with the margins published. (CI: green. The dev box, Windows on NTFS: G21, an export to `FileSink`, fails at about 8% of fio's lower side against 80%, its 34 regions a file each; one region to one file reached 57% in the median of 10 rounds on 2026-12-27, and one new file written from memory 96%. NTFS performs a new file's writes one at a time, but writing several files at once was measured too and not kept: 0.8 below. G13b, N appends and one flush against fsys, passed in one run and failed in two: its points are timed one after another and that drive's speed moves several-fold; in 30 alternated rounds a point store-io writes at about the raw rate (`dev/TODO.md`). Open until then.)
 - [x] Fuzz campaigns run on every decoder. (14 targets, 2 h each on Linux, about 16.5 billion runs, 2026-12-26: no crash, hang or memory limit reached.)
 
 ---
@@ -202,9 +202,9 @@ Exit criteria:
 
 Also ReFS block cloning on Windows (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`: Windows `clone_range`, its sharing read and unshare), moved here from 0.6.2.
 
-Also a call that says whether a copy is complete (`check_copy`, `store-io check`): on `dev`, not released.
+**0.8.0 released 2026-12-27** (`docs/release/v0.8.0.md`): a call that says whether a copy is complete (`check_copy`, `store-io check`), and a refusal of its own for a file Windows denies access to. Passthrough and ReFS cloning follow in later 0.8 releases.
 
-Also an export that writes the files of several regions at once, their pieces interleaved, where 0.7 writes one file at a time.
+Not kept: an export written to several files at once. Built and measured on NTFS (2026-12-27, a consumer NVMe drive, 10 alternated rounds of 256 MiB): over two files it moved 1.20 times what one file does (the median of the rounds' ratios, 0.31 to 1.71), over 4, 8 and 16 files less. That is too little for a second backup format. The export's own way from read to write is the next place to look.
 
 Exit criteria:
 - [ ] Same conformance suite.

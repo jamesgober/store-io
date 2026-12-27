@@ -6,12 +6,14 @@
 # for one somebody uses. Refuses to run outside GitHub Actions.
 param(
     # The workload: store, files, full (a store that never grows, its
-    # neighbours busy), probe (flush sharing), or
+    # neighbours busy), swaps (the old store kept and not), probe (flush sharing), or
     # rename (what a rename over a file leaves).
-    [Parameter(Mandatory)][ValidateSet('store', 'files', 'full', 'probe', 'rename')][string]$Work,
+    [Parameter(Mandatory)][ValidateSet('store', 'files', 'full', 'swaps', 'probe', 'rename')][string]$Work,
     # At most this many states of each run of cached writes.
     [int]$Subsets = 16,
-    [int]$Mib = 512
+    [int]$Mib = 512,
+    # Another number, other states.
+    [int]$Seed = 0
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -79,7 +81,7 @@ try {
     } else {
         $env:STORE_IO_CRASH_DIR = 'S:\'
         $env:STORE_IO_CRASH_ACKS = "$w\acks"
-        Phase @{ store = 'crash_phase_write'; files = 'crash_phase_files_write'; full = 'crash_phase_full_write' }[$Work]
+        Phase @{ store = 'crash_phase_write'; files = 'crash_phase_files_write'; full = 'crash_phase_full_write'; swaps = 'crash_phase_swaps_write' }[$Work]
         if ((Get-Item "$w\acks").Length -eq 0) { throw 'nothing was acknowledged' }
     }
     "workload over after $($clock.Elapsed.TotalSeconds) s; $(Order 'counts')"
@@ -111,6 +113,7 @@ try {
         $env:STORE_IO_CRASH_WORK = $w
         $env:STORE_IO_CRASH_FS = 'ntfs'
         $env:STORE_IO_CRASH_SUBSETS = "$Subsets"
+        $env:STORE_IO_CRASH_SEED = "$Seed"
         Phase crash_phase_replay
         "every state after $($clock.Elapsed.TotalSeconds) s"
         Phase crash_phase_subsets

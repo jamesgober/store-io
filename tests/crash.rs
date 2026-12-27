@@ -727,6 +727,129 @@ fn full_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
     eprintln!("{} acknowledgements and attempts marked", acks.n);
 }
 
+/// A store swapped in, once as `swap_into` does it and once with the old
+/// store kept under a second name: what is left of the two when NTFS gives
+/// up its journal.
+#[test]
+#[ignore = "run by the NTFS workflow"]
+fn crash_phase_swaps_write() {
+    swaps_workload(
+        &env_path("STORE_IO_CRASH_DIR"),
+        &env_path("STORE_IO_CRASH_ACKS"),
+        std::env::var("STORE_IO_CRASH_DM").ok(),
+    );
+}
+
+/// The name [`swaps_workload`] keeps the old store under.
+const BEFORE: &str = "store.sio.before";
+
+fn swaps_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
+    let volume = root.to_string_lossy()[..2].to_owned();
+    let on_ci = dm.is_some();
+    let mut acks = Acks {
+        file: std::fs::File::create(acks_path).unwrap(),
+        dm,
+        n: 0,
+        began: std::time::Instant::now(),
+    };
+    acks.note("swaps");
+    for k in 0..8 {
+        let mut said = format!("swapped {k}");
+        for way in ["plain", "kept"] {
+            let (to, from) = (
+                root.join(format!("{way}-{k}")),
+                root.join(format!("{way}-{k}-next")),
+            );
+            drop(make_log(&to));
+            copy_store(&to, &from, CopyOptions::default().with_store(small_opts())).unwrap();
+            if way == "kept" {
+                let old = to.join(store_io::CONTAINER);
+                std::fs::hard_link(old, to.join(BEFORE)).unwrap();
+            }
+            said += &format!(" {} {}", volume_of(&to), volume_of(&from));
+            swap_into(&from, &to, SwapOptions::default()).unwrap();
+        }
+        acks.note(&said);
+        if on_ci {
+            // NTFS writes its tables in place, as it does now and then.
+            let all = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!(r"\\.\{volume}"))
+                .unwrap();
+            all.sync_all().unwrap();
+        }
+    }
+    eprintln!("{} acknowledgements and attempts marked", acks.n);
+}
+
+/// What was left of the stores swapped, by way and kind.
+static LEFT_OF: std::sync::Mutex<BTreeMap<(&str, String), u64>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The volume of the store in `dir`, or why there is none.
+fn volume_in(dir: &Path) -> Result<String, &'static str> {
+    match Store::open_readonly_with(dir, small_opts()) {
+        Ok(s) if s.frozen() || !s.unavailable_regions().is_empty() => Err("damaged"),
+        Ok(s) => Ok(s.volume().to_string()),
+        Err(Error::NotFound { .. }) => Err("gone"),
+        Err(Error::NotWritten {
+            cause: store_io::NotWrittenCause::SwapUnfinished,
+            ..
+        }) => Err("unfinished"),
+        Err(_) => Err("damaged"),
+    }
+}
+
+/// Every swap acknowledged is there; and if not, what is.
+fn check_swaps(root: &Path, passed: &[&Ack]) -> Result<(), String> {
+    let mut why = Vec::new();
+    for a in passed {
+        let Ack::Swapped(k, volumes) = a else {
+            continue;
+        };
+        for (way, [old, new]) in ["plain", "kept"].into_iter().zip(volumes) {
+            let to = root.join(format!("{way}-{k}"));
+            let copy = root.join(format!("{way}-{k}-next"));
+            let found = volume_in(&to);
+            if found.as_ref() == Ok(new) {
+                continue;
+            }
+            let mut left = match &found {
+                Ok(v) if v == old => "the old store in place".to_owned(),
+                Ok(_) => "another store in place".to_owned(),
+                Err(e) => format!("the place {e}"),
+            };
+            if volume_in(&copy).as_ref() == Ok(new) {
+                left += ", the copy whole";
+            }
+            if way == "kept" {
+                let aside = std::env::temp_dir().join("sio-before");
+                std::fs::create_dir_all(&aside).unwrap();
+                let kept = std::fs::copy(to.join(BEFORE), aside.join(store_io::CONTAINER))
+                    .is_ok_and(|_| volume_in(&aside).as_ref() == Ok(old));
+                std::fs::remove_dir_all(&aside).unwrap();
+                left += if kept {
+                    ", the old one kept whole"
+                } else {
+                    ", the old one not kept"
+                };
+            }
+            *LEFT_OF
+                .lock()
+                .unwrap()
+                .entry((way, left.clone()))
+                .or_default() += 1;
+            why.push(format!("{way}: {left}"));
+        }
+    }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{LOST}{}", why.join("; ")))
+    }
+}
+
 // ----- the second workload: files made, replaced and renamed ----------------------
 
 /// The marks of the second workload: what must hold of a file or a store
@@ -1155,6 +1278,9 @@ fn hold(path: &Path) -> std::fs::File {
 }
 
 fn finished() -> String {
+    for ((way, left), n) in LEFT_OF.lock().unwrap().iter() {
+        eprintln!("a swap acknowledged and lost, {way}: {n} times {left}");
+    }
     let [files, swaps] = FINISHED.each_ref().map(|n| n.load(Ordering::Relaxed));
     format!(
         "{files} states had a file between the two steps of its rename, and {swaps} a swap: each \
@@ -1470,12 +1596,17 @@ enum Ack {
     Region(String, Held),
     /// A mark of the second workload.
     Made(Made),
+    /// The workload of the swaps begins.
+    Swaps,
+    /// Round `.0` of them acknowledged: of each way the volumes of the old
+    /// store and of the new.
+    Swapped(u64, [[String; 2]; 2]),
 }
 
 /// Whether the states from this mark on are checked: the workload's
 /// store, or the second workload's files, are there.
 fn starts_checking(a: &Ack) -> bool {
-    matches!(a, Ack::Created | Ack::Made(Made::Ready))
+    matches!(a, Ack::Created | Ack::Swaps | Ack::Made(Made::Ready))
 }
 
 /// What a store holds of a changed region.
@@ -1506,6 +1637,11 @@ fn parse_acks(text: &str) -> BTreeMap<String, Ack> {
         let num = |k: usize| w[k].parse::<u64>().unwrap();
         let ack = match w[1] {
             "created" => Ack::Created,
+            "swaps" => Ack::Swaps,
+            "swapped" => {
+                let v = |k: usize| w[k].to_owned();
+                Ack::Swapped(num(2), [[v(3), v(4)], [v(5), v(6)]])
+            }
             "append" => Ack::Append {
                 i: num(2),
                 offset: num(3),
@@ -1550,6 +1686,9 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
     if !made.is_empty() {
         assert_eq!(made.len(), passed.len(), "a log is of one workload");
         return check_files(mnt, &made);
+    }
+    if let Some(Ack::Swaps) = passed.first() {
+        return check_swaps(mnt, passed);
     }
     let dir = mnt.join("store");
     let lost = |e: &Error| store_lost(&dir, e);
@@ -1600,7 +1739,9 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
                 acked.insert(name.as_str(), *state);
                 pending.remove(name.as_str());
             }
-            Ack::Made(m) => return Err(format!("{m:?} in the first workload's log")),
+            Ack::Made(_) | Ack::Swaps | Ack::Swapped(..) => {
+                return Err(format!("{a:?} in the first workload's log"));
+            }
         }
     }
     if store.frozen() {
@@ -2085,60 +2226,175 @@ fn how(found: &[u8], want: &[u8]) -> &'static str {
     }
 }
 
-/// What NTFS says of a file: the clusters it has, and its valid length.
-fn extents(path: &Path) -> String {
-    let ask = |what: &str| {
-        let out = std::process::Command::new("fsutil")
-            .args(["file", what])
-            .arg(path)
-            .output();
-        out.map_or_else(
-            |e| e.to_string(),
-            |o| {
-                let said = String::from_utf8_lossy(&o.stdout);
-                said.split_whitespace().collect::<Vec<_>>().join(" ")
-            },
-        )
-    };
-    format!("{} | {}", ask("queryvaliddata"), ask("queryextents"))
+/// A run of a file's clusters: the first page of the file it holds, how many,
+/// and where they lie on the device.
+type Run = (u64, u64, u64);
+
+/// Where the file at `path` lies on the device, whose NTFS begins at `part`.
+fn runs_of(path: &Path, part: u64) -> Vec<Run> {
+    let out = std::process::Command::new("fsutil")
+        .args(["file", "queryextents"])
+        .arg(path)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut n = l
+                .split_whitespace()
+                .filter_map(|w| u64::from_str_radix(w.strip_prefix("0x")?, 16).ok());
+            Some((n.next()?, n.next()?, part + n.next()?.checked_mul(PAGE)?))
+        })
+        .collect()
 }
 
-/// Every container of a state, by its path.
-fn containers(state: &State<'_>) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut all = BTreeMap::new();
-    let read = stack::with_state(state, |mnt| {
-        let dirs = std::fs::read_dir(mnt).map_err(|e| e.to_string())?;
-        for d in dirs.flatten() {
-            let path = d.path().join(store_io::CONTAINER);
-            if let Ok(b) = std::fs::read(&path) {
-                eprintln!(
-                    "    {}: {} is {} bytes, {}",
-                    state.name,
-                    path.display(),
-                    b.len(),
-                    extents(&path)
-                );
-                all.insert(PathBuf::from(d.file_name()), b);
+/// Where the NTFS of the device in `image` begins; its clusters are pages.
+fn ntfs_at(image: &Path) -> u64 {
+    let f = std::fs::File::open(image).unwrap();
+    let mut b = [0; 16];
+    let at = (1..64)
+        .map(|m| m << 20)
+        .find(|at| {
+            stack::read_at(&f, &mut b, *at);
+            b[3..11] == *b"NTFS    "
+        })
+        .expect("an NTFS volume");
+    let cluster = u64::from(u16::from_le_bytes([b[11], b[12]])) * u64::from(b[13]);
+    assert_eq!(cluster, PAGE, "bytes a cluster");
+    at
+}
+
+/// What a state holds: each container's bytes, and where every file lies.
+struct Contents {
+    containers: BTreeMap<PathBuf, Vec<u8>>,
+    runs: BTreeMap<PathBuf, Vec<Run>>,
+}
+
+impl Contents {
+    fn of(state: &State<'_>, part: u64) -> Self {
+        let mut c = Self {
+            containers: BTreeMap::new(),
+            runs: BTreeMap::new(),
+        };
+        let read = stack::with_state(state, |mnt| {
+            let mut dirs = vec![mnt.to_owned()];
+            while let Some(d) = dirs.pop() {
+                let Ok(names) = std::fs::read_dir(&d) else {
+                    continue;
+                };
+                for path in names.flatten().map(|n| n.path()) {
+                    let short = path.strip_prefix(mnt).unwrap().to_owned();
+                    if path.is_dir() {
+                        dirs.push(path);
+                        continue;
+                    }
+                    c.runs.insert(short.clone(), runs_of(&path, part));
+                    if path.ends_with(store_io::CONTAINER) {
+                        if let Ok(b) = std::fs::read(&path) {
+                            c.containers.insert(short, b);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        });
+        read.unwrap();
+        c
+    }
+
+    /// The file whose clusters hold `place` of the device, and which page of
+    /// it that is.
+    fn owners(&self, place: u64) -> Vec<String> {
+        let mut all = Vec::new();
+        for (path, runs) in &self.runs {
+            for (first, len, at) in runs {
+                if (*at..at + len * PAGE).contains(&place) {
+                    let within = first * PAGE + (place - at);
+                    all.push(format!("{} at {within}", path.display()));
+                }
             }
         }
-        Ok(())
-    });
-    read.unwrap();
-    all
+        all
+    }
+
+    /// Clusters that two files of the state have: writing to one would change
+    /// the other.
+    fn shared(&self) -> Vec<String> {
+        let mut all: Vec<(u64, u64, &PathBuf)> = Vec::new();
+        for (path, runs) in &self.runs {
+            all.extend(runs.iter().map(|(_, len, at)| (*at, at + len * PAGE, path)));
+        }
+        all.sort();
+        all.windows(2)
+            .filter(|w| w[1].0 < w[0].1)
+            .map(|w| format!("{} and {}", w[0].2.display(), w[1].2.display()))
+            .collect()
+    }
+
+    fn place(&self, name: &Path, at: u64) -> Option<u64> {
+        let page = at / PAGE;
+        let runs = self.runs.get(name)?;
+        let r = runs.iter().find(|r| (r.0..r.0 + r.1).contains(&page))?;
+        Some(r.2 + (page - r.0) * PAGE)
+    }
+}
+
+/// Every write of the page `page` anywhere on the device before entry `n`,
+/// and every write of the place `place`, with whether it wrote that page.
+fn history(log: &std::fs::File, before: &[Entry], page: &[u8], place: Option<u64>) -> String {
+    let (mut same, mut there) = (Vec::new(), Vec::new());
+    let mut got = vec![0; PAGE as usize];
+    for (n, e) in before.iter().enumerate() {
+        if !(is_cached_write(e) || is_durable_write(e)) {
+            continue;
+        }
+        for from in (0..e.len / PAGE).map(|p| p * PAGE) {
+            stack::read_at(log, &mut got, e.data + from);
+            let is = got == page;
+            if is {
+                same.push((n, e.at + from));
+            }
+            if Some(e.at + from) == place {
+                there.push((n, is));
+            }
+        }
+    }
+    let ends = |v: &[(usize, u64)]| format!("{:?} of {}", &v[..v.len().min(4)], v.len());
+    format!(
+        "written (entry, place) {}; its place {place:?} written (entry, the same page) {there:?}",
+        ends(&same)
+    )
 }
 
 /// Whether a damaged store is one whose valid length went back: each page of
 /// each container in `state` is as in the state that keeps all of the cache,
-/// `whole`, or none of it, `none`, or zeros. What was compared.
-fn zeroed(state: &State<'_>, whole: &State<'_>, none: &State<'_>) -> (bool, String) {
-    let (found, refs) = (containers(state), [containers(whole), containers(none)]);
+/// `whole`, or none of it, `none`, or zeros. What was compared, and of any
+/// other page where in the log, of which `before` is the part passed, it was
+/// ever written.
+fn zeroed(
+    state: &State<'_>,
+    whole: &State<'_>,
+    none: &State<'_>,
+    before: &[Entry],
+) -> (bool, String) {
+    let part = ntfs_at(state.base);
+    let found = Contents::of(state, part);
+    let refs = [Contents::of(whole, part), Contents::of(none, part)];
     let (mut only, mut said) = (true, Vec::new());
-    for (name, bytes) in &found {
+    let shared = found.shared();
+    if !shared.is_empty() {
+        only = false;
+        said.push(format!("TWO FILES ON THE SAME CLUSTERS: {shared:?}"));
+    }
+    for (name, bytes) in &found.containers {
         let (mut zeros, mut odd) = (Vec::new(), Vec::new());
         for (i, page) in bytes.chunks(PAGE as usize).enumerate() {
             let at = i * PAGE as usize;
-            let same = |r: &BTreeMap<PathBuf, Vec<u8>>| {
-                r.get(name).and_then(|b| b.get(at..at + page.len())) == Some(page)
+            let same = |r: &Contents| {
+                r.containers
+                    .get(name)
+                    .and_then(|b| b.get(at..at + page.len()))
+                    == Some(page)
             };
             if !refs.iter().any(same) {
                 let zero = page.iter().all(|b| *b == 0);
@@ -2146,35 +2402,30 @@ fn zeroed(state: &State<'_>, whole: &State<'_>, none: &State<'_>) -> (bool, Stri
             }
         }
         only &= odd.is_empty();
-        for at in &odd {
-            // What it is, and where else in the container, whole, it is.
-            let page = &bytes[*at..bytes.len().min(at + PAGE as usize)];
-            let places: Vec<String> = refs
-                .iter()
-                .map(|r| {
-                    let all = r.get(name).map_or(&[][..], |b| b);
-                    let there = all.chunks(PAGE as usize).position(|p| p == page);
-                    format!("{:?}", there.map(|i| i * PAGE as usize))
-                })
-                .collect();
-            let zeros = page.iter().filter(|b| **b == 0).count();
-            eprintln!(
-                "    odd page at {at}: {} ... ({zeros} zeros), the same page in the others at {}",
-                page[..48.min(page.len())].escape_ascii(),
-                places.join(" and ")
-            );
-        }
         said.push(format!(
-            "{}: {} bytes, {} pages zeros in place of data (from {:?}), {} other pages (from {:?})",
+            "{}: {} bytes at {:?}, whole {:?}, {} pages zeros in place of data (from {:?}), \
+             {} other pages",
             name.display(),
             bytes.len(),
+            found.runs.get(name),
+            refs[0].runs.get(name),
             zeros.len(),
             zeros.first(),
             odd.len(),
-            odd.first()
         ));
+        for at in odd {
+            let page = &bytes[at..bytes.len().min(at + PAGE as usize)];
+            let place = found.place(name, at as u64);
+            said.push(format!(
+                "odd page at {at}: {} ..., {} zeros; {}; in the whole state that place is of {:?}",
+                page[..24.min(page.len())].escape_ascii(),
+                page.iter().filter(|b| **b == 0).count(),
+                history(state.log, before, page, place),
+                place.map(|p| refs[0].owners(p))
+            ));
+        }
     }
-    (only, said.join("; "))
+    (only, said.join("\n      "))
 }
 
 /// What is under `dir`, two levels of it.
@@ -2230,6 +2481,9 @@ fn crash_phase_subsets() {
     let mnt = env_path("STORE_IO_CRASH_MNT");
     let work = env_path("STORE_IO_CRASH_WORK");
     let fs = std::env::var("STORE_IO_CRASH_FS").unwrap_or_default();
+    // Of the states chosen: another number, others.
+    let seed = std::env::var("STORE_IO_CRASH_SEED").map_or(0, |v| v.parse::<u64>().unwrap());
+    let seed = |n: usize| n as u64 ^ (seed << 32);
     let entries = read_log(&log);
     let base_path = work.join("subset-base.img");
     let base = std::fs::File::create(&base_path).unwrap();
@@ -2265,7 +2519,7 @@ fn crash_phase_subsets() {
             run.enumerate().map(|(i, e)| (n + i, e.clone())).collect()
         };
         if created && !run.is_empty() {
-            let mut sets: Vec<Vec<(usize, Entry)>> = subsets(run.len(), cap, n as u64)
+            let mut sets: Vec<Vec<(usize, Entry)>> = subsets(run.len(), cap, seed(n))
                 .into_iter()
                 .map(|s| s.into_iter().map(|i| (i, run[i].1.clone())).collect())
                 .collect();
@@ -2278,7 +2532,7 @@ fn crash_phase_subsets() {
                         .map(|(i, r)| (i, r.1))
                         .collect(),
                 );
-                let mut torn = torn(&run, cap / 8, n as u64);
+                let mut torn = torn(&run, cap / 8, seed(n));
                 torn.extend(cuts_short(&log, &run, &mut done));
                 tears += torn.len() as u64;
                 sets.extend(torn);
@@ -2319,7 +2573,7 @@ fn crash_phase_subsets() {
                         extra: &[],
                         ..state
                     };
-                    let (only, said) = zeroed(&state, &whole, &none);
+                    let (only, said) = zeroed(&state, &whole, &none, &entries[..n]);
                     excused = only;
                     why = format!("{why}\n    compared: {said}");
                 }
@@ -2678,6 +2932,31 @@ fn test_the_files_workload_passes_and_its_checker_sees_losses() {
 
 /// While a change is under way, what was there and what it makes are both
 /// right, and nothing else is.
+#[test]
+fn test_the_swaps_pass_and_what_is_left_is_told_apart() {
+    let root = std::env::temp_dir().join(format!("sio-crash-swaps-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let marks = root.join("acks");
+    swaps_workload(&root, &marks, None);
+    let acks = parse_acks(&std::fs::read_to_string(&marks).unwrap());
+    let passed: Vec<&Ack> = (0..acks.len()).map(|n| &acks[&format!("a{n}")]).collect();
+    assert_eq!(passed.len(), 9);
+    check_state(&root, &passed).unwrap();
+    let store = |dir: &str| root.join(dir).join(store_io::CONTAINER);
+    let says = |what: &str| {
+        let why = check_state(&root, &passed).unwrap_err();
+        assert_eq!(why, format!("{LOST}{what}"));
+    };
+    std::fs::rename(store("plain-3"), store("plain-3-next")).unwrap();
+    says("plain: the place gone, the copy whole");
+    std::fs::rename(store("plain-3-next"), store("plain-3")).unwrap();
+    std::fs::remove_file(store("kept-5")).unwrap();
+    says("kept: the place gone, the old one kept whole");
+    std::fs::rename(root.join("kept-5").join(BEFORE), store("kept-5")).unwrap();
+    says("kept: the old store in place, the old one not kept");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn test_a_change_under_way_leaves_the_old_or_the_new() {
     let root = std::env::temp_dir().join(format!("store-io-crash-try-{}", std::process::id()));

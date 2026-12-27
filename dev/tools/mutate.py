@@ -2305,7 +2305,7 @@ M = [
  (TARGET_SRC, '        holds_store()?;\n        let stamp = name(', '        let stamp = name(', IMPORT_T),
  (PROVISION_SRC, '((p.lone_piece(chunk as usize) as u64).min(chunk) / block * block).max(block)', '(p.lone_piece(chunk as usize) as u64).min(chunk).max(block)', IMPORT_T),
  (FILE_SOURCE_SRC, '            if bytes[..first.len()] != first {', '            if bytes[..first.len()] != first && false {', IMPORT_T),
- (FILE_SOURCE_SRC, '            if got < want {\n                break;', '            if got < want && false {\n                break;', IMPORT_T),
+ (FILE_SOURCE_SRC, '            if got < want {\n                break;', '            // The fault loops for ever at the end of a short file, taking memory: said at once.\n            assert!(got > 0, "loops");\n            if false {\n                break;', IMPORT_T),
  (FILE_SOURCE_SRC, 'is_some_and(|&stream| v.len <= stream)', 'is_some_and(|&stream| v.len <= stream.max(v.len))', IMPORT_T),
  (STORE_SINK_SRC, '        if self.state != State::Fresh {', '        if self.state != State::Fresh && false {', STORE_SINK_T),
  (STORE_SINK_SRC, '    fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {\n        self.mark = crate::pace::admissions_ended();\n        if !matches!(self.state, State::Begun | State::Ended) {', '    fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {\n        self.mark = crate::pace::admissions_ended();\n        if !matches!(self.state, State::Begun | State::Ended) && false {', STORE_SINK_T),

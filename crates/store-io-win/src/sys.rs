@@ -1111,6 +1111,67 @@ pub unsafe fn read_file(h: &Handle, buf: *mut u8, len: u32, ov: &Overlapped) -> 
     issued(h, ok, ov.as_ptr())
 }
 
+/// `WriteFile` of all of `buf` at `offset` on a synchronous (not
+/// overlapped) handle (a pooled queue's worker, D-181). The I/O manager
+/// waits inside the call, so the bytes are borrowed only for it; were the
+/// call to return pending anyway, the operation is waited for here, before
+/// the borrow ends. Returns the bytes written.
+///
+/// # Errors
+///
+/// The Win32 error; `ERROR_INVALID_PARAMETER` for a buffer of 4 GiB or more.
+pub fn write_at_sync(h: &Handle, buf: &[u8], offset: u64) -> RawResult<usize> {
+    let Ok(len) = u32::try_from(buf.len()) else {
+        return Err(win32(ERROR_INVALID_PARAMETER));
+    };
+    let ov = Overlapped::new();
+    ov.reset(offset);
+    // SAFETY: `buf` is valid for `len` bytes and `ov` lives on this frame;
+    // `sync_result` returns only once the operation has completed, so
+    // neither is touched by the kernel after this function returns.
+    let ok = unsafe { WriteFile(h.raw(), buf.as_ptr(), len, ptr::null_mut(), ov.as_ptr()) };
+    sync_result(h, ok, &ov)
+}
+
+/// `ReadFile` into all of `buf` from `offset` on a synchronous handle, as
+/// [`write_at_sync`]. Returns the bytes read (fewer at the end of file).
+///
+/// # Errors
+///
+/// As [`write_at_sync`].
+pub fn read_at_sync(h: &Handle, buf: &mut [u8], offset: u64) -> RawResult<usize> {
+    let Ok(len) = u32::try_from(buf.len()) else {
+        return Err(win32(ERROR_INVALID_PARAMETER));
+    };
+    let ov = Overlapped::new();
+    ov.reset(offset);
+    // SAFETY: as for `write_at_sync`, with `buf` writable for `len` bytes.
+    let ok = unsafe { ReadFile(h.raw(), buf.as_mut_ptr(), len, ptr::null_mut(), ov.as_ptr()) };
+    sync_result(h, ok, &ov)
+}
+
+/// The outcome of a call on a synchronous handle, waiting (untimed) for it
+/// if it returned pending, so the call's buffer and record are free when
+/// this returns.
+fn sync_result(h: &Handle, ok: i32, ov: &Overlapped) -> RawResult<usize> {
+    match issued(h, ok, ov.as_ptr()) {
+        Issued::Done(n) => Ok(n),
+        Issued::Failed(e) => Err(e),
+        Issued::Pending => {
+            let mut n = 0u32;
+            // SAFETY: `ov` is the record the pending call was issued with,
+            // alive and untouched until this returns; its event is null, so
+            // bWait = TRUE waits on the file handle, untimed
+            // (GetOverlappedResult contract).
+            if unsafe { GetOverlappedResult(h.raw(), ov.as_ptr(), &mut n, TRUE) } != FALSE {
+                Ok(n as usize)
+            } else {
+                Err(last_error())
+            }
+        }
+    }
+}
+
 /// The result of a completed overlapped operation (no wait): bytes or the
 /// Win32 error mapped from its NTSTATUS.
 ///

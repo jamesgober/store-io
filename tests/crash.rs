@@ -2511,7 +2511,7 @@ fn ask(mnt: &Path, _work: &Path, odd: bool, passed: &[&Ack]) -> String {
         for (_, len, at) in runs_of(&store, 0) {
             let first = at / PAGE;
             let every: Vec<String> = (first..first + len).map(|c| c.to_string()).collect();
-            for some in every.chunks(2000) {
+            for some in every.chunks(4000) {
                 let mut args = vec!["volume", "querycluster", "S:"];
                 args.extend(some.iter().map(String::as_str));
                 let (code, text) = said("fsutil", &args);
@@ -2674,6 +2674,33 @@ fn crash_phase_subsets() {
                 tears += torn.len() as u64;
                 sets.extend(torn);
             }
+            // When each write was taken, and what flushes were answered since
+            // the first: a write a flush covers is no longer among them.
+            for (i, (m, w)) in run.iter().enumerate() {
+                let since = entries[run[0].0..*m].iter();
+                let flushes = since.filter(|e| e.flags & HELD == 0 && e.len == 0 && e.flags & FLUSH != 0);
+                eprintln!("WRITE {i}: entry {m}, {} bytes at {}, flushes after write 0 and before it: {}", w.len, w.at, flushes.count());
+                // The file records in it, by number and the names they hold.
+                for from in (0..w.len).step_by(1024) {
+                    let mut r = vec![0; 1024];
+                    stack::read_at(&log, &mut r, w.data + from);
+                    if r[..4] != *b"FILE" {
+                        continue;
+                    }
+                    let number = u32::from_le_bytes([r[44], r[45], r[46], r[47]]);
+                    let mut names = vec![String::new()];
+                    for c in r[56..].chunks(2) {
+                        if c.len() == 2 && c[1] == 0 && c[0].is_ascii_graphic() {
+                            names.last_mut().unwrap().push(c[0] as char);
+                        } else if !names.last().unwrap().is_empty() {
+                            names.push(String::new());
+                        }
+                    }
+                    names.retain(|n| n.len() > 3);
+                    eprintln!("  at +{from}: file record {number}, lsn {}, in use {}, {names:?}", u64::from_le_bytes(r[8..16].try_into().unwrap()), r[22] & 1);
+                }
+            }
+            let mut sound_filled = 0;
             for (k, kept) in sets.iter().enumerate() {
                 let extra: Vec<&Entry> = kept.iter().map(|k| &k.1).collect();
                 let state = State {
@@ -2686,11 +2713,27 @@ fn crash_phase_subsets() {
                     work: &work,
                     name: &format!("subset-{n}-{k}"),
                 };
+                let gap = own && journal_gap(&log, &run, kept, &cache.beside);
                 let mut asked = String::new();
                 let checked = stack::with_state(&state, |mnt| {
                     let c = check_state(mnt, &passed)
                         .map_err(|why| format!("{why}\n    there: {}", listing(mnt, 2)));
                     asked = ask(mnt, &work, c.is_err_and_odd(), &passed);
+                    // The rest of the volume written to, as anybody may.
+                    let sound = asked.contains("chkdsk Some(0)");
+                    if gap && c.is_ok() && (!sound || sound_filled < 20) {
+                        sound_filled += usize::from(sound);
+                        let mut f = std::fs::File::create(mnt.join("fill")).unwrap();
+                        let (piece, mut wrote) = (vec![0xEE_u8; 1 << 20], 0_u64);
+                        while std::io::Write::write_all(&mut f, &piece).is_ok() {
+                            wrote += 1;
+                        }
+                        let synced = f.sync_all().is_ok();
+                        drop(f);
+                        let again = check_state(mnt, &passed);
+                        let again = again.map_or_else(|w| w.lines().next().unwrap().to_owned(), |()| "holds".to_owned());
+                        asked.push_str(&format!("; FILLED {wrote} MiB, synced {synced}: {again}"));
+                    }
                     c
                 });
                 // Of the writes this state lost, whole or in part: how many
@@ -2709,7 +2752,8 @@ fn crash_phase_subsets() {
                     })
                     .count();
                 eprintln!(
-                    "LOST {lost} writes, {fua} write-through, {answered} of them answered; ASKED {n}-{k} gap {}: {}: {asked}",
+                    "KEPT {:?} LOST {lost} writes, {fua} write-through, {answered} of them answered; ASKED {n}-{k} gap {}: {}: {asked}",
+                    kept.iter().map(|(i, e)| if e.len == run[*i].1.len { i.to_string() } else { format!("{i}:{}+{}", e.at - run[*i].1.at, e.len) }).collect::<Vec<_>>().join(" "),
                     own && journal_gap(&log, &run, kept, &cache.beside),
                     checked.as_ref().map_or_else(|w| w.lines().next().unwrap().to_owned(), |()| "holds".to_owned())
                 );

@@ -21,5 +21,11 @@ store-io-core     = { path = "../crates/store-io-core" }
 store-io-engine   = { path = "../crates/store-io-engine" }
 store-io-platform = { path = "../crates/store-io-platform" }
 
+[target.'cfg(windows)'.dependencies]
+store-io-win = { path = "../crates/store-io-win" }
+
+[target.'cfg(unix)'.dependencies]
+store-io-posix = { path = "../crates/store-io-posix" }
+
 [dev-dependencies]
 store-io-sim = { path = "../crates/store-io-sim" }

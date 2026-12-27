@@ -116,6 +116,25 @@ impl Scene {
     }
 }
 
+impl Flaw {
+    /// Its name in orders.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NoFlush => "no-flush",
+            Self::NoWrite => "no-write",
+        }
+    }
+
+    /// The flaw of this name.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::NoFlush, Self::NoWrite]
+            .into_iter()
+            .find(|f| f.name() == name)
+    }
+}
+
 /// How much a store holds, in blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sizes {
@@ -145,6 +164,24 @@ impl Sizes {
         extra: 256,
         append: 16,
     };
+
+    /// Their name in orders.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        if self == Self::DRIVE {
+            "drive"
+        } else {
+            "small"
+        }
+    }
+
+    /// The sizes of this name.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::SMALL, Self::DRIVE]
+            .into_iter()
+            .find(|s| s.name() == name)
+    }
 }
 
 /// The regions written by several threads at once.
@@ -231,6 +268,21 @@ where
         }
         let store = Store::open(self.platform.clone(), &self.dir("store"), self.opts.clone())?;
         self.with_files(store)
+    }
+
+    /// Everything the site holds after a cut, before any writable open of
+    /// the store: what a loss leaves is still there to be looked at.
+    #[must_use]
+    pub fn peek(&self) -> Seen {
+        let store =
+            Store::open_readonly(self.platform.clone(), &self.dir("store"), self.opts.clone());
+        let trouble = |e| Seen {
+            trouble: vec![format!("the store does not open for reading: {e}")],
+            ..Seen::default()
+        };
+        store
+            .and_then(|s| self.with_files(s))
+            .map_or_else(trouble, |opened| opened.look())
     }
 
     fn swap(&self) -> Result<(), Error> {
@@ -773,15 +825,18 @@ where
     seen
 }
 
+/// Read at once when looking at a region.
+const PIECE: usize = 1 << 20;
+
 fn all(
     len: u64,
     mut read: impl FnMut(u64, &mut [u8]) -> Result<usize, Error>,
 ) -> Result<Vec<u8>, Error> {
     let mut out = vec![0u8; len as usize];
-    for (i, block) in out.chunks_mut(BLOCK).enumerate() {
-        let n = read((i * BLOCK) as u64, block)?;
+    for (i, piece) in out.chunks_mut(PIECE).enumerate() {
+        let n = read((i * PIECE) as u64, piece)?;
         // Short: what is missing is not taken for zeros.
-        block[n..].fill(0xFF);
+        piece[n..].fill(0xFF);
     }
     Ok(out)
 }

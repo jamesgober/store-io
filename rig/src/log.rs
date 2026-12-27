@@ -179,28 +179,34 @@ fn sum(text: &str) -> u32 {
     })
 }
 
+/// The event of line `n`, its end included.
+///
+/// # Errors
+///
+/// A line that is damaged, not the next or not known.
+pub fn parse_line(line: &str, n: u64) -> Result<Event, String> {
+    let bad = |why: &str| format!("log line {n}: {why}: {line:?}");
+    let body = line.strip_suffix('\n').ok_or_else(|| bad("cut short"))?;
+    let (said, check) = body.rsplit_once(" #").ok_or_else(|| bad("no checksum"))?;
+    if u32::from_str_radix(check, 16) != Ok(sum(said)) {
+        return Err(bad("damaged"));
+    }
+    let (number, event) = said.split_once(' ').ok_or_else(|| bad("empty"))?;
+    if number.parse() != Ok(n) {
+        return Err(bad("out of order"));
+    }
+    let words: Vec<&str> = event.split(' ').collect();
+    parse_event(&words).ok_or_else(|| bad("unknown"))
+}
+
 /// The events of a whole log.
 ///
 /// # Errors
 ///
 /// The first line that is missing, damaged or not known.
 pub fn parse(text: &str) -> Result<Vec<Event>, String> {
-    let mut out = Vec::new();
-    for (i, line) in text.split_inclusive('\n').enumerate() {
-        let bad = |why: &str| format!("log line {i}: {why}: {line:?}");
-        let body = line.strip_suffix('\n').ok_or_else(|| bad("cut short"))?;
-        let (said, check) = body.rsplit_once(" #").ok_or_else(|| bad("no checksum"))?;
-        if u32::from_str_radix(check, 16) != Ok(sum(said)) {
-            return Err(bad("damaged"));
-        }
-        let (n, event) = said.split_once(' ').ok_or_else(|| bad("empty"))?;
-        if n.parse() != Ok(i) {
-            return Err(bad("out of order"));
-        }
-        let words: Vec<&str> = event.split(' ').collect();
-        out.push(parse_event(&words).ok_or_else(|| bad("unknown"))?);
-    }
-    Ok(out)
+    let lines = text.split_inclusive('\n').zip(0..);
+    lines.map(|(line, n)| parse_line(line, n)).collect()
 }
 
 #[cfg(test)]

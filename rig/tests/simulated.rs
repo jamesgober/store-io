@@ -3,17 +3,18 @@
 //! lies is caught.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use store_io_core::decide::Trust;
-use store_io_engine::StoreOptions;
-use store_io_rig::agent::{Agent, Draw, Flaw, Opened, Orders, Scene, Site, Sizes, Stop, Witness};
+use store_io_rig::agent::{Agent, Draw, Flaw, Opened, Orders, Scene, Sizes, Stop, Witness};
 use store_io_rig::log::{Event, Op, line, parse};
 use store_io_rig::model::{Model, Seen};
+use store_io_rig::wire::{parse_seen, seen_text};
 use store_io_sim::{CrashMode, DeviceKind, SimConfig, SimPlatform};
+
+mod common;
+use common::site;
 
 #[derive(Default)]
 struct Kept(Mutex<Vec<Event>>);
@@ -22,22 +23,6 @@ impl Witness for Kept {
     fn note(&self, e: &Event) -> std::io::Result<()> {
         self.0.lock().unwrap().push(e.clone());
         Ok(())
-    }
-}
-
-fn opts() -> StoreOptions {
-    StoreOptions::default()
-        .with_queues(2)
-        .with_buffers_per_class(8)
-        .with_region_capacity(64)
-        .with_trust(Trust::default().with_override_refusal(true))
-}
-
-fn site(p: &SimPlatform) -> Site<SimPlatform> {
-    Site {
-        platform: p.clone(),
-        root: PathBuf::from("/s"),
-        opts: opts(),
     }
 }
 
@@ -75,6 +60,8 @@ struct Tally {
     twice: u64,
     /// Cuts with something in the drive's cache.
     with_cache: u64,
+    /// Blocks found made of two writes.
+    mixed: u64,
 }
 
 /// A loss: the cut it was seen after, and what the judge said.
@@ -155,6 +142,9 @@ fn campaign(
         if !said.is_empty() {
             return Err((cut, said));
         }
+        assert_eq!(parse_seen(&seen_text(&seen)).unwrap(), seen, "cut {cut}");
+        let blocks = seen.regions.values().flat_map(|r| &r.blocks);
+        tally.mixed += blocks.filter(|b| b.iter().any(|p| *p != b[0])).count() as u64;
         model.settle(&seen);
     }
 
@@ -165,8 +155,11 @@ fn campaign(
     Ok(tally)
 }
 
+/// A consumer drive; every other one tears a block between its sectors.
 fn volatile(seed: u64) -> SimConfig {
-    SimConfig::volatile(seed)
+    let mut cfg = SimConfig::volatile(seed);
+    cfg.logical_block = if seed % 4 < 2 { 512 } else { 4096 };
+    cfg
 }
 
 #[test]
@@ -187,6 +180,7 @@ fn test_an_honest_drive_loses_nothing() {
                     }
                     all.twice += t.twice;
                     all.with_cache += t.with_cache;
+                    all.mixed += t.mixed;
                 }
                 Err((cut, said)) => {
                     panic!("seed {seed}, volatile {volatile}, cut {cut}: {said:#?}")
@@ -203,6 +197,7 @@ fn test_an_honest_drive_loses_nothing() {
     }
     assert_eq!(all.scenes.len(), Scene::ALL.len());
     assert!(all.twice > 100 && all.with_cache > 400, "{all:?}");
+    assert!(all.mixed > 0, "{all:?}");
 }
 
 /// Ten campaigns of 100 cuts: each catches the lie.

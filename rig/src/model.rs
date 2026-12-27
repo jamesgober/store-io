@@ -71,6 +71,32 @@ impl Model {
         Self::default()
     }
 
+    /// The state [`Self::settle`] leaves, told to a writer that was not there:
+    /// the store holds what `seen` says, its logs end at `tails`.
+    #[must_use]
+    pub fn resume(seen: &Seen, tails: &[(String, u64)], next_id: u64) -> Self {
+        let mut m = Self::default();
+        for (name, r) in &seen.regions {
+            let mut now = r.clone();
+            now.tail = tails.iter().find(|(n, _)| n == name).map_or(0, |t| t.1);
+            let held = Held {
+                now: Some(now),
+                ..Held::default()
+            };
+            let _new = m.regions.insert(name.clone(), held);
+        }
+        m.settle_objects(seen);
+        m.next_id = next_id;
+        m
+    }
+
+    /// Where each region's data ends, as acknowledged.
+    #[must_use]
+    pub fn tails(&self) -> Vec<(String, u64)> {
+        let now = |(n, h): (&String, &Held)| Some((n.clone(), h.now.as_ref()?.tail));
+        self.regions.iter().filter_map(now).collect()
+    }
+
     /// The number the next change has.
     #[must_use]
     pub const fn next_id(&self) -> u64 {
@@ -330,6 +356,10 @@ impl Model {
             h.writes.clear();
         }
         self.regions.retain(|_, h| h.now.is_some());
+        self.settle_objects(seen);
+    }
+
+    fn settle_objects(&mut self, seen: &Seen) {
         let held = |p: &Part| match p {
             Part::Stamp(n) => Some(*n),
             _ => None,

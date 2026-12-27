@@ -64,6 +64,14 @@ jobs:
         run: cargo test -p store-io-engine -p store-io-sim -p store-io
         env:
           STORE_IO_SIM_INLINE: "1"
+      # The power-cut rig's writer, controller and judge on simulated drives:
+      # an honest one loses nothing, and every planted fault is caught.
+      - name: Power-cut rig (simulated cuts)
+        if: matrix.rust == 'stable'
+        timeout-minutes: 15
+        run: |
+          cargo clippy --manifest-path rig/Cargo.toml --all-targets -- -D warnings
+          cargo test --release --manifest-path rig/Cargo.toml
       # Linux's idle check runs in conformance-linux, on both tiers.
       - name: Idle store is silent (60 s)
         if: runner.os != 'Linux' && matrix.rust == 'stable'

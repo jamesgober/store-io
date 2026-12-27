@@ -921,6 +921,18 @@ mod tests {
         let last = files.into_iter().next_back().unwrap();
         // Every other file closed: only the last one's handle is left.
         assert_eq!(open_now(&q), 1);
+        // A full table gives up its closed files' places first: the oldest
+        // one's handle stays while its file is open.
+        let mut more: Vec<WinFile> = (100..99 + FILES_PER_QUEUE).map(open).collect();
+        for f in &more {
+            let _h = q.handle_for(f).unwrap();
+        }
+        assert_eq!((open_now(&q), last.inner.queues()), (FILES_PER_QUEUE, 1));
+        drop(more.pop());
+        let newest = open(99);
+        let _h = q.handle_for(&newest).unwrap();
+        assert_eq!((last.inner.queues(), newest.inner.queues()), (1, 1));
+        drop((more, newest));
         drop(q);
         assert_eq!(last.inner.queues(), 0);
         drop(last);

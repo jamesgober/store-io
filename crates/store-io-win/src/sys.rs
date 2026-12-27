@@ -141,6 +141,35 @@ fn delete_pending(code: u32, status: NTSTATUS) -> bool {
     code == ERROR_ACCESS_DENIED && status == STATUS_DELETE_PENDING
 }
 
+/// Whether a failure met a file whose delete through another handle had
+/// just finished (`ERROR_ACCESS_DENIED` with `STATUS_FILE_DELETED`).
+fn file_deleted(code: u32, status: NTSTATUS) -> bool {
+    code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED
+}
+
+/// How often a call by name is made before a file deleted under it counts
+/// as a refusal ([`by_name`]).
+const BY_NAME_TRIES: u32 = 16;
+
+/// Makes `call`, which opens or deletes a file by its name, again while it
+/// finds the file deleted since it looked the name up ([`file_deleted`];
+/// rare: seen on NTFS under load). The name may be gone by then, or, after
+/// a rename over it, name another file: only another look tells. Each try
+/// that ends so met another delete that had just finished, so the tries are
+/// made at once, [`BY_NAME_TRIES`] at most; then the failure is told as it
+/// came, `ERROR_ACCESS_DENIED`. A real refusal has another status and is
+/// told at once.
+fn by_name<T>(mut call: impl FnMut() -> Result<T, (u32, NTSTATUS)>) -> Result<T, (u32, NTSTATUS)> {
+    let mut made = call();
+    for _ in 1..BY_NAME_TRIES {
+        match made {
+            Err((code, status)) if file_deleted(code, status) => made = call(),
+            _ => break,
+        }
+    }
+    made
+}
+
 /// The Win32 error a failed `CreateFileW` of `disposition` (or a
 /// `DeleteFileW`, as `OPEN_EXISTING`) reports. A delete-pending name
 /// ([`delete_pending`]) is gone to an open of an existing file
@@ -166,7 +195,7 @@ fn open_error(code: u32, status: NTSTATUS, disposition: u32) -> u32 {
 fn handle_error(code: u32, status: NTSTATUS) -> u32 {
     if delete_pending(code, status) {
         ERROR_DELETE_PENDING
-    } else if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED {
+    } else if file_deleted(code, status) {
         ERROR_FILE_NOT_FOUND
     } else {
         code
@@ -179,7 +208,7 @@ fn handle_error(code: u32, status: NTSTATUS) -> u32 {
 /// other failure as it is. (NTFS reopens such files without failing; the
 /// mapping holds for a file system that refuses.)
 fn reopen_error(code: u32, status: NTSTATUS) -> u32 {
-    if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED {
+    if file_deleted(code, status) {
         ERROR_FILE_NOT_FOUND
     } else {
         open_error(code, status, OPEN_EXISTING)
@@ -198,7 +227,9 @@ fn handle_failure() -> OsError {
 /// # Errors
 ///
 /// The Win32 error; a delete-pending name as gone when opening an existing
-/// file, else `ERROR_DELETE_PENDING` ([`open_error`]).
+/// file, else `ERROR_DELETE_PENDING` ([`open_error`]). A file deleted while
+/// the open was under way is not a failure yet: the name is looked up again
+/// ([`by_name`]).
 pub fn create_file(
     path: &Path,
     access: u32,
@@ -207,25 +238,28 @@ pub fn create_file(
     flags: u32,
 ) -> RawResult<Handle> {
     let w = wide(path);
-    // SAFETY: `w` is a NUL-terminated UTF-16 string that outlives the call;
-    // null security attributes and template are documented as allowed.
-    let h = unsafe {
-        CreateFileW(
-            w.as_ptr(),
-            access,
-            share,
-            ptr::null(),
-            disposition,
-            flags,
-            ptr::null_mut(),
-        )
-    };
-    if h == INVALID_HANDLE_VALUE {
-        let (code, status) = last_failure();
-        Err(win32(open_error(code, status, disposition)))
-    } else {
-        Ok(Handle(h))
-    }
+    by_name(|| {
+        // SAFETY: `w` is a NUL-terminated UTF-16 string that outlives the
+        // call; null security attributes and template are documented as
+        // allowed.
+        let h = unsafe {
+            CreateFileW(
+                w.as_ptr(),
+                access,
+                share,
+                ptr::null(),
+                disposition,
+                flags,
+                ptr::null_mut(),
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
+            Err(last_failure())
+        } else {
+            Ok(Handle(h))
+        }
+    })
+    .map_err(|(code, status)| win32(open_error(code, status, disposition)))
 }
 
 /// `ReOpenFile`: a second handle to the same file object's file, with its
@@ -275,13 +309,15 @@ pub fn create_directory(path: &Path) -> RawResult<bool> {
 /// The Win32 error; a delete-pending name as gone ([`open_error`]).
 pub fn delete_file(path: &Path) -> RawResult<()> {
     let w = wide(path);
-    // SAFETY: `w` is NUL-terminated and outlives the call.
-    if unsafe { DeleteFileW(w.as_ptr()) } != FALSE {
-        Ok(())
-    } else {
-        let (code, status) = last_failure();
-        Err(win32(open_error(code, status, OPEN_EXISTING)))
-    }
+    by_name(|| {
+        // SAFETY: `w` is NUL-terminated and outlives the call.
+        if unsafe { DeleteFileW(w.as_ptr()) } != FALSE {
+            Ok(())
+        } else {
+            Err(last_failure())
+        }
+    })
+    .map_err(|(code, status)| win32(open_error(code, status, OPEN_EXISTING)))
 }
 
 /// File attributes and reparse tag of an open handle. A failure takes the
@@ -1343,7 +1379,8 @@ mod tests {
             reopen_error(ERROR_SHARING_VIOLATION, STATUS_FILE_DELETED),
             ERROR_SHARING_VIOLATION
         );
-        // A file deleted through another handle: gone, on a handle only.
+        // A file deleted through another handle: gone, on a handle only (by
+        // name it is looked up again: `by_name`).
         assert_eq!(
             handle_error(ERROR_ACCESS_DENIED, STATUS_FILE_DELETED),
             ERROR_FILE_NOT_FOUND
@@ -1352,6 +1389,40 @@ mod tests {
             handle_error(ERROR_SHARING_VIOLATION, STATUS_FILE_DELETED),
             ERROR_SHARING_VIOLATION
         );
+        assert_eq!(
+            open_error(ERROR_ACCESS_DENIED, STATUS_FILE_DELETED, OPEN_EXISTING),
+            ERROR_ACCESS_DENIED
+        );
+    }
+
+    /// A file deleted under a call by name: the name is looked up again,
+    /// whatever it is by then, a bounded number of times, and then the
+    /// failure is told as it came. Any other failure is told at once.
+    #[test]
+    fn test_a_name_whose_file_was_just_deleted_is_looked_up_again() {
+        use windows_sys::Win32::Foundation::{STATUS_ACCESS_DENIED, STATUS_OBJECT_NAME_NOT_FOUND};
+        let deleted = Err((ERROR_ACCESS_DENIED, STATUS_FILE_DELETED));
+        let gone = Err((ERROR_FILE_NOT_FOUND, STATUS_OBJECT_NAME_NOT_FOUND));
+        let refused = Err((ERROR_ACCESS_DENIED, STATUS_ACCESS_DENIED));
+        let pending = Err((ERROR_ACCESS_DENIED, STATUS_DELETE_PENDING));
+        let calls = |answers: &[Result<u32, (u32, NTSTATUS)>]| {
+            let mut made = 0;
+            let r = by_name(|| {
+                made += 1;
+                answers[(made - 1).min(answers.len() - 1)]
+            });
+            (r, made)
+        };
+        // Another file by then, or none.
+        assert_eq!(calls(&[deleted, deleted, Ok(7)]), (Ok(7), 3));
+        assert_eq!(calls(&[deleted, gone]), (gone, 2));
+        assert_eq!(calls(&[deleted, refused]), (refused, 2));
+        // A refusal is not asked again, nor a pending delete.
+        for once in [Ok(7), gone, refused, pending] {
+            assert_eq!(calls(&[once]), (once, 1));
+        }
+        // The limit the changelog states.
+        assert_eq!(calls(&[deleted]), (deleted, 16));
         assert_eq!(
             open_error(ERROR_ACCESS_DENIED, STATUS_FILE_DELETED, OPEN_EXISTING),
             ERROR_ACCESS_DENIED

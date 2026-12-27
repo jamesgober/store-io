@@ -3244,11 +3244,11 @@ M = [
  ('crates/store-io-win/src/sys.rs', '    code == ERROR_ACCESS_DENIED && status == STATUS_DELETE_PENDING', '    code == ERROR_ACCESS_DENIED && status != 0', WIN_LIB),
  ('crates/store-io-win/src/sys.rs', '    } else if disposition == OPEN_EXISTING {', '    } else if disposition != OPEN_EXISTING {', WIN_LIB),
  ('crates/store-io-win/src/sys.rs', '    unsafe { (GetLastError(), RtlGetLastNtStatus()) }', '    unsafe { (GetLastError(), RtlGetLastNtStatus() & 0) }', WIN_LIB),
- ('crates/store-io-win/src/sys.rs', '        Err(win32(open_error(code, status, disposition)))', '        Err(win32(open_error(code, status, disposition + 1)))', WIN_LIB),
- ('crates/store-io-win/src/sys.rs', '    } else {\n        let (code, status) = last_failure();\n        Err(win32(open_error(code, status, OPEN_EXISTING)))', '    } else {\n        let (code, status) = last_failure();\n        Err(win32(open_error(code, status, OPEN_EXISTING + 1)))', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    .map_err(|(code, status)| win32(open_error(code, status, disposition)))', '    .map_err(|(code, status)| win32(open_error(code, status, disposition + 1)))', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    .map_err(|(code, status)| win32(open_error(code, status, OPEN_EXISTING)))', '    .map_err(|(code, status)| win32(open_error(code, status, OPEN_EXISTING + 1)))', WIN_LIB),
  ('crates/store-io-win/src/sys.rs', '    if delete_pending(code, status) {\n        ERROR_DELETE_PENDING', '    if delete_pending(code, status) && false {\n        ERROR_DELETE_PENDING', WIN_LIB),
- ('crates/store-io-win/src/sys.rs', '    } else if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED {', '    } else if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED && false {', WIN_LIB),
- ('crates/store-io-win/src/sys.rs', '    } else if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED {', '    } else if status == STATUS_FILE_DELETED {', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    } else if file_deleted(code, status) {', '    } else if file_deleted(code, status) && false {', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED', '    code != 0 && status == STATUS_FILE_DELETED', WIN_LIB),
  # The cold review of row 43 (M1, M3, L-b, L-c): every set_file_info
  # failure takes the handle mapping; a directory made at a name being
  # deleted is ERROR_DELETE_PENDING; a remove whose file another handle
@@ -3273,8 +3273,13 @@ M = [
  # and NotWritten(NameBusy) says targets, not media, untouched.
  # WinDir::unlink's early return when attribute_tag finds the file deleted
  # has no entry either: NTFS answers attribute_tag for a deleted file, so
- # no test reaches it (the mapping it reads is entry 2255's).
- ('crates/store-io-win/src/sys.rs', '    if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED {\n        ERROR_FILE_NOT_FOUND\n    } else {\n        open_error', '    if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED && false {\n        ERROR_FILE_NOT_FOUND\n    } else {\n        open_error', WIN_LIB),
+ # no test reaches it (the mapping it reads is the next
+ # entry's). Nor have the calls of by_name in create_file and delete_file:
+ # only a race under load meets the status, seldom.
+ ('crates/store-io-win/src/sys.rs', '    if file_deleted(code, status) {\n        ERROR_FILE_NOT_FOUND\n    } else {\n        open_error', '    if file_deleted(code, status) && false {\n        ERROR_FILE_NOT_FOUND\n    } else {\n        open_error', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '    for _ in 1..BY_NAME_TRIES {', '    for _ in 2..BY_NAME_TRIES {', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '            Err((code, status)) if file_deleted(code, status) => made = call(),', '            Err((code, status)) if delete_pending(code, status) => made = call(),', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '            Err((code, status)) if file_deleted(code, status) => made = call(),', '            Err((code, _)) if code == ERROR_ACCESS_DENIED => made = call(),', WIN_LIB),
  ('crates/store-io-core/src/error.rs', 'write!(f, "not written ({cause}){ctx}; targets untouched")', 'write!(f, "not written ({cause}){ctx}; media untouched")', ['-p', 'store-io-core', '--lib', 'error::']),
  # The third review (L3): a failed flush after a busy name is the flush's
  # error, not PartlyApplied.

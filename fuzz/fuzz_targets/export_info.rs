@@ -8,6 +8,7 @@
 //! - a record `decode` accepts yields every region it counts, each with one
 //!   span CRC per `SPAN` of its stream length, each record agreeing with
 //!   its kind (none dropped on iteration);
+//! - a striped one's regions fill its lanes exactly;
 //! - its lists hold exactly the counts its header gives, each strictly
 //!   ascending;
 //! - it encodes back to the same bytes (one encoding per record), and
@@ -24,6 +25,7 @@ use libfuzzer_sys::fuzz_target;
 use store_io_engine::{ExportHeader, RegionInfo};
 use store_io_format::crc32c::crc32c;
 use store_io_format::exportinfo::{decode, encode_into};
+use store_io_format::exportlanes::{Cursor, LANE_HEAD};
 
 fn check(data: &[u8]) {
     let Ok(info) = decode(data) else {
@@ -41,6 +43,26 @@ fn check(data: &[u8]) {
             rec.check().is_ok(),
             "an accepted record disagrees with its kind"
         );
+    }
+    // A striped export's regions fill its lanes exactly, each region's
+    // first and last byte at a place inside its lane.
+    if let Some(lanes) = info.lanes {
+        let mut c = Cursor::new(lanes.shape);
+        for (rec, _) in info.regions() {
+            let placed = c
+                .place(rec.stream_len)
+                .expect("an accepted region is placed");
+            for at in [0, rec.stream_len / 2, rec.stream_len.saturating_sub(1)] {
+                let p = placed.at(at);
+                assert_eq!(p.is_some(), at < rec.stream_len);
+                if let Some(p) = p {
+                    let len = lanes.lens()[p.lane];
+                    assert!(p.offset >= LANE_HEAD as u64 && p.offset < LANE_HEAD as u64 + len);
+                    assert!(p.left > 0);
+                }
+            }
+        }
+        assert_eq!(c.lanes(), lanes);
     }
     assert_eq!(info.omitted().count(), h.omitted_count as usize);
     assert_eq!(info.lost_pages().count(), h.lost_count as usize);

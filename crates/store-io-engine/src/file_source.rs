@@ -8,7 +8,11 @@
 //! CRC, and every region the facts say was verified must be one exported
 //! in full. Each data file must be exactly its region's stream length, and
 //! each 1 MiB span of it is checked against its CRC-32C before any of its
-//! bytes is handed out. A short, missing or undecodable `regions.info`, or
+//! bytes is handed out. A striped export's lanes (D-217) are opened as it
+//! begins, each exactly as long as the record says and with its own head of
+//! this export; its regions' places follow from their lengths, and must fill
+//! the lanes exactly; each span is read from its stripes, then checked and
+//! handed out the same. A short, missing or undecodable `regions.info`, or
 //! any mismatch, is `Corruption(Metadata)` (a whole record of a newer
 //! version, `Unsupported(FormatVersion)`): the directory is not
 //! restorable, and the import renames nothing.
@@ -28,14 +32,15 @@ use store_io_core::errno::is_not_found;
 use store_io_core::error::{ByteRange, Capability, CorruptionKind, Error, ErrorContext, Named, Op};
 use store_io_format::crc32c::{crc32c, crc32c_append};
 use store_io_format::exportinfo::{
-    self, HEADER_LEN, InfoError, InfoHeader, MAX_LEN, RECORD_LEN, RegionRecord, SPAN,
+    self, HEADER_LEN, InfoError, MAX_LEN, RECORD_LEN, RegionRecord, SPAN,
 };
+use store_io_format::exportlanes::{self, Cursor, LANE_HEAD, Placed};
 use store_io_platform::{FileMode, FileName, IoOp, Platform, QueueConfig};
 
 use crate::call::{self, CallState};
 use crate::exec::{QueueSet, Ran, run};
 use crate::export::{ExportHeader, ImportSource, RegionInfo, SinkError};
-use crate::file_sink::REGIONS_INFO;
+use crate::file_sink::{REGIONS_INFO, lane_name};
 use crate::io::not_written;
 use crate::pace::Pace;
 use crate::store::StoreOptions;
@@ -107,6 +112,16 @@ fn shown(e: &Error) -> SinkError {
     }
 }
 
+/// The files of a striped export (D-217).
+struct Lanes<F> {
+    files: Vec<F>,
+    /// What the record says of them.
+    said: exportlanes::Lanes,
+    /// Where the next region is, and where the current one's bytes are.
+    cursor: Cursor,
+    region: Option<Placed>,
+}
+
 /// An export read back from a directory: see the module docs. Not `Send`:
 /// it is bound to the import's call on the thread that made it.
 pub struct FileSource<P: Platform> {
@@ -140,7 +155,9 @@ pub struct FileSource<P: Platform> {
     crc_at: u64,
     want_crc: u32,
     /// The current region: its file, stream length, span CRCs' offset.
+    /// (none when striped).
     file: Option<P::File>,
+    lanes: Option<Lanes<P::File>>,
     stream_len: u64,
     spans_at: u64,
     /// The current span's bytes (verified), and how far handed out.
@@ -220,6 +237,7 @@ impl<P: Platform> FileSource<P> {
             crc_at: 0,
             want_crc: 0,
             file: None,
+            lanes: None,
             stream_len: 0,
             spans_at: 0,
             span: Vec::new(),
@@ -242,8 +260,9 @@ impl<P: Platform> FileSource<P> {
         s
     }
 
-    /// Reads `dst.len()` bytes of `file` at `offset` (a multiple of the
-    /// read block) through the staging buffer, each piece admitted and
+    /// Reads `dst.len()` bytes of `file` at `offset` through the staging
+    /// buffer, each piece (whole read blocks: a stripe may start inside one,
+    /// the export copied to a device of larger blocks) admitted and
     /// completed in turn. Returns the bytes read: fewer only at the file's
     /// end.
     fn read_into(&self, file: &P::File, offset: u64, dst: &mut [u8]) -> Result<usize, Error> {
@@ -253,8 +272,10 @@ impl<P: Platform> FileSource<P> {
         let block = self.block as usize;
         let mut done = 0usize;
         while done < dst.len() {
-            let want = (dst.len() - done).min(self.piece);
-            let req = want.div_ceil(block) * block;
+            let at = offset + done as u64;
+            let skip = (at % self.block) as usize;
+            let want = (dst.len() - done).min(self.piece - skip);
+            let req = (skip + want).div_ceil(block) * block;
             let mut buf = pool.take(self.piece).map_err(|_| {
                 not_written(
                     store_io_core::error::NotWrittenCause::PoolExhausted,
@@ -270,7 +291,7 @@ impl<P: Platform> FileSource<P> {
                 &mut lane,
                 IoOp::Read {
                     file,
-                    offset: offset + done as u64,
+                    offset: at - skip as u64,
                     buf,
                 },
             );
@@ -293,10 +314,10 @@ impl<P: Platform> FileSource<P> {
             let Some(buf) = buf else {
                 return Err(bad(None));
             };
-            let got = n.min(want);
-            dst[done..done + got].copy_from_slice(&buf.as_slice()[..got]);
+            let got = n.saturating_sub(skip).min(want);
+            dst[done..done + got].copy_from_slice(&buf.as_slice()[skip..skip + got]);
             done += got;
-            if n < want {
+            if got < want {
                 break;
             }
         }
@@ -422,7 +443,9 @@ impl<P: Platform> FileSource<P> {
         }
         self.want_crc = crc;
         // The header and lists, every count bounded before it is read.
-        let h = InfoHeader::decode(self.info_bytes(0, HEADER_LEN)?).map_err(|e| match e {
+        let n = exportinfo::start_len(self.info_bytes(0, HEADER_LEN)?);
+        let first = self.info_bytes(0, n)?.to_vec();
+        let (h, head) = exportinfo::start(&first).map_err(|e| match e {
             // Whole by its CRC, so not damaged: a newer store-io wrote it.
             InfoError::Version => Error::unsupported(Capability::FormatVersion),
             _ => bad(None),
@@ -437,23 +460,23 @@ impl<P: Platform> FileSource<P> {
         if counts.iter().any(|&c| c > MAX_ITEMS) {
             return Err(bad(None));
         }
-        let head = exportinfo::head_len(&h).ok_or_else(|| bad(None))?;
+        let head = head.ok_or_else(|| bad(None))?;
         if head as u64 > body {
             return Err(bad(Some((0, head as u64))));
         }
-        let header = {
+        let (header, said) = {
             let bytes = self.info_bytes(0, head)?;
             let (view, used) = exportinfo::decode_prefix(bytes).map_err(|_| bad(None))?;
             if used != head {
                 return Err(bad(None));
             }
             // A head past the window was read again from its start, its
-            // first bytes outside the running CRC: the header must be the
-            // one the first read decoded.
-            if view.header != h {
-                return Err(bad(Some((0, HEADER_LEN as u64))));
+            // first bytes outside the running CRC: they must be the ones
+            // the first read decoded.
+            if bytes[..first.len()] != first {
+                return Err(bad(Some((0, first.len() as u64))));
             }
-            ExportHeader::from_view(&view)
+            (ExportHeader::from_view(&view), view.lanes)
         };
         // The regions' reads in the larger block, their pool remade if
         // the piece changed with it.
@@ -465,10 +488,77 @@ impl<P: Platform> FileSource<P> {
         }
         self.window = Vec::new();
         self.win_at = 0;
+        if let Some(said) = said {
+            self.open_lanes(said)?;
+        }
         self.pos = head as u64;
         self.span = vec![0u8; SPAN as usize];
         self.header = Some(header.clone());
         Ok(header)
+    }
+
+    /// Opens the lanes a striped export's record says it has, each exactly
+    /// as long as it says and with its own head of this export.
+    fn open_lanes(&mut self, said: exportlanes::Lanes) -> Result<(), Error> {
+        let mut files = Vec::with_capacity(said.lens().len());
+        let mut head = vec![0u8; LANE_HEAD];
+        for ((i, &len), lane) in said.lens().iter().enumerate().zip(0u16..) {
+            let file = self.open_data(&lane_name(i), LANE_HEAD as u64 + len)?;
+            let got = self.read_into(&file, 0, &mut head)?;
+            exportlanes::check_head(&head[..got], &said.shape, lane).map_err(|e| match e {
+                InfoError::Version => Error::unsupported(Capability::FormatVersion),
+                _ => bad(None),
+            })?;
+            files.push(file);
+        }
+        self.lanes = Some(Lanes {
+            files,
+            said,
+            cursor: Cursor::new(said.shape),
+            region: None,
+        });
+        Ok(())
+    }
+
+    /// Opens the data file `name`, which must be `len` bytes long.
+    fn open_data(&self, name: &str, len: u64) -> Result<P::File, Error> {
+        let name = FileName::new(name).map_err(|_| bad(None))?;
+        let file = self
+            .platform
+            .open_file(&self.dir, &name, FileMode::ReadOnly)
+            .map_err(|raw| {
+                if is_not_found(raw) {
+                    bad(None)
+                } else {
+                    io(Op::Open, raw)
+                }
+            })?;
+        let size = self.platform.size(&file).map_err(|raw| io(Op::Open, raw))?;
+        if size != len {
+            return Err(bad(Some((len.min(size), len.max(size)))));
+        }
+        Ok(file)
+    }
+
+    /// The region's bytes from `start` into `span`: from its data file, or
+    /// from its stripes. Returns the bytes read without a gap.
+    fn read_span(&self, start: u64, span: &mut [u8]) -> Result<usize, Error> {
+        if let Some(f) = &self.file {
+            return self.read_into(f, start, span);
+        }
+        let l = self.lanes.as_ref().ok_or_else(|| bad(None))?;
+        let region = l.region.as_ref().ok_or_else(|| bad(None))?;
+        let mut done = 0;
+        while done < span.len() {
+            let at = region.at(start + done as u64).ok_or_else(|| bad(None))?;
+            let n = (at.left).min((span.len() - done) as u64) as usize;
+            let got = self.read_into(&l.files[at.lane], at.offset, &mut span[done..done + n])?;
+            done += got;
+            if got < n {
+                break;
+            }
+        }
+        Ok(done)
     }
 
     fn next_run(&mut self) -> Result<Option<RegionInfo>, Error> {
@@ -494,6 +584,10 @@ impl<P: Platform> FileSource<P> {
             if !all {
                 return Err(bad(None));
             }
+            // The regions fill the lanes to the byte.
+            if let Some(l) = &self.lanes {
+                l.cursor.ends_as(&l.said).map_err(|_| bad(None))?;
+            }
             return Ok(None);
         }
         let rec = RegionRecord::decode(self.info_bytes(self.pos, RECORD_LEN)?)
@@ -510,30 +604,19 @@ impl<P: Platform> FileSource<P> {
         let info = RegionInfo::from_record(&rec, header.block_size);
         info.validate(header.block_size)
             .map_err(|_| bad(Some((self.pos, spans_at))))?;
-        let name = FileName::new(&data_name(self.index)).map_err(|_| bad(None))?;
-        let file = self
-            .platform
-            .open_file(&self.dir, &name, FileMode::ReadOnly)
-            .map_err(|raw| {
-                if is_not_found(raw) {
-                    bad(None)
-                } else {
-                    io(Op::Open, raw)
-                }
-            })?;
-        let size = self.platform.size(&file).map_err(|raw| io(Op::Open, raw))?;
-        if size != rec.stream_len {
-            return Err(bad(Some((
-                rec.stream_len.min(size),
-                rec.stream_len.max(size),
-            ))));
-        }
+        let file = match &mut self.lanes {
+            Some(l) => {
+                l.region = Some(l.cursor.place(rec.stream_len).map_err(|_| bad(None))?);
+                None
+            }
+            None => Some(self.open_data(&data_name(self.index), rec.stream_len)?),
+        };
         if rec.full_copy {
             let _was = self.full.insert(info.name.clone(), rec.stream_len);
         }
         self.pos = next;
         self.index += 1;
-        self.file = Some(file);
+        self.file = file;
         self.stream_len = rec.stream_len;
         self.spans_at = spans_at;
         self.span_index = 0;
@@ -552,11 +635,7 @@ impl<P: Platform> FileSource<P> {
             let start = self.span_index * SPAN;
             let len = (self.stream_len - start).min(SPAN) as usize;
             let mut span = std::mem::take(&mut self.span);
-            let got = match self.file.as_ref() {
-                Some(f) => self.read_into(f, start, &mut span[..len]),
-                None => Err(bad(None)),
-            };
-            let got = match got {
+            let got = match self.read_span(start, &mut span[..len]) {
                 Ok(n) => n,
                 Err(e) => {
                     self.span = span;

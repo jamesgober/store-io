@@ -114,10 +114,11 @@ use store_io_core::error::{Error, ErrorContext, Named, NotWrittenCause, Op, OsEr
 use store_io_core::evidence::FsKind;
 use store_io_format::crc32c::{crc32c, crc32c_append, crc32c_combine};
 use store_io_format::exportinfo::{self, InfoHeader, RegionRecord, SPAN};
+use store_io_format::exportlanes::{self, Cursor, LANE_HEAD, MAX_LANES, Placed, Shape};
 use store_io_format::meta::{RegionKind, RegionName};
 use store_io_format::meta2::max_object;
 use store_io_platform::{
-    Digest, Digested, FileName, IoOp, Platform, Queue, QueueConfig, RawResult,
+    Digest, Digested, FileName, IoOp, Owner, Platform, Queue, QueueConfig, RawResult,
 };
 
 use crate::call::{self, CallState};
@@ -349,13 +350,15 @@ impl<Q: Queue> Writes<Q> {
         self.pending.iter().filter(|w| w.chunk.is_some()).count()
     }
 
-    /// Submits `buf` at `offset` of `file`, its admission `charge` held
+    /// Submits `buf` at `at` of `file` (`(file, at)`), the bytes from
+    /// `offset` of what is being written on (the same, unless a region is
+    /// striped over lanes), its admission `charge` held
     /// until it completes; `chunk`: the chunk `buf` is from (a write with
     /// no copy), else `buf` is a staging buffer; `sum`: what it adds to
     /// the file's span CRCs (its parts asked of the queue when due).
     pub(crate) fn submit(
         &mut self,
-        file: &Q::File,
+        (file, at): (&Q::File, u64),
         offset: u64,
         buf: IoBuf,
         charge: Option<Held>,
@@ -366,7 +369,7 @@ impl<Q: Queue> Writes<Q> {
         let tag = self.next_tag;
         let op = IoOp::Write {
             file,
-            offset,
+            offset: at,
             buf,
             dsync: false,
         };
@@ -585,6 +588,15 @@ pub struct FileSinkOptions {
     /// stays open (a descriptor each), so at most 256 wait: a larger batch
     /// is taken as 256. 0 (the default): 32.
     pub sync_batch: usize,
+    /// How many files the export's bytes are striped over (0.8, D-217).
+    /// 0, the default: none, one data file per region. 1 to 16: every
+    /// region's bytes go in turn, 256 KiB at a time, to that many files
+    /// (`lane-00.data`, ...), and `regions.info` is version 2, which
+    /// store-io before 0.8 refuses to import. More is refused at the
+    /// sink's creation (`NotWritten(InvalidOptions)`). For NTFS (and ReFS),
+    /// which writes a new file one write at a time: only several files let
+    /// a device take several writes at once there.
+    pub lanes: usize,
 }
 
 impl FileSinkOptions {
@@ -599,6 +611,13 @@ impl FileSinkOptions {
     #[must_use]
     pub fn with_sync_batch(mut self, sync_batch: usize) -> Self {
         self.sync_batch = sync_batch;
+        self
+    }
+
+    /// Sets [`Self::lanes`].
+    #[must_use]
+    pub fn with_lanes(mut self, lanes: usize) -> Self {
+        self.lanes = lanes;
         self
     }
 }
@@ -628,6 +647,11 @@ fn data_name(index: u32) -> String {
     format!("region-{index:05}.data")
 }
 
+/// The file of lane `lane` of a striped export.
+pub(crate) fn lane_name(lane: usize) -> String {
+    format!("lane-{lane:02}.data")
+}
+
 fn file_name(name: &str) -> Result<FileName, Error> {
     FileName::new(name).map_err(|_| refusal())
 }
@@ -650,6 +674,27 @@ fn shown(e: &Error) -> SinkError {
         Error::Io { raw, .. } => SinkError::Io(*raw),
         _ => SinkError::Refused,
     }
+}
+
+/// What the bytes being written belong to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dest {
+    /// The region being written: its data file, or its stripes.
+    Region,
+    /// `regions.info`.
+    Info,
+    /// A lane's head.
+    Head(usize),
+}
+
+/// The files an export is striped over (D-217).
+struct Lanes<F> {
+    files: Vec<F>,
+    /// Written, or its size moved, since its last flush.
+    dirty: Vec<bool>,
+    /// Where the next region goes, and where the current one's bytes are.
+    cursor: Cursor,
+    region: Option<Placed>,
 }
 
 /// An export written to a directory: see the module docs. Not `Send`: it is
@@ -699,7 +744,9 @@ pub struct FileSink<P: Platform> {
     fill: usize,
     at: u64,
     info: Option<P::File>,
+    /// The region's data file (none when striped), and the lanes.
     file: Option<P::File>,
+    lanes: Option<Lanes<P::File>>,
     /// The region being written and its index.
     cur: Option<RegionRecord>,
     index: u32,
@@ -712,7 +759,8 @@ pub struct FileSink<P: Platform> {
     done: Vec<(RegionRecord, Vec<u32>)>,
     /// The files of the regions ended since the last sync, fewer than the
     /// sync batch, each with the export's region index at its end (D-190).
-    unsynced: Vec<(P::File, Option<u32>)>,
+    /// No file of its own when striped: the lanes are flushed for it.
+    unsynced: Vec<(Option<P::File>, Option<u32>)>,
     /// What the regions written so far charge against the header's total.
     charged: u64,
     /// An admission ended without one (another part's collection failed).
@@ -748,6 +796,9 @@ pub fn file_sink<P: Platform>(
 impl<P: Platform> FileSink<P> {
     /// See [`file_sink`].
     fn create(platform: P, dir: &Path, opts: FileSinkOptions) -> Result<Self, Error> {
+        if opts.lanes > MAX_LANES {
+            return Err(refusal());
+        }
         let d = platform.open_dir(dir, false).map_err(|raw| {
             if store_io_core::errno::is_not_found(raw) {
                 Error::not_found(Named::Store)
@@ -783,6 +834,7 @@ impl<P: Platform> FileSink<P> {
             at: 0,
             info: None,
             file: None,
+            lanes: None,
             cur: None,
             index: 0,
             stage_cut: 0,
@@ -850,12 +902,11 @@ impl<P: Platform> FileSink<P> {
 
     /// Submits the staging buffer's first `len` bytes (whole blocks, the
     /// first `data` of them staged, the rest padding) at the current
-    /// offset of `which` (the region's file, or `regions.info`), admitted
-    /// by the call's record first; the write stays in flight (with up to
+    /// offset of `dest`, admitted by the call's record first; the write stays in flight (with up to
     /// [`DEPTH`] - 1 others) until a collection completes it, and the next
     /// staging buffer is a completed write's. A data file's write carries
     /// the stage's parts.
-    fn write_stage(&mut self, len: usize, data: usize, info_file: bool) -> Result<(), Error> {
+    fn write_stage(&mut self, len: usize, data: usize, dest: Dest) -> Result<(), Error> {
         let Some(w) = self.writes.clone() else {
             return Err(refusal());
         };
@@ -875,23 +926,21 @@ impl<P: Platform> FileSink<P> {
             self.stage = Some(buf);
             return Err(refusal());
         }
-        let file = if info_file { &self.info } else { &self.file };
-        let Some(file) = file.as_ref() else {
+        let Some((file, at)) = self.place(dest) else {
             self.stage = Some(buf);
             return Err(refusal());
         };
-        let sum = if info_file {
-            Sum::None
-        } else {
-            Sum::Ready(Parts {
+        let sum = match dest {
+            Dest::Info | Dest::Head(_) => Sum::None,
+            Dest::Region => Sum::Ready(Parts {
                 cut: self.stage_cut.min(data),
                 len: data,
                 head: self.stage_head,
                 tail: self.stage_tail,
-            })
+            }),
         };
         w.borrow_mut()
-            .submit(file, self.at, buf, charge, None, sum)?;
+            .submit((file, at), self.at, buf, charge, None, sum)?;
         self.at += len as u64;
         self.stage_head = 0;
         self.stage_tail = 0;
@@ -908,6 +957,29 @@ impl<P: Platform> FileSink<P> {
             }
         };
         self.failure_of(&w)
+    }
+
+    /// The file and the offset in it for the next write of `dest`.
+    fn place(&self, dest: Dest) -> Option<(&P::File, u64)> {
+        match (dest, &self.lanes) {
+            (Dest::Info, _) => Some((self.info.as_ref()?, self.at)),
+            (Dest::Head(i), l) => Some((l.as_ref()?.files.get(i)?, self.at)),
+            (Dest::Region, None) => Some((self.file.as_ref()?, self.at)),
+            (Dest::Region, Some(l)) => {
+                let at = l.region.as_ref()?.at(self.at)?;
+                Some((l.files.get(at.lane)?, at.offset))
+            }
+        }
+    }
+
+    /// The bytes from the region's `offset` that are in one piece in one
+    /// file: to its stripe's end when it is striped.
+    fn room(&self, offset: u64) -> usize {
+        let Some(l) = &self.lanes else {
+            return usize::MAX;
+        };
+        let at = l.region.as_ref().and_then(|r| r.at(offset));
+        at.map_or(0, |a| usize::try_from(a.left).unwrap_or(usize::MAX))
     }
 
     /// Admits one write by the call's record (none when unpaced), with no
@@ -970,8 +1042,8 @@ impl<P: Platform> FileSink<P> {
     /// Whether `c` may be written from its own buffer (see the module's
     /// "Writes"): no gathered write due, the stage empty or ending on a
     /// block, its bytes from its buffer's start, whole blocks, at most the
-    /// call's piece, and its buffer aligned for the target. Whether the stream can spare it is
-    /// [`Self::accept`]'s to check, after collecting what has completed.
+    /// call's piece, all of it in one stripe, and its buffer aligned for the
+    /// target. Whether the stream can spare it is [`Self::accept`]'s to check, after collecting what has completed.
     fn direct_ok(&self, c: &Chunk) -> bool {
         let bytes = c.bytes();
         let (n, block) = (bytes.len(), self.block as usize);
@@ -981,6 +1053,7 @@ impl<P: Platform> FileSink<P> {
             && n > 0
             && n % block == 0
             && n <= self.base
+            && n <= self.room(self.at + self.fill as u64)
             && (bytes.as_ptr() as usize) % self.align == 0
             && self.next_len() == self.base
     }
@@ -991,7 +1064,7 @@ impl<P: Platform> FileSink<P> {
     /// the sink's writes in flight are never fewer than staging allows.
     fn accept(&mut self, mut chunk: Chunk) -> Result<(), Error> {
         if !self.direct_ok(&chunk) {
-            return self.stage_bytes(chunk.bytes(), false);
+            return self.stage_bytes(chunk.bytes(), Dest::Region);
         }
         let Some(w) = self.writes.clone() else {
             return Err(refusal());
@@ -999,19 +1072,19 @@ impl<P: Platform> FileSink<P> {
         // The chunks of writes completed back to the stream first.
         w.borrow_mut().reap();
         if chunk.stream_lent() >= self.lend {
-            return self.stage_bytes(chunk.bytes(), false);
+            return self.stage_bytes(chunk.bytes(), Dest::Region);
         }
         // What is staged first (whole blocks: no padding written).
-        self.drain_stage(false)?;
+        self.drain_stage(Dest::Region)?;
         self.failure_of(&w)?;
         self.make_room(&w)?;
         let charge = self.admit_write(&w)?;
         let len = chunk.bytes().len();
         let Some(buf) = chunk.take_buf() else {
             drop(charge);
-            return self.stage_bytes(chunk.bytes(), false);
+            return self.stage_bytes(chunk.bytes(), Dest::Region);
         };
-        let Some(file) = self.file.as_ref() else {
+        let Some((file, at)) = self.place(Dest::Region) else {
             chunk.restore(buf);
             return Err(refusal());
         };
@@ -1020,7 +1093,7 @@ impl<P: Platform> FileSink<P> {
             len,
         };
         w.borrow_mut()
-            .submit(file, self.at, buf, charge, Some(chunk), sum)?;
+            .submit((file, at), self.at, buf, charge, Some(chunk), sum)?;
         self.at += len as u64;
         self.direct_writes += 1;
         self.failure_of(&w)
@@ -1093,7 +1166,7 @@ impl<P: Platform> FileSink<P> {
 
     /// Writes what the staging buffer holds, its last block padded with
     /// zeros.
-    fn drain_stage(&mut self, info_file: bool) -> Result<(), Error> {
+    fn drain_stage(&mut self, dest: Dest) -> Result<(), Error> {
         if self.fill == 0 {
             return Ok(());
         }
@@ -1102,7 +1175,7 @@ impl<P: Platform> FileSink<P> {
         if let Some(b) = self.stage.as_mut() {
             zero_tail(&mut b.as_mut_capacity()[self.fill..len]);
         }
-        self.write_stage(len, self.fill, info_file)?;
+        self.write_stage(len, self.fill, dest)?;
         self.fill = 0;
         Ok(())
     }
@@ -1111,15 +1184,21 @@ impl<P: Platform> FileSink<P> {
     /// A data file's bytes are summed into the stage's parts from `bytes`
     /// themselves, a slice at a time just before its copy (so the copy
     /// reads it from cache), never from the copy (D-180).
-    fn stage_bytes(&mut self, mut bytes: &[u8], info_file: bool) -> Result<(), Error> {
+    fn stage_bytes(&mut self, mut bytes: &[u8], dest: Dest) -> Result<(), Error> {
         /// Summed and copied a slice at a time: small enough to stay in
         /// a core's L1 and L2 between the two.
         const SLICE: usize = 32 << 10;
         while !bytes.is_empty() {
             if self.fill == 0 {
-                // A new stage: its length, and where the span it starts in
-                // ends.
+                // A new stage: its length, within one stripe, and where the
+                // span it starts in ends.
                 self.limit = self.next_len();
+                if dest == Dest::Region {
+                    self.limit = self.limit.min(self.room(self.at));
+                }
+                if self.limit == 0 {
+                    return Err(refusal());
+                }
                 self.stage_cut = span_cut(self.at, self.limit);
             }
             let Some(b) = self.stage.as_mut() else {
@@ -1130,7 +1209,7 @@ impl<P: Platform> FileSink<P> {
             };
             let n = bytes.len().min(self.limit - self.fill).min(SLICE);
             let src = &bytes[..n];
-            if !info_file {
+            if dest == Dest::Region {
                 let (h, t) = src.split_at(self.stage_cut.saturating_sub(self.fill).min(n));
                 self.stage_head = crc32c_append(self.stage_head, h);
                 self.stage_tail = crc32c_append(self.stage_tail, t);
@@ -1139,7 +1218,7 @@ impl<P: Platform> FileSink<P> {
             self.fill += n;
             bytes = &bytes[n..];
             if self.fill == self.limit {
-                self.write_stage(self.limit, self.limit, info_file)?;
+                self.write_stage(self.limit, self.limit, dest)?;
                 self.fill = 0;
             }
         }
@@ -1216,7 +1295,13 @@ impl<P: Platform> FileSink<P> {
         self.base = (piece as u64).max(self.block).next_power_of_two().min(SPAN) as usize;
         // Writes past the valid data length are performed one at a time
         // there, whatever is in flight (D-211).
-        self.gathers = matches!(ev.fs.kind, FsKind::Ntfs | FsKind::Refs);
+        let in_turn = matches!(ev.fs.kind, FsKind::Ntfs | FsKind::Refs);
+        // Striped, its files' writes overlap instead (D-217), and a write
+        // stays in one stripe.
+        self.gathers = in_turn && self.opts.lanes == 0;
+        if self.opts.lanes > 0 {
+            self.base = self.base.min(1 << exportlanes::STRIPE_LOG2);
+        }
         self.piece = if self.gathers {
             SPAN as usize
         } else {
@@ -1265,7 +1350,14 @@ impl<P: Platform> FileSink<P> {
                     .with_depth(DEPTH as u32)
                     .with_parallel(true)
                     .with_pool_threads(self.opts.store.submit_pool_threads)
-                    .with_owner(crate::submitter::bulk_owner(&ev)),
+                    // Striped where a write past a file's valid data
+                    // blocks inside its submit: on the worker threads, one
+                    // on each file.
+                    .with_owner(if in_turn && self.opts.lanes > 0 {
+                        Owner::Pool
+                    } else {
+                        crate::submitter::bulk_owner(&ev)
+                    }),
             )
             .map_err(|raw| io(Op::Queue, raw))?;
         let writes = Rc::new(RefCell::new(Writes::new(queue, free)));
@@ -1277,6 +1369,85 @@ impl<P: Platform> FileSink<P> {
         self.writes = Some(writes);
         self.info = Some(info);
         self.header = Some(header.clone());
+        if self.opts.lanes > 0 {
+            self.make_lanes()?;
+        }
+        Ok(())
+    }
+
+    /// Makes the lanes' files, each with its head written (flushed with the
+    /// first regions, before anything counts on them).
+    fn make_lanes(&mut self) -> Result<(), Error> {
+        let mut id = crate::store::random_uuid();
+        if id == [0; 16] {
+            id[0] = 1;
+        }
+        let shape = Shape {
+            id,
+            count: u16::try_from(self.opts.lanes).map_err(|_| refusal())?,
+            stripe_log2: exportlanes::STRIPE_LOG2,
+            align_log2: self.block.trailing_zeros() as u8,
+        };
+        let log2 = self.header.as_ref().map_or(0, |h| h.block_size);
+        shape
+            .check(log2.trailing_zeros() as u8)
+            .map_err(|_| refusal())?;
+        self.lanes = Some(Lanes {
+            files: Vec::with_capacity(self.opts.lanes),
+            dirty: vec![true; self.opts.lanes],
+            cursor: Cursor::new(shape),
+            region: None,
+        });
+        for (i, lane) in (0..shape.count).enumerate() {
+            let file = self
+                .platform
+                .create_file(&self.dir, &file_name(&lane_name(i))?)
+                .map_err(|raw| io(Op::Create, raw))?;
+            self.platform
+                .allocate(&file, LANE_HEAD as u64)
+                .map_err(|raw| io(Op::Allocate, raw))?;
+            if let Some(l) = &mut self.lanes {
+                l.files.push(file);
+            }
+            self.start_file();
+            self.stage_bytes(&exportlanes::encode_head(&shape, lane), Dest::Head(i))?;
+            self.drain_stage(Dest::Head(i))?;
+            self.settle_writes()?;
+        }
+        Ok(())
+    }
+
+    /// Places a region of `len` bytes on the lanes, its room allocated in
+    /// each that gets a stripe of it.
+    fn place_region(&mut self, len: u64) -> Result<(), Error> {
+        let Some(l) = &mut self.lanes else {
+            return Err(refusal());
+        };
+        let before = l.cursor;
+        l.region = Some(l.cursor.place(len).map_err(|_| refusal())?);
+        let ends = l.cursor.ends().iter().zip(before.ends());
+        for (i, (&end, _)) in ends.enumerate().filter(|(_, (a, b))| a != b) {
+            l.dirty[i] = true;
+            self.platform
+                .allocate(&l.files[i], LANE_HEAD as u64 + end)
+                .map_err(|raw| io(Op::Allocate, raw))?;
+        }
+        Ok(())
+    }
+
+    /// Cuts each lane to its length, for the flush that follows (what it
+    /// allocated already ends there; one made longer by its file system is
+    /// refused by the import).
+    fn cut_lanes(&mut self) -> Result<(), Error> {
+        let Some(l) = &mut self.lanes else {
+            return Ok(());
+        };
+        for (i, &end) in l.cursor.ends().iter().enumerate() {
+            l.dirty[i] = true;
+            self.platform
+                .set_len(&l.files[i], LANE_HEAD as u64 + end)
+                .map_err(|raw| io(Op::Allocate, raw))?;
+        }
         Ok(())
     }
 
@@ -1290,6 +1461,13 @@ impl<P: Platform> FileSink<P> {
         let Some(record) = info.to_record() else {
             return Err(refusal());
         };
+        if self.lanes.is_some() {
+            self.place_region(info.stream_len())?;
+            self.charged = charged;
+            self.cur = Some(record);
+            self.start_file();
+            return Ok(());
+        }
         let name = file_name(&data_name(self.index))?;
         let file = self
             .platform
@@ -1319,7 +1497,7 @@ impl<P: Platform> FileSink<P> {
     }
 
     fn end_run(&mut self, declared: u64) -> Result<(), Error> {
-        self.drain_stage(false)?;
+        self.drain_stage(Dest::Region)?;
         self.settle_writes()?;
         // Every write done and joined: the spans must cover the region's
         // bytes exactly.
@@ -1333,12 +1511,18 @@ impl<P: Platform> FileSink<P> {
                 ErrorContext::default(),
             ));
         }
-        let (Some(file), Some(record)) = (self.file.take(), self.cur.take()) else {
+        let file = self.file.take();
+        let Some(record) = self.cur.take() else {
             return Err(refusal());
         };
-        self.platform
-            .set_len(&file, declared)
-            .map_err(|raw| io(Op::Allocate, raw))?;
+        match (&file, &self.lanes) {
+            (Some(f), None) => self
+                .platform
+                .set_len(f, declared)
+                .map_err(|raw| io(Op::Allocate, raw))?,
+            (None, Some(_)) => {}
+            _ => return Err(refusal()),
+        }
         self.done.push((record, spans));
         self.index += 1;
         // Its flush waits for a batch (D-190).
@@ -1354,17 +1538,34 @@ impl<P: Platform> FileSink<P> {
         Ok(())
     }
 
-    /// Flushes every region file waiting for its sync, then the directory
-    /// (their names durable too), and tells the export's call every region
-    /// ended so far is written: a region counts as exported only then.
+    /// Flushes every region file waiting for its sync (striped: every lane
+    /// written since its last flush), then the directory (their names
+    /// durable too), and tells the export's call every region ended so far
+    /// is written: a region counts as exported only then.
     fn sync_regions(&mut self) -> Result<(), Error> {
-        if self.unsynced.is_empty() {
+        let lanes = self
+            .lanes
+            .as_ref()
+            .is_some_and(|l| l.dirty.iter().any(|&d| d));
+        if self.unsynced.is_empty() && !lanes {
             return Ok(());
         }
         for (f, _) in &self.unsynced {
-            self.platform
-                .flush_all(f)
-                .map_err(|raw| io(Op::FlushAll, raw))?;
+            if let Some(f) = f {
+                self.platform
+                    .flush_all(f)
+                    .map_err(|raw| io(Op::FlushAll, raw))?;
+            }
+        }
+        if let Some(l) = &mut self.lanes {
+            for (f, dirty) in l.files.iter().zip(&mut l.dirty) {
+                if *dirty {
+                    self.platform
+                        .flush_all(f)
+                        .map_err(|raw| io(Op::FlushAll, raw))?;
+                    *dirty = false;
+                }
+            }
         }
         self.sync_dir()?;
         for (_, at) in self.unsynced.drain(..) {
@@ -1385,6 +1586,7 @@ impl<P: Platform> FileSink<P> {
         // Every data file and its name durable before `regions.info` is
         // written: a `regions.info` that decodes never names a region that
         // is not whole.
+        self.cut_lanes()?;
         self.sync_regions()?;
         let facts = &header.facts;
         let omitted: Vec<u64> = facts.omitted.iter().map(|id| id.get()).collect();
@@ -1416,21 +1618,34 @@ impl<P: Platform> FileSink<P> {
             &regions,
         )
         .ok_or_else(refusal)?;
-        let mut bytes = vec![0u8; len];
-        let n = exportinfo::encode(
-            &h,
-            &omitted_sorted,
-            &facts.lost_pages,
-            &facts.stale_pages,
-            &verified,
-            &regions,
-            &mut bytes,
-        )
+        let lanes = self.lanes.as_ref().map(|l| l.cursor.lanes());
+        let mut bytes = vec![0u8; len + lanes.as_ref().map_or(0, exportlanes::Lanes::section_len)];
+        let n = match &lanes {
+            Some(l) => exportinfo::encode_lanes(
+                &h,
+                l,
+                &omitted_sorted,
+                &facts.lost_pages,
+                &facts.stale_pages,
+                &verified,
+                &regions,
+                &mut bytes,
+            ),
+            None => exportinfo::encode(
+                &h,
+                &omitted_sorted,
+                &facts.lost_pages,
+                &facts.stale_pages,
+                &verified,
+                &regions,
+                &mut bytes,
+            ),
+        }
         .map_err(|_| refusal())?;
         drop(regions);
         self.start_file();
-        self.stage_bytes(&bytes[..n], true)?;
-        self.drain_stage(true)?;
+        self.stage_bytes(&bytes[..n], Dest::Info)?;
+        self.drain_stage(Dest::Info)?;
         self.settle_writes()?;
         let Some(info) = self.info.take() else {
             return Err(refusal());
@@ -2520,14 +2735,19 @@ mod tests {
     fn test_a_failed_wait_inside_an_admission_is_the_sink_s_failure() {
         let mut t = begun_in_flight(3120);
         let piece = t.sink.piece;
-        t.sink.stage_bytes(&vec![7u8; 2 * piece], false).unwrap();
+        t.sink
+            .stage_bytes(&vec![7u8; 2 * piece], Dest::Region)
+            .unwrap();
         assert_eq!(t.sink.writes.as_ref().unwrap().borrow().pending.len(), 2);
         let held = hold_the_rest(&t.pace);
         t.p.with_world(|w| {
             let n = w.waits();
             w.faults_mut().fail_wait = Some((n + 1, 5));
         });
-        let e = t.sink.stage_bytes(&vec![7u8; piece], false).unwrap_err();
+        let e = t
+            .sink
+            .stage_bytes(&vec![7u8; piece], Dest::Region)
+            .unwrap_err();
         drop(held);
         assert!(matches!(e, Error::Io { op: Op::Write, .. }), "{e:?}");
         assert!(!t.sink.admit_failed);
@@ -2549,13 +2769,18 @@ mod tests {
             let n = w.writes();
             w.faults_mut().fail_write = Some(n + 1);
         });
-        t.sink.stage_bytes(&vec![7u8; 2 * piece], false).unwrap();
+        t.sink
+            .stage_bytes(&vec![7u8; 2 * piece], Dest::Region)
+            .unwrap();
         let held = hold_the_rest(&t.pace);
         t.p.with_world(|w| {
             let n = w.write_submits();
             w.faults_mut().fail_submit = Some((n + 1, 28));
         });
-        let e = t.sink.stage_bytes(&vec![7u8; piece], false).unwrap_err();
+        let e = t
+            .sink
+            .stage_bytes(&vec![7u8; piece], Dest::Region)
+            .unwrap_err();
         drop(held);
         match e {
             Error::Io {
@@ -2572,7 +2797,9 @@ mod tests {
     fn test_a_failed_sink_holds_no_piece() {
         let mut t = begun_in_flight(3124);
         let piece = t.sink.piece;
-        t.sink.stage_bytes(&vec![7u8; 2 * piece], false).unwrap();
+        t.sink
+            .stage_bytes(&vec![7u8; 2 * piece], Dest::Region)
+            .unwrap();
         assert_eq!(t.pace.held_here(), 2);
         let _shown = t.sink.refuse(0);
         assert_eq!(t.pace.held_here(), 0);
@@ -2584,7 +2811,9 @@ mod tests {
     fn test_a_dropped_sink_completes_its_writes_in_flight() {
         let mut t = begun_in_flight(3126);
         let piece = t.sink.piece;
-        t.sink.stage_bytes(&vec![7u8; 2 * piece], false).unwrap();
+        t.sink
+            .stage_bytes(&vec![7u8; 2 * piece], Dest::Region)
+            .unwrap();
         let before = t.p.with_world(|w| w.writes());
         let InFlight { p, sink, .. } = t;
         drop(sink);
@@ -2611,7 +2840,8 @@ mod tests {
         for i in 0..3u64 {
             let mut b = pool.take(4096).unwrap();
             assert!(b.set_len(4096));
-            w.submit(&f, i * 4096, b, None, None, Sum::None).unwrap();
+            w.submit((&f, i * 4096), i * 4096, b, None, None, Sum::None)
+                .unwrap();
         }
         w.wait_all().unwrap();
         assert_eq!(w.done_to, 4096);
@@ -2645,7 +2875,7 @@ mod tests {
         for at in [0u64, 8192, 12288] {
             let mut b = pool.take(4096).unwrap();
             assert!(b.set_len(4096));
-            w.submit(&f, at, b, None, None, Sum::None).unwrap();
+            w.submit((&f, at), at, b, None, None, Sum::None).unwrap();
         }
         w.wait_all().unwrap();
         assert_eq!(w.done_to, 4096);
@@ -2709,7 +2939,9 @@ mod tests {
             assert!(held.len() < 1024, "an admission that never refuses");
         }
         let piece = sink.piece;
-        let e = sink.stage_bytes(&vec![7u8; piece], false).unwrap_err();
+        let e = sink
+            .stage_bytes(&vec![7u8; piece], Dest::Region)
+            .unwrap_err();
         assert!(sink.admit_failed);
         let at = sink.at;
         let _shown = sink.fail(e, at);

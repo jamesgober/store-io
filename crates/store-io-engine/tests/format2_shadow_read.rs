@@ -273,6 +273,60 @@ fn test_a_data_page_failing_its_crc_is_corruption_never_the_bytes() {
     assert_eq!(read(&snap, 2).unwrap(), data(2, 1), "the other page reads");
 }
 
+/// A page of the region's own, whole and right in itself but of an older
+/// version or of another place, where a newer one belongs (what a file system
+/// that loses its journal, or a device that loses a write, can leave): never
+/// the bytes, before or after a new open. The newest version then either
+/// refuses the page, or is given up with the loss reported.
+#[test]
+fn test_an_older_or_misplaced_page_of_ours_is_never_served_as_current() {
+    // (from, to): what version 2 wrote at `to` is `from`'s page.
+    let cases = [
+        ("data of version 1", 0, 4),
+        ("data of another logical page", 5, 4),
+        ("the map page of version 1", 2, 6),
+        ("the directory page of version 1", 3, 7),
+        ("a map page as data", 6, 4),
+        ("data as the map page", 4, 6),
+    ];
+    for (n, (what, from, to)) in cases.into_iter().enumerate() {
+        let p = fresh(1220 + n as u64);
+        let s = provisioned(&p);
+        let t = write_tree(&p, &s, 2, &[(0, 4), (2, 5)], &[6, 7]);
+        write_root(&p, &s, 0, &root(SlotIndex::A, 3, 2, false, &t.dirs));
+        let swap = |p: &SimPlatform| {
+            let page = media(p)[s.page_at(from) as usize..][..B as usize].to_vec();
+            put(p, s.page_at(to), &page);
+        };
+        // Under an open store.
+        let st = open(&p);
+        let r = st.shadow_region("sh").unwrap();
+        let snap = r.snapshot().unwrap();
+        assert_eq!(snap.version(), 2, "{what}");
+        swap(&p);
+        let e = read(&snap, 0).unwrap_err();
+        assert!(matches!(e, Error::Corruption { .. }), "{what}: {e:?}");
+        drop((snap, r, st));
+        // Before the open.
+        let st = open(&p);
+        let r = match st.shadow_region("sh") {
+            Err(e) => {
+                assert!(matches!(e, Error::Corruption { .. }), "{what}: {e:?}");
+                continue;
+            }
+            Ok(r) => r,
+        };
+        let snap = r.snapshot().unwrap();
+        match read(&snap, 0) {
+            Err(e) => assert!(matches!(e, Error::Corruption { .. }), "{what}: {e:?}"),
+            Ok(b) => {
+                assert_eq!((snap.version(), b), (1, data(0, 1)), "{what}");
+                assert!(r.rollback().is_some(), "{what}: the loss is not said");
+            }
+        }
+    }
+}
+
 /// A map page or directory page failing its checks fails every page it
 /// names, with the range of those pages; read before, its checked bytes
 /// serve from the cache.

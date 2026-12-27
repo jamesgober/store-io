@@ -1,0 +1,25 @@
+# =============================================================================
+#  store-io power-cut rig (standalone workspace, never published)
+# =============================================================================
+# The programs that cut a drive's power while store-io writes to it, and the
+# judge that says afterwards whether anything acknowledged is missing. Not a
+# member of the root workspace: it has its own lock file, and depends on the
+# store-io crates by path.
+[package]
+name         = "store-io-rig"
+version      = "0.0.0"
+edition      = "2024"
+rust-version = "1.85"
+publish      = false
+description  = "Power-cut rig for store-io: the writer, the log and the judge."
+license      = "Apache-2.0 OR MIT"
+
+[workspace]
+
+[dependencies]
+store-io-core     = { path = "../crates/store-io-core" }
+store-io-engine   = { path = "../crates/store-io-engine" }
+store-io-platform = { path = "../crates/store-io-platform" }
+
+[dev-dependencies]
+store-io-sim = { path = "../crates/store-io-sim" }

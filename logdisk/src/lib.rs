@@ -6,8 +6,8 @@
 //! `dm-log-writes`, which the crash replay (`tests/crash.rs`) reads.
 //!
 //! The disk has a write cache and says so: a write is durable once a flush
-//! ended that was sent after the write was answered, or at once if it asked
-//! for that itself (FUA). Commands are performed one at a time. So the log's
+//! ended that was sent after the write was answered, or was
+//! answered itself, if it asked to be durable (FUA). Commands are performed one at a time. So the log's
 //! order is one the initiator allowed. Unlike `dm-log-writes`, the log also
 //! says when the cache took a write ([`disk::HELD`]): what it held at any
 //! point is what a power cut there might have lost, or kept.

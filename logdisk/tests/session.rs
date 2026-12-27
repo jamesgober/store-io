@@ -4,7 +4,7 @@ use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
 
-use store_io_logdisk::disk::{Disk, FLUSH, FUA, HELD, MAGIC, MARK, SECTOR};
+use store_io_logdisk::disk::{Disk, FLUSH, FUA, HELD, LEFT, MAGIC, MARK, SECTOR};
 use store_io_logdisk::iscsi::{Pdu, Target, serve};
 
 const NAME: &str = "iqn.test:disk";
@@ -205,9 +205,10 @@ fn test_a_session_writes_reads_and_leaves_its_log() {
     assert_eq!(
         entries(&log),
         [
+            (9, 1, HELD | FUA, name("")),
             (9, 1, FUA, name("")),
             (256, 6144, HELD, name("")),
-            (0, 0, FLUSH, name("")),
+            (0, 0, FLUSH | LEFT, name("")),
             (256, 6144, 0, name("")),
             (0, 0, FLUSH, name("")),
             (0, 0, MARK, name("the end")),

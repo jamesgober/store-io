@@ -134,6 +134,9 @@ fn capacity(disk: &Disk) -> Vec<u8> {
 /// `answered`: how many writes the initiator knew to be over when it sent
 /// the command, all that a flush covers.
 pub fn perform(disk: &mut Disk, serial: &str, cdb: &[u8; 16], data: &[u8], answered: u64) -> Reply {
+    if disk.settle(answered).is_err() {
+        return FAILED;
+    }
     match cdb[0] {
         // Is it ready, start or stop it, reserve or release it.
         0x00 | 0x1B | 0x16 | 0x17 | 0x56 | 0x57 => DONE,

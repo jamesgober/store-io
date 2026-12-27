@@ -202,7 +202,9 @@ Exit criteria:
 
 Also ReFS block cloning on Windows (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`: Windows `clone_range`, its sharing read and unshare), moved here from 0.6.2.
 
-**0.8.0 released 2026-12-27** (`docs/release/v0.8.0.md`): a call that says whether a copy is complete (`check_copy`, `store-io check`), and a refusal of its own for a file Windows denies access to. Passthrough and ReFS cloning follow in later 0.8 releases.
+**0.8.0 released 2026-12-27** (`docs/release/v0.8.0.md`): a call that says whether a copy is complete (`check_copy`, `store-io check`), and a refusal of its own for a file Windows denies access to. Passthrough and ReFS cloning follow in a later release.
+
+**0.8.1 released 2026-12-27** (`docs/release/v0.8.1.md`): on Windows, a `remove` that meets the end of another remove of the same file answers `NotFound`, where 0.8.0 could answer `AccessDenied`.
 
 Not kept: an export written to several files at once. Built and measured on NTFS (2026-12-27, a consumer NVMe drive, 10 alternated rounds of 256 MiB): over two files it moved 1.20 times what one file does (the median of the rounds' ratios, 0.31 to 1.71), over 4, 8 and 16 files less. That is too little for a second backup format. The export's own way from read to write is the next place to look.
 

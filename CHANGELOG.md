@@ -11,6 +11,18 @@
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-27
+
+### Fixed
+
+- Windows: `Directory::remove` could return `NotWritten(AccessDenied)` for
+  a file another handle or process had just removed: rarely, under load,
+  the open meets the file in the instant its delete ends. It returns
+  `NotFound`, as documented. Nothing was changed or lost by it, and a
+  second call gave the right answer. Every open of a file by name now looks
+  the name up again there, up to 16 times in all and without waiting; a
+  file that really refuses access is still reported at once as `AccessDenied`.
+
 ## [0.8.0] - 2026-12-27
 
 ### Added
@@ -3784,7 +3796,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/jamesgober/store-io/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/jamesgober/store-io/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/jamesgober/store-io/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/jamesgober/store-io/compare/v0.6.8...v0.7.0

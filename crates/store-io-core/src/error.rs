@@ -234,8 +234,9 @@ pub enum NotWrittenCause {
     /// There is no store here because a crash cut a swap into this place
     /// short, between the two steps in which NTFS renames over a file. The
     /// new store is whole, in the copy's directory: run the swap again
-    /// (`swap_into(copy, store)`), which finishes it. Nothing was opened or
-    /// created. The copy is the only store there is now: do not remove it.
+    /// (`swap_into(copy, store)`), which finishes it. `swap_into` answers it
+    /// for another copy, or another copy's report, than the one that swap
+    /// was of. Nothing was opened, created or moved. The copy is the only store there is now: do not remove it.
     /// To leave it where it is and give this place up, delete the file
     /// `store.sio.swapping` here.
     SwapUnfinished,
@@ -313,7 +314,7 @@ impl fmt::Display for NotWrittenCause {
                 "the two stores are the wrong way round: the first is a copy made from the second (give the store it was made from first, then the copy)"
             }
             Self::SwapUnfinished => {
-                "a crash cut a swap into this place short: run the swap again to finish it (the copy is the only store now: keep it)"
+                "a crash cut a swap into this place short: run the swap again with the same copy to finish it (that copy is the only store now: keep it)"
             }
             Self::SourceChanged => {
                 "the source or its copy changed since the copy was made: remove the copy and its stamp, and copy again"

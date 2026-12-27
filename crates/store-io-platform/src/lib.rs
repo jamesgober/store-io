@@ -770,14 +770,14 @@ pub trait Platform: Send + Sync + 'static {
         false
     }
 
-    /// The names in `dir` that end in `suffix`, where
-    /// [`Self::replaces_in_steps`] holds: what a crash left to finish.
-    /// None by default.
+    /// The names in `dir` that contain `part` (plain ASCII, no wildcard),
+    /// where [`Self::replaces_in_steps`] holds: what a crash may have left
+    /// to finish. None by default.
     ///
     /// # Errors
     ///
     /// The OS error of reading the directory.
-    fn names_ending_in(&self, _dir: &Self::Dir, _suffix: &str) -> RawResult<Vec<FileName>> {
+    fn names_containing(&self, _dir: &Self::Dir, _part: &str) -> RawResult<Vec<FileName>> {
         Ok(Vec::new())
     }
 

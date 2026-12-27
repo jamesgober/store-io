@@ -22,7 +22,7 @@
 use std::path::Path;
 
 use crate::directory::unchanged;
-use store_io_core::errno::{is_already_exists, is_cross_device, is_name_busy, is_not_found};
+use store_io_core::errno::{is_cross_device, is_name_busy, is_not_found};
 use store_io_core::error::{Capability, Error, ErrorContext, Named, NotWrittenCause, Op};
 use store_io_format::stamp::{self, Losses, OtherSlot, SourceStamp};
 use store_io_platform::{FileIdentity, FileMode, FileName, IoOp, Platform, QueueConfig};
@@ -33,17 +33,17 @@ use crate::exec::{LaneMark, Ran, owned_lane, run};
 use crate::layout::Layout;
 use crate::open::{Found, find_volume, locked_container, not_found_or};
 use crate::store::{CONTAINER, corrupt, io, make_pool};
-use crate::target::lock_file;
+use crate::target::{lock_file, write_small};
 
 /// The file in a source's directory whose exclusive lock serializes swaps
 /// into it.
 pub const SWAP_LOCK: &str = "store.sio.swap-lock";
 
-/// The empty file in a source's directory that says, where no store is
-/// beside it, that a crash cut a swap into that place short: its rename made
-/// in steps ([`Platform::replaces_in_steps`]), the old store's name gone and
-/// the copy, checked and whole, still under its own. Beside a store it means
-/// nothing.
+/// The file in a source's directory that says, where no store is beside it,
+/// that a crash cut a swap into that place short: its rename made in steps
+/// ([`Platform::replaces_in_steps`]), the old store's name gone and the
+/// copy, whole, still under its own. It holds that copy's stamp, so that no
+/// other copy takes the place. Beside a store it means nothing.
 pub const SWAPPING: &str = "store.sio.swapping";
 
 /// What [`swap_into`] did.
@@ -96,7 +96,8 @@ impl SwapOptions {
 ///
 /// Refused before anything moves if either store changed since the copy
 /// was made: the source written (a writable open rewrites its volume
-/// record), another file under its name, the copy opened for writing; and
+/// record), another file under its name, the copy opened for writing (but
+/// not once a crash cut the rename: below); and
 /// a source whose other volume slot is damaged, which could hide a writer
 /// (`docs/FORMAT.md` Part IV: open it for writing once, remove the copy
 /// and its stamp, and copy again).
@@ -111,7 +112,9 @@ impl SwapOptions {
 /// Windows NTFS renames over a file in two steps, and a crash between them
 /// leaves no store in `store` and the copy, whole, in `copy`: until the
 /// swap is run again, opening or creating a store there is refused as
-/// `NotWritten(SwapUnfinished)`.
+/// `NotWritten(SwapUnfinished)`. The copy is the only store then: do not
+/// remove it. The swap run again puts it in place, also if it was written to
+/// since, and refuses every other copy with the same error.
 ///
 /// # Errors
 ///
@@ -167,10 +170,25 @@ pub fn swap_into<P: Platform>(
     if identity_at(p, &sdir, &stamp_name)? == identity_at(p, &cdir, &stamp_name)? {
         return Err(refused(NotWrittenCause::InvalidOptions));
     }
-    if let Some(r) = expect {
-        if r.stamp != stamp {
-            return Err(refused(NotWrittenCause::SourceChanged));
-        }
+    // Between the steps of a rename: the copy it was of, by its stamp. Any
+    // other is refused, and with the one error that asks for no removal,
+    // for that copy is the only store there is.
+    let cut = match identity_at(p, &sdir, &container)? {
+        None => match read_stamp(p, &sdir, &name(SWAPPING)?) {
+            Err(Error::NotWritten {
+                cause: NotWrittenCause::NoStamp,
+                ..
+            }) => None,
+            mark => Some(mark?),
+        },
+        Some(_) => None,
+    };
+    let other = expect.is_some_and(|r| r.stamp != stamp);
+    if cut.as_ref().is_some_and(|mark| other || *mark != stamp) {
+        return Err(refused(NotWrittenCause::SwapUnfinished));
+    }
+    if other {
+        return Err(refused(NotWrittenCause::SourceChanged));
     }
     if !stamp.losses.is_empty() && !accept_losses {
         return Err(refused(NotWrittenCause::LossyCopy));
@@ -204,7 +222,7 @@ pub fn swap_into<P: Platform>(
             finish(p, &sdir, &cdir, &stamp_name)?;
             return Ok(report(true));
         }
-        (Some(_), None) if identity_at(p, &sdir, &name(SWAPPING)?)?.is_some() => {
+        (Some(_), None) if cut.is_some() => {
             // Between the steps of the rename, after every check of the
             // source: the copy goes to
             // the free name. One written to since too, for it is the only
@@ -212,7 +230,7 @@ pub fn swap_into<P: Platform>(
             let (copy, _copy_held) =
                 locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;
             if read_volume(p, &cdir, &copy)?.volume != stamp.copy_volume {
-                return Err(refused(NotWrittenCause::SourceChanged));
+                return Err(refused(NotWrittenCause::SwapUnfinished));
             }
             rename_in(p, &cdir, &sdir, &container, &copy)?;
             finish(p, &sdir, &cdir, &stamp_name)?;
@@ -253,14 +271,13 @@ pub fn swap_into<P: Platform>(
         return Err(refused(NotWrittenCause::SourceChanged));
     }
 
-    if p.replaces_in_steps() {
-        match p.create_file(&sdir, &name(SWAPPING)?) {
-            Ok(_) => {}
-            Err(raw) if is_already_exists(raw) => {}
-            Err(raw) => return Err(io(Op::Create, raw)),
-        }
-    }
-    if let Err(e) = rename_in(p, &cdir, &sdir, &container, &copy) {
+    let marked = if p.replaces_in_steps() {
+        write_mark(p, &sdir, &source, &stamp)
+    } else {
+        Ok(())
+    };
+    let renamed = marked.and_then(|()| rename_in(p, &cdir, &sdir, &container, &copy));
+    if let Err(e) = renamed {
         if !matches!(e, Error::DurabilityUnknown { .. }) {
             let _beside_a_store = p.unlink(&sdir, &name(SWAPPING)?);
         }
@@ -284,6 +301,25 @@ fn closed_copy<P: Platform>(
         return Err(refused(NotWrittenCause::SourceChanged));
     }
     Ok((copy, copy_held))
+}
+
+/// Leaves [`SWAPPING`] beside `source`, durably, before the rename.
+fn write_mark<P: Platform>(
+    p: &P,
+    sdir: &P::Dir,
+    source: &P::File,
+    stamp: &SourceStamp,
+) -> Result<(), Error> {
+    let ev = p.probe(sdir, source).map_err(|raw| io(Op::Probe, raw))?;
+    let pool = make_pool(&ev, &Layout::v1(12, 12), &StoreOptions::default(), false)?;
+    let bytes = stamp.encode().map_err(|_| corrupt())?;
+    let mark = name(SWAPPING)?;
+    // One of an earlier swap is of another copy.
+    match p.unlink(sdir, &mark) {
+        Err(raw) if !is_not_found(raw) => return Err(io(Op::Unlink, raw)),
+        _ => {}
+    }
+    write_small(p, sdir, &mark, &pool, 4096, &bytes)
 }
 
 /// The copy's container `copy` renamed from `cdir` into `sdir`.

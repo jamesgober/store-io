@@ -134,8 +134,8 @@ impl Platform for WinPlatform {
         true
     }
 
-    fn names_ending_in(&self, dir: &WinDir, suffix: &str) -> RawResult<Vec<FileName>> {
-        dir.names_ending_in(suffix)
+    fn names_containing(&self, dir: &WinDir, part: &str) -> RawResult<Vec<FileName>> {
+        dir.names_containing(part)
     }
 
     fn lock_exclusive(&self, file: &WinFile) -> RawResult<WinLock> {

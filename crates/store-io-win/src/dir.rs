@@ -144,13 +144,13 @@ impl WinDir {
         Ok(empty)
     }
 
-    /// The names that end in `suffix` (plain ASCII, no wildcard).
-    pub(crate) fn names_ending_in(&self, suffix: &str) -> RawResult<Vec<FileName>> {
+    /// The names that contain `part` (plain ASCII, no wildcard).
+    pub(crate) fn names_containing(&self, part: &str) -> RawResult<Vec<FileName>> {
         let mut found = Vec::new();
-        self.each_name(OsStr::new(&format!("*{suffix}")), |name| {
+        self.each_name(OsStr::new(&format!("*{part}*")), |name| {
             // The pattern matches short names (`X~1.SIO`) too.
             if let Ok(name) = String::from_utf16(name) {
-                if name.ends_with(suffix) {
+                if name.contains(part) {
                     found.extend(FileName::new(&name).ok());
                 }
             }

@@ -17,6 +17,20 @@ use store_io_platform::{FileMode, FileName, Platform};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
 const DIR: &str = "/conf";
+/// The name a new `x` has before its rename over the old one. On disk after
+/// a crash: it must stay what it is.
+const READY_X: &str = "x.newn4y5";
+
+fn ready(name: &str) -> String {
+    let code = match name {
+        "x" => "n4y5",
+        "a" => "r784",
+        "b" => "ta0b",
+        "c" => "43nk",
+        n => panic!("no code known for {n}"),
+    };
+    format!("{name}.new{code}")
+}
 
 fn open(p: &SimPlatform) -> Directory<SimPlatform> {
     let o = DirectoryOptions::default().with_create(true);
@@ -89,19 +103,22 @@ fn every_cut_of<T>(
     op: impl Fn(&T) -> Result<(), Error>,
     mut check: impl FnMut(&SimPlatform, bool, &str),
 ) {
-    let (mut k, mut done) = (1, false);
-    while !done {
+    let (mut k, mut cut) = (1, true);
+    while cut {
         let mut kept = 0;
         loop {
             let p = base.fork();
             let d = prepare(&p);
-            let at = Arc::new(AtomicUsize::new(0));
+            let steps = Arc::new(AtomicUsize::new(0));
+            let at = steps.clone();
             p.with_world(|w| {
                 w.set_step_probe(Some(Arc::new(move || {
                     at.fetch_add(1, Ordering::Relaxed) + 1 == k
                 })));
             });
-            done = op(&d).is_ok();
+            let done = op(&d).is_ok();
+            // Not whether it returned `Ok`: an open passes over a cut.
+            cut = steps.load(Ordering::Relaxed) >= k;
             drop(d);
             let all = p.with_world(|w| {
                 w.set_step_probe(None);
@@ -144,7 +161,7 @@ fn test_every_cut_of_a_replace_leaves_the_old_or_the_new() {
 fn leftover(p: &SimPlatform, names: &[&str]) -> bool {
     names
         .iter()
-        .any(|n| there(p, &format!("{n}.sio-new")) || there(p, &format!("{n}.sio-tmp")))
+        .any(|n| there(p, &ready(n)) || there(p, &format!("{n}.sio-tmp")))
 }
 
 /// The next change after any such crash works, and cut again it leaves the
@@ -163,7 +180,7 @@ fn test_a_replace_after_a_cut_one_cut_again() {
     let gap = starts.iter().find(|s| s.1).unwrap();
     let beside = starts
         .iter()
-        .find(|s| !s.1 && there(&s.0, "x.sio-new"))
+        .find(|s| !s.1 && there(&s.0, READY_X))
         .unwrap();
     for (start, in_gap, first) in [gap, beside] {
         let was = if *in_gap { &mid } else { &old };
@@ -215,7 +232,7 @@ fn test_every_cut_of_a_batch_leaves_each_file_old_or_new() {
     assert!(between > 0, "no cut between the two changes of a rename");
 }
 
-/// A world cut in a replace of `x`, with `x.sio-new` there: `gap`, and `x`
+/// A world cut in a replace of `x`, with `x.newn4y5` there: `gap`, and `x`
 /// gone; else beside it.
 fn cut_replace(seed: u64, gap: bool, old: &[u8], new: &[u8]) -> SimPlatform {
     let base = world(seed, &[("x", old)]);
@@ -224,7 +241,7 @@ fn cut_replace(seed: u64, gap: bool, old: &[u8], new: &[u8]) -> SimPlatform {
         &base,
         |d| d.replace("x", new).map(drop),
         |p, _, _| {
-            if there(p, "x.sio-new") && there(p, "x") != gap && found.is_none() {
+            if there(p, READY_X) && there(p, "x") != gap && found.is_none() {
                 found = Some(p.fork());
             }
         },
@@ -252,7 +269,7 @@ fn test_a_removed_file_does_not_come_back() {
                 drop(d);
                 p.with_world(|w| w.crash(&CrashMode::LoseAll));
                 assert_eq!(held(&open(p), "x"), None, "{at}");
-                assert!(!there(p, "x.sio-new"), "{at}");
+                assert!(!there(p, READY_X), "{at}");
             },
         );
     }
@@ -273,29 +290,35 @@ fn test_an_open_finishes_the_rename() {
             |p, _, at| {
                 let d = open(p);
                 assert!(there(p, "x"), "gap {gap}: {at}");
-                assert_eq!(there(p, "x.sio-new"), !gap, "gap {gap}: {at}");
+                assert_eq!(there(p, READY_X), !gap, "gap {gap}: {at}");
                 assert_eq!(held(&d, "x").as_ref(), Some(want), "gap {gap}: {at}");
             },
         );
     }
 }
 
-/// Where a rename over a file is one step, `.sio-new` says nothing: such a
-/// file is somebody's, and no call touches it or takes it for another.
+/// Where a rename over a file is one step, such a name says nothing: the
+/// file is somebody's, and no call touches it or takes it for another, nor
+/// waits for whoever is changing the directory.
 #[test]
 fn test_a_file_of_that_name_is_let_alone_where_a_rename_is_one_step() {
     let p = SimPlatform::new(SimConfig::volatile(9609));
     let d = open(&p);
     let dir = p.open_dir(Path::new(DIR), false).unwrap();
-    let theirs = FileName::new("x.sio-new").unwrap();
+    let theirs = FileName::new(READY_X).unwrap();
     drop(p.create_file(&dir, &theirs).unwrap());
     drop(open(&p));
     assert_eq!(held(&d, "x"), None);
+    let lock = FileName::new(".sio-lock").unwrap();
+    d.replace("y", b"").unwrap();
+    let file = p.open_file(&dir, &lock, FileMode::ReadWrite).unwrap();
+    let other = p.lock_exclusive(&file).unwrap();
     assert!(matches!(d.remove("x"), Err(Error::NotFound { .. })));
+    drop(other);
     d.replace("x", b"1").unwrap();
     d.replace_batch(&[("x", b"2".as_slice())]).unwrap();
     d.remove("x").unwrap();
-    assert!(there(&p, "x.sio-new"));
+    assert!(there(&p, READY_X));
 }
 
 /// While another process is changing the directory: a read finds the file
@@ -354,12 +377,14 @@ fn test_a_refused_rename_leaves_nothing_that_comes_back() {
     assert_eq!(held(&open(&p), "x"), None);
 }
 
-/// The names are the library's own, as the temporary ones are.
+/// The names are the library's own, as the temporary ones are; a name that
+/// only looks like one is anybody's: written, read and listed as any other,
+/// and neither renamed nor removed by a change of the name it starts with.
 #[test]
-fn test_the_name_is_refused_to_a_caller() {
-    let p = world(9608, &[]);
+fn test_only_the_name_itself_is_taken() {
+    let p = world(9608, &[("x", b"old")]);
     let d = open(&p);
-    for n in ["x.sio-new", "x.SIO-NEW"] {
+    for n in [READY_X, "X.NEWN4Y5", "CURRENT.newehp3", "current.newehp3"] {
         let e = d.replace(n, b"1").unwrap_err();
         assert!(
             matches!(
@@ -371,5 +396,26 @@ fn test_the_name_is_refused_to_a_caller() {
             ),
             "{n}: {e:?}"
         );
+    }
+    let theirs = [
+        "x.new",
+        "x.newn4y6",
+        "y.newn4y5",
+        "z.newest",
+        "x.newn4y5.txt",
+    ];
+    for n in theirs {
+        d.replace(n, n.as_bytes()).unwrap();
+    }
+    d.replace("x", b"new").unwrap();
+    d.remove("x").unwrap();
+    drop(d);
+    let d = open(&p);
+    assert_eq!(held(&d, "x"), None);
+    for n in ["y", "z"] {
+        assert!(!there(&p, n), "{n} made out of nothing");
+    }
+    for n in theirs {
+        assert_eq!(held(&d, n).as_deref(), Some(n.as_bytes()), "{n}");
     }
 }

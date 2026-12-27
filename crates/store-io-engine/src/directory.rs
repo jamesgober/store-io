@@ -62,13 +62,40 @@ const CHUNK: usize = 1 << 20;
 /// Suffix of the temporary file a replace writes first.
 const TEMP_SUFFIX: &str = ".sio-tmp";
 
-/// What a file is named between its last write and the rename over the name
-/// it is to have, where the file system makes that rename in steps
-/// ([`Platform::replaces_in_steps`]). It says: whole, and to become that
-/// name. Where the name is gone, a crash fell between the steps, and this
-/// file is the one it names; beside the name it means nothing. As long as
-/// [`TEMP_SUFFIX`] ([`NAME_MAX`]).
-const READY_SUFFIX: &str = ".sio-new";
+/// What stands in every name a file has between its last write and the
+/// rename over the name it is to have, where the file system makes that
+/// rename in steps ([`Platform::replaces_in_steps`]): the name, this, and
+/// [`code`] of the name (`CURRENT.newehp3`). It says: whole, and to become
+/// that name. Where the name is gone, a crash fell between the steps, and
+/// this file is the one it names; beside the name it means nothing. No
+/// longer than [`TEMP_SUFFIX`] with the code ([`NAME_MAX`]).
+///
+/// The code is there so that a file of somebody's own is not taken for one:
+/// one with a name like `notes.newest` has to fit by one chance in a
+/// million.
+const READY_MARK: &str = ".new";
+/// Characters of [`code`].
+const CODE_LEN: usize = 4;
+
+/// The code of the object name `name` in its ready name: 20 bits of the
+/// CRC-32C of the name folded, 5 a character. It is on disk after a crash:
+/// never change it.
+fn code(name: &str) -> String {
+    const DIGITS: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+    let sum = store_io_format::crc32c::crc32c(fold(name).as_bytes());
+    [27, 22, 17, 12]
+        .iter()
+        .map(|&shift| char::from(DIGITS[(sum >> shift) as usize & 31]))
+        .collect()
+}
+
+/// The name that `ready` says its file is to have, if `ready` is a ready
+/// name.
+fn ready_for(ready: &str) -> Option<&str> {
+    let (rest, found) = ready.split_at_checked(ready.len().checked_sub(CODE_LEN)?)?;
+    let name = rest.strip_suffix(READY_MARK)?;
+    (!name.is_empty() && code(name) == found).then_some(name)
+}
 
 /// How often, a millisecond apart, a remove looks again for a ready file
 /// while another holder has the change lock.
@@ -107,7 +134,7 @@ struct Names {
     target: FileName,
     /// `target` and [`TEMP_SUFFIX`].
     temp: FileName,
-    /// `target` and [`READY_SUFFIX`].
+    /// `target`, [`READY_MARK`] and its [`code`].
     ready: FileName,
 }
 
@@ -116,7 +143,7 @@ impl Names {
         Ok(Self {
             target: object_name(name)?,
             temp: name_of(&format!("{name}{TEMP_SUFFIX}"))?,
-            ready: name_of(&format!("{name}{READY_SUFFIX}"))?,
+            ready: name_of(&format!("{name}{READY_MARK}{}", code(name)))?,
         })
     }
 }
@@ -180,8 +207,7 @@ fn object_name(name: &str) -> Result<FileName, Error> {
     // `.\u{200C}`): the directory itself, its parent, or a name Windows
     // trims.
     let trimmed = folded.is_empty() || folded.ends_with(['.', ' ']);
-    let own =
-        folded.ends_with(TEMP_SUFFIX) || folded.ends_with(READY_SUFFIX) || folded == LOCK_NAME;
+    let own = folded.ends_with(TEMP_SUFFIX) || ready_for(&folded).is_some() || folded == LOCK_NAME;
     let too_long = name.len() > NAME_MAX;
     let alias = short_name_shaped(name) || device_name(name);
     if too_long || alias || trimmed || own {
@@ -499,10 +525,10 @@ impl<P: Platform> Directory<P> {
         if self.dir_flush.is_some() || !self.platform.replaces_in_steps() {
             return;
         }
-        let Ok(left) = self.platform.names_ending_in(&self.dir, READY_SUFFIX) else {
+        let Ok(left) = self.platform.names_containing(&self.dir, READY_MARK) else {
             return;
         };
-        if left.is_empty() {
+        if !left.iter().any(|n| ready_for(n.as_str()).is_some()) {
             return;
         }
         let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);
@@ -510,8 +536,7 @@ impl<P: Platform> Directory<P> {
             return;
         };
         for ready in left {
-            let name = ready.as_str().strip_suffix(READY_SUFFIX);
-            let Some(Ok(target)) = name.map(object_name) else {
+            let Some(Ok(target)) = ready_for(ready.as_str()).map(object_name) else {
                 continue;
             };
             if let Ok(file) = self
@@ -704,7 +729,7 @@ impl<P: Platform> Directory<P> {
     /// any crash the file holds exactly the old or exactly the new bytes, and
     /// once this returns, exactly the new ones. (NTFS renames over a file in
     /// two steps, and a crash between them leaves the new file under the name
-    /// `<name>.sio-new` alone: [`Self::open`] gives it its name, and
+    /// `<name>.new????` alone: [`Self::open`] gives it its name, and
     /// [`Self::read`] finds it before that.) One replace runs at a time in
     /// the directory: while another handle or process is replacing, this
     /// fails `Locked` with nothing written (the caller retries). Every
@@ -731,7 +756,7 @@ impl<P: Platform> Directory<P> {
     /// case-insensitive file system compares names (case folded, ignorable
     /// code points dropped), empty, ending in `.` or a space, or the
     /// directory's own `.sio-lock` or a name ending in `.sio-tmp` or
-    /// `.sio-new`.
+    /// the name such a new file has.
     /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
     /// cannot be flushed (found at open; nothing is written).
     /// `NotWritten(TooLarge)` for `data` longer than [`Self::max_object`].
@@ -742,8 +767,7 @@ impl<P: Platform> Directory<P> {
     /// and changed nothing, the new file is removed, and the handle is not
     /// poisoned; replace again. (Where the new file cannot be removed, held
     /// open too, it is `DurabilityUnknown`: it would become the file once
-    /// the old one is gone.) `Io` for a leftover of a crash that cannot be
-    /// finished first; nothing changed. The other has the file open without
+    /// the old one is gone.) The one that holds the name has the file open without
     /// sharing deletes, or it is removing it: a removed name stays until
     /// the remover's handle closes. On any other file system that failure
     /// is `DurabilityUnknown`: one that replaces in steps may have changed
@@ -1112,6 +1136,11 @@ impl<P: Platform> Directory<P> {
     /// other way is not seen until then: a cached read makes no lookup by
     /// name.
     ///
+    /// On Windows, after a crash between the two steps of a replace, it
+    /// reads the new file under its other name ([`Self::replace`]) and
+    /// changes nothing. While another handle removes the name and a third
+    /// replaces it, that can be a file whose replace is then refused.
+    ///
     /// # Errors
     ///
     /// `NotFound`; `Corruption(MediaError)` for an unreadable range;
@@ -1241,7 +1270,7 @@ impl<P: Platform> Directory<P> {
     /// remove, as a read-only one; `DurabilityUnknown` if the unlink or the
     /// directory flush failed (the handle is poisoned); `Poisoned`;
     /// `NotWritten(InvalidName)` as for [`Self::replace`]. A remove takes no
-    /// lock, but for one case: with a `<name>.sio-new` there, left by a
+    /// lock, but for one case: with a `<name>.new????` there, left by a
     /// replace that a crash cut short (Windows), it finishes that first
     /// (`Locked` while another handle or process is changing the directory,
     /// `Io` if it cannot be finished; nothing removed). A replace and a remove of one name racing each other end in

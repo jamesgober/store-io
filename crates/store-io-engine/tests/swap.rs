@@ -679,20 +679,27 @@ fn test_a_swap_cut_between_the_steps_of_its_rename_is_told_and_finished() {
     assert!(between > 0, "no cut between the two changes of the rename");
 }
 
+/// A world as a swap cut between the steps of its rename leaves it: no store
+/// in `DIR`, the mark there, the copy in `TO`.
+fn between_steps(seed: u64) -> SimPlatform {
+    let p = SimPlatform::new(SimConfig {
+        journaled_names: true,
+        ..SimConfig::volatile(seed)
+    });
+    drop(source(&p));
+    copy(&p);
+    write_file(&p, DIR, SWAPPING, &stamp_in(&p).encode().unwrap(), true);
+    let dir = p.open_dir(Path::new(DIR), false).unwrap();
+    p.unlink(&dir, &FileName::new(CONTAINER).unwrap()).unwrap();
+    p
+}
+
 /// Between the steps the copy is the only store there is. One that somebody
 /// wrote to since is swapped in as well, with what they wrote: nobody is
 /// told to remove it.
 #[test]
 fn test_an_unfinished_swap_takes_a_copy_written_to_since() {
-    let p = SimPlatform::new(SimConfig {
-        journaled_names: true,
-        ..SimConfig::volatile(8266)
-    });
-    drop(source(&p));
-    copy(&p);
-    write_file(&p, DIR, SWAPPING, &[], true);
-    let dir = p.open_dir(Path::new(DIR), false).unwrap();
-    p.unlink(&dir, &FileName::new(CONTAINER).unwrap()).unwrap();
+    let p = between_steps(8266);
     let s = Store::open(p.clone(), Path::new(TO), opts()).unwrap();
     let _receipt = s.slot("manifest").unwrap().commit(b"later").unwrap();
     drop(s);
@@ -703,6 +710,60 @@ fn test_an_unfinished_swap_takes_a_copy_written_to_since() {
         b"later"
     );
     assert!(!has(&p, TO, CONTAINER) && !has(&p, DIR, SWAPPING));
+}
+
+/// Another copy does not take the place, nor one given with another copy's
+/// report: the store that swap was of would be told to go. Nothing moves,
+/// and the right one is swapped in after.
+#[test]
+fn test_an_unfinished_swap_takes_no_other_copy() {
+    const ELSEWHERE: &str = "/elsewhere";
+    let p = between_steps(8268);
+    let new = |dir: &str| drop(Store::create(p.clone(), Path::new(dir), opts()).unwrap());
+    new("/third");
+    let report = copy_store(
+        p.clone(),
+        Path::new("/third"),
+        Path::new(ELSEWHERE),
+        CopyOptions::default().with_store(opts()),
+    )
+    .unwrap();
+    let unfinished = |r: Result<SwapReport, Error>| {
+        matches!(
+            r,
+            Err(Error::NotWritten {
+                cause: NotWrittenCause::SwapUnfinished,
+                ..
+            })
+        )
+    };
+    let other = swap_into(
+        p.clone(),
+        Path::new(ELSEWHERE),
+        Path::new(DIR),
+        SwapOptions::default(),
+    );
+    assert!(unfinished(other));
+    assert!(unfinished(swap(&p, Some(&report), false)));
+    assert!(!has(&p, DIR, CONTAINER) && has(&p, ELSEWHERE, CONTAINER));
+    assert!(swap(&p, None, false).unwrap().resumed);
+}
+
+/// A mark of an earlier swap, of another copy or not whole, is not in the
+/// way of the next one while its store is there.
+#[test]
+fn test_a_swap_replaces_the_mark_of_an_earlier_one() {
+    let p = SimPlatform::new(SimConfig {
+        journaled_names: true,
+        ..SimConfig::volatile(8269)
+    });
+    drop(source(&p));
+    copy(&p);
+    let st = stamp_in(&p);
+    write_file(&p, DIR, SWAPPING, b"of no copy", true);
+    assert!(!swap(&p, None, false).unwrap().resumed);
+    assert_swapped(&p, st.copy_volume);
+    assert!(!has(&p, DIR, SWAPPING));
 }
 
 /// The mark a swap cut before its rename left beside the store goes with the

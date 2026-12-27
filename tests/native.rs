@@ -1297,7 +1297,7 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
         let left: Vec<_> = std::fs::read_dir(t.path())
             .unwrap()
             .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|f| f.ends_with(".sio-tmp") || f.ends_with(".sio-new"))
+            .filter(|f| f.ends_with(".sio-tmp") || f.contains(".new"))
             .collect();
         assert!(left.is_empty(), "round {round}: {left:?}");
     }
@@ -1311,7 +1311,7 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
 }
 
 /// What a power cut between NTFS's two steps of a rename leaves, laid out by
-/// hand: a file only under its `.sio-new` name is read under its own, and an
+/// hand: a file only under its other name is read under its own, and an
 /// open gives it that name; one beside its file is not it, and stays until
 /// the next change of the name.
 #[cfg(windows)]
@@ -1323,21 +1323,21 @@ fn test_a_replace_cut_between_its_steps_is_finished() {
     drop(open());
     let put = |n: &str, b: &[u8]| std::fs::write(t.path().join(n), b).unwrap();
     let there = |n: &str| t.path().join(n).exists();
-    put("a.sio-new", b"new a");
+    put("a.newr784", b"new a");
     put("b", b"old b");
-    put("b.sio-new", b"new b");
-    put("c.sio-newer", b"no name of ours");
+    put("b.newta0b", b"new b");
+    put("c.newer", b"no name of ours");
     let d = open();
     assert_eq!(d.read("a").unwrap(), b"new a");
     assert_eq!(d.read("b").unwrap(), b"old b");
-    assert!(there("a") && !there("a.sio-new") && there("b.sio-new"));
-    assert!(there("c.sio-newer"));
+    assert!(there("a") && !there("a.newr784") && there("b.newta0b"));
+    assert!(there("c.newer"));
     d.remove("a").unwrap();
-    assert!(!there("a") && !there("a.sio-new"));
+    assert!(!there("a") && !there("a.newr784"));
     assert!(matches!(d.read("a"), Err(Error::NotFound { .. })));
     d.replace("b", b"newer b").unwrap();
     assert_eq!(d.read("b").unwrap(), b"newer b");
-    assert!(!there("b.sio-new"));
+    assert!(!there("b.newta0b"));
 }
 
 /// Several handles that find one leftover at once, each finishing it: every
@@ -1349,7 +1349,7 @@ fn test_a_cut_replace_finished_by_several_at_once_is_always_there() {
     let (opts, _) = options_for(t.path());
     let open = || Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
     drop(open());
-    let (file, left) = (t.path().join("a"), t.path().join("a.sio-new"));
+    let (file, left) = (t.path().join("a"), t.path().join("a.newr784"));
     for round in 0..100u32 {
         let _none = std::fs::remove_file(&file);
         std::fs::write(&left, round.to_le_bytes()).unwrap();
@@ -1381,7 +1381,7 @@ fn test_a_swap_cut_between_its_steps_is_told_and_finished() {
     drop(Store::create(&old, opts.clone()).unwrap());
     let o = store_io::CopyOptions::default().with_store(opts.clone());
     store_io::copy_store(&old, &copy, o).unwrap();
-    std::fs::write(old.join(store_io::SWAPPING), b"").unwrap();
+    std::fs::copy(copy.join("store.sio.source"), old.join(store_io::SWAPPING)).unwrap();
     // Beside a store the mark means nothing.
     drop(Store::open_readonly_with(&old, opts.clone()).unwrap());
     std::fs::remove_file(old.join("store.sio")).unwrap();

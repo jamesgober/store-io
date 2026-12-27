@@ -95,14 +95,13 @@
   old file nor the new one under the name.** NTFS renames over a file in
   two steps. The window is very small, and the new file was whole under
   its temporary name, but `Directory::replace` and `replace_batch` promised
-  the old or the new after any crash. Now the finished file first gets the
-  name `<name>.sio-new`; opening the directory, and a `read`, a `replace`
-  or a `remove` of the name, finish what a crash left. `swap_into` had the
-  same gap: a store cut short there is now reported
+  the old or the new after any crash. Now the finished file first gets a
+  free name, `CURRENT.newehp3` for `CURRENT` (four characters computed
+  from the name); opening the directory, or a `replace` or a `remove` of
+  the name, finishes what a crash left, and a `read` finds it before that.
+  `swap_into` had the same gap: a store cut short there is now reported
   (`NotWritten(SwapUnfinished)`) by `open` and `create`, and the swap run
-  again finishes it. Names that end in `.sio-new` are the library's own
-  now and refused everywhere, as `.sio-tmp` is; on Windows a file of yours
-  with such a name can be renamed or removed: rename it before updating.
+  again with the same copy finishes it.
 - A commit, recycle, release, growth or provisioning waiting for the flush
   of a header or table it had written, when another call's failure poisoned
   the store, returns `DurabilityUnknown`, with that failure's operation and

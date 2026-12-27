@@ -310,11 +310,12 @@ pub fn is_delete_pending(raw: OsError) -> bool {
 }
 
 /// Whether a rename over a name, or a remove of it, failed on Windows
-/// because another handle holds the name, with nothing changed: the file is
-/// being deleted ([`is_delete_pending`]), or some program has it open
+/// because another handle holds the name: the file is being deleted ([`is_delete_pending`]), or some program has it open
 /// without sharing deletes (`ERROR_SHARING_VIOLATION` /
-/// `STATUS_SHARING_VIOLATION`, given before the names are touched). POSIX
-/// systems have neither, so never there.
+/// `STATUS_SHARING_VIOLATION`). Whether nothing changed then is for the
+/// platform to say (`Platform::refused_unchanged`): NTFS and ReFS check
+/// first, another file system may not. POSIX systems have neither error, so
+/// never there.
 #[must_use]
 pub fn is_name_busy(raw: OsError) -> bool {
     is_delete_pending(raw)

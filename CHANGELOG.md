@@ -38,8 +38,7 @@
   `DurabilityUnknown`, and still is elsewhere: a network file system may
   refuse after it changed something (Linux's SMB client may remove the
   target first). Calling again does not help until the access is allowed.
-- Platform: **`refused_unchanged`**, a provided method (false), says
-  whether such a refusal is known to have changed nothing.
+  A backend says so through `Platform::refused_unchanged`.
 
 ### Fixed
 
@@ -47,7 +46,7 @@
   pipe closed early (`| head`) and the copy had left something out. A
   closed pipe no longer ends a command or changes its exit status.
 
-## [0.7.1] - 2026-12-26
+## [0.7.1] - 2026-12-27
 
 ### Fixed
 
@@ -55,13 +54,29 @@
   (virus scanners, indexers and backup tools do so for a moment) stopped
   `Directory::replace`, `replace_batch` and `remove` with
   `DurabilityUnknown` and poisoned the handle, though nothing had changed.
-  They now return `NotWritten(NameBusy)` (a batch that already renamed some
-  files, `PartlyApplied`): nothing was changed, the temporary files are
+  On local NTFS and ReFS volumes they now return `NotWritten(NameBusy)` (a
+  batch that already renamed some files, `PartlyApplied`): nothing was changed, the temporary files are
   removed (best effort) and the handle stays usable. Call again after a
   moment; store-io does not retry by itself. `swap_into` had the same
   fault without a handle to poison, and answers the same for the old store
   or the copy so held: nothing moved, run it again. In every version from
   0.3.0 (`swap_into` from 0.6.3).
+- Windows, since 0.6.8: on a drive that is neither local NTFS nor local
+  ReFS, a `replace` refused because the file was being deleted could
+  remove the new file although the old one was already gone. store-io
+  answered `NotWritten(NameBusy)`, "nothing was changed", on every volume;
+  NTFS and ReFS check before they change anything, but a file system that
+  replaces a file in steps may refuse after the first. No file is known to
+  have been lost this way. On such a drive the answer is now
+  `DurabilityUnknown` and the handle is poisoned. The new bytes are kept in
+  `<name>.sio-tmp`, in the same directory, until the next `replace` of that
+  name, which removes them first: open the directory again, `read` the
+  name, and if the old file is gone, copy that file before replacing. In a
+  `replace_batch` this is the refused item's file; the later items' new
+  files are removed and their old files stay. `remove` and `swap_into` ask
+  the same question before they answer `NameBusy`.
+- Platform: **`refused_unchanged`**, a provided method (false), says
+  whether such a failure is known to have changed nothing.
 - Windows: a queue kept its own handle to up to 64 of the files it used
   until the queue closed. A `Directory` so held replaced and removed
   versions of its files, with their disk space, and refused other programs

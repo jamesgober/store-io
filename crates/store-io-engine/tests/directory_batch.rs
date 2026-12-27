@@ -855,6 +855,7 @@ const BUSY: OsError = OsError {
 fn test_a_replace_meeting_a_busy_name_is_refused_and_cleaned_up() {
     let p = SimPlatform::new(SimConfig::volatile(1771));
     let d = open(&p);
+    p.with_world(|w| w.set_refusals_known(true));
     d.replace("m", b"old").unwrap();
     let fail_next = |raw| {
         p.with_world(|w| {
@@ -889,6 +890,66 @@ fn test_a_replace_meeting_a_busy_name_is_refused_and_cleaned_up() {
         "{e:?}"
     );
     assert!(matches!(d.remove("m"), Err(Error::Poisoned { .. })));
+}
+
+/// A name said to be held on a file system that may change something first
+/// (a network one may have removed the target): unknown, the handle
+/// poisoned and the new bytes left in the temporary file; the same in a
+/// batch.
+#[test]
+fn test_a_busy_name_not_known_to_come_first_is_unknown_and_keeps_the_new_bytes() {
+    for code in [BUSY.code, 32] {
+        for batched in [false, true] {
+            let p = SimPlatform::new(SimConfig::volatile(1774));
+            let d = open(&p);
+            d.replace("m", b"old").unwrap();
+            p.with_world(|w| {
+                let next = w.replace_renames() + 1;
+                w.set_fail_rename(Some((next, OsError { code, ..BUSY })));
+            });
+            let e = if batched {
+                d.replace_batch(&[("m", b"new")]).unwrap_err().error
+            } else {
+                d.replace("m", b"new").unwrap_err()
+            };
+            assert!(
+                matches!(e, Error::DurabilityUnknown { op: Op::Rename, .. }),
+                "{e:?}"
+            );
+            assert_eq!(visible(&p, "m.sio-tmp").unwrap()[..3], *b"new");
+            assert!(matches!(d.remove("m"), Err(Error::Poisoned { .. })));
+        }
+    }
+}
+
+/// A remove of a held name: busy, the file kept and the handle usable, only
+/// where the refusal is known to come first; elsewhere unknown, the handle
+/// poisoned.
+#[test]
+fn test_a_remove_of_a_held_name_is_busy_only_where_that_is_known() {
+    let held = OsError { code: 32, ..BUSY };
+    for known in [true, false] {
+        let p = SimPlatform::new(SimConfig::volatile(1775));
+        let d = open(&p);
+        d.replace("m", b"old").unwrap();
+        p.with_world(|w| {
+            w.set_refusals_known(known);
+            w.set_refuse_name(Some(("m", held)));
+        });
+        let e = d.remove("m").unwrap_err();
+        p.with_world(|w| w.set_refuse_name(None));
+        assert_eq!(visible(&p, "m").unwrap(), b"old");
+        if known {
+            assert_eq!(not_written(&e), Some(NotWrittenCause::NameBusy), "{e:?}");
+            d.remove("m").unwrap();
+        } else {
+            assert!(
+                matches!(e, Error::DurabilityUnknown { op: Op::Unlink, .. }),
+                "{e:?}"
+            );
+            assert!(matches!(d.remove("m"), Err(Error::Poisoned { .. })));
+        }
+    }
 }
 
 /// An access refused where the platform cannot say that it came first (a
@@ -928,6 +989,7 @@ fn test_a_refusal_not_known_to_come_first_is_unknown_and_keeps_the_new_bytes() {
 fn test_a_failed_flush_after_a_busy_name_is_unknown_and_poisons() {
     let p = SimPlatform::new(SimConfig::volatile(1773));
     p.with_world(|w| w.set_renames_by_name(false));
+    p.with_world(|w| w.set_refusals_known(true));
     let d = open(&p);
     d.replace_batch(&[("a", b"old a"), ("b", b"old b")])
         .unwrap();
@@ -972,6 +1034,7 @@ fn test_a_failed_flush_after_a_busy_name_is_unknown_and_poisons() {
 fn test_a_batch_meeting_a_busy_name_stops_there_unpoisoned() {
     let p = SimPlatform::new(SimConfig::volatile(1772));
     p.with_world(|w| w.set_renames_by_name(false));
+    p.with_world(|w| w.set_refusals_known(true));
     let d = open(&p);
     let old = [
         ("a", bytes(1, 100)),

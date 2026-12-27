@@ -187,7 +187,7 @@ No new features. The documentation brought up to date, the code cleaned and poli
 
 **0.7.0 released 2026-12-26** (`docs/release/v0.7.0.md`): the API settled for 1.0. Options, reports and enums can grow, `docs/API.md` section 20 says what the promise will cover, and `dev/api.txt` lists it, checked in CI.
 
-**0.7.1 released 2026-12-26** (`docs/release/v0.7.1.md`): a file another program holds on Windows no longer stops a `Directory`, and closed files are let go.
+**0.7.1 released 2026-12-27** (`docs/release/v0.7.1.md`): a file another program holds on Windows no longer stops a `Directory`, and closed files are let go.
 
 Exit criteria:
 - [x] Every document matches the code it describes. (Each of the five read against the code; every example in the guide and the README compiled by the tests.)

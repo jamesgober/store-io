@@ -748,8 +748,8 @@ pub trait Platform: Send + Sync + 'static {
     /// # Errors
     ///
     /// The raw error. After a failure the rename may or may not have
-    /// happened; the engine treats it as durability-unknown, unless the
-    /// error is known to come first ([`Self::refused_unchanged`]).
+    /// happened; the engine treats it as durability-unknown, unless
+    /// [`Self::refused_unchanged`] says that nothing changed.
     fn rename_replace(
         &self,
         dir: &Self::Dir,
@@ -831,7 +831,8 @@ pub trait Platform: Send + Sync + 'static {
     /// # Errors
     ///
     /// `Some(Err)`: the raw error; after a failure the file may be under
-    /// either name (the caller treats it as durability-unknown).
+    /// either name (the caller treats it as durability-unknown, unless
+    /// [`Self::refused_unchanged`] says that nothing changed).
     fn rename_across(
         &self,
         _from_dir: &Self::Dir,
@@ -850,17 +851,13 @@ pub trait Platform: Send + Sync + 'static {
     /// The raw error.
     fn unlink(&self, dir: &Self::Dir, name: &FileName) -> RawResult<()>;
 
-    /// Whether a rename over a name in `dir`, or a remove there, that failed
-    /// with `raw` is known to have changed nothing, for an error that says
-    /// so only on some file systems (a refused access). True only where the
-    /// file system checks before it changes: a network or user-space one
-    /// may refuse after a first step of its own. False by default: the
-    /// engine then takes the change's outcome as unknown. Asked after a
-    /// failure only.
-    ///
-    /// Two errors need no question, for they always mean that nothing
-    /// changed ([`store_io_core::errno::is_name_busy`]): a platform must not
-    /// return them for a rename or a remove that may have happened.
+    /// Whether a rename over a name in `dir` ([`Self::rename_replace`],
+    /// [`Self::rename_replace_closed`], [`Self::rename_across`] into it), or
+    /// a remove there, that failed with `raw` is known to have changed
+    /// nothing. True only for an error the file system gives before its
+    /// first change: a network or user-space one may replace a file in
+    /// steps, and refuse after the first. False by default: the engine then
+    /// takes the change's outcome as unknown. Asked after a failure only.
     fn refused_unchanged(&self, _dir: &Self::Dir, _raw: OsError) -> bool {
         false
     }

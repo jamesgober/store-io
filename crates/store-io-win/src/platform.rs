@@ -111,7 +111,8 @@ impl Platform for WinPlatform {
     }
 
     fn refused_unchanged(&self, dir: &WinDir, raw: store_io_core::error::OsError) -> bool {
-        store_io_core::errno::is_access_denied(raw) && crate::probe::is_local_ntfs(dir)
+        (store_io_core::errno::is_name_busy(raw) || store_io_core::errno::is_access_denied(raw))
+            && crate::probe::checks_names_first(dir)
     }
 
     fn sync_dir(&self, dir: &WinDir) -> RawResult<()> {

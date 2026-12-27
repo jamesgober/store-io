@@ -15,8 +15,8 @@
 //! unknown": the handle is poisoned and refuses every later change, because
 //! the directory may now name either version. The one exception is a rename
 //! known to have changed nothing: on Windows, over a name another handle
-//! holds (removing it, or open without sharing deletes), or, on a local NTFS
-//! or ReFS volume, one it refuses access to (a read-only file), which is
+//! holds (removing it, or open without sharing deletes) or one it refuses
+//! access to (a read-only file), on a local NTFS or ReFS volume, which is
 //! `NotWritten` (`NameBusy`, `AccessDenied`; the temporary file removed,
 //! the handle usable) for a replace, and for a batch that already renamed
 //! some, `PartlyApplied` (those flushed and durable). A directory flush the
@@ -79,13 +79,14 @@ fn io(op: Op, raw: OsError) -> Error {
 /// The cause a rename or a remove in `dir` was refused for before it changed
 /// anything, else `None`: whether it changed something is unknown.
 pub(crate) fn unchanged<P: Platform>(p: &P, dir: &P::Dir, raw: OsError) -> Option<NotWrittenCause> {
-    if store_io_core::errno::is_name_busy(raw) {
-        Some(NotWrittenCause::NameBusy)
-    } else if p.refused_unchanged(dir, raw) {
-        Some(NotWrittenCause::AccessDenied)
+    let cause = if store_io_core::errno::is_name_busy(raw) {
+        NotWrittenCause::NameBusy
+    } else if store_io_core::errno::is_access_denied(raw) {
+        NotWrittenCause::AccessDenied
     } else {
-        None
-    }
+        return None;
+    };
+    p.refused_unchanged(dir, raw).then_some(cause)
 }
 
 fn name_of(name: &str) -> Result<FileName, Error> {
@@ -295,8 +296,9 @@ impl DirectoryOptions {
 /// index `renamed` may or may not have been when the error is its own
 /// rename's (`DurabilityUnknown`). None of them is known durable when the
 /// error is `DurabilityUnknown`, which poisons the handle. A rename meeting
-/// a name another handle holds (Windows), or one the system refuses access
-/// to (`AccessDenied` in place of `NameBusy` here), changed nothing: with
+/// a name another handle holds, or one it refuses access to (`AccessDenied`
+/// in place of `NameBusy` here), on Windows and a local NTFS or ReFS
+/// volume, changed nothing: with
 /// `renamed` 0 the error is `NotWritten(NameBusy)` (no target changed); with
 /// `renamed` n > 0 it is `PartlyApplied { done: n, cause: NameBusy }`, the
 /// first n new and durable, the rest old, every temporary file removed, the
@@ -514,18 +516,16 @@ impl<P: Platform> Directory<P> {
     /// `NotWritten(TooLarge)` for `data` longer than [`Self::max_object`].
     /// `NotWritten`, `UnsafeDevice`, `Unverified`, `NoSpace` or `Io` before
     /// anything reached the device (the target is untouched).
-    /// `NotWritten(NameBusy)` (Windows) when another handle or process holds
-    /// the name: the rename over it failed and changed nothing, the new
-    /// file is removed (best effort), and the handle is not poisoned; replace again.
-    /// It has the file open without sharing deletes, or it is removing it:
-    /// a removed name stays until the remover's handle closes, or
-    /// on a volume without POSIX delete semantics until the file's last
-    /// handle closes, which may be another handle's cached reader of it
-    /// (its [`Self::forget`] releases it).
-    /// `NotWritten(AccessDenied)` (Windows, a local NTFS or ReFS volume)
-    /// when the system refuses the rename, as over a read-only file:
-    /// nothing changed, the new file is removed (best effort), and the
-    /// handle is not poisoned.
+    /// `NotWritten(NameBusy)` (Windows, a local NTFS or ReFS volume) when
+    /// another handle or process holds the name: the rename over it failed
+    /// and changed nothing, the new file is removed (best effort), and the
+    /// handle is not poisoned; replace again. It has the file open without
+    /// sharing deletes, or it is removing it: a removed name stays until
+    /// the remover's handle closes. On any other file system that failure
+    /// is `DurabilityUnknown`: one that replaces in steps may have changed
+    /// something first. `NotWritten(AccessDenied)`, on the same volumes and
+    /// as harmless, when the system refuses the rename, as over a read-only
+    /// file.
     /// `DurabilityUnknown` if a write, the length update or the flush of the
     /// new bytes failed (the target is untouched) or anything else from the
     /// rename on failed (the directory may name either version); the handle
@@ -1005,10 +1005,10 @@ impl<P: Platform> Directory<P> {
     /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
     /// cannot be flushed (nothing changed); `NotFound` (nothing changed);
     /// `NotWritten(NameBusy)` when another program has the file open without
-    /// sharing deletes (Windows; nothing changed, the handle not poisoned;
-    /// remove again); `NotWritten(AccessDenied)` when it refuses one, as a
-    /// read-only file (Windows, a local NTFS or ReFS volume; the same);
-    /// `DurabilityUnknown` if the unlink or the directory flush failed (the
+    /// sharing deletes (Windows, a local NTFS or ReFS volume; nothing
+    /// changed, the handle not poisoned; remove again);
+    /// `NotWritten(AccessDenied)`, in the same way, for a file it refuses to
+    /// remove, as a read-only one; `DurabilityUnknown` if the unlink or the directory flush failed (the
     /// handle is poisoned); `Poisoned`; `NotWritten(InvalidName)` as for
     /// [`Self::replace`]. A remove takes no lock: it touches no temporary
     /// file. A replace and a remove of one name racing each other end in

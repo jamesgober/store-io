@@ -735,7 +735,9 @@ impl Platform for SimPlatform {
     }
 
     fn refused_unchanged(&self, _dir: &SimDir, raw: OsError) -> bool {
-        lock(&self.world).refusals_known && store_io_core::errno::is_access_denied(raw)
+        lock(&self.world).refusals_known
+            && (store_io_core::errno::is_name_busy(raw)
+                || store_io_core::errno::is_access_denied(raw))
     }
 
     fn sync_dir(&self, dir: &SimDir) -> RawResult<()> {

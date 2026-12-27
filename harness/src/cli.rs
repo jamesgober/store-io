@@ -22,7 +22,8 @@ COMMANDS:
     multi-gates    the gates that need several devices (G17, G18), on --devices
     g19            G19 (commits beside a background Submitter), on --g19-dir
     fresh-files    Windows: new files written 1, 2, 4 and 8 at once beside fio
-                   and an export (no gate; under 10 minutes; needs fio)
+                   and an export, to one file and over 2 to 16 lanes (no gate;
+                   under 10 minutes; needs fio)
     probe          create a store, print the device report and exit
     observe-cost   what the observer adds per durable write (build with
                    --features observe; without it, the compiled-out cost)

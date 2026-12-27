@@ -2061,13 +2061,39 @@ fn how(found: &[u8], want: &[u8]) -> &'static str {
     }
 }
 
+/// What NTFS says of a file: the clusters it has, and its valid length.
+fn extents(path: &Path) -> String {
+    let ask = |what: &str| {
+        let out = std::process::Command::new("fsutil")
+            .args(["file", what])
+            .arg(path)
+            .output();
+        out.map_or_else(
+            |e| e.to_string(),
+            |o| {
+                let said = String::from_utf8_lossy(&o.stdout);
+                said.split_whitespace().collect::<Vec<_>>().join(" ")
+            },
+        )
+    };
+    format!("{} | {}", ask("queryvaliddata"), ask("queryextents"))
+}
+
 /// Every container of a state, by its path.
 fn containers(state: &State<'_>) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut all = BTreeMap::new();
     let read = stack::with_state(state, |mnt| {
         let dirs = std::fs::read_dir(mnt).map_err(|e| e.to_string())?;
         for d in dirs.flatten() {
-            if let Ok(b) = std::fs::read(d.path().join(store_io::CONTAINER)) {
+            let path = d.path().join(store_io::CONTAINER);
+            if let Ok(b) = std::fs::read(&path) {
+                eprintln!(
+                    "    {}: {} is {} bytes, {}",
+                    state.name,
+                    path.display(),
+                    b.len(),
+                    extents(&path)
+                );
                 all.insert(PathBuf::from(d.file_name()), b);
             }
         }
@@ -2096,6 +2122,24 @@ fn zeroed(state: &State<'_>, whole: &State<'_>, none: &State<'_>) -> (bool, Stri
             }
         }
         only &= odd.is_empty();
+        for at in &odd {
+            // What it is, and where else in the container, whole, it is.
+            let page = &bytes[*at..bytes.len().min(at + PAGE as usize)];
+            let places: Vec<String> = refs
+                .iter()
+                .map(|r| {
+                    let all = r.get(name).map_or(&[][..], |b| b);
+                    let there = all.chunks(PAGE as usize).position(|p| p == page);
+                    format!("{:?}", there.map(|i| i * PAGE as usize))
+                })
+                .collect();
+            let zeros = page.iter().filter(|b| **b == 0).count();
+            eprintln!(
+                "    odd page at {at}: {} ... ({zeros} zeros), the same page in the others at {}",
+                page[..48.min(page.len())].escape_ascii(),
+                places.join(" and ")
+            );
+        }
         said.push(format!(
             "{}: {} bytes, {} pages zeros in place of data (from {:?}), {} other pages (from {:?})",
             name.display(),
@@ -2173,7 +2217,7 @@ fn crash_phase_subsets() {
     // log, and how long after the first state checked. And when a page of the
     // journal was missing, lost or not.
     let mut kinds: BTreeMap<(bool, String), Vec<(usize, u64)>> = BTreeMap::new();
-    let mut gaps_at = std::collections::BTreeSet::new();
+    let mut gaps_at: BTreeMap<u64, u64> = BTreeMap::new();
     // Out of order in NTFS's journal: such states, and those that lost
     // something.
     let mut gaps = (0u64, 0u64);
@@ -2232,7 +2276,7 @@ fn crash_phase_subsets() {
                 let gap = own && journal_gap(&log, &run, kept, &cache.beside);
                 gaps.0 += u64::from(gap);
                 if gap {
-                    gaps_at.insert(now - from);
+                    *gaps_at.entry(now - from).or_default() += 1;
                 }
                 states += 1;
                 let Err(mut why) = checked else {
@@ -2315,7 +2359,7 @@ fn crash_phase_subsets() {
             "{} of these states keep a page of NTFS's journal and lose an earlier one: {} lost something",
             gaps.0, gaps.1
         );
-        eprintln!("such states were at (ms after the first state): {gaps_at:?}");
+        eprintln!("such states by when (ms after the first state): {gaps_at:?}");
     }
     eprintln!("{}", finished());
     eprintln!(

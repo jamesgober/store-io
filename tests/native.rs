@@ -1297,7 +1297,7 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
         let left: Vec<_> = std::fs::read_dir(t.path())
             .unwrap()
             .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|f| f.ends_with(".sio-tmp"))
+            .filter(|f| f.ends_with(".sio-tmp") || f.ends_with(".sio-new"))
             .collect();
         assert!(left.is_empty(), "round {round}: {left:?}");
     }
@@ -1308,6 +1308,63 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
     d.replace("m", b"d").unwrap();
     e.replace("m", b"e").unwrap();
     e.remove("m").unwrap();
+}
+
+/// What a power cut between NTFS's two steps of a rename leaves, laid out by
+/// hand: a file only under its `.sio-new` name is read under its own, and on
+/// Windows an open gives it that name; one beside its file is not it.
+#[test]
+fn test_a_replace_cut_between_its_steps_is_finished() {
+    let t = TempDir::new("dirsteps");
+    let (opts, _) = options_for(t.path());
+    let open = || Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
+    drop(open());
+    let put = |n: &str, b: &[u8]| std::fs::write(t.path().join(n), b).unwrap();
+    let there = |n: &str| t.path().join(n).exists();
+    put("a.sio-new", b"new a");
+    put("b", b"old b");
+    put("b.sio-new", b"new b");
+    put("c.sio-newer", b"no name of ours");
+    let d = open();
+    assert_eq!(d.read("a").unwrap(), b"new a");
+    assert_eq!(d.read("b").unwrap(), b"old b");
+    if cfg!(windows) {
+        assert!(there("a") && !there("a.sio-new") && !there("b.sio-new"));
+    }
+    assert!(there("c.sio-newer"));
+    d.remove("a").unwrap();
+    assert!(!there("a") && !there("a.sio-new"));
+    assert!(matches!(d.read("a"), Err(Error::NotFound { .. })));
+    d.replace("b", b"newer b").unwrap();
+    assert_eq!(d.read("b").unwrap(), b"newer b");
+    assert!(!there("b.sio-new"));
+}
+
+/// A swap cut short there: no store, the mark beside its place. Told by an
+/// open and a create, finished by the swap.
+#[test]
+fn test_a_swap_cut_between_its_steps_is_told_and_finished() {
+    use store_io_core::error::NotWrittenCause::SwapUnfinished;
+    let t = TempDir::new("swapsteps");
+    let (opts, _) = options_for(t.path());
+    let (old, copy) = (t.path().join("old"), t.path().join("copy"));
+    drop(Store::create(&old, opts.clone()).unwrap());
+    let o = store_io::CopyOptions::default().with_store(opts.clone());
+    store_io::copy_store(&old, &copy, o).unwrap();
+    std::fs::write(old.join(store_io::SWAPPING), b"").unwrap();
+    // Beside a store the mark means nothing.
+    drop(Store::open_readonly_with(&old, opts.clone()).unwrap());
+    std::fs::remove_file(old.join("store.sio")).unwrap();
+    let told = |r: Result<Store, Error>| matches!(r, Err(Error::NotWritten { cause, .. }) if cause == SwapUnfinished);
+    assert!(told(Store::open_with(&old, opts.clone())));
+    assert!(told(Store::open_readonly_with(&old, opts.clone())));
+    assert!(told(Store::create(&old, opts.clone())));
+    assert!(!old.join("store.sio").exists());
+    let r = store_io::swap_into(&copy, &old, store_io::SwapOptions::default()).unwrap();
+    assert!(r.resumed);
+    drop(Store::open_with(&old, opts).unwrap());
+    // The mark goes where a platform makes it.
+    assert_eq!(old.join(store_io::SWAPPING).exists(), !cfg!(windows));
 }
 
 /// A file another program has open without sharing deletes (a backup or a

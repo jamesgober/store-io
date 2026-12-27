@@ -231,6 +231,13 @@ pub enum NotWrittenCause {
     /// where the copy was made from first and the copy second, the order
     /// `copy_store` had. Nothing was compared.
     WrongWayRound,
+    /// There is no store here because a crash cut a swap into this place
+    /// short, between the two steps in which NTFS renames over a file. The
+    /// new store is whole, in the copy's directory: run the swap again
+    /// (`swap_into(copy, store)`), which finishes it. Nothing was opened or
+    /// created. To give that swap up instead, delete the file
+    /// `store.sio.swapping` here.
+    SwapUnfinished,
     /// A swap's source changed since its copy was made (a writer opened
     /// it, another file is under its name; or its other volume slot is
     /// damaged, which could hide a writer), or its copy since it was
@@ -303,6 +310,9 @@ impl fmt::Display for NotWrittenCause {
             Self::Paced => "background work paced while commits are active: reap and retry",
             Self::WrongWayRound => {
                 "the two stores are the wrong way round: the first is a copy made from the second (give the store it was made from first, then the copy)"
+            }
+            Self::SwapUnfinished => {
+                "a crash cut a swap into this place short: run the swap again to finish it (the new store is in the copy's directory)"
             }
             Self::SourceChanged => {
                 "the source or its copy changed since the copy was made: remove the copy and its stamp, and copy again"

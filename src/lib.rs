@@ -141,11 +141,11 @@ pub use store_io_engine::{
     CopyAttribute, CopyCheck, CopyDoubt, CopyLosses, CopyOptions, CopyProblem, CopyReport,
     CopySide, DamagedSlot, DomainStats, DurableReceipt, Each, EntryAt, ExtraExtent, Healed,
     MAX_SET_STORES, MetadataReport, Outstanding, Packed, QosReport, ReadOnlyReason, RegionEntry,
-    RegionKind, RegionOptions, RegionPos, Repair, SWAP_LOCK, ScanItem, ScanOptions, ScanSummary,
-    SetStats, ShadowCause, ShadowCommit, ShadowLoss, ShadowOptions, ShadowRollback, ShareBlocks,
-    SlotDamage, SpaceReport, StalePage, StoreOptions, StoreReport, SwapOptions, SwapReport,
-    TagSpace, Unavailable, UnavailableRegion, UnshareReport, VerifiedUpTo, VerifyOptions,
-    WriteTicket,
+    RegionKind, RegionOptions, RegionPos, Repair, SWAP_LOCK, SWAPPING, ScanItem, ScanOptions,
+    ScanSummary, SetStats, ShadowCause, ShadowCommit, ShadowLoss, ShadowOptions, ShadowRollback,
+    ShareBlocks, SlotDamage, SpaceReport, StalePage, StoreOptions, StoreReport, SwapOptions,
+    SwapReport, TagSpace, Unavailable, UnavailableRegion, UnshareReport, VerifiedUpTo,
+    VerifyOptions, WriteTicket,
 };
 /// A read stream's items and options ([`ReadStream`]).
 pub use store_io_engine::{Chunk, StreamOptions};

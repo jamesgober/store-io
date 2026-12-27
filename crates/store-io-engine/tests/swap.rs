@@ -18,8 +18,8 @@ use store_io_core::error::{
     Capability, CorruptionKind, Error, Named, NotWrittenCause, Op, OsError, OsErrorSource,
 };
 use store_io_engine::{
-    CONTAINER, COPY_LOCK, CopyOptions, CopyReport, SWAP_LOCK, Store, SwapOptions, SwapReport,
-    copy_store, swap_into,
+    CONTAINER, COPY_LOCK, CopyOptions, CopyReport, SWAP_LOCK, SWAPPING, Store, SwapOptions,
+    SwapReport, copy_store, swap_into,
 };
 use store_io_format::slot::FORMAT_1;
 use store_io_format::stamp::{self, Losses, OtherSlot, SourceStamp};
@@ -594,6 +594,107 @@ fn test_a_power_cut_at_any_step_then_the_swap_again_finishes() {
         assert!(k < 100, "a swap never finished");
     }
     assert!(both && renamed, "both names {both}, renamed {renamed}");
+}
+
+/// The same where a rename over a file is two changes of a journal
+/// (`SimConfig::journaled_names`), with every number of the changes kept:
+/// between the two there is no store under the source's name, and an open
+/// and a create say why instead of `NotFound` and a new, empty store. The
+/// swap run again finishes.
+#[test]
+fn test_a_swap_cut_between_the_steps_of_its_rename_is_told_and_finished() {
+    let (mut k, mut done, mut between) = (1u64, false, 0);
+    while !done {
+        let mut kept = 0;
+        loop {
+            // Made anew: a fork has volumes of its own, which the stamp
+            // would not know.
+            let p = SimPlatform::new(SimConfig {
+                journaled_names: true,
+                ..SimConfig::volatile(8265)
+            });
+            drop(source(&p));
+            copy(&p);
+            let st = stamp_in(&p);
+            let steps = Arc::new(AtomicU64::new(0));
+            p.with_world(|w| {
+                w.set_step_probe(Some(Arc::new(move || {
+                    steps.fetch_add(1, Ordering::SeqCst) + 1 == k
+                })));
+            });
+            done = swap(&p, None, false).is_ok();
+            let all = p.with_world(|w| {
+                w.set_step_probe(None);
+                let all = w.unsynced_names();
+                w.keep_names(kept);
+                w.crash(&CrashMode::LoseAll);
+                all
+            });
+            let at = format!("step {k}, {kept} of {all} kept");
+            if file_id(&p, DIR).is_none() {
+                between += 1;
+                let unfinished = |r: Result<Store<SimPlatform>, Error>| {
+                    matches!(
+                        r,
+                        Err(Error::NotWritten {
+                            cause: NotWrittenCause::SwapUnfinished,
+                            ..
+                        })
+                    )
+                };
+                let dir = Path::new(DIR);
+                assert!(unfinished(Store::open(p.clone(), dir, opts())), "{at}");
+                assert!(
+                    unfinished(Store::open_readonly(p.clone(), dir, opts())),
+                    "{at}"
+                );
+                assert!(unfinished(Store::create(p.clone(), dir, opts())), "{at}");
+                assert!(file_id(&p, DIR).is_none(), "{at}: nothing made");
+            }
+            if !done || has(&p, TO, stamp::FILE_NAME) {
+                match swap(&p, None, false) {
+                    Ok(_) => {}
+                    Err(e) => assert!(
+                        matches!(
+                            e,
+                            Error::NotWritten {
+                                cause: NotWrittenCause::NoStamp,
+                                ..
+                            }
+                        ),
+                        "{at}: {e:?}"
+                    ),
+                }
+            }
+            assert_swapped(&p, st.copy_volume);
+            assert!(!has(&p, DIR, SWAPPING), "{at}");
+            if kept == all {
+                break;
+            }
+            kept += 1;
+        }
+        k += 1;
+        assert!(k < 200, "a swap never finished");
+    }
+    assert!(between > 0, "no cut between the two changes of the rename");
+}
+
+/// Between the steps, a copy that somebody wrote to since is not put in the
+/// store's place.
+#[test]
+fn test_an_unfinished_swap_of_a_changed_copy_is_refused() {
+    let p = SimPlatform::new(SimConfig {
+        journaled_names: true,
+        ..SimConfig::volatile(8266)
+    });
+    drop(source(&p));
+    copy(&p);
+    write_file(&p, DIR, SWAPPING, &[], true);
+    let dir = p.open_dir(Path::new(DIR), false).unwrap();
+    p.unlink(&dir, &FileName::new(CONTAINER).unwrap()).unwrap();
+    drop(Store::open(p.clone(), Path::new(TO), opts()).unwrap());
+    assert!(changed(&swap(&p, None, false).unwrap_err()));
+    assert!(has(&p, TO, CONTAINER));
 }
 
 /// What only one comparison sees, each refused with nothing moved: another

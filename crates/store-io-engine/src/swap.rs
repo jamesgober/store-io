@@ -22,7 +22,7 @@
 use std::path::Path;
 
 use crate::directory::unchanged;
-use store_io_core::errno::{is_cross_device, is_name_busy, is_not_found};
+use store_io_core::errno::{is_already_exists, is_cross_device, is_name_busy, is_not_found};
 use store_io_core::error::{Capability, Error, ErrorContext, Named, NotWrittenCause, Op};
 use store_io_format::stamp::{self, Losses, OtherSlot, SourceStamp};
 use store_io_platform::{FileIdentity, FileMode, FileName, IoOp, Platform, QueueConfig};
@@ -38,6 +38,13 @@ use crate::target::lock_file;
 /// The file in a source's directory whose exclusive lock serializes swaps
 /// into it.
 pub const SWAP_LOCK: &str = "store.sio.swap-lock";
+
+/// The empty file in a source's directory that says, where no store is
+/// beside it, that a crash cut a swap into that place short: its rename made
+/// in steps ([`Platform::replaces_in_steps`]), the old store's name gone and
+/// the copy, checked and whole, still under its own. Beside a store it means
+/// nothing.
+pub const SWAPPING: &str = "store.sio.swapping";
 
 /// What [`swap_into`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +107,11 @@ impl SwapOptions {
 /// returned either way.
 ///
 /// Run again after a crash or a failure, it finishes or refuses: a rename
-/// already made is recognised and completed (`SwapReport::resumed`).
+/// already made is recognised and completed (`SwapReport::resumed`). On
+/// Windows NTFS renames over a file in two steps, and a crash between them
+/// leaves no store in `store` and the copy, whole, in `copy`: until the
+/// swap is run again, opening or creating a store there is refused as
+/// `NotWritten(SwapUnfinished)`.
 ///
 /// # Errors
 ///
@@ -193,18 +204,21 @@ pub fn swap_into<P: Platform>(
             finish(p, &sdir, &cdir, &stamp_name)?;
             return Ok(report(true));
         }
+        (Some(_), None) if identity_at(p, &sdir, &name(SWAPPING)?)?.is_some() => {
+            // Between the steps of the rename, after every check of the
+            // source: the copy, if it is still as it was closed, goes to
+            // the free name.
+            let (copy, _copy_held) = closed_copy(p, &cdir, &container, &stamp)?;
+            rename_in(p, &cdir, &sdir, &container, &copy)?;
+            finish(p, &sdir, &cdir, &stamp_name)?;
+            return Ok(report(true));
+        }
         // Either name holding nothing: the locked opens below say
         // `NotFound`.
         _ => {}
     }
 
-    // The copy, locked exclusively, as it was closed.
-    let (copy, _copy_held) =
-        locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;
-    let c = read_volume(p, &cdir, &copy)?;
-    if c != closed_view(&stamp, &c) {
-        return Err(refused(NotWrittenCause::SourceChanged));
-    }
+    let (copy, _copy_held) = closed_copy(p, &cdir, &container, &stamp)?;
 
     // The source, locked shared: the file its name holds now, the stamp's.
     let (source, _source_held) =
@@ -234,23 +248,67 @@ pub fn swap_into<P: Platform>(
         return Err(refused(NotWrittenCause::SourceChanged));
     }
 
-    // Two file systems: the rename refuses, nothing moved.
-    match p.rename_across(&cdir, &container, &sdir, &container, &copy) {
-        Some(Ok(())) => {}
-        None => {
-            return Err(Error::unsupported(Capability::Platform));
+    if p.replaces_in_steps() {
+        match p.create_file(&sdir, &name(SWAPPING)?) {
+            Ok(_) => {}
+            Err(raw) if is_already_exists(raw) => {}
+            Err(raw) => return Err(io(Op::Create, raw)),
         }
-        Some(Err(raw)) if is_cross_device(raw) => {
-            return Err(Error::unsupported(Capability::Platform));
+    }
+    if let Err(e) = rename_in(p, &cdir, &sdir, &container, &copy) {
+        if !matches!(e, Error::DurabilityUnknown { .. }) {
+            let _beside_a_store = p.unlink(&sdir, &name(SWAPPING)?);
         }
-        // Refused before it moved anything (a program holds the source open
-        // without sharing deletes; the source is read-only), else unknown.
-        Some(Err(raw)) => {
-            return Err(unchanged(p, &sdir, raw).map_or_else(|| unknown(Op::Rename, raw), refused));
-        }
+        return Err(e);
     }
     finish(p, &sdir, &cdir, &stamp_name)?;
     Ok(report(false))
+}
+
+/// The copy, locked exclusively, as it was closed.
+fn closed_copy<P: Platform>(
+    p: &P,
+    cdir: &P::Dir,
+    container: &FileName,
+    stamp: &SourceStamp,
+) -> Result<(P::File, P::Lock), Error> {
+    let (copy, copy_held) =
+        locked_container(p, cdir, container, FileMode::ReadWrite, false).map_err(held)?;
+    let c = read_volume(p, cdir, &copy)?;
+    if c != closed_view(stamp, &c) {
+        return Err(refused(NotWrittenCause::SourceChanged));
+    }
+    Ok((copy, copy_held))
+}
+
+/// The copy's container `copy` renamed from `cdir` into `sdir`.
+fn rename_in<P: Platform>(
+    p: &P,
+    cdir: &P::Dir,
+    sdir: &P::Dir,
+    container: &FileName,
+    copy: &P::File,
+) -> Result<(), Error> {
+    // Two file systems: the rename refuses, nothing moved.
+    match p.rename_across(cdir, container, sdir, container, copy) {
+        Some(Ok(())) => Ok(()),
+        None => Err(Error::unsupported(Capability::Platform)),
+        Some(Err(raw)) if is_cross_device(raw) => Err(Error::unsupported(Capability::Platform)),
+        // Refused before it moved anything (a program holds the source open
+        // without sharing deletes; the source is read-only), else unknown.
+        Some(Err(raw)) => {
+            Err(unchanged(p, sdir, raw).map_or_else(|| unknown(Op::Rename, raw), refused))
+        }
+    }
+}
+
+/// What no store in `dir` means: a swap cut short between the steps of its
+/// rename, or none there.
+pub(crate) fn no_store_in<P: Platform>(p: &P, dir: &P::Dir) -> Error {
+    match name(SWAPPING).and_then(|n| identity_at(p, dir, &n)) {
+        Ok(Some(_)) => refused(NotWrittenCause::SwapUnfinished),
+        _ => Error::not_found(Named::Store),
+    }
 }
 
 /// An open refused because another program holds the file (Windows), before
@@ -274,6 +332,9 @@ fn finish<P: Platform>(
     cdir: &P::Dir,
     stamp_name: &FileName,
 ) -> Result<(), Error> {
+    if p.replaces_in_steps() {
+        let _none = p.unlink(sdir, &name(SWAPPING)?);
+    }
     p.sync_dir(sdir).map_err(|raw| unknown(Op::SyncDir, raw))?;
     p.sync_dir(cdir).map_err(|raw| unknown(Op::SyncDir, raw))?;
     // Why a marked copy is swapped in, not refused: the mark doubts one

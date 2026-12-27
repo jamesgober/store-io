@@ -61,6 +61,19 @@ const BLOCK: u64 = 4096;
 const CHUNK: usize = 1 << 20;
 /// Suffix of the temporary file a replace writes first.
 const TEMP_SUFFIX: &str = ".sio-tmp";
+
+/// What a file is named between its last write and the rename over the name
+/// it is to have, where the file system makes that rename in steps
+/// ([`Platform::replaces_in_steps`]). It says: whole, and to become that
+/// name. Where the name is gone, a crash fell between the steps, and this
+/// file is the one it names; beside the name it means nothing. As long as
+/// [`TEMP_SUFFIX`] ([`NAME_MAX`]).
+const READY_SUFFIX: &str = ".sio-new";
+
+/// How often, a millisecond apart, a remove looks again for a ready file
+/// while another holder has the change lock.
+const READY_TRIES: u32 = 50;
+
 /// The file whose exclusive lock a change holds, so one change at a time
 /// runs in the directory across handles and processes (the temporary name
 /// is then the changer's alone).
@@ -87,6 +100,42 @@ pub(crate) fn unchanged<P: Platform>(p: &P, dir: &P::Dir, raw: OsError) -> Optio
         return None;
     };
     p.refused_unchanged(dir, raw).then_some(cause)
+}
+
+/// The names a change of one file uses.
+struct Names {
+    target: FileName,
+    /// `target` and [`TEMP_SUFFIX`].
+    temp: FileName,
+    /// `target` and [`READY_SUFFIX`].
+    ready: FileName,
+}
+
+impl Names {
+    fn of(name: &str) -> Result<Self, Error> {
+        Ok(Self {
+            target: object_name(name)?,
+            temp: name_of(&format!("{name}{TEMP_SUFFIX}"))?,
+            ready: name_of(&format!("{name}{READY_SUFFIX}"))?,
+        })
+    }
+}
+
+/// Why [`Directory::put_in_place`] did not.
+enum PutError {
+    /// Nothing changed.
+    Refused(NotWrittenCause),
+    /// What changed is not known; the handle is poisoned.
+    Unknown(Error),
+}
+
+impl PutError {
+    fn into_error(self) -> Error {
+        match self {
+            Self::Refused(cause) => not_written(cause, ErrorContext::default()),
+            Self::Unknown(e) => e,
+        }
+    }
 }
 
 fn name_of(name: &str) -> Result<FileName, Error> {
@@ -131,7 +180,8 @@ fn object_name(name: &str) -> Result<FileName, Error> {
     // `.\u{200C}`): the directory itself, its parent, or a name Windows
     // trims.
     let trimmed = folded.is_empty() || folded.ends_with(['.', ' ']);
-    let own = folded.ends_with(TEMP_SUFFIX) || folded == LOCK_NAME;
+    let own =
+        folded.ends_with(TEMP_SUFFIX) || folded.ends_with(READY_SUFFIX) || folded == LOCK_NAME;
     let too_long = name.len() > NAME_MAX;
     let alias = short_name_shaped(name) || device_name(name);
     if too_long || alias || trimmed || own {
@@ -390,7 +440,8 @@ impl<P: Platform> Directory<P> {
     /// syncing its parent) with [`DirectoryOptions::create`]. It also tries
     /// a directory flush: if that fails, the handle still reads, but every
     /// `replace`, `remove` and `sync` is refused before any write, since no
-    /// change could be made durable.
+    /// change could be made durable. On Windows it also finishes a replace
+    /// that a crash cut short ([`Self::replace`]), where it can.
     ///
     /// # Errors
     ///
@@ -419,7 +470,7 @@ impl<P: Platform> Directory<P> {
         // Every change depends on a directory flush; learn now, before any
         // write, whether this directory can do one.
         let dir_flush = platform.sync_dir(&dir).err();
-        Ok(Self {
+        let opened = Self {
             platform,
             dir,
             trust: opts.trust.clone(),
@@ -432,7 +483,134 @@ impl<P: Platform> Directory<P> {
             dir_flush,
             max_object: opts.max_object,
             cache: HandleCache::new(opts.open_budget),
-        })
+        };
+        opened.finish_replaces();
+        Ok(opened)
+    }
+
+    /// Gives every file a crash left between the steps of a rename the name
+    /// it was to have, so that whoever lists the directory finds it. As far
+    /// as it can: where it cannot (another handle is changing the directory,
+    /// a read-only file system), a `read` finds the file all the same, and
+    /// the next change of the name finishes it or fails.
+    fn finish_replaces(&self) {
+        if self.dir_flush.is_some() || !self.platform.replaces_in_steps() {
+            return;
+        }
+        let Ok(left) = self.platform.names_ending_in(&self.dir, READY_SUFFIX) else {
+            return;
+        };
+        if left.is_empty() {
+            return;
+        }
+        let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(_owner) = self.change_lock() else {
+            return;
+        };
+        for ready in left {
+            let name = ready.as_str().strip_suffix(READY_SUFFIX);
+            if let Some(Ok(target)) = name.map(object_name) {
+                let _later = self.finish_replace(&target, &ready);
+            }
+        }
+    }
+
+    /// Under the change lock: `ready`, if a crash left it, becomes `target`
+    /// where nothing has that name, and is removed where something has.
+    /// Durable with the directory's next flush, and as good before it: a
+    /// crash leaves `ready` again.
+    fn finish_replace(&self, target: &FileName, ready: &FileName) -> Result<(), Error> {
+        let p = &self.platform;
+        let file = match p.open_file(&self.dir, ready, FileMode::ReadWrite) {
+            Ok(f) => f,
+            Err(raw) if store_io_core::errno::is_not_found(raw) => return Ok(()),
+            Err(raw) => return Err(io(Op::Open, raw)),
+        };
+        match p.rename_noreplace(&self.dir, ready, target, &file) {
+            Ok(()) => Ok(()),
+            Err(raw) if store_io_core::errno::is_already_exists(raw) => {
+                drop(file);
+                p.unlink(&self.dir, ready)
+                    .map_err(|raw| io(Op::Unlink, raw))
+            }
+            Err(raw) => Err(io(Op::Rename, raw)),
+        }
+    }
+
+    /// Before a remove of `target`: a `ready` a crash left would come back as
+    /// the file, so it is finished first, under the change lock. One that a
+    /// replace going on elsewhere made is gone in a moment (the two orders
+    /// are both right), so with the lock taken it is looked for again.
+    fn settle_ready(&self, target: &FileName, ready: &FileName) -> Result<(), Error> {
+        let mut tries = 0;
+        loop {
+            match self.platform.path_identity(&self.dir, ready) {
+                Err(raw) if store_io_core::errno::is_not_found(raw) => return Ok(()),
+                _ => {}
+            }
+            match self.change_lock() {
+                Ok(_owner) => return self.finish_replace(target, ready),
+                Err(Error::Locked) if tries < READY_TRIES => tries += 1,
+                Err(e) => return Err(e),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// The new file `file`, written and flushed as `names.temp`, renamed over
+    /// `names.target`; `None` for a file closed before, where the platform
+    /// renames by name. In steps, it is named `names.ready` before.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, known to have changed nothing (the new file removed as
+    /// far as it can be), else `DurabilityUnknown`, the handle poisoned.
+    fn put_in_place(&self, names: &Names, file: Option<P::File>) -> Result<(), PutError> {
+        let p = &self.platform;
+        let unknown = |op, raw| PutError::Unknown(self.poison(op, raw));
+        // Only over a file: a rename to a free name is one step.
+        let steps = p.replaces_in_steps()
+            && !matches!(p.path_identity(&self.dir, &names.target),
+                Err(raw) if store_io_core::errno::is_not_found(raw));
+        let mut from = &names.temp;
+        let renamed = match &file {
+            Some(f) if steps => {
+                let first = p.rename_noreplace(&self.dir, &names.temp, &names.ready, f);
+                if first.is_ok() {
+                    from = &names.ready;
+                }
+                first.and_then(|()| p.rename_replace(&self.dir, from, &names.target, f))
+            }
+            Some(f) => p.rename_replace(&self.dir, from, &names.target, f),
+            None => match p.rename_replace_closed(&self.dir, from, &names.target) {
+                Some(r) => r,
+                // A platform that said it renames by name and then cannot:
+                // nothing was renamed, but treat it as unknown.
+                None => {
+                    debug_assert!(false, "renames_by_name() without rename_replace_closed");
+                    return Err(unknown(Op::Rename, None));
+                }
+            },
+        };
+        drop(file);
+        let Err(raw) = renamed else { return Ok(()) };
+        let Some(cause) = unchanged(p, &self.dir, raw) else {
+            return Err(unknown(Op::Rename, Some(raw)));
+        };
+        let removed = p.unlink(&self.dir, from);
+        if from == &names.ready {
+            // Left behind, or back after a crash, it would become the file
+            // once the name it was refused is gone: not after this call said
+            // that nothing changed.
+            if let Err(raw) = removed {
+                if !store_io_core::errno::is_not_found(raw) {
+                    return Err(unknown(Op::Unlink, Some(raw)));
+                }
+            }
+            p.sync_dir(&self.dir)
+                .map_err(|raw| unknown(Op::SyncDir, Some(raw)))?;
+        }
+        Err(PutError::Refused(cause))
     }
 
     /// The largest object this handle writes or reads.
@@ -508,7 +686,10 @@ impl<P: Platform> Directory<P> {
 
     /// Replaces the file `name` with `data`, atomically and durably: after
     /// any crash the file holds exactly the old or exactly the new bytes, and
-    /// once this returns, exactly the new ones. One replace runs at a time in
+    /// once this returns, exactly the new ones. (NTFS renames over a file in
+    /// two steps, and a crash between them leaves the new file under the name
+    /// `<name>.sio-new` alone: [`Self::open`] gives it its name, and
+    /// [`Self::read`] finds it before that.) One replace runs at a time in
     /// the directory: while another handle or process is replacing, this
     /// fails `Locked` with nothing written (the caller retries). Every
     /// writer must take the lock for that to hold: a process of a version
@@ -533,7 +714,8 @@ impl<P: Platform> Directory<P> {
     /// and digits) or a Windows device name; and, compared as a
     /// case-insensitive file system compares names (case folded, ignorable
     /// code points dropped), empty, ending in `.` or a space, or the
-    /// directory's own `.sio-lock` or a name ending in `.sio-tmp`.
+    /// directory's own `.sio-lock` or a name ending in `.sio-tmp` or
+    /// `.sio-new`.
     /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
     /// cannot be flushed (found at open; nothing is written).
     /// `NotWritten(TooLarge)` for `data` longer than [`Self::max_object`].
@@ -561,23 +743,29 @@ impl<P: Platform> Directory<P> {
                 ErrorContext::default(),
             ));
         }
-        let target = object_name(name)?;
-        let temp = name_of(&format!("{name}{TEMP_SUFFIX}"))?;
+        let names = Names::of(name)?;
+        let Names {
+            target,
+            temp,
+            ready,
+        } = &names;
         let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);
         // Poisoned while this call waited for the handle's lock.
         self.writable()?;
         // One changer in the directory, across handles and processes: the
         // temporary name below is ours alone.
         let _owner = self.change_lock()?;
-        // A leftover from an interrupted replace is never the live version.
-        let _absent_or_removed = self.platform.unlink(&self.dir, &temp);
+        // One a crash left between a rename's steps is the live version.
+        self.finish_replace(target, ready)?;
+        // A leftover under the temporary name never is.
+        let _absent_or_removed = self.platform.unlink(&self.dir, temp);
         let file = self
             .platform
-            .create_file(&self.dir, &temp)
+            .create_file(&self.dir, temp)
             .map_err(|raw| io(Op::Create, raw))?;
         if let Err(e) = self.admit(&file).and_then(|()| self.fill(&file, data)) {
             drop(file);
-            let _cleanup = self.platform.unlink(&self.dir, &temp);
+            let _cleanup = self.platform.unlink(&self.dir, temp);
             return Err(e);
         }
         // The commit point: not after a poison seen here (a failed `sync`
@@ -586,7 +774,7 @@ impl<P: Platform> Directory<P> {
         // and this replace's own directory flush decides its result).
         if let Some(first) = self.poisoned.get() {
             drop(file);
-            let _cleanup = self.platform.unlink(&self.dir, &temp);
+            let _cleanup = self.platform.unlink(&self.dir, temp);
             return Err(Error::Poisoned {
                 first: first.clone(),
             });
@@ -595,22 +783,9 @@ impl<P: Platform> Directory<P> {
         // legacy rename fails on an open target), and none kept after.
         self.forget(name);
         // From here on the directory may name either version.
-        let renamed = self
-            .platform
-            .rename_replace(&self.dir, &temp, &target, &file);
-        drop(file);
+        let put = self.put_in_place(&names, Some(file));
         self.forget(name);
-        match renamed {
-            Ok(()) => {}
-            // Refused before it changed anything: not unknown.
-            Err(raw) => {
-                let Some(cause) = unchanged(&self.platform, &self.dir, raw) else {
-                    return Err(self.poison(Op::Rename, Some(raw)));
-                };
-                let _cleanup = self.platform.unlink(&self.dir, &temp);
-                return Err(not_written(cause, ErrorContext::default()));
-            }
-        }
+        put.map_err(PutError::into_error)?;
         self.platform
             .sync_dir(&self.dir)
             .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))?;
@@ -684,8 +859,7 @@ impl<P: Platform> Directory<P> {
                     ErrorContext::default(),
                 )));
             }
-            let target = object_name(name).map_err(BatchError::before)?;
-            let temp = name_of(&format!("{name}{TEMP_SUFFIX}")).map_err(BatchError::before)?;
+            let own = Names::of(name).map_err(BatchError::before)?;
             let key = key_of(name, fold);
             // Non-ASCII case too (`Ä` and `ä`, `ς` and `σ`: each
             // character's uppercase lowercased); normalization is not.
@@ -700,7 +874,7 @@ impl<P: Platform> Directory<P> {
                     ErrorContext::default(),
                 )));
             }
-            names.push((target, temp));
+            names.push(own);
             keys.push(key);
         }
         if items.is_empty() {
@@ -711,17 +885,22 @@ impl<P: Platform> Directory<P> {
         let _owner = self.change_lock().map_err(BatchError::before)?;
         // Every new file written and flushed before any rename. Closed once
         // flushed where renames go by name (`None`), else kept to rename by.
-        let by_name = self.platform.renames_by_name();
+        let by_name = self.platform.renames_by_name() && !self.platform.replaces_in_steps();
         let mut files: Vec<Option<P::File>> = Vec::with_capacity(items.len());
         let cleanup = |files: Vec<Option<P::File>>| {
             let made = files.len();
             drop(files);
-            for (_, temp) in names.iter().take(made) {
-                let _absent_or_removed = self.platform.unlink(&self.dir, temp);
+            for n in names.iter().take(made) {
+                let _absent_or_removed = self.platform.unlink(&self.dir, &n.temp);
             }
         };
-        for (&(_, data), (_, temp)) in items.iter().zip(&names) {
-            // A leftover from an interrupted change is never live.
+        // What a crash left between a rename's steps is the live version.
+        for n in &names {
+            self.finish_replace(&n.target, &n.ready)
+                .map_err(BatchError::before)?;
+        }
+        for (&(_, data), Names { temp, .. }) in items.iter().zip(&names) {
+            // A leftover under the temporary name never is.
             let _absent_or_removed = self.platform.unlink(&self.dir, temp);
             let file = match self.platform.create_file(&self.dir, temp) {
                 Ok(f) => f,
@@ -748,42 +927,24 @@ impl<P: Platform> Directory<P> {
         let mut renamed = 0;
         let mut stopped = None;
         let mut result = Ok(());
-        for ((file, (target, temp)), key) in files.into_iter().zip(&names).zip(&keys) {
+        for ((file, names), key) in files.into_iter().zip(&names).zip(&keys) {
             if result.is_err() {
                 // Never renamed: a leftover the next change removes anyway.
                 drop(file);
-                let _absent_or_removed = self.platform.unlink(&self.dir, temp);
+                let _absent_or_removed = self.platform.unlink(&self.dir, &names.temp);
                 continue;
             }
             // No handle of ours on the target while it is renamed over.
             self.cache.invalidate(std::slice::from_ref(key), fold);
-            let r = match &file {
-                Some(f) => self.platform.rename_replace(&self.dir, temp, target, f),
-                None => match self.platform.rename_replace_closed(&self.dir, temp, target) {
-                    Some(r) => r,
-                    // A platform that said it renames by name and then
-                    // cannot: nothing was renamed, but treat it as unknown.
-                    None => {
-                        debug_assert!(!by_name, "renames_by_name() without rename_replace_closed");
-                        result = Err(self.poison(Op::Rename, None));
-                        continue;
-                    }
-                },
-            };
-            drop(file);
-            match r {
+            match self.put_in_place(names, file) {
                 Ok(()) => renamed += 1,
-                Err(raw) => {
-                    result = Err(match unchanged(&self.platform, &self.dir, raw) {
-                        // Refused before it changed anything; no later one
-                        // is tried.
-                        Some(cause) => {
-                            let _absent_or_removed = self.platform.unlink(&self.dir, temp);
-                            stopped = Some(cause);
-                            not_written(cause, ErrorContext::default())
-                        }
-                        None => self.poison(Op::Rename, Some(raw)),
-                    });
+                Err(e) => {
+                    // Refused before it changed anything; no later one is
+                    // tried.
+                    if let PutError::Refused(cause) = &e {
+                        stopped = Some(*cause);
+                    }
+                    result = Err(e.into_error());
                 }
             }
         }
@@ -937,15 +1098,23 @@ impl<P: Platform> Directory<P> {
     /// `NotWritten(TooLarge)` for a file longer than [`Self::max_object`]
     /// (nothing allocated); `Io`.
     pub fn read(&self, name: &str) -> Result<Vec<u8>, Error> {
-        let target = object_name(name)?;
+        let names = Names::of(name)?;
         // The ticket is taken before the open: a replace or remove of the
         // name meanwhile keeps this reader's handle out of the cache.
         let (file, ticket) = match self.cache.lookup(name) {
             Lookup::Hit(f) => (f, None),
             Lookup::Miss(t) => {
-                let f = self
-                    .platform
-                    .open_file(&self.dir, &target, FileMode::ReadOnly)
+                let open = |n| self.platform.open_file(&self.dir, n, FileMode::ReadOnly);
+                let f = open(&names.target)
+                    .or_else(|raw| {
+                        // Gone between the steps of a rename a crash cut
+                        // short: the new file, not yet renamed.
+                        if store_io_core::errno::is_not_found(raw) {
+                            open(&names.ready)
+                        } else {
+                            Err(raw)
+                        }
+                    })
                     .map_err(|raw| {
                         if store_io_core::errno::is_not_found(raw) {
                             Error::not_found(Named::File)
@@ -1039,10 +1208,12 @@ impl<P: Platform> Directory<P> {
     /// sharing deletes (Windows, a local NTFS or ReFS volume; nothing
     /// changed, the handle not poisoned; remove again);
     /// `NotWritten(AccessDenied)`, in the same way, for a file it refuses to
-    /// remove, as a read-only one; `DurabilityUnknown` if the unlink or the directory flush failed (the
-    /// handle is poisoned); `Poisoned`; `NotWritten(InvalidName)` as for
-    /// [`Self::replace`]. A remove takes no lock: it touches no temporary
-    /// file. A replace and a remove of one name racing each other end in
+    /// remove, as a read-only one; `DurabilityUnknown` if the unlink or the
+    /// directory flush failed (the handle is poisoned); `Poisoned`;
+    /// `NotWritten(InvalidName)` as for [`Self::replace`]. A remove takes no
+    /// lock, but for one case: with a `<name>.sio-new` there, left by a
+    /// replace that a crash cut short (Windows), it is `Locked` while
+    /// another handle or process is replacing in the directory. A replace and a remove of one name racing each other end in
     /// either order on Linux and macOS (a rename over a name just removed
     /// makes it again). On Windows the name of a removed file stays until
     /// the remover's handle closes, so the replace may instead fail
@@ -1056,10 +1227,11 @@ impl<P: Platform> Directory<P> {
     /// use a remove to choose one of several callers.
     pub fn remove(&self, name: &str) -> Result<DirectoryReceipt, Error> {
         self.writable()?;
-        let target = object_name(name)?;
+        let Names { target, ready, .. } = Names::of(name)?;
         let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);
         self.writable()?;
         self.forget(name);
+        self.settle_ready(&target, &ready)?;
         let unlinked = self.platform.unlink(&self.dir, &target);
         self.forget(name);
         match unlinked {

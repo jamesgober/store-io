@@ -49,6 +49,7 @@ const store_io::DirectoryOptions::DEFAULT_MAX_OBJECT: u64
 const store_io::Generation::FIRST: Self
 const store_io::MAX_SET_STORES: usize
 const store_io::REGIONS_INFO: &str
+const store_io::SWAPPING: &str
 const store_io::SWAP_LOCK: &str
 const store_io::observe::SAMPLE: u32
 const store_io::submit::MAX_DEPTH: u32
@@ -1825,6 +1826,7 @@ store_io::NotWrittenCause::SameDevice
 store_io::NotWrittenCause::SourceChanged
 store_io::NotWrittenCause::StaleGeneration
 store_io::NotWrittenCause::SwapPending
+store_io::NotWrittenCause::SwapUnfinished
 store_io::NotWrittenCause::TooLarge
 store_io::NotWrittenCause::TooManyInFlight
 store_io::NotWrittenCause::WrongWayRound

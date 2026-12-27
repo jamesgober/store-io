@@ -25,6 +25,7 @@ use crate::layout::Layout;
 use crate::slots::{PairRead, read_pair};
 use crate::space::Accounting;
 use crate::store::*;
+use crate::swap::no_store_in;
 use crate::v2::read_retried;
 
 impl<P: Platform> Store<P>
@@ -40,7 +41,8 @@ where
     /// # Errors
     ///
     /// [`Error::NotFound`], [`Error::Locked`] (another handle, in this or
-    /// another process, holds the store), refusal errors,
+    /// another process, holds the store), `NotWritten(SwapUnfinished)` where
+    /// a crash cut a [`swap_into`](crate::swap_into) short, refusal errors,
     /// [`Error::Corruption`] for unreadable or foreign metadata,
     /// [`Error::Unsupported`] (`FormatVersion`) for a newer format and for
     /// a format-1 store (read-only in 0.5: open it with
@@ -529,9 +531,12 @@ pub(crate) fn locked_container<P: Platform>(
     read_only: bool,
 ) -> Result<(P::File, P::Lock), Error> {
     for _ in 0..2 {
-        let file = platform
-            .open_file(dir, name, mode)
-            .map_err(|e| not_found_or(Op::Open, e, Named::Store))?;
+        let file = platform.open_file(dir, name, mode).map_err(|e| {
+            match not_found_or(Op::Open, e, Named::Store) {
+                Error::NotFound { .. } => no_store_in(platform, dir),
+                e => e,
+            }
+        })?;
         let lock = if read_only {
             platform.lock_shared(&file)
         } else {

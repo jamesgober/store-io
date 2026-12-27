@@ -127,6 +127,17 @@ impl Platform for WinPlatform {
         dir.is_empty()
     }
 
+    /// NTFS journals a rename over a file as two changes, whichever call
+    /// makes it: seen on Windows Server (the NTFS crash replay), promised
+    /// otherwise nowhere. Other file systems are taken to do the same.
+    fn replaces_in_steps(&self) -> bool {
+        true
+    }
+
+    fn names_ending_in(&self, dir: &WinDir, suffix: &str) -> RawResult<Vec<FileName>> {
+        dir.names_ending_in(suffix)
+    }
+
     fn lock_exclusive(&self, file: &WinFile) -> RawResult<WinLock> {
         WinLock::take(file, false)
     }

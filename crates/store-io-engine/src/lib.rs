@@ -148,5 +148,5 @@ pub use store_io_format::stamp::Losses as CopyLosses;
 pub use store_sink::{StoreSink, StoreSinkOptions, store_sink};
 pub use stream::{Chunk, ReadStream, StreamOptions, StreamRange};
 pub use submitter::{MAX_DEPTH, Submitter};
-pub use swap::{SWAP_LOCK, SwapOptions, SwapReport, swap_into};
+pub use swap::{SWAP_LOCK, SWAPPING, SwapOptions, SwapReport, swap_into};
 pub use unshare::UnshareReport;

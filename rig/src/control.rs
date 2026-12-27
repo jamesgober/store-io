@@ -363,12 +363,15 @@ impl Campaign {
             keep(&to, &seen_text(seen))
         };
         agent.say(&format!("look {}", self.sizes.name()))?;
-        let mut found = self.seen(agent)?;
-        if self.flaw == Some(Flaw::OldCopy) && last > 0 {
-            if let Some(old) = read(&path(&self.dir, last - 1, "found"))? {
-                found = parse_seen(&old)?;
+        // What `flaw` puts in place of a look: the one kept a cut ago.
+        let old = |flaw: Flaw, now: Seen| {
+            if self.flaw != Some(flaw) || last == 0 {
+                return Ok(now);
             }
-        }
+            let kept = read(&path(&self.dir, last - 1, "found"))?;
+            kept.map_or(Ok(now), |old| parse_seen(&old))
+        };
+        let found = old(Flaw::OldCopy, self.seen(agent)?)?;
         note("found", &found)?;
         let mut said = state.model.judge(&found);
         let mut drive = None;
@@ -382,7 +385,7 @@ impl Campaign {
             } else if reader.line(&l)?.is_some() {
                 return Err("the agent found nothing at all".to_owned());
             }
-            let seen = self.rest(agent, reader)?;
+            let seen = old(Flaw::OldOpen, self.rest(agent, reader)?)?;
             note("seen", &seen)?;
             said = state.model.judge(&seen);
         }
@@ -492,7 +495,7 @@ impl Campaign {
             scene.name(),
             // An old copy is this side's doing.
             self.flaw
-                .filter(|f| *f != Flaw::OldCopy)
+                .filter(|f| !matches!(f, Flaw::OldCopy | Flaw::OldOpen))
                 .map_or("-", Flaw::name),
             self.idle.as_millis()
         );

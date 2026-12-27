@@ -249,6 +249,7 @@ fn test_a_campaign_with_a_planted_flaw_finds_it_and_keeps_the_proof() {
         ("no-flush", SimConfig::volatile(3), Flaw::NoFlush),
         ("no-write", SimConfig::power_safe(3), Flaw::NoWrite),
         ("old-copy", SimConfig::power_safe(3), Flaw::OldCopy),
+        ("old-open", SimConfig::power_safe(3), Flaw::OldOpen),
     ] {
         let c = Campaign {
             cuts: 100,

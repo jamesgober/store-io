@@ -30,6 +30,6 @@ The changes come in nine scenes, drawn by the campaign's seed: bursts, flush sto
 
 A campaign's directory holds its settings, the log of each session, what was found after each cut and a line for each cut. `rig-control judge <dir>` comes to the verdict again from these files alone, and says so if they disagree with it. A campaign that was stopped goes on when `run` is given the same directory and settings. A loss stays: nothing is written after it, and running again only says it again.
 
-To see that a campaign on a drive would catch a loss, run others there with `--flaw no-flush`, `no-write` and `old-copy`. Each must end in a loss, but for `no-flush` on a drive that keeps its cache.
+To see that a campaign on a drive would catch a loss, run others there with `--flaw no-flush`, `no-write`, `old-copy` and `old-open`. Each must end in a loss, but for `no-flush` on a drive that keeps its cache.
 
 A clean count proves a bound, not perfection: with no loss in 3,000 cuts, at most 0.1% of cuts lose data, at 95% confidence, for cuts like these on this drive.

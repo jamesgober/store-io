@@ -40,6 +40,9 @@ pub enum Flaw {
     /// None in the writing: the controller judges an old look at the store
     /// in place of the one just taken.
     OldCopy,
+    /// As [`Self::OldCopy`], of the look after the store was opened for
+    /// writing: an open that loses what the cut had left.
+    OldOpen,
 }
 
 /// Why the agent stopped.
@@ -142,13 +145,14 @@ impl Flaw {
             Self::NoFlush => "no-flush",
             Self::NoWrite => "no-write",
             Self::OldCopy => "old-copy",
+            Self::OldOpen => "old-open",
         }
     }
 
     /// The flaw of this name.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
-        [Self::NoFlush, Self::NoWrite, Self::OldCopy]
+        [Self::NoFlush, Self::NoWrite, Self::OldCopy, Self::OldOpen]
             .into_iter()
             .find(|f| f.name() == name)
     }

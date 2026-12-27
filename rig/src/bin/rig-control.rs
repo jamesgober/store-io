@@ -13,7 +13,8 @@
 //! - `--cuts 3000 --each 300`: cuts that must count, in all and per scene.
 //! - `--during 100`: cuts that must count for each kind of change, one of
 //!   them being under way.
-//! - `--seed 1 --sizes drive --flaw -` (`no-flush`, `no-write`, `old-copy`).
+//! - `--seed 1 --sizes drive --flaw -` (`no-flush`, `no-write`, `old-copy`,
+//!   `old-open`).
 //! - `--fall-us 50000 --receipt-us 100000`: the limits for a cut to count.
 //! - `--within-ms 10000`: the longest from the first change to the cut.
 //! - `--idle-ms 30000 --patience-s 600 --quiet-ms 2000`.

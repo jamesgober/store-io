@@ -767,6 +767,27 @@ mod tests {
         assert_eq!(m.region("r").unwrap().tail, 0);
     }
 
+    /// A log ends where its last acknowledged write does, whatever landed
+    /// of a later one, and a writer told so goes on from there.
+    #[test]
+    fn test_a_log_ends_where_its_data_does() {
+        let ends = |m: &Model, at: u64| assert_eq!(m.tails(), [("r".to_owned(), at)]);
+        let mut m = three();
+        log(&mut m, &[attempt(1, write(0, 10, 2)), done(1)]);
+        ends(&m, 2);
+        // An older write acknowledged later moves nothing back.
+        log(&mut m, &[attempt(2, write(0, 20, 1)), done(2)]);
+        ends(&m, 2);
+        log(&mut m, &[attempt(3, write(2, 30, 1))]);
+        let left = holds(1, &[whole(20), whole(11), FILL]);
+        m.settle(&left);
+        ends(&m, 2);
+        let told = Model::resume(&left, &m.tails(), m.next_id());
+        ends(&told, 2);
+        assert_eq!(told.next_id(), 4);
+        ends(&Model::resume(&left, &[], 4), 0);
+    }
+
     #[test]
     fn test_a_log_that_cannot_be_is_refused() {
         let mut m = three();

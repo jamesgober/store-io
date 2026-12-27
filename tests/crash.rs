@@ -3805,9 +3805,17 @@ mod renames {
         })
     }
 
+    /// Checks every other way, the even ones or the odd ones as
+    /// `STORE_IO_FLUSH_HALF` says: all of them take longer than a job has.
     #[test]
     #[ignore = "run by the NTFS replay job"]
     fn rename_probe_replay() {
+        let half: usize = std::env::var("STORE_IO_FLUSH_HALF")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(half < 2, "half {half} of two");
+        let mine = |w: usize| w % 2 == half;
         let log_path = env_path("STORE_IO_FLUSH_LOG");
         let log = std::fs::File::open(&log_path).unwrap();
         let size: u64 = std::env::var("STORE_IO_FLUSH_SIZE")
@@ -3844,6 +3852,9 @@ mod renames {
             let Some((w, round, true)) = now else {
                 continue;
             };
+            if !mine(w) {
+                continue;
+            }
             if e.flags & HELD != 0 || !journal(&log, e) {
                 continue;
             }
@@ -3912,8 +3923,8 @@ mod renames {
                 expected.extend([format!("rn-{w}-{i}-try"), format!("rn-{w}-{i}-ok")]);
             }
             assert!(
-                rows.keys().any(|(of, _)| *of == w),
-                "no state of: {}",
+                rows.keys().any(|(of, _)| *of == w) == mine(w),
+                "states of: {}",
                 WAYS[w].0
             );
         }

@@ -12,7 +12,7 @@ param(
     # At most this many states of each run of cached writes.
     [int]$Subsets = 16,
     [int]$Mib = 512,
-    # Another number, other states.
+    # Another number, other states; for rename, the half of the ways checked (0 or 1).
     [int]$Seed = 0
 )
 $ErrorActionPreference = 'Stop'
@@ -105,6 +105,7 @@ try {
         $env:STORE_IO_FLUSH_MNT = 'S:\'
         $env:STORE_IO_FLUSH_WORK = $w
         $env:STORE_IO_FLUSH_FS = 'ntfs'
+        $env:STORE_IO_FLUSH_HALF = "$Seed"
         Phase $(if ($Work -eq 'probe') { 'flush_probe_replay' } else { 'renames::rename_probe_replay' })
     } else {
         $env:STORE_IO_CRASH_LOG = "$w\log.img"

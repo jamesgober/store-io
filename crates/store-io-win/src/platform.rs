@@ -110,6 +110,10 @@ impl Platform for WinPlatform {
         dir.unlink(name)
     }
 
+    fn refused_unchanged(&self, dir: &WinDir, raw: store_io_core::error::OsError) -> bool {
+        store_io_core::errno::is_access_denied(raw) && crate::probe::is_local_ntfs(dir)
+    }
+
     fn sync_dir(&self, dir: &WinDir) -> RawResult<()> {
         dir.sync()
     }

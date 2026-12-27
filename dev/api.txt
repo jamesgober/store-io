@@ -1731,6 +1731,7 @@ store_io::NodePlacement::NoThread
 store_io::NodePlacement::NotAsked
 store_io::NodePlacement::Placed { node: u16 }
 store_io::NodePlacement::Unsupported
+store_io::NotWrittenCause::AccessDenied
 store_io::NotWrittenCause::Empty
 store_io::NotWrittenCause::ForeignBuffer
 store_io::NotWrittenCause::ForeignPosition

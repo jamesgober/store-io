@@ -327,6 +327,21 @@ pub fn is_name_busy(raw: OsError) -> bool {
         }
 }
 
+/// Whether Windows refused a call for want of access
+/// (`ERROR_ACCESS_DENIED`, `STATUS_ACCESS_DENIED`, `STATUS_CANNOT_DELETE`).
+/// Whether a rename or a remove so refused changed nothing is for the
+/// platform to say (`Platform::refused_unchanged`): it depends on the file
+/// system. False for `EACCES` and `EPERM`: on Linux's SMB client a rename
+/// that ends in `EACCES` may have removed its target first.
+#[must_use]
+pub fn is_access_denied(raw: OsError) -> bool {
+    match raw.source {
+        OsErrorSource::Win32 => raw.code == 5,
+        OsErrorSource::NtStatus => matches!(raw.code as u32, 0xC000_0022 | 0xC000_0121),
+        OsErrorSource::Errno | OsErrorSource::Sim => false,
+    }
+}
+
 /// Whether a non-blocking lock attempt failed because another holder has
 /// the lock (as opposed to the file system being unable to lock at all,
 /// say `ENOLCK` or `EOPNOTSUPP`, which is a plain failure).
@@ -609,6 +624,21 @@ mod tests {
         // 32 is EPIPE elsewhere.
         for not in [win(5), win(33), nt(0xC000_0022), errno(32), errno(303)] {
             assert!(!is_name_busy(not), "{not:?}");
+        }
+        // Refused for want of access, on Windows only; not busy.
+        for denied in [win(5), nt(0xC000_0022), nt(0xC000_0121)] {
+            assert!(is_access_denied(denied), "{denied:?}");
+            assert!(!is_name_busy(denied), "{denied:?}");
+        }
+        for not in [
+            win(19),
+            win(32),
+            nt(0xC000_0043),
+            errno(1),
+            errno(5),
+            errno(13),
+        ] {
+            assert!(!is_access_denied(not), "{not:?}");
         }
     }
 

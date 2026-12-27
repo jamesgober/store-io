@@ -211,3 +211,42 @@ fn test_a_file_held_without_delete_sharing_stops_a_swap_unmoved() {
     assert!(!r.resumed);
     assert_eq!(page(&Store::open_with(&src, opts).unwrap()), 0x44);
 }
+
+/// A read-only old store, which Windows refuses to rename over: nothing
+/// moved, and the swap works once it is allowed.
+#[cfg(windows)]
+#[test]
+fn test_a_read_only_source_stops_a_swap_unmoved() {
+    let t = TempDir::new("readonly");
+    let (src, dst) = (t.0.join("src"), t.0.join("dst"));
+    std::fs::create_dir_all(&src).unwrap();
+    let opts = options_for(&src);
+    store(&src, &opts, 0x55);
+    copy(&src, &dst, &opts);
+    let at = src.join(store_io::CONTAINER);
+    let set = |on| {
+        let mut p = std::fs::metadata(&at).unwrap().permissions();
+        p.set_readonly(on);
+        std::fs::set_permissions(&at, p).unwrap();
+    };
+    set(true);
+    let r = swap_into(&dst, &src, SwapOptions::default());
+    set(false);
+    assert!(
+        matches!(
+            r,
+            Err(Error::NotWritten {
+                cause: NotWrittenCause::AccessDenied,
+                ..
+            })
+        ),
+        "{r:?}"
+    );
+    assert!(dst.join(store_io::CONTAINER).exists() && dst.join("store.sio.source").exists());
+    assert!(
+        !swap_into(&dst, &src, SwapOptions::default())
+            .unwrap()
+            .resumed
+    );
+    assert_eq!(page(&Store::open_with(&src, opts).unwrap()), 0x55);
+}

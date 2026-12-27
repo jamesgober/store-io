@@ -3114,8 +3114,8 @@ M = [
  # Renaming by name: each new file closed once flushed (here kept open)
  (DIR_SRC, "            files.push(if by_name { None } else { Some(file) });", "            files.push(if by_name && false { None } else { Some(file) });", DIRB),
  Joint([(DIR_SRC, "                Ok(()) => renamed += 1,", "                Ok(()) => {\n                    renamed += 1;\n                    if renamed + 1 == items.len() {\n                        let _ = self.platform.sync_dir(&self.dir);\n                    }\n                }"),
-        (DIR_SRC, "            Ok(()) => sync(),", "            Ok(()) => Ok(()),")], DIRB),
- (DIR_SRC, "            Ok(()) => sync(),", "            Ok(()) => {\n                let _ = self.platform.sync_dir(&self.dir);\n                Ok(())\n            }", DIRB),
+        (DIR_SRC, "            (Ok(()), _) => sync(),", "            (Ok(()), _) => Ok(()),")], DIRB),
+ (DIR_SRC, "            (Ok(()), _) => sync(),", "            (Ok(()), _) => {\n                let _ = self.platform.sync_dir(&self.dir);\n                Ok(())\n            }", DIRB),
  (DIR_SRC, "        let _owner = self.change_lock().map_err(BatchError::before)?;", "        drop(self.change_lock().map_err(BatchError::before)?);", DIRB),
  (DIR_SRC, "        let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);\n        self.writable().map_err(BatchError::before)?;", "        drop(self.change.lock().unwrap_or_else(PoisonError::into_inner));\n        self.writable().map_err(BatchError::before)?;", DIRB),
  (DIR_SRC, "            if !seen.insert(lower) {", "            if !seen.insert(name.to_owned()) && !lower.is_empty() {", DIRB),
@@ -3262,12 +3262,12 @@ M = [
  ('crates/store-io-win/src/dir.rs', '            Err(e) if deleted_meanwhile(e) => Ok(()),', '            Err(e) if deleted_meanwhile(e) && false => Ok(()),', WIN_LIB),
  ('crates/store-io-core/src/errno.rs', '        OsErrorSource::Win32 => raw.code == 303,', '        OsErrorSource::Win32 => raw.code == 5,', ERRNO_T),
  ('crates/store-io-core/src/errno.rs', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0056,', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0022,', ERRNO_T),
- ('crates/store-io-engine/src/directory.rs', '            Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                let _cleanup', '            Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                let _cleanup', DIRB),
- ('crates/store-io-engine/src/directory.rs', '                let _cleanup = self.platform.unlink(&self.dir, &temp);\n                return Err(not_written(\n                    NotWrittenCause::NameBusy,', '                return Err(not_written(\n                    NotWrittenCause::NameBusy,', DIRB),
- ('crates/store-io-engine/src/directory.rs', '                Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                    let _absent_or_removed', '                Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                    let _absent_or_removed', DIRB),
- ('crates/store-io-engine/src/directory.rs', '                    let _absent_or_removed = self.platform.unlink(&self.dir, temp);\n                    busy = true;', '                    busy = true;', DIRB),
- ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::partly_applied(', '            Err(_) if busy && renamed > 0 && false => sync().and(Err(Error::partly_applied(', DIRB),
- ('crates/store-io-engine/src/directory.rs', '                renamed,\n                NotWrittenCause::NameBusy,', '                renamed + 1,\n                NotWrittenCause::NameBusy,', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '    if store_io_core::errno::is_name_busy(raw) {', '    if store_io_core::errno::is_name_busy(raw) && false {', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '                let _cleanup = self.platform.unlink(&self.dir, &temp);\n                return Err(not_written(cause', '                return Err(not_written(cause', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '    } else if p.refused_unchanged(dir, raw) {', '    } else if p.refused_unchanged(dir, raw) && false {', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '                            let _absent_or_removed = self.platform.unlink(&self.dir, temp);\n                            stopped', '                            stopped', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '            (Err(_), Some(cause)) if renamed > 0 => {', '            (Err(_), Some(cause)) if renamed > 0 && false => {', DIRB),
+ ('crates/store-io-engine/src/directory.rs', 'partly_applied(renamed, cause)', 'partly_applied(renamed + 1, cause)', DIRB),
  # The second review (M2, L4): a reopen of a deleted file is gone (the
  # mapping; NTFS never fails ReOpenFile, so its call site has no entry),
  # and NotWritten(NameBusy) says targets, not media, untouched.
@@ -3275,10 +3275,10 @@ M = [
  # has no entry either: NTFS answers attribute_tag for a deleted file, so
  # no test reaches it (the mapping it reads is entry 2255's).
  ('crates/store-io-win/src/sys.rs', '    if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED {\n        ERROR_FILE_NOT_FOUND\n    } else {\n        open_error', '    if code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED && false {\n        ERROR_FILE_NOT_FOUND\n    } else {\n        open_error', WIN_LIB),
- ('crates/store-io-core/src/error.rs', '                "not written ({}){ctx}; targets untouched",', '                "not written ({}){ctx}; media untouched",', ['-p', 'store-io-core', '--lib', 'error::']),
+ ('crates/store-io-core/src/error.rs', 'write!(f, "not written ({cause}){ctx}; targets untouched")', 'write!(f, "not written ({cause}){ctx}; media untouched")', ['-p', 'store-io-core', '--lib', 'error::']),
  # The third review (L3): a failed flush after a busy name is the flush's
  # error, not PartlyApplied.
- ('crates/store-io-engine/src/directory.rs', '            Err(_) if busy && renamed > 0 => sync().and(Err(Error::partly_applied(', '            Err(_) if busy && renamed > 0 => sync().or(Ok(())).and(Err(Error::partly_applied(', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '                sync().and(Err(Error::partly_applied(', '                sync().or(Ok(())).and(Err(Error::partly_applied(', DIRB),
  ('crates/store-io-sim/src/world.rs', '            Some((at, raw)) if at == self.replace_renames => Err(raw),', '            Some((at, raw)) if at == self.replace_renames + 1 => Err(raw),', DIRB),
     # A disk not reached or not named, or an unknown layer: the identity never
     # complete; a btrfs member's list empty where a disk is not seen (0.6.8).
@@ -3400,12 +3400,17 @@ M = [
  ('crates/store-io-win/src/queue.rs', '            .or_else(|| self.own.upgrade())', '            .or_else(|| self.own.upgrade().filter(|_| false))', ["-p", "store-io-win", "--test", "ntfs"]),
  ('crates/store-io-win/src/queue.rs', '        self.held.is_none() && self.own.strong_count() == 0', '        self.held.is_none() && false', ["-p", "store-io-win", "--test", "ntfs"]),
  ('crates/store-io-win/src/file.rs', '                .position(|q| core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));', '                .position(|q| !core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));', WIN_LIB),
- ('crates/store-io-engine/src/directory.rs', '            Err(raw) if store_io_core::errno::is_name_busy(raw) => {\n                return Err(not_written(', '            Err(raw) if store_io_core::errno::is_name_busy(raw) && false => {\n                return Err(not_written(', ["-p", "store-io", "--features", "engine", "--test", "native", "test_a_file_held_without"]),
- ('crates/store-io-engine/src/swap.rs', '        Some(Err(raw)) if is_name_busy(raw) =>', '        Some(Err(raw)) if is_name_busy(raw) && false =>', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
+ ('crates/store-io-engine/src/directory.rs', '                return Err(match unchanged(&self.platform, &self.dir, raw) {\n                    Some(cause) => not_written(', '                return Err(match unchanged(&self.platform, &self.dir, raw).filter(|_| false) {\n                    Some(cause) => not_written(', ["-p", "store-io", "--features", "engine", "--test", "native", "test_a_file_held_without"]),
+ ('crates/store-io-engine/src/swap.rs', '            return Err(unchanged(p, &sdir, raw).map_or_else(', '            return Err(unchanged(p, &sdir, raw).filter(|_| false).map_or_else(', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
  ('crates/store-io-engine/src/file_source.rs', '            InfoError::Version => Error::unsupported(Capability::FormatVersion),', '            InfoError::Version if false => Error::unsupported(Capability::FormatVersion),', ["-p", "store-io-engine", "--test", "import"]),
  ('crates/store-io-engine/src/swap.rs', '        } if is_name_busy(raw) => refused(NotWrittenCause::NameBusy),', '        } if is_name_busy(raw) && false => refused(NotWrittenCause::NameBusy),', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
  (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
  (SWAP_SRC, 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true).map_err(held)?;', 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true)?;', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
+ ('crates/store-io-core/src/errno.rs', '0xC000_0022 | 0xC000_0121),', '0xC000_0022),', ERRNO_T),
+ ('crates/store-io-engine/src/directory.rs', '                            stopped = Some(cause);', '                            stopped = Some(cause).map(|_| NotWrittenCause::NameBusy);', ["-p", "store-io-engine", "--test", "directory_batch"]),
+ ('crates/store-io-engine/src/directory.rs', 'p.refused_unchanged(dir, raw) {', 'p.refused_unchanged(dir, raw) || store_io_core::errno::is_access_denied(raw) {', ["-p", "store-io-engine", "--test", "directory_batch"]),
+ ('crates/store-io-win/src/platform.rs', '        store_io_core::errno::is_access_denied(raw) && crate::probe::is_local_ntfs(dir)', '        store_io_core::errno::is_access_denied(raw) && crate::probe::is_local_ntfs(dir) && false', ["-p", "store-io", "--features", "engine", "--test", "native", "test_a_read_only"]),
+ ('crates/store-io-engine/src/swap.rs', 'return Err(unchanged(p, &sdir, raw).map_or_else(', 'return Err(unchanged(p, &sdir, raw).filter(|c| *c == NotWrittenCause::NameBusy).map_or_else(', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_read_only"]),
 ]
 
 def kill_stuck_tests():
@@ -3456,7 +3461,7 @@ def platform_of(f, pkgs):
         return "linux"
     if f.startswith("crates/store-io-posix/src/mac/"):
         return "darwin"
-    if f.startswith("crates/store-io-win/") or "test_a_file_held_without" in pkgs:
+    if f.startswith("crates/store-io-win/") or "test_a_file_held_without" in pkgs or "test_a_read_only" in pkgs:
         return "win32"
     # The POSIX backend's sources compile only there, whichever package's
     # tests an entry runs (a native suite of the root crate, say).

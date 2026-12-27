@@ -521,6 +521,8 @@ pub struct World {
     pub(crate) step_probe: StepProbe,
     /// `Platform::renames_by_name` ([`World::set_renames_by_name`]).
     pub(crate) renames_by_name: bool,
+    /// `Platform::refused_unchanged` ([`World::set_refusals_known`]).
+    pub(crate) refusals_known: bool,
     /// What `Platform::set_thread_node` answers
     /// ([`World::set_thread_node_result`]).
     pub(crate) thread_node: Option<Result<(), OsError>>,
@@ -614,6 +616,7 @@ impl World {
             lock_probe: SubmitProbe::default(),
             step_probe: StepProbe::default(),
             renames_by_name: false,
+            refusals_known: false,
             thread_node: None,
             thread_node_calls: Vec::new(),
             powered_off: false,
@@ -863,6 +866,13 @@ impl World {
     /// default (by handle, as Windows does).
     pub fn set_renames_by_name(&mut self, on: bool) {
         self.renames_by_name = on;
+    }
+
+    /// Whether a rename or a remove refused for want of access is known to
+    /// have changed nothing (`Platform::refused_unchanged`, as on a local
+    /// NTFS volume); false by default, as on a network file system.
+    pub fn set_refusals_known(&mut self, on: bool) {
+        self.refusals_known = on;
     }
 
     /// Sets what `Platform::set_thread_node` answers from now on: `None`

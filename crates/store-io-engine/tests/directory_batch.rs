@@ -848,8 +848,8 @@ const BUSY: OsError = OsError {
 };
 
 /// A replace whose rename meets a name being removed changed nothing: it
-/// is refused (`NotWritten(NameBusy)`), its temporary file is gone, the old
-/// file stays, and the handle is not poisoned. Any other rename failure
+/// is refused (`NotWritten(NameBusy)`), as is one known to be refused access
+/// (`AccessDenied`): its temporary file is gone, the old file stays, and the handle is not poisoned. Any other rename failure
 /// still poisons it.
 #[test]
 fn test_a_replace_meeting_a_busy_name_is_refused_and_cleaned_up() {
@@ -862,18 +862,25 @@ fn test_a_replace_meeting_a_busy_name_is_refused_and_cleaned_up() {
             w.set_fail_rename(Some((next, raw)));
         });
     };
-    // Being removed; then open elsewhere without sharing deletes.
-    for code in [BUSY.code, 32] {
+    // Being removed; open elsewhere without sharing deletes; then refused
+    // access, where the platform knows that comes first.
+    p.with_world(|w| w.set_refusals_known(true));
+    for (code, cause) in [
+        (BUSY.code, NotWrittenCause::NameBusy),
+        (32, NotWrittenCause::NameBusy),
+        (5, NotWrittenCause::AccessDenied),
+    ] {
         fail_next(OsError { code, ..BUSY });
         let e = d.replace("m", b"new").unwrap_err();
-        assert_eq!(not_written(&e), Some(NotWrittenCause::NameBusy), "{e:?}");
+        assert_eq!(not_written(&e), Some(cause), "{e:?}");
         assert_eq!(visible(&p, "m").unwrap(), b"old");
         assert_eq!(visible(&p, "m.sio-tmp"), None);
     }
     d.replace("m", b"new").unwrap();
     assert_eq!(d.read("m").unwrap(), b"new");
+    // ERROR_IO_DEVICE.
     fail_next(OsError {
-        code: 5,
+        code: 1117,
         source: OsErrorSource::Win32,
     });
     let e = d.replace("m", b"newer").unwrap_err();
@@ -882,6 +889,35 @@ fn test_a_replace_meeting_a_busy_name_is_refused_and_cleaned_up() {
         "{e:?}"
     );
     assert!(matches!(d.remove("m"), Err(Error::Poisoned { .. })));
+}
+
+/// An access refused where the platform cannot say that it came first (a
+/// network file system may have removed the target already): unknown, the
+/// handle poisoned, and the new bytes left in the temporary file. So is
+/// `EACCES` whatever the platform says.
+#[test]
+fn test_a_refusal_not_known_to_come_first_is_unknown_and_keeps_the_new_bytes() {
+    let eacces = OsError {
+        code: 13,
+        source: OsErrorSource::Errno,
+    };
+    for (known, raw) in [(false, OsError { code: 5, ..BUSY }), (true, eacces)] {
+        let p = SimPlatform::new(SimConfig::volatile(1774));
+        let d = open(&p);
+        d.replace("m", b"old").unwrap();
+        p.with_world(|w| {
+            w.set_refusals_known(known);
+            let next = w.replace_renames() + 1;
+            w.set_fail_rename(Some((next, raw)));
+        });
+        let e = d.replace("m", b"new").unwrap_err();
+        assert!(
+            matches!(e, Error::DurabilityUnknown { op: Op::Rename, .. }),
+            "{e:?}"
+        );
+        assert_eq!(visible(&p, "m.sio-tmp").unwrap()[..3], *b"new");
+        assert!(matches!(d.remove("m"), Err(Error::Poisoned { .. })));
+    }
 }
 
 /// A batch whose second rename meets a busy name and whose flush of the
@@ -992,6 +1028,17 @@ fn test_a_batch_meeting_a_busy_name_stops_there_unpoisoned() {
         "{e:?}"
     );
     assert_eq!(p.with_world(|w| w.dir_syncs()), syncs);
+    // The cause a batch stopped for is the one it reports.
+    p.with_world(|w| {
+        let third = w.replace_renames() + 3;
+        w.set_fail_rename(Some((third, OsError { code: 5, ..BUSY })));
+        w.set_refusals_known(true);
+    });
+    let e = d.replace_batch(&batch(&new)).unwrap_err();
+    assert_eq!(
+        e.error,
+        Error::partly_applied(2, NotWrittenCause::AccessDenied)
+    );
     d.replace_batch(&batch(&new)).unwrap();
     for (name, b) in &new {
         assert_eq!(d.read(name).unwrap(), *b, "{name}");

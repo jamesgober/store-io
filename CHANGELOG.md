@@ -29,6 +29,18 @@
   syncs a call. If the mark cannot be made durable the call ends with
   `Io` and nothing is renamed.
 
+### Changed
+
+- Directory and `swap_into`, Windows on a local NTFS or ReFS volume: a
+  rename or a remove that is refused access, as for a read-only file, is
+  `NotWritten(AccessDenied)`, a new cause, and does not poison the handle:
+  such a refusal comes before anything changes. It was
+  `DurabilityUnknown`, and still is elsewhere: a network file system may
+  refuse after it changed something (Linux's SMB client may remove the
+  target first). Calling again does not help until the access is allowed.
+- Platform: **`refused_unchanged`**, a provided method (false), says
+  whether such a refusal is known to have changed nothing.
+
 ### Fixed
 
 - CLI: `store-io copy` exited with 0 instead of 3 when its output was a

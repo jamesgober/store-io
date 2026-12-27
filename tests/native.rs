@@ -1347,6 +1347,46 @@ fn test_a_file_held_without_delete_sharing_is_busy_not_unknown() {
     d.remove("m").unwrap();
 }
 
+/// A read-only file, which Windows refuses to rename over and to delete:
+/// refused with nothing changed, the handle usable once it is allowed.
+#[cfg(windows)]
+#[test]
+fn test_a_read_only_file_is_access_denied_not_unknown() {
+    use store_io_core::error::NotWrittenCause::AccessDenied;
+    let t = TempDir::new("dirdenied");
+    let (opts, _) = options_for(t.path());
+    let d = Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
+    d.replace("m", b"old").unwrap();
+    let at = t.path().join("m");
+    let set = |on| {
+        let mut p = std::fs::metadata(&at).unwrap().permissions();
+        p.set_readonly(on);
+        std::fs::set_permissions(&at, p).unwrap();
+    };
+    set(true);
+    let got = [d.remove("m"), d.replace("m", b"new")];
+    let batch = d.replace_batch(&[("a", b"1"), ("m", b"2")]).unwrap_err();
+    let (bytes, temp) = (std::fs::read(&at), t.path().join("m.sio-tmp").exists());
+    set(false);
+    for r in got {
+        assert!(
+            matches!(
+                r,
+                Err(Error::NotWritten {
+                    cause: AccessDenied,
+                    ..
+                })
+            ),
+            "{r:?}"
+        );
+    }
+    assert_eq!(batch.error, Error::partly_applied(1, AccessDenied));
+    assert_eq!(bytes.unwrap(), b"old");
+    assert!(!temp);
+    d.replace("m", b"new").unwrap();
+    d.remove("m").unwrap();
+}
+
 // Two stores compared through the public reads (`same_contents`).
 include!("include/same_contents.rs");
 

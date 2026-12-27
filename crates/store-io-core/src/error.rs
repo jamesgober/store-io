@@ -257,6 +257,14 @@ pub enum NotWrittenCause {
     /// variant of its own: nothing was refused (`InvalidName`, `NotReady`)
     /// and I/O was issued (not `Interrupted`); the name was busy.
     NameBusy,
+    /// Windows, on a local NTFS or ReFS volume: the system refused access
+    /// to the change of a name (a replace's rename, a remove, a swap's
+    /// rename), as it does for a read-only file, so nothing changed and the
+    /// handle is not poisoned. Unlike `NameBusy`, calling again does not
+    /// help until the access is allowed. Elsewhere such a refusal is
+    /// `DurabilityUnknown`: a network file system may give it after it
+    /// changed something.
+    AccessDenied,
 }
 
 impl fmt::Display for NotWrittenCause {
@@ -297,6 +305,9 @@ impl fmt::Display for NotWrittenCause {
             }
             Self::NameBusy => {
                 "another handle or program holds the name (it is being deleted, or is open without sharing deletes): the target was not changed"
+            }
+            Self::AccessDenied => {
+                "the system refused access to the name (a read-only file, or its permissions): the target was not changed"
             }
             Self::SwapPending => {
                 "the directory holds a copy's source stamp and no store: finish the swap out of it, or remove store.sio.source"
@@ -406,8 +417,8 @@ pub enum ReserveTag {
 pub enum Error {
     /// Refused before any target changed: rejected before reaching the
     /// device, or after writing only the library's own scratch files (a
-    /// `Directory` change's temporary files: a replace refused at its busy
-    /// name, or a fill out of buffers or queue room after earlier chunks),
+    /// `Directory` change's temporary files: a replace refused at a name
+    /// that is busy or denied, or a fill out of buffers or queue room after earlier chunks),
     /// removed again. Nothing the caller named changed, so a retry once the
     /// cause is fixed is safe. From a `Directory` change, the display's
     /// "media untouched" means its targets.
@@ -500,7 +511,8 @@ pub enum Error {
     /// and are durable, then the next was refused for `cause` before it
     /// changed anything, and no later one was tried. This call poisoned
     /// nothing. Today only `Directory::replace_batch` returns it, when a
-    /// rename meets a name another handle holds (`NameBusy`, Windows)
+    /// rename meets a name another handle holds (`NameBusy`, Windows) or
+    /// the system refuses access to (`AccessDenied`)
     /// after `done` renames, which it flushes first.
     ///
     /// Not `NotWritten`: `done` targets changed, so the batch is not
@@ -561,13 +573,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotWritten {
-                cause: NotWrittenCause::NameBusy,
+                cause: cause @ (NotWrittenCause::NameBusy | NotWrittenCause::AccessDenied),
                 ctx,
-            } => write!(
-                f,
-                "not written ({}){ctx}; targets untouched",
-                NotWrittenCause::NameBusy
-            ),
+            } => write!(f, "not written ({cause}){ctx}; targets untouched"),
             Self::NotWritten { cause, ctx } => {
                 write!(f, "not written ({cause}){ctx}; media untouched")
             }
@@ -677,14 +685,16 @@ mod tests {
             "device is unsafe for durable writes: mounted without write barriers"
         );
         let busy = NotWrittenCause::NameBusy;
-        let e = Error::NotWritten {
-            cause: busy,
-            ctx: ErrorContext::default(),
-        };
-        assert_eq!(
-            e.to_string(),
-            format!("not written ({busy}); targets untouched")
-        );
+        for cause in [busy, NotWrittenCause::AccessDenied] {
+            let e = Error::NotWritten {
+                cause,
+                ctx: ErrorContext::default(),
+            };
+            assert_eq!(
+                e.to_string(),
+                format!("not written ({cause}); targets untouched")
+            );
+        }
         let e = Error::NotWritten {
             cause: NotWrittenCause::QueueFull,
             ctx: ErrorContext::default(),

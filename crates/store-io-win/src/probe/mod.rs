@@ -181,6 +181,16 @@ pub(crate) fn device_identity(_dir: &WinDir, file: &WinFile) -> DeviceIdentity {
     identity_in(&volume)
 }
 
+/// Whether `dir` is on a local NTFS or ReFS volume, by its own handle: the
+/// file systems that check a rename's and a delete's access before they
+/// change anything. False when it cannot be told.
+pub(crate) fn is_local_ntfs(dir: &WinDir) -> bool {
+    sys::volume_info(dir.handle())
+        .is_ok_and(|(fs, _)| matches!(volume::fs_kind(&fs), FsKind::Ntfs | FsKind::Refs))
+        && sys::volume_guid_root(dir.handle())
+            .is_ok_and(|v| volume::drive_class(sys::drive_type(&v)) != volume::DriveClass::Network)
+}
+
 /// Most extents a volume's identity reads (a spanned or striped volume
 /// lists one per member disk and range).
 const MAX_EXTENTS: usize = 64;

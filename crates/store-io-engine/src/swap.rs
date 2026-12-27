@@ -21,6 +21,7 @@
 
 use std::path::Path;
 
+use crate::directory::unchanged;
 use store_io_core::errno::{is_cross_device, is_name_busy, is_not_found};
 use store_io_core::error::{Capability, Error, ErrorContext, Named, NotWrittenCause, Op};
 use store_io_format::stamp::{self, Losses, OtherSlot, SourceStamp};
@@ -115,7 +116,9 @@ impl SwapOptions {
 /// Platform }` if the two directories are on different file systems or
 /// the platform cannot rename across them (nothing moved);
 /// `NotWritten(NameBusy)` while another program has the source or the copy
-/// open without sharing deletes (Windows; nothing moved: run it again); `Io` for a
+/// open without sharing deletes (Windows; nothing moved: run it again);
+/// `NotWritten(AccessDenied)` if Windows refuses the rename, as over a
+/// read-only file (a local NTFS or ReFS volume; nothing moved); `Io` for a
 /// failure before the rename (nothing moved), or while removing the
 /// copy's name or the stamp after it (the swap is made: run it again to
 /// finish); `DurabilityUnknown` if the rename or a directory sync after
@@ -238,10 +241,11 @@ pub fn swap_into<P: Platform>(
         Some(Err(raw)) if is_cross_device(raw) => {
             return Err(Error::unsupported(Capability::Platform));
         }
-        // A program holds the source open without sharing deletes, or is
-        // removing it (Windows): nothing moved.
-        Some(Err(raw)) if is_name_busy(raw) => return Err(refused(NotWrittenCause::NameBusy)),
-        Some(Err(raw)) => return Err(unknown(Op::Rename, raw)),
+        // Refused before it moved anything (a program holds the source open
+        // without sharing deletes; the source is read-only), else unknown.
+        Some(Err(raw)) => {
+            return Err(unchanged(p, &sdir, raw).map_or_else(|| unknown(Op::Rename, raw), refused));
+        }
     }
     finish(p, &sdir, &cdir, &stamp_name)?;
     Ok(report(false))

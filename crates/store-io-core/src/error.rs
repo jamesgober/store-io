@@ -433,7 +433,9 @@ pub enum Error {
     /// Submitted and failed; the bytes may or may not be durable. The barrier
     /// domain is now poisoned. Reopen and run recovery.
     DurabilityUnknown {
-        /// The failed operation.
+        /// The failed operation: another call's, where its failure overtook
+        /// this one (`FlushData` where that has none, as after
+        /// `Store::poison`).
         op: Op,
         /// The raw error, if the OS returned one (a short transfer has none).
         raw: Option<OsError>,
@@ -441,7 +443,8 @@ pub enum Error {
         ctx: ErrorContext,
     },
     /// The barrier domain failed earlier; no write or barrier will succeed on
-    /// it. Reads still work. Reopen and run recovery.
+    /// it. What a durable append or a barrier had written before stays in
+    /// doubt. Reads still work. Reopen and run recovery.
     Poisoned {
         /// The failure that poisoned the domain.
         first: FirstCause,

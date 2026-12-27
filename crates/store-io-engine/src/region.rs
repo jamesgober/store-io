@@ -335,10 +335,11 @@ where
     /// entry would change another region's verdict at the next open;
     /// `NotWritten(InvalidOptions)` while the region is claimed for write
     /// combining ([`Self::combining`]);
-    /// `Poisoned`; `DurabilityUnknown`; or `Io` if the space could not be
-    /// deallocated (the region is released either way). Once the table
-    /// records the release, a release fails only on a poisoned store or
-    /// with that `Io`.
+    /// `Poisoned` (nothing released); `DurabilityUnknown`; or `Io` if the
+    /// space could not be deallocated (the region is released either way).
+    /// Once the table records the release, a release fails only with
+    /// `DurabilityUnknown`, on a store poisoned meanwhile, or with that
+    /// `Io`.
     pub fn release(self) -> Result<(), Error> {
         self.store.release_region(&self.state)
     }
@@ -711,6 +712,7 @@ where
                 crate::io::ctx_range(&self.state, range.start, range.end),
             ));
         }
+        crate::test_hook::step(crate::test_hook::Step::StreamRange);
         // The durable prefix as of the call (R5.5).
         let durable = self
             .state

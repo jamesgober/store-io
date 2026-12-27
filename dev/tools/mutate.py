@@ -927,7 +927,7 @@ M = [
  # capacity); a release whose header write is refused after the commit
  # still stands
  ('crates/store-io-engine/src/lifecycle2.rs', '        let extents = committed_extents(&header, inner.layout.log2_block, committed);', '        let extents: Vec<(u64, u64)> = r.map.extents().chain(committed_extents(&header, inner.layout.log2_block, 0)).collect();', F2X + ['--test', 'format2_grow_beyond']),
- ('crates/store-io-engine/src/lifecycle2.rs', '            Err(_) if inner.domain.poisoned().is_none() => return Ok(()),', '            Err(_) if inner.domain.poisoned().is_none() => return Err(corrupt()),', F2X),
+ ('crates/store-io-engine/src/lifecycle2.rs', '                    None => Ok(()),\n                    first => Err(crate', '                    None => Err(corrupt()),\n                    first => Err(crate', F2X),
  # E2b/E3 C6: release in format 2: refused while frozen; next_seq kept;
  # the footprint and usage leave memory; free space recomputed; the
  # header says Released; format 2 never takes format 1's path
@@ -1578,8 +1578,8 @@ M = [
  (SCAN_SRC, '                if lane.is_none() {\n                    match take() {', '                if false {\n                    match take() {', SCAN_TEST),
  ('crates/store-io-engine/src/io.rs', '                    drop(lane);\n                    if !f.wait_completed(seen + 1', '                    if !f.wait_completed(seen + 1', SUBMITTER_TEST),
  # A release whose commit is durable succeeds unless the store is poisoned.
- ("crates/store-io-engine/src/lifecycle2.rs", '            Err(_) if inner.domain.poisoned().is_none() => return Ok(()),', '            Err(Error::NotWritten { .. }) => return Ok(()),', ["-p", "store-io-engine", "--test", "abandoned"]),
- ("crates/store-io-engine/src/lifecycle.rs", '            Err(_) if inner.domain.poisoned().is_none() => return Ok(()),', '            Err(_) if false => return Ok(()),', ["-p", "store-io-engine", "--test", "abandoned"]),
+ ("crates/store-io-engine/src/lifecycle2.rs", '                    None => Ok(()),\n                    first => Err(crate', '                    None if matches!(e, Error::NotWritten { .. }) => Ok(()),\n                    first => Err(crate', ["-p", "store-io-engine", "--test", "abandoned"]),
+ ("crates/store-io-engine/src/lifecycle.rs", '                    None => Ok(()),\n                    first => Err(crate', '                    None => Err(e),\n                    first => Err(crate', ["-p", "store-io-engine", "--test", "abandoned"]),
  # A header pair with an unknown ro_compat bit: its region served read-only.
  ('crates/store-io-engine/src/open2.rs', '                    c.decoded = Some((view.header.region_generation, info.writable()));', '                    c.decoded = Some((view.header.region_generation, true));', ["-p", "store-io-engine", "--test", "format2_regions"]),
  # (No entry for plan_next's unknown-ro_compat refusal, slots.rs: every
@@ -3010,7 +3010,7 @@ M = [
  ("crates/store-io-engine/src/lifecycle.rs", "        if r.kind == RegionKind::Slot || (r.kind == RegionKind::Shadow && how == Retire::Recycle) {", "        if r.kind == RegionKind::Slot || r.kind == RegionKind::Shadow {", F2SA),
  # The V10c2 review's M1: a failure after the root's write is issued.
  (STORE_SRC, "            .map_err(WriteFate::Unknown)?;", "            .map_err(WriteFate::Refused)?;", F2SC),
- (STORE_SRC, "            Self::Unknown(_) => Error::DurabilityUnknown {", "            Self::Unknown(e) => e,\n            #[allow(unreachable_patterns)]\n            Self::Unknown(_) => Error::DurabilityUnknown {", F2SC),
+ (STORE_SRC, "            Self::Unknown(e) => in_doubt(e, None),", "            Self::Unknown(e) => e,", F2SC),
  # The V10c2 review's L1: a refused data write gives its pages back.
  (SHADOW_TXN, "                    st.inner\n                        .lock()\n                        .unwrap_or_else(PoisonError::into_inner)\n                        .give_back(&got);", "                    let _ = &got;", F2SC),
  (SHADOW_TXN, "                    if new_map {\n                        let _gone = self.maps.remove(&m);\n                    }", "                    let _ = new_map;", F2SC),
@@ -3448,13 +3448,20 @@ M = [
 # slot says when it may be older, a header that does not decode is an error.
 RESUME_T = ['-p', 'store-io-engine', '--test', 'resume']
 SLOT_LIB_T = ['-p', 'store-io-engine', '--lib', 'slot_handle::']
+STEPS_T = ['-p', 'store-io-engine', '--test', 'steps']
+STORE_SRC9 = 'crates/store-io-engine/src/store.rs'
 M += [
  ('crates/store-io-engine/src/region.rs', '        self.state.frontier.as_ref().filter(|_| known)', '        self.state.frontier.as_ref().filter(|_| known || true)', RESUME_T),
  ('crates/store-io-engine/src/slots.rs', '        self.damaged || self.erased', '        self.damaged', SLOT_DAMAGE_T),
  ('crates/store-io-engine/src/slots.rs', '        self.damaged || self.erased', '        self.erased', SLOT_DAMAGE_T),
  ('crates/store-io-engine/src/slots.rs', '        let predecessor = info.generation > 1\n            && self', '        let predecessor = info.generation > 0\n            && self', SLOT_DAMAGE_T),
  ('crates/store-io-engine/src/copy.rs', '            r.kind == RegionKind::Slot && r.maybe_older', '            r.maybe_older', ['-p', 'store-io-engine', '--test', 'format2_recycle']),
- ('crates/store-io-engine/src/store.rs', '            Self::Unknown(e @ Error::DurabilityUnknown { .. }) => e,\n            Self::Unknown(_) => Error', '            Self::Unknown(e) if true => e,\n            Self::Unknown(_) => Error', SLOT_LIB_T),
+ (STORE_SRC9, '        Error::Poisoned { first } => Some(first),', '        Error::Poisoned { .. } => first,', SLOT_LIB_T),
+ (STORE_SRC9, '            Self::Unknown(e) => in_doubt(e, None),', '            Self::Unknown(e) => e,', SLOT_LIB_T),
+ ('crates/store-io-engine/src/lifecycle.rs', 'Err(crate::store::in_doubt(e, first)),', '{ let _ = first; Err(e) }', STEPS_T),
+ ('crates/store-io-engine/src/lifecycle2.rs', 'Err(crate::store::in_doubt(e, first)),', '{ let _ = first; Err(e) }', STEPS_T),
+ ('crates/store-io-engine/src/region.rs', '        let durable = self\n            .state\n            .frontier\n            .as_ref()\n            .map_or(0, crate::frontier::AppendFrontier::durable);\n        let end', '        let durable = self.durable_through().unwrap_or(0);\n        let end', STEPS_T),
+ ('crates/store-io-engine/src/export.rs', 'ended.iter().any(|f| f.name == *n)', '{ let _ = ended; !n.is_empty() }', ['-p', 'store-io-engine', '--test', 'export']),
  ('src/bin/store-io.rs', '        && r.maybe_older.is_empty()))', '        && (r.maybe_older.is_empty() || true)))', ['-p', 'store-io', '--features', 'cli', '--test', 'cli', 'test_copy_names']),
  ('crates/store-io-engine/src/open2.rs', '                c.maybe_older = doubt.any();', '                c.maybe_older = doubt.any() && report.clean_close;', SLOT_DAMAGE_T),
  ('crates/store-io-engine/src/open.rs', '            let maybe_older = header.doubt().any();', '            let maybe_older = false;', ['-p', 'store-io-engine', '--test', 'format1']),

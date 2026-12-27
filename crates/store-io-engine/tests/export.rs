@@ -21,10 +21,12 @@ use store_io_core::error::{CorruptionKind, Error, NotWrittenCause, Op, OsError, 
 use store_io_core::id::RegionId;
 use store_io_engine::{
     CONTAINER, Chunk, EntryAt, ExportError, ExportHeader, ExportOptions, ExportReport, ExportSink,
-    FillPattern, RegionInfo, RegionKind, RegionOptions, SinkError, Store, StoreOptions,
+    FileSinkOptions, FillPattern, RegionInfo, RegionKind, RegionOptions, SinkError, Store,
+    StoreOptions, file_sink,
 };
 use store_io_format::meta::RegionState;
 use store_io_format::slot::FORMAT_1;
+use store_io_platform::Platform;
 use store_io_sim::{FaultPlan, SimConfig, SimPlatform};
 
 const DIR: &str = "/db";
@@ -88,6 +90,8 @@ struct VecSink {
     settles: usize,
     datas: usize,
     fail_data: Option<(usize, SinkError)>,
+    /// Fails the `end_region` of the region with this index.
+    fail_end: Option<usize>,
     fail_finish: Option<SinkError>,
     hook: Option<Box<dyn FnMut(Ev)>>,
 }
@@ -150,6 +154,9 @@ impl ExportSink for VecSink {
             self.regions[i].0.stream_len(),
             self.regions[i].1.len() as u64
         );
+        if self.fail_end == Some(i) {
+            return Err(SinkError::Other(i as u32));
+        }
         self.ends += 1;
         self.on(Ev::End(i));
         Ok(())
@@ -495,13 +502,42 @@ fn test_the_report_names_a_slot_that_may_be_older() {
     let mut b = m[at..at + B as usize].to_vec();
     b[100] ^= 0x5a;
     format2_util::put(&p, at as u64, &b);
-    let s = Store::open_readonly(p, Path::new(DIR), opts()).unwrap();
+    let s = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
     let mut sink = VecSink::default();
     let r = export(&s, &mut sink).unwrap();
     assert!(r.complete);
     assert_eq!(r.maybe_older, ["hurt"]);
     assert_eq!(region_named(&sink, "hurt").1, b"hurt one");
     assert_eq!(region_named(&sink, "whole").1, b"whole two");
+
+    // Only a slot exported: not the one whose end the sink refused.
+    let hurt = sink.regions.iter().position(|(i, _)| i.name == "hurt");
+    let mut sink = VecSink {
+        fail_end: hurt,
+        ..VecSink::default()
+    };
+    let e = export(&s, &mut sink).unwrap_err();
+    assert_eq!(e.report.region.as_deref(), Some("hurt"));
+    assert!(
+        e.report.maybe_older.is_empty(),
+        "{:?}",
+        e.report.maybe_older
+    );
+    // Nor one whose file a `FileSink` could not sync, after its end.
+    let out = Path::new("/out");
+    drop(p.open_dir(out, true).unwrap());
+    p.with_world(|w| {
+        let n = w.dir_syncs();
+        w.faults_mut().fail_dir_sync = Some(n + 1);
+    });
+    let mut sink = file_sink(p.clone(), out, FileSinkOptions::default()).unwrap();
+    let e = s.export(&mut sink).unwrap_err();
+    assert_eq!(e.report.regions, 0);
+    assert!(
+        e.report.maybe_older.is_empty(),
+        "{:?}",
+        e.report.maybe_older
+    );
 }
 
 /// A media error fails the export at once, the range named, the report's

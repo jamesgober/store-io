@@ -861,6 +861,11 @@ where
                     }
                 }
             }
+            // Only slots of the regions counted.
+            let ended = plan.facts.get(..report.regions).unwrap_or(&plan.facts);
+            report
+                .maybe_older
+                .retain(|n| ended.iter().any(|f| f.name == *n));
         };
         match ran {
             Err(mut stop) => {

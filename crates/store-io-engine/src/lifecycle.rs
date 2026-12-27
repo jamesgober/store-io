@@ -273,10 +273,17 @@ where
         //    on the device (the store not poisoned) leaves the data in
         //    place, as format 2 does; one that failed after submission has
         //    poisoned the store, and fails the call.
+        crate::test_hook::step(crate::test_hook::Step::ReleaseCommitted);
         match self.rewrite_header(r, RegionState::Released) {
             Ok(_) => {}
-            Err(_) if inner.domain.poisoned().is_none() => return Ok(()),
-            Err(e) => return Err(e),
+            // Refused because another call's failure poisoned the store is
+            // no plain refusal: the release stands.
+            Err(e) => {
+                return match inner.domain.poisoned() {
+                    None => Ok(()),
+                    first => Err(crate::store::in_doubt(e, first)),
+                };
+            }
         }
         // 3. The data area. The metadata lock is released on return.
         self.release_extents(r.map.extents(), c)

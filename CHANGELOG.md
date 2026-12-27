@@ -82,10 +82,11 @@
 
 ### Fixed
 
-- A commit, recycle, release, growth or provisioning whose header was
-  already written when another call's flush failed returns
-  `DurabilityUnknown`. It returned `Poisoned`, which says that nothing was
-  written.
+- A commit, recycle, release, growth or provisioning waiting for the flush
+  of a header or table it had written, when another call's failure poisoned
+  the store, returns `DurabilityUnknown`, with that failure's operation and
+  code. So does a release that the table already records. They returned
+  `Poisoned`, as a call refused before it wrote anything does.
 - Format 1: a read of the region table or of a region's header that fails
   once is made again, as in format 2. One failed read could show the store
   as an older table had it, a region made since missing.

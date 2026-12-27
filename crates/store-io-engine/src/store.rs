@@ -572,7 +572,8 @@ pub struct StoreReport {
     pub unavailable: Vec<UnavailableRegion>,
     /// The container format (1 or 2).
     pub format: u16,
-    /// Format 2: what the open found in the metadata (empty for format 1).
+    /// What the open found in the metadata (format 1: only the reads made
+    /// again, `retried_reads`).
     pub metadata: MetadataReport,
     /// Flushes run at once ([`StoreOptions::flushes_in_flight`] as far as
     /// the store and platform allow): 1 for a read-only store, a device that
@@ -1015,6 +1016,23 @@ pub(crate) fn durable_write<P: Platform>(
     durable_write_fated::<P>(q, file, pool, at, next, policy, domain).map_err(WriteFate::fate_error)
 }
 
+/// `e` as the error of a call whose bytes may be on the media, or whose
+/// change is committed: `DurabilityUnknown`, with the operation and OS code
+/// of the failure that poisoned the store (`first`, or `e`'s own) where `e`
+/// is not one already.
+pub(crate) fn in_doubt(e: Error, first: Option<FirstCause>) -> Error {
+    let first = match e {
+        Error::DurabilityUnknown { .. } => return e,
+        Error::Poisoned { first } => Some(first),
+        _ => first,
+    };
+    Error::DurabilityUnknown {
+        op: first.and_then(|f| f.op).unwrap_or(Op::FlushData),
+        raw: first.and_then(|f| f.raw),
+        ctx: ErrorContext::default(),
+    }
+}
+
 /// How a [`durable_write_fated`] failed: before its slot write reached the
 /// device (nothing written), or after (the slot may be on the media).
 #[derive(Debug)]
@@ -1031,16 +1049,11 @@ pub(crate) enum WriteFate {
 impl WriteFate {
     /// The error to return: an unknown fate is always `DurabilityUnknown`
     /// (a barrier that found the store poisoned meanwhile included), never
-    /// `Poisoned`, which says that nothing was written.
+    /// the `Poisoned` of a write that was refused.
     pub(crate) fn fate_error(self) -> Error {
         match self {
             Self::Refused(e) => e,
-            Self::Unknown(e @ Error::DurabilityUnknown { .. }) => e,
-            Self::Unknown(_) => Error::DurabilityUnknown {
-                op: Op::FlushData,
-                raw: None,
-                ctx: ErrorContext::default(),
-            },
+            Self::Unknown(e) => in_doubt(e, None),
         }
     }
 

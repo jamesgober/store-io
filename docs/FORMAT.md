@@ -1514,7 +1514,7 @@ Source: [`crates/store-io-format/src/fill.rs`](../crates/store-io-format/src/fil
 
 ## F10. Reading a container
 
-This is how store-io opens a container. An independent reader that follows it reads exactly what store-io reads.
+This is how store-io opens a container. An independent reader that follows it reads exactly what store-io reads. In steps 2 and 3 a read that fails is made again once; one that fails twice gives its slot the status `ReadError` (section F5).
 
 1. **Find the volume record.** B is not known yet. For each `log2` from 12 to 16, and for each candidate offset `0` and `2^log2`:
    1. read 4096 bytes there; skip unless the read is complete, bytes 0&ndash;7 are the magic, byte 78 equals `log2` and the slot header's CRC verifies;

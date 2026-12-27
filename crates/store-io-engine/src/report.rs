@@ -69,6 +69,8 @@ impl core::fmt::Display for StoreReport {
         writeln!(f, "format           {}", self.format)?;
         if self.format == store_io_format::slot::FORMAT_2 {
             write!(f, "{}", self.metadata)?;
+        } else if self.metadata.retried_reads > 0 {
+            writeln!(f, "retried reads    {}", self.metadata.retried_reads)?;
         }
         write!(
             f,

@@ -334,15 +334,24 @@ mod tests {
         let _r = slot.commit(b"one").unwrap();
         let _r = other.commit(b"one").unwrap();
         let inner = std::sync::Arc::downgrade(&s.inner);
+        let code = store_io_core::error::OsError {
+            code: 5,
+            source: store_io_core::error::OsErrorSource::Errno,
+        };
         p.with_world(|w| {
             w.set_submit_probe(Some(std::sync::Arc::new(move || {
                 if let Some(s) = inner.upgrade() {
-                    s.domain.poison(FirstCause::new(Some(Op::FlushData), None));
+                    s.domain
+                        .poison(FirstCause::new(Some(Op::Write), Some(code)));
                 }
             })));
         });
+        // The failure's own operation and code.
         let e = slot.commit(b"two").unwrap_err();
-        assert!(matches!(e, Error::DurabilityUnknown { .. }), "{e:?}");
+        assert!(
+            matches!(e, Error::DurabilityUnknown { op: Op::Write, raw, .. } if raw == Some(code)),
+            "{e:?}"
+        );
         p.with_world(|w| w.set_submit_probe(None));
         assert_eq!(slot.read(), Ok(Some(b"one".to_vec())));
         assert!(slot.may_be_older());

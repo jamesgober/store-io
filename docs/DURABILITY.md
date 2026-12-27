@@ -251,7 +251,7 @@ The domain is poisoned by:
 After that:
 
 - every write, barrier, provisioning, reservation, recycle, release and slot commit fails with `Poisoned { first }`, carrying the first cause;
-- barriers waiting for a flush are woken and fail with `Poisoned`;
+- barriers waiting for a flush are woken and fail with `Poisoned`: the bytes they were to cover are written, and may or may not be durable. A slot commit, recycle, release, growth or provisioning waiting for the flush of a header or table it wrote fails with `DurabilityUnknown` instead;
 - a barrier already satisfied before it saw the poison keeps its result, so receipts issued for flushes that completed before the failure stay valid;
 - reads and scans keep working.
 

@@ -54,8 +54,8 @@ pub struct DamagedSlot {
     pub damage: SlotDamage,
 }
 
-/// What a format-2 open found in its metadata pairs (the volume record and
-/// the table pages).
+/// What an open found in its metadata pairs (the volume record and the
+/// table pages). Of a format-1 store only [`Self::retried_reads`] is filled.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MetadataReport {

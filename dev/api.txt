@@ -186,7 +186,6 @@ fn store_io::ExportSink::end_region(self: &mut Self) -> core::result::Result<(),
 fn store_io::ExportSink::finish(self: &mut Self) -> core::result::Result<(), store_io::SinkError>  (required)
 fn store_io::ExportSink::region(self: &mut Self, info: &store_io::RegionInfo) -> core::result::Result<(), store_io::SinkError>  (required)
 fn store_io::ExportSink::settle(self: &mut Self) -> core::result::Result<(), store_io::SinkError>  (has a default)
-fn store_io::FileSinkOptions::with_lanes(self: Self, lanes: usize) -> Self
 fn store_io::FileSinkOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
 fn store_io::FileSinkOptions::with_sync_batch(self: Self, sync_batch: usize) -> Self
 fn store_io::FileSourceOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
@@ -1663,7 +1662,6 @@ store_io::ExportReport.offset: u64
 store_io::ExportReport.region: core::option::Option<alloc::string::String>
 store_io::ExportReport.regions: usize
 store_io::ExportReport.writable: bool
-store_io::FileSinkOptions.lanes: usize
 store_io::FileSinkOptions.store: store_io::StoreOptions
 store_io::FileSinkOptions.sync_batch: usize
 store_io::FileSourceOptions.store: store_io::StoreOptions

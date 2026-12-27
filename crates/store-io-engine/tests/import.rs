@@ -1140,7 +1140,7 @@ fn test_file_source_bounds_and_order() {
     // Another version: said so when the record is whole, damage when not.
     let p = fresh(4044);
     let mut raw = info_of(&p);
-    raw[8..10].copy_from_slice(&3u16.to_le_bytes());
+    raw[8..10].copy_from_slice(&2u16.to_le_bytes());
     put_file(&p, OUT, REGIONS_INFO, &raw);
     let e = import_files(&p).unwrap_err().error;
     assert!(matches!(e, Error::Corruption { .. }), "{e:?}");

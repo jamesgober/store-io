@@ -20,18 +20,6 @@ fn test_the_native_backend_conforms() {
     conforms(&NativePlatform::new(), "native");
 }
 
-/// The suite's own queues pooled ([`store_io_platform::Owner::Pool`]): on
-/// Linux and macOS the submit pool (D-178), on Windows each queue's own
-/// workers on synchronous handles, each file's operations in order.
-#[test]
-fn test_the_native_backend_conforms_on_pooled_queues() {
-    conforms_as(
-        &NativePlatform::new(),
-        "pooled",
-        store_io_platform::Owner::Pool,
-    );
-}
-
 /// A real device's identities are unique on the machine: the scope is 0
 /// (only the simulator's worlds are scopes of their own).
 #[test]

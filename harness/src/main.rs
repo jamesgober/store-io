@@ -117,9 +117,9 @@ const WORKLOADS: &[Workload] = &[
     Workload {
         command: Command::FreshFiles,
         run: workloads::fresh_files::run,
-        // Up to ten rounds of 18 shapes, for the hang limit: the workload
+        // Up to ten rounds of 14 shapes, for the hang limit: the workload
         // ends itself after nine minutes.
-        points: 180,
+        points: 140,
         settles: 0,
         fixed_secs: 540.0,
     },

@@ -11,7 +11,6 @@
 //!
 //! ```text
 //! header      64 bytes (HEADER_LEN)
-//! lanes       version 2 only: how the export is striped (`exportlanes`)
 //! omitted     omitted_count x u64      region ids, strictly ascending
 //! lost        lost_count x u32         table page indices, strictly ascending
 //! stale       stale_count x u32        the same, none of them lost
@@ -38,18 +37,12 @@ use core::fmt;
 
 use crate::codec::{CodecError, Reader, Writer};
 use crate::crc32c::crc32c;
-use crate::exportlanes::{Cursor, Lanes, MAX_LANES};
 use crate::meta::{FillPattern, NAME_MAX, RegionKind, RegionName};
 
 /// The record's first bytes.
 pub const MAGIC: [u8; 8] = *b"SIOXINFO";
-/// The version of an export with a data file per region, and of a header
-/// alone ([`encode_head`]).
+/// The record's version this crate writes and reads.
 pub const VERSION: u16 = 1;
-/// The version of an export striped over lanes ([`Lanes`]): the header's
-/// last 16 bytes hold the export's id, and the lanes section follows the
-/// header.
-pub const VERSION_LANES: u16 = 2;
 /// The bytes of a region's data file each CRC-32C covers.
 pub const SPAN: u64 = 1 << 20;
 /// The fixed header's length.
@@ -180,20 +173,11 @@ impl InfoHeader {
     ///
     /// [`InfoError`] as above.
     pub fn decode(bytes: &[u8]) -> Result<Self, InfoError> {
-        match Self::decode_any(bytes)? {
-            (h, None) => Ok(h),
-            (_, Some(_)) => Err(InfoError::Version),
-        }
-    }
-
-    /// A header of either version, with the export's id of version 2.
-    fn decode_any(bytes: &[u8]) -> Result<(Self, Option<[u8; 16]>), InfoError> {
         let mut r = Reader::new(bytes);
         if r.array::<8>()? != MAGIC {
             return Err(InfoError::Magic);
         }
-        let version = r.u16()?;
-        if !matches!(version, VERSION | VERSION_LANES) {
+        if r.u16()? != VERSION {
             return Err(InfoError::Version);
         }
         let flags = r.u16()?;
@@ -216,14 +200,10 @@ impl InfoHeader {
             stale_count: r.u32()?,
             verified_count: r.u32()?,
         };
-        let last = r.array::<16>()?;
-        if version == VERSION_LANES {
-            return Ok((h, Some(last)));
-        }
-        if last != [0; 16] {
+        if r.array::<16>()? != [0; 16] {
             return Err(InfoError::Field("reserved"));
         }
-        Ok((h, None))
+        Ok(h)
     }
 }
 
@@ -427,9 +407,6 @@ impl RegionRecord {
 pub struct ExportInfo<'a> {
     /// The header.
     pub header: InfoHeader,
-    /// How it is striped over lanes (version 2; `None`: a data file per
-    /// region).
-    pub lanes: Option<Lanes>,
     omitted: &'a [u8],
     lost: &'a [u8],
     stale: &'a [u8],
@@ -526,7 +503,7 @@ fn unseal(bytes: &[u8], max: u64) -> Result<&[u8], InfoError> {
     if bytes[..8] != MAGIC {
         return Err(InfoError::Magic);
     }
-    if ![VERSION, VERSION_LANES].contains(&u16::from_le_bytes([bytes[8], bytes[9]])) {
+    if bytes[8..10] != VERSION.to_le_bytes() {
         return Err(InfoError::Version);
     }
     let (body, crc) = bytes.split_at(bytes.len() - 4);
@@ -542,20 +519,13 @@ fn decode_within(bytes: &[u8], max: u64) -> Result<ExportInfo<'_>, InfoError> {
     let (head, used) = decode_prefix(body)?;
     let all = &body[used..];
     let mut r = Reader::new(all);
-    let mut cursor = head.lanes.map(|l| Cursor::new(l.shape));
     for _ in 0..head.header.region_count {
         let rec = RegionRecord::decode(items(&mut r, 1, RECORD_LEN)?)?;
-        if let Some(c) = &mut cursor {
-            let _placed = c.place(rec.stream_len)?;
-        }
         let spans = u32::try_from(rec.spans()).map_err(|_| InfoError::Truncated)?;
         let _crcs = items(&mut r, spans, 4)?;
     }
     if r.remaining() != 0 {
         return Err(InfoError::Length);
-    }
-    if let (Some(c), Some(l)) = (&cursor, &head.lanes) {
-        c.ends_as(l)?;
     }
     Ok(ExportInfo {
         regions: all,
@@ -660,10 +630,10 @@ impl<'a> Iterator for Regions<'a> {
 ///
 /// # Errors
 ///
-/// [`InfoError::Buffer`] if `out` is too short.
-pub fn encode_into(info: &ExportInfo<'_>, out: &mut [u8]) -> Result<usize, InfoError> {
+/// [`CodecError::Overflow`] if `out` is too short.
+pub fn encode_into(info: &ExportInfo<'_>, out: &mut [u8]) -> Result<usize, CodecError> {
     let mut w = Writer::new(out);
-    write_header(&mut w, &info.header, info.lanes.as_ref())?;
+    w.bytes(&info.header.encode())?;
     w.bytes(info.omitted)?;
     w.bytes(info.lost)?;
     w.bytes(info.stale)?;
@@ -677,22 +647,6 @@ pub fn encode_into(info: &ExportInfo<'_>, out: &mut [u8]) -> Result<usize, InfoE
     let mut w = Writer::new(&mut out[n..]);
     w.u32(crc)?;
     Ok(n + 4)
-}
-
-/// The header, and the lanes section after it for a striped export.
-fn write_header(
-    w: &mut Writer<'_>,
-    header: &InfoHeader,
-    lanes: Option<&Lanes>,
-) -> Result<(), InfoError> {
-    let mut h = header.encode();
-    let Some(l) = lanes else {
-        return Ok(w.bytes(&h)?);
-    };
-    h[8..10].copy_from_slice(&VERSION_LANES.to_le_bytes());
-    h[HEADER_LEN - 16..].copy_from_slice(&l.shape.id);
-    w.bytes(&h)?;
-    l.encode(w)
 }
 
 /// A region to encode: its record and its span CRCs (one per [`SPAN`] of
@@ -743,39 +697,7 @@ pub fn encode(
     out: &mut [u8],
 ) -> Result<usize, InfoError> {
     encode_within(
-        header, None, omitted, lost, stale, verified, regions, out, MAX_LEN,
-    )
-}
-
-/// [`encode`] for an export striped over `lanes` (version 2), whose
-/// lengths must be what the regions fill. Writes [`encoded_len`] and
-/// [`Lanes::section_len`] bytes.
-///
-/// # Errors
-///
-/// As [`encode`], and [`InfoError::Field`] for a shape out of range or
-/// lengths the regions do not fill.
-#[allow(clippy::too_many_arguments)]
-pub fn encode_lanes(
-    header: &InfoHeader,
-    lanes: &Lanes,
-    omitted: &[u64],
-    lost: &[u32],
-    stale: &[u32],
-    verified: &[(RegionName, u64)],
-    regions: &[RegionItem<'_>],
-    out: &mut [u8],
-) -> Result<usize, InfoError> {
-    encode_within(
-        header,
-        Some(lanes),
-        omitted,
-        lost,
-        stale,
-        verified,
-        regions,
-        out,
-        MAX_LEN,
+        header, omitted, lost, stale, verified, regions, out, MAX_LEN,
     )
 }
 
@@ -801,7 +723,6 @@ fn check_head(
 #[allow(clippy::too_many_arguments)]
 fn encode_within(
     header: &InfoHeader,
-    lanes: Option<&Lanes>,
     omitted: &[u64],
     lost: &[u32],
     stale: &[u32],
@@ -817,14 +738,6 @@ fn encode_within(
             return Err(InfoError::Field("spans"));
         }
     }
-    if let Some(l) = lanes {
-        l.shape.check(header.block_log2)?;
-        let mut c = Cursor::new(l.shape);
-        for (rec, _) in regions {
-            let _placed = c.place(rec.stream_len)?;
-        }
-        c.ends_as(l)?;
-    }
     let len = encoded_len(
         omitted.len(),
         lost.len(),
@@ -832,7 +745,6 @@ fn encode_within(
         verified.len(),
         regions,
     )
-    .and_then(|n| n.checked_add(lanes.map_or(0, Lanes::section_len)))
     .ok_or(InfoError::Length)?;
     if len as u64 > max {
         return Err(InfoError::Length);
@@ -847,7 +759,7 @@ fn encode_within(
         ..*header
     };
     let mut w = Writer::new(out);
-    write_header(&mut w, &h, lanes)?;
+    w.bytes(&h.encode())?;
     for &id in omitted {
         w.u64(id)?;
     }
@@ -871,8 +783,8 @@ fn encode_within(
     Ok(n + 4)
 }
 
-/// The bytes of a version 1 header and its four lists ([`HEADER_LEN`] and
-/// the lists its counts give), or `None` if that does not fit a `usize`.
+/// The bytes of a header and its four lists ([`HEADER_LEN`] and the
+/// lists its counts give), or `None` if that does not fit a `usize`.
 #[must_use]
 pub fn head_len(header: &InfoHeader) -> Option<usize> {
     HEADER_LEN
@@ -883,43 +795,6 @@ pub fn head_len(header: &InfoHeader) -> Option<usize> {
                 .checked_mul(4)?,
         )?
         .checked_add((header.verified_count as usize).checked_mul(VERIFIED_LEN)?)
-}
-
-/// How many of a record's bytes [`start`] needs, from its first
-/// [`HEADER_LEN`]: those, and the lane count after them in a striped
-/// export's.
-#[must_use]
-pub fn start_len(header: &[u8]) -> usize {
-    match header.get(8..10) {
-        Some(v) if v == VERSION_LANES.to_le_bytes() => HEADER_LEN + 2,
-        _ => HEADER_LEN,
-    }
-}
-
-/// A record's header from its first bytes ([`start_len`]), and the length of
-/// its header, its lanes section and its four lists: what to read for
-/// [`decode_prefix`]. `None` for a length that does not fit a `usize`.
-///
-/// # Errors
-///
-/// [`InfoError`] as [`decode`].
-pub fn start(bytes: &[u8]) -> Result<(InfoHeader, Option<usize>), InfoError> {
-    if bytes.len() < HEADER_LEN {
-        return Err(InfoError::Truncated);
-    }
-    let (header, id) = InfoHeader::decode_any(&bytes[..HEADER_LEN])?;
-    let section = match id {
-        None => 0,
-        Some(_) => {
-            let count = Reader::new(&bytes[HEADER_LEN..]).u16()?;
-            if count == 0 || usize::from(count) > MAX_LANES {
-                return Err(InfoError::Field("lane_count"));
-            }
-            8 + 8 * usize::from(count)
-        }
-    };
-    let len = head_len(&header).and_then(|n| n.checked_add(section));
-    Ok((header, len))
 }
 
 /// Decodes the header and the four lists at the start of `bytes` (a record
@@ -934,11 +809,8 @@ pub fn decode_prefix(bytes: &[u8]) -> Result<(ExportInfo<'_>, usize), InfoError>
     if bytes.len() < HEADER_LEN {
         return Err(InfoError::Truncated);
     }
-    let (header, id) = InfoHeader::decode_any(&bytes[..HEADER_LEN])?;
+    let header = InfoHeader::decode(&bytes[..HEADER_LEN])?;
     let mut r = Reader::new(&bytes[HEADER_LEN..]);
-    let lanes = id
-        .map(|id| Lanes::decode(&mut r, id, header.block_log2))
-        .transpose()?;
     let omitted = items(&mut r, header.omitted_count, 8)?;
     let lost = items(&mut r, header.lost_count, 4)?;
     let stale = items(&mut r, header.stale_count, 4)?;
@@ -957,7 +829,6 @@ pub fn decode_prefix(bytes: &[u8]) -> Result<(ExportInfo<'_>, usize), InfoError>
     Ok((
         ExportInfo {
             header,
-            lanes,
             omitted,
             lost,
             stale,
@@ -1014,7 +885,7 @@ pub fn encode_head(
     Ok(n + 4)
 }
 
-/// Decodes what [`encode_head`] wrote (always [`VERSION`]): the magic and version, the CRC-32C,
+/// Decodes what [`encode_head`] wrote: the magic and version, the CRC-32C,
 /// then the header and lists, with nothing after them.
 ///
 /// # Errors
@@ -1023,10 +894,6 @@ pub fn encode_head(
 pub fn decode_head(bytes: &[u8]) -> Result<ExportInfo<'_>, InfoError> {
     let body = unseal(bytes, MAX_LEN)?;
     let (info, used) = decode_prefix(body)?;
-    // A header alone is version 1: it names no files.
-    if info.lanes.is_some() {
-        return Err(InfoError::Version);
-    }
     if used != body.len() {
         return Err(InfoError::Length);
     }
@@ -1218,7 +1085,7 @@ mod tests {
         x[0] = b'X';
         assert_eq!(decode(&x).err(), Some(InfoError::Magic));
         let mut x = sample();
-        x[8] = 3;
+        x[8] = 2;
         assert_eq!(decode(&x).err(), Some(InfoError::Version));
         let mut x = sample();
         x[20] ^= 1;
@@ -1438,9 +1305,9 @@ mod tests {
             Some(InfoError::Field("generation"))
         );
         let len = encoded_len(0, 0, 0, 0, &[]).unwrap() as u64;
-        assert!(encode_within(&header(), None, &[], &[], &[], &[], &[], &mut out, len).is_ok());
+        assert!(encode_within(&header(), &[], &[], &[], &[], &[], &mut out, len).is_ok());
         assert_eq!(
-            encode_within(&header(), None, &[], &[], &[], &[], &[], &mut out, len - 1).err(),
+            encode_within(&header(), &[], &[], &[], &[], &[], &mut out, len - 1).err(),
             Some(InfoError::Length)
         );
         let mut short = vec![0u8; HEADER_LEN];
@@ -1473,21 +1340,11 @@ mod tests {
         if !std::path::Path::new(fuzz).join("seeds.py").exists() {
             return;
         }
-        let seeds = [
-            ("three-regions", 3, 0),
-            ("empty", 0, 0),
-            ("slots", 2, 0),
-            // Made by the format document's rule, not by this crate's.
-            ("striped", 3, 3),
-            ("striped-empty", 0, 16),
-        ];
-        for (seed, regions, lanes) in seeds {
+        for (seed, regions) in [("three-regions", 3), ("empty", 0), ("slots", 2)] {
             let path = format!("{fuzz}/corpus/export_info/{seed}");
             let b = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
             let info = decode(&b).unwrap_or_else(|e| panic!("{seed}: {e}"));
             assert_eq!(info.regions().count(), regions, "{seed}");
-            let got = info.lanes.map_or(0, |l| l.lens().len());
-            assert_eq!(got, lanes, "{seed}");
             let mut again = vec![0u8; b.len()];
             assert_eq!(encode_into(&info, &mut again).unwrap(), b.len());
             assert_eq!(again, b, "{seed}");
@@ -1501,7 +1358,7 @@ mod tests {
         let mut short = vec![0u8; b.len() - 1];
         assert_eq!(
             encode_into(&info, &mut short).err(),
-            Some(InfoError::Buffer)
+            Some(CodecError::Overflow)
         );
     }
 
@@ -1584,149 +1441,6 @@ mod tests {
         assert_eq!(
             RegionRecord::decode(&b).unwrap_err(),
             InfoError::Field("object_len")
-        );
-    }
-
-    /// The sample striped over three lanes.
-    fn striped() -> (Lanes, Vec<u8>) {
-        let [a, b, c] = regions();
-        let (sa, sb, sc) = ([1, 2, 3, 4], [5, 6], [7]);
-        let items: [RegionItem<'_>; 3] = [(a, &sa), (b, &sb), (c, &sc)];
-        let mut cursor = Cursor::new(crate::exportlanes::Shape {
-            id: *b"an export's id..",
-            count: 3,
-            stripe_log2: crate::exportlanes::STRIPE_LOG2,
-            align_log2: 12,
-        });
-        for (r, _) in &items {
-            let _placed = cursor.place(r.stream_len).unwrap();
-        }
-        let lanes = cursor.lanes();
-        let verified = [(name("pages"), 77)];
-        let len = encoded_len(2, 1, 2, 1, &items).unwrap() + lanes.section_len();
-        let mut out = vec![0u8; len];
-        let n = encode_lanes(
-            &header(),
-            &lanes,
-            &[9, 1 << 33],
-            &[3],
-            &[1, 2],
-            &verified,
-            &items,
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(n, len);
-        (lanes, out)
-    }
-
-    /// Version 2 says what version 1 does, and how it is striped; it has one
-    /// encoding too.
-    #[test]
-    fn test_a_striped_record_round_trips_exactly() {
-        let (lanes, bytes) = striped();
-        // The append region: 12 whole stripes and 5 bytes (stripes 0 to
-        // 12); the page region: 8 (13 to 20); the slot: 6 bytes (21). By
-        // threes, lane 0 has 0, 3, ... 21: 6 whole stripes and both short
-        // ones, a block each.
-        let s = 1u64 << crate::exportlanes::STRIPE_LOG2;
-        assert_eq!(lanes.lens(), [6 * s + 2 * 4096, 7 * s, 7 * s]);
-        let x = decode(&bytes).unwrap();
-        assert_eq!(x.lanes, Some(lanes));
-        let plain = sample();
-        let y = decode(&plain).unwrap();
-        assert_eq!(y.lanes, None);
-        assert_eq!(x.header, y.header);
-        assert!(x.omitted().eq(y.omitted()) && x.verified().eq(y.verified()));
-        assert!(x.lost_pages().eq(y.lost_pages()) && x.stale_pages().eq(y.stale_pages()));
-        assert_eq!(x.regions, y.regions);
-        let mut again = vec![0u8; bytes.len()];
-        assert_eq!(encode_into(&x, &mut again), Ok(bytes.len()));
-        assert_eq!(again, bytes);
-        // The same bytes under version 1's number are no record, and a
-        // header alone is never striped.
-        let mut v1 = bytes.clone();
-        v1[8] = 1;
-        assert_eq!(
-            decode(&resealed(v1)).err(),
-            Some(InfoError::Field("reserved"))
-        );
-        assert_eq!(decode_head(&bytes).err(), Some(InfoError::Version));
-        assert_eq!(
-            InfoHeader::decode(&bytes[..HEADER_LEN]).err(),
-            Some(InfoError::Version)
-        );
-    }
-
-    #[test]
-    fn test_a_striped_record_s_damage_is_refused() {
-        let (_, bytes) = striped();
-        for bit in 0..bytes.len() * 8 {
-            let mut x = bytes.clone();
-            x[bit / 8] ^= 1 << (bit % 8);
-            assert!(decode(&x).is_err(), "bit {bit}");
-        }
-        for n in 0..bytes.len() {
-            assert!(decode(&bytes[..n]).is_err(), "cut to {n}");
-        }
-    }
-
-    /// Each field of the lanes section behind a good checksum: out of its
-    /// range, or not what the regions fill.
-    #[test]
-    fn test_each_lanes_field_is_checked() {
-        let (_, bytes) = striped();
-        let edited = |off: usize, v: &[u8]| {
-            let mut x = bytes.clone();
-            x[off..off + v.len()].copy_from_slice(v);
-            decode(&resealed(x)).err()
-        };
-        let at = HEADER_LEN;
-        let field = |f| Some(InfoError::Field(f));
-        assert_eq!(edited(at - 16, &[0; 16]), field("export_id"));
-        assert_eq!(edited(at, &[0, 0]), field("lane_count"));
-        assert_eq!(edited(at, &[17, 0]), field("lane_count"));
-        assert_eq!(edited(at + 2, &[21]), field("stripe_log2"));
-        assert_eq!(edited(at + 3, &[17]), field("align_log2"));
-        assert_eq!(edited(at + 3, &[11]), field("align_log2"));
-        assert_eq!(edited(at + 4, &[1]), field("reserved"));
-        // Not a multiple of the alignment; longer than a file; whole, but
-        // one block more or less than the regions fill.
-        assert_eq!(edited(at + 8, &1u64.to_le_bytes()), field("lane_len"));
-        let long = (1u64 << 63).to_le_bytes();
-        assert_eq!(edited(at + 8, &long), field("lane_len"));
-        // The first part alone, which a reader opens the lanes by before it
-        // has a region's record: the range holds there too.
-        for len in [1, 1 << 63, u64::MAX - 4095] {
-            let mut x = bytes.clone();
-            x[at + 8..at + 16].copy_from_slice(&u64::to_le_bytes(len));
-            assert_eq!(decode_prefix(&x).err(), field("lane_len"), "{len}");
-        }
-        assert!(decode_prefix(&bytes).is_ok());
-        let s = 1u64 << crate::exportlanes::STRIPE_LOG2;
-        for len in [6 * s + 4096, 6 * s + 3 * 4096] {
-            assert_eq!(edited(at + 8, &len.to_le_bytes()), field("lane_len"));
-        }
-        // Another stripe or alignment in range places the regions elsewhere.
-        assert_eq!(edited(at + 2, &[17]), field("lane_len"));
-        assert_eq!(edited(at + 3, &[13]), field("lane_len"));
-    }
-
-    #[test]
-    fn test_the_encoder_refuses_lanes_the_regions_do_not_fill() {
-        let (lanes, _) = striped();
-        let [a, ..] = regions();
-        let mut out = vec![0u8; 4096];
-        let crcs = [1, 2, 3, 4];
-        let items: [RegionItem<'_>; 1] = [(a, &crcs)];
-        let mut enc =
-            |l: &Lanes| encode_lanes(&header(), l, &[], &[], &[], &[], &items, &mut out).err();
-        assert_eq!(enc(&lanes), Some(InfoError::Field("lane_len")));
-        let mut shape = lanes.shape;
-        shape.align_log2 = 11;
-        assert_eq!(
-            enc(&Cursor::new(shape).lanes()),
-            Some(InfoError::Field("align_log2"))
         );
     }
 }

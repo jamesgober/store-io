@@ -36,30 +36,18 @@
 //! otherwise). `FlushData` is synchronous and runs inside `submit`; its
 //! completion is queued on an internal ready list.
 //!
-//! ## Pooled
-//!
-//! A queue of [`Owner::Pool`] uses no port: its operations run on worker
-//! threads of its own, on synchronous handles, those on one file one at a
-//! time in submit order (`crate::worker`, D-181, D-217), and complete into
-//! an inbox the queue reaps. A write beyond a file's valid data length,
-//! which NTFS performs inside `WriteFile` whatever the handle, then blocks a
-//! worker, not the caller, and such writes to several files overlap.
-//!
 //! ## Lifetime
 //!
 //! Buffers are never touched or released while the kernel owns them.
 //! Dropping a queue with operations in flight cancels them and then waits
-//! for every completion packet before any buffer or handle is released (a
-//! pooled queue: its workers finish the operations they are performing, the
-//! others complete aborted, and the workers are joined).
+//! for every completion packet before any buffer or handle is released.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use store_io_platform::{
-    Completion, CompletionBuf, Digest, IoBuf, IoOp, Owner, Queue, QueueConfig, RawResult, Rejected,
-    Wake,
+    Completion, CompletionBuf, IoBuf, IoOp, Queue, QueueConfig, RawResult, Rejected, Wake,
 };
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_TOO_MANY_OPEN_FILES, GENERIC_READ,
@@ -69,7 +57,6 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_NO_BUFFERING, FILE_FLAG_
 
 use crate::file::{self, FileInner, FlushMode, QueueFile, WinFile};
 use crate::sys::{self, Entries, Handle, Issued, Overlapped, Packet};
-use crate::worker::{self, Job, Shared, Workers};
 
 /// Files a queue knows at once.
 const FILES_PER_QUEUE: usize = 64;
@@ -156,167 +143,7 @@ struct Port {
     wake_posted: AtomicBool,
 }
 
-/// A pooled queue's synchronous handle to a file, which the file owns: it
-/// is closed with the file once no job holds it, and with this queue.
-#[derive(Debug)]
-struct Kept {
-    id: u64,
-    file: Weak<FileInner>,
-    own: Weak<QueueFile>,
-}
-
-impl Drop for Kept {
-    fn drop(&mut self) {
-        if let Some(file) = self.file.upgrade() {
-            file.forget(&self.own);
-        }
-    }
-}
-
-/// A pooled queue's state (`Owner::Pool`, D-181).
-#[derive(Debug)]
-struct Pooled {
-    workers: Workers,
-    depth: usize,
-    /// Submitted and not yet reaped (some may be posted in the inbox).
-    in_flight: usize,
-    /// This queue's synchronous handle to each file it has used.
-    files: Vec<Kept>,
-}
-
-impl Pooled {
-    /// This queue's synchronous handle to `file`, opened on first use. A
-    /// full table loses its closed files, then its oldest handle (queued
-    /// jobs hold their own).
-    fn handle_for(&mut self, file: &WinFile) -> RawResult<Arc<QueueFile>> {
-        let known = self.files.iter().find(|k| k.id == file.id());
-        if let Some(h) = known.and_then(|k| k.own.upgrade()) {
-            return Ok(h);
-        }
-        let access = if file.is_writable() {
-            GENERIC_READ | GENERIC_WRITE
-        } else {
-            GENERIC_READ
-        };
-        let handle = sys::reopen(
-            file.handle(),
-            access,
-            sys::SHARE_ALL,
-            FILE_FLAG_NO_BUFFERING,
-        )?;
-        if self.files.len() >= FILES_PER_QUEUE {
-            self.files.retain(|k| k.own.strong_count() > 0);
-        }
-        if self.files.len() >= FILES_PER_QUEUE {
-            drop(self.files.remove(0));
-        }
-        let own = file.keep(handle);
-        let h = own.upgrade().ok_or(sys::win32(ERROR_INVALID_PARAMETER))?;
-        self.files.push(Kept {
-            id: file.id(),
-            file: Arc::downgrade(&file.inner),
-            own,
-        });
-        Ok(h)
-    }
-
-    fn submit(
-        &mut self,
-        op: IoOp<'_, WinFile>,
-        tag: u64,
-        digest: Option<Digest>,
-    ) -> Result<(), Rejected> {
-        if self.in_flight >= self.depth {
-            let buf = match op {
-                IoOp::Write { buf, .. } | IoOp::Read { buf, .. } => Some(buf),
-                IoOp::FlushData { .. } => None,
-            };
-            return Err(Rejected { buf, raw: None });
-        }
-        let job = match op {
-            IoOp::Write {
-                file,
-                offset,
-                buf,
-                dsync,
-            } => {
-                if !file.is_writable() {
-                    return Err(WinQueue::reject(Some(buf), ERROR_ACCESS_DENIED));
-                }
-                if u32::try_from(buf.len()).is_err() {
-                    return Err(WinQueue::reject(Some(buf), ERROR_INVALID_PARAMETER));
-                }
-                let handle = match self.handle_for(file) {
-                    Ok(h) => h,
-                    Err(raw) => {
-                        return Err(Rejected {
-                            buf: Some(buf),
-                            raw: Some(raw),
-                        });
-                    }
-                };
-                Job {
-                    op: worker::Op::Write { dsync },
-                    file: file.id(),
-                    handle: Some(handle),
-                    flush: file.flush_handle().cloned(),
-                    flush_mode: file.flush_mode(),
-                    offset,
-                    buf: Some(buf),
-                    tag,
-                    digest,
-                }
-            }
-            IoOp::Read { file, offset, buf } => {
-                if u32::try_from(buf.len()).is_err() {
-                    return Err(WinQueue::reject(Some(buf), ERROR_INVALID_PARAMETER));
-                }
-                let handle = match self.handle_for(file) {
-                    Ok(h) => h,
-                    Err(raw) => {
-                        return Err(Rejected {
-                            buf: Some(buf),
-                            raw: Some(raw),
-                        });
-                    }
-                };
-                Job {
-                    op: worker::Op::Read,
-                    file: file.id(),
-                    handle: Some(handle),
-                    flush: None,
-                    flush_mode: file.flush_mode(),
-                    offset,
-                    buf: Some(buf),
-                    tag,
-                    digest,
-                }
-            }
-            IoOp::FlushData { file } => {
-                if !file.is_writable() {
-                    return Err(WinQueue::reject(None, ERROR_ACCESS_DENIED));
-                }
-                Job {
-                    op: worker::Op::Flush,
-                    file: file.id(),
-                    handle: None,
-                    flush: file.flush_handle().cloned(),
-                    flush_mode: file.flush_mode(),
-                    offset: 0,
-                    buf: None,
-                    tag,
-                    digest: None,
-                }
-            }
-        };
-        self.in_flight += 1;
-        self.workers.push(job);
-        Ok(())
-    }
-}
-
-/// A per-thread IOCP submission queue, or a pooled one (see the module
-/// docs).
+/// A per-thread IOCP submission queue (see the module docs).
 #[derive(Debug)]
 pub struct WinQueue {
     port: Arc<Port>,
@@ -329,29 +156,16 @@ pub struct WinQueue {
     files: Vec<Option<FileEntry>>,
     kernel_pending: usize,
     draining: bool,
-    /// `Owner::Pool`: the workers that perform every operation.
-    pooled: Option<Pooled>,
 }
 
 impl WinQueue {
     pub(crate) fn new(cfg: QueueConfig) -> RawResult<Self> {
         let depth = cfg.depth.max(1) as usize;
-        let pooled = match cfg.owner {
-            Owner::Pool => Some(Pooled {
-                workers: Workers::start(depth)?,
-                depth,
-                in_flight: 0,
-                files: Vec::with_capacity(FILES_PER_QUEUE),
-            }),
-            _ => None,
-        };
-        // A pooled queue's operations never use the port's slots.
-        let slots_n = if pooled.is_some() { 0 } else { depth };
         let port = Arc::new(Port {
             handle: sys::create_port()?,
             wake_posted: AtomicBool::new(false),
         });
-        let slots: Vec<Slot> = (0..slots_n)
+        let slots: Vec<Slot> = (0..depth)
             .map(|_| Slot {
                 ov: Overlapped::new(),
                 state: State::Free,
@@ -365,15 +179,14 @@ impl WinQueue {
             port,
             woken: false,
             slots: slots.into_boxed_slice(),
-            free: (0..slots_n as u32).rev().collect(),
-            ready: VecDeque::with_capacity(slots_n),
+            free: (0..depth as u32).rev().collect(),
+            ready: VecDeque::with_capacity(depth),
             // One more than the depth: a poll then always reaches a wake
             // packet queued behind a full queue's completions.
-            entries: Entries::new(slots_n + 1),
-            files: Vec::with_capacity(if pooled.is_some() { 0 } else { FILES_PER_QUEUE }),
+            entries: Entries::new(depth + 1),
+            files: Vec::with_capacity(FILES_PER_QUEUE),
             kernel_pending: 0,
             draining: false,
-            pooled,
         })
     }
 
@@ -387,10 +200,7 @@ impl WinQueue {
     #[must_use]
     pub fn open_files(&self) -> usize {
         let open = |e: &&FileEntry| !e.is_closed();
-        match &self.pooled {
-            Some(p) => p.files.iter().filter(|k| k.own.strong_count() > 0).count(),
-            None => self.files.iter().flatten().filter(open).count(),
-        }
+        self.files.iter().flatten().filter(open).count()
     }
 
     /// Index of this queue's handle for `file`, opening it on first use.
@@ -592,14 +402,7 @@ impl WinQueue {
 /// kernel refuses the post (out of non-paged memory), the next wake tries
 /// again; until then the waiter returns at its next completion.
 #[derive(Clone)]
-pub struct WinWaker(Wakes);
-
-#[derive(Clone)]
-enum Wakes {
-    Port(Arc<Port>),
-    /// A pooled queue's inbox (D-181).
-    Pooled(Arc<Shared>),
-}
+pub struct WinWaker(Arc<Port>);
 
 impl core::fmt::Debug for WinWaker {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -609,13 +412,8 @@ impl core::fmt::Debug for WinWaker {
 
 impl Wake for WinWaker {
     fn wake(&self) {
-        match &self.0 {
-            Wakes::Port(port) => {
-                if !port.wake_posted.swap(true, Ordering::AcqRel) && !sys::post_wake(&port.handle) {
-                    port.wake_posted.store(false, Ordering::Release);
-                }
-            }
-            Wakes::Pooled(shared) => shared.wake(),
+        if !self.0.wake_posted.swap(true, Ordering::AcqRel) && !sys::post_wake(&self.0.handle) {
+            self.0.wake_posted.store(false, Ordering::Release);
         }
     }
 }
@@ -625,9 +423,6 @@ impl Queue for WinQueue {
     type Waker = WinWaker;
 
     fn submit(&mut self, op: IoOp<'_, WinFile>, tag: u64) -> Result<(), Rejected> {
-        if let Some(p) = &mut self.pooled {
-            return p.submit(op, tag, None);
-        }
         match op {
             IoOp::Write {
                 file,
@@ -718,27 +513,7 @@ impl Queue for WinQueue {
         }
     }
 
-    /// A pooled queue applies `digest` on the operation's worker, right after the
-    /// transfer (D-180, D-181); the port queue reports none (the caller
-    /// digests the returned buffer itself).
-    fn submit_digested(
-        &mut self,
-        op: IoOp<'_, WinFile>,
-        tag: u64,
-        digest: Digest,
-    ) -> Result<(), Rejected> {
-        match &mut self.pooled {
-            Some(p) => p.submit(op, tag, Some(digest)),
-            None => self.submit(op, tag),
-        }
-    }
-
     fn reap(&mut self, out: &mut CompletionBuf) -> usize {
-        if let Some(p) = &mut self.pooled {
-            let n = p.workers.shared().reap(out);
-            p.in_flight -= n;
-            return n;
-        }
         let mut added = self.drain_ready(out);
         if self.kernel_pending > 0 && out.room() > 0 {
             // A failed poll is not lost: `wait` reports the port error.
@@ -751,19 +526,6 @@ impl Queue for WinQueue {
     }
 
     fn wait(&mut self, min: usize, out: &mut CompletionBuf) -> RawResult<usize> {
-        if let Some(p) = &mut self.pooled {
-            // Never wait for more than is in flight or fits in `out`, so a
-            // wait always ends.
-            let target = min.min(p.in_flight).min(out.room());
-            let n = if target == 0 {
-                // Returns at once: a pending wake is spent here.
-                p.workers.shared().reap_spending_wake(out)
-            } else {
-                p.workers.shared().wait(target, out)
-            };
-            p.in_flight -= n;
-            return Ok(n);
-        }
         let mut added = self.drain_ready(out);
         // A wake that arrived during a reap or an earlier wait's collection
         // ends this wait.
@@ -790,23 +552,11 @@ impl Queue for WinQueue {
     }
 
     fn in_flight(&self) -> usize {
-        match &self.pooled {
-            Some(p) => p.in_flight,
-            None => self.slots.len() - self.free.len(),
-        }
+        self.slots.len() - self.free.len()
     }
 
     fn waker(&self) -> WinWaker {
-        WinWaker(match &self.pooled {
-            Some(p) => Wakes::Pooled(Arc::clone(p.workers.shared())),
-            None => Wakes::Port(Arc::clone(&self.port)),
-        })
-    }
-
-    /// The most operations a pooled queue performs at once (each file's one
-    /// at a time); `None` for the port queue.
-    fn workers(&self) -> Option<usize> {
-        self.pooled.as_ref().map(|p| p.workers.max())
+        WinWaker(Arc::clone(&self.port))
     }
 }
 
@@ -888,54 +638,6 @@ mod tests {
         drop(a);
         assert_eq!((held(0), held(1), held(FILES_PER_QUEUE)), (0, 1, 0));
         drop((b, files));
-        std::fs::remove_dir_all(&base).unwrap();
-    }
-
-    /// A pooled queue likewise: a file closed with nothing of it under way
-    /// is held by no worker and no table, and a queue dropped takes its
-    /// handles from the files still open.
-    #[test]
-    fn test_a_pooled_queue_keeps_no_closed_file_open() {
-        let base = std::env::temp_dir().join(format!("sio-win-kept-{}", std::process::id()));
-        let _gone = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        let open = |n: usize| {
-            let path = base.join(format!("f{n}"));
-            WinFile::open(&path, store_io_platform::FileMode::ReadWrite, true).unwrap()
-        };
-        let mut q = Pooled {
-            workers: Workers::start(1).unwrap(),
-            depth: 1,
-            in_flight: 0,
-            files: Vec::new(),
-        };
-        let files: Vec<WinFile> = (0..=FILES_PER_QUEUE).map(open).collect();
-        for f in &files {
-            let h = q.handle_for(f).unwrap();
-            assert!(Arc::ptr_eq(&h, &q.handle_for(f).unwrap()));
-        }
-        let held: Vec<usize> = files.iter().map(|f| f.inner.queues()).collect();
-        assert_eq!((held[0], held[1], held[FILES_PER_QUEUE]), (0, 1, 1));
-        let open_now = |q: &Pooled| q.files.iter().filter(|k| k.own.strong_count() > 0).count();
-        assert_eq!(open_now(&q), FILES_PER_QUEUE);
-        let last = files.into_iter().next_back().unwrap();
-        // Every other file closed: only the last one's handle is left.
-        assert_eq!(open_now(&q), 1);
-        // A full table gives up its closed files' places first: the oldest
-        // one's handle stays while its file is open.
-        let mut more: Vec<WinFile> = (100..99 + FILES_PER_QUEUE).map(open).collect();
-        for f in &more {
-            let _h = q.handle_for(f).unwrap();
-        }
-        assert_eq!((open_now(&q), last.inner.queues()), (FILES_PER_QUEUE, 1));
-        drop(more.pop());
-        let newest = open(99);
-        let _h = q.handle_for(&newest).unwrap();
-        assert_eq!((last.inner.queues(), newest.inner.queues()), (1, 1));
-        drop((more, newest));
-        drop(q);
-        assert_eq!(last.inner.queues(), 0);
-        drop(last);
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

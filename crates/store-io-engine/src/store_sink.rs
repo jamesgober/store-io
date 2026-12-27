@@ -540,7 +540,7 @@ where
         };
         w.borrow_mut()
             .submit(
-                (&store.inner.file, self.base + self.at),
+                &store.inner.file,
                 self.base + self.at,
                 buf,
                 charge,
@@ -656,7 +656,7 @@ where
         };
         w.borrow_mut()
             .submit(
-                (&store.inner.file, self.base + self.at),
+                &store.inner.file,
                 self.base + self.at,
                 buf,
                 charge,

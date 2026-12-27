@@ -21,7 +21,7 @@
 |---|---|---|---|---|
 | Crate | `store-io-win` | `store-io-posix` | `store-io-posix` (its `mac/` modules) | `store-io-sim` |
 | Status | Native backend | Native backend (synchronous and io_uring tiers) | Native backend (synchronous) | Tests and conformance |
-| Data I/O | Unbuffered overlapped `WriteFile` / `ReadFile`, reaped from a per-queue I/O completion port (a pooled queue: worker threads) | `O_DIRECT` `pwrite` / `pread` (`pwritev2(RWF_DSYNC)` for a durable write), or io_uring | `pwrite` / `pread` (`F_NOCACHE` as a hint), one system call per operation | In-memory model of one device |
+| Data I/O | Unbuffered overlapped `WriteFile` / `ReadFile`, reaped from a per-queue I/O completion port | `O_DIRECT` `pwrite` / `pread` (`pwritev2(RWF_DSYNC)` for a durable write), or io_uring | `pwrite` / `pread` (`F_NOCACHE` as a hint), one system call per operation | In-memory model of one device |
 | Barrier | `NtFlushBuffersFileEx` data-sync on NTFS, `FlushFileBuffers` elsewhere | `fdatasync` | `F_FULLFSYNC` | Flush of the writes completed before it |
 | Ownership lock | `LockFileEx` on a sentinel byte | Open-file-description lock | Open-file-description lock (macOS 14 and later), `flock` before | Per-file flag |
 
@@ -82,7 +82,6 @@ Source: [`crates/store-io-win/src/queue.rs`](../crates/store-io-win/src/queue.rs
 - Completions are reaped with `GetQueuedCompletionStatusEx`, waiting either `INFINITE` or not at all. No wait in the backend has a finite timeout.
 - A data flush runs synchronously inside `submit`. The trailing flush of a durable write runs where its completion is observed.
 - Dropping a queue with operations in flight cancels them (`CancelIoEx`) and waits for every completion packet before any buffer or handle is freed. If the port cannot be waited on, buffers and handles are leaked rather than freed under the kernel.
-- **A pooled queue** (`Owner::Pool`: an export striped over several files on NTFS or ReFS, and the bulk copies of a store on a RAM disk) uses none of the above. Its own worker threads, at most 16 and only as many as have work, perform every operation, flushes included, on synchronous handles that belong to the file as above. A file's operations are performed one at a time in submit order, different files' at once. Dropping the queue lets the operations being performed finish, completes the waiting ones as aborted and joins the workers.
 - **Idle.** An idle store makes no system calls and has no timers: none of its threads is switched in or runs a CPU cycle (checked in CI).
 
 ### Flushes

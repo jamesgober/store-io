@@ -7,11 +7,8 @@
 //!   ownership lock ([`WinLock`]), never from share modes.
 //! - [`WinQueue`] submits overlapped `WriteFile` / `ReadFile` and reaps from
 //!   its own I/O completion port with `GetQueuedCompletionStatusEx`, waiting
-//!   `INFINITE` or polling with a zero timeout. A queue of
-//!   [`Owner::Pool`](store_io_platform::Owner::Pool) instead runs its
-//!   operations on worker threads of its own, each file's in submit order, on
-//!   synchronous handles (D-181, D-217). No wait anywhere in this crate has a
-//!   finite non-zero timeout.
+//!   `INFINITE` or polling with a zero timeout. No wait anywhere in this
+//!   crate has a finite non-zero timeout.
 //! - A data flush is `NtFlushBuffersFileEx(FLUSH_FLAGS_FILE_DATA_SYNC_ONLY)`
 //!   on NTFS and `FlushFileBuffers` elsewhere; the choice is made once at
 //!   open and recorded on the handle ([`WinFile::flush_mode`]).
@@ -70,8 +67,6 @@ mod probe;
 mod queue;
 #[cfg(windows)]
 mod sys;
-#[cfg(windows)]
-mod worker;
 
 #[cfg(windows)]
 pub use dir::WinDir;

@@ -81,9 +81,8 @@ enum Shape {
     FioTogether,
     /// fio writing one new file.
     FioFresh,
-    /// `Store::export` of one region to a `FileSink`: one data file (0), or
-    /// striped over this many lanes.
-    Sink(usize),
+    /// `Store::export` of one region to a `FileSink`: one data file.
+    Sink,
     /// This many new files at once, a thread each, one write in flight each.
     Fresh(usize, Ready),
     /// The same, their bytes read from another file at the same time.
@@ -92,14 +91,10 @@ enum Shape {
     Overwrite,
 }
 
-const SHAPES: [Shape; 18] = [
+const SHAPES: [Shape; 14] = [
     Shape::FioTogether,
     Shape::FioFresh,
-    Shape::Sink(0),
-    Shape::Sink(2),
-    Shape::Sink(4),
-    Shape::Sink(8),
-    Shape::Sink(16),
+    Shape::Sink,
     Shape::Fresh(1, Ready::Plain),
     Shape::Fresh(1, Ready::Sized),
     Shape::Fresh(1, Ready::Allocated),
@@ -115,7 +110,7 @@ const SHAPES: [Shape; 18] = [
 
 impl Shape {
     fn system(self) -> System {
-        if matches!(self, Self::Sink(_)) {
+        if self == Self::Sink {
             System::StoreIo
         } else {
             System::Raw
@@ -128,8 +123,7 @@ impl Shape {
                 "fio reading one file, writing another (lower side: G21's baseline)".to_owned()
             }
             Self::FioFresh => "fio writing 1 new file, QD8".to_owned(),
-            Self::Sink(0) => "Store::export of 1 region to FileSink (1 new file)".to_owned(),
-            Self::Sink(n) => format!("Store::export of 1 region to FileSink, {n} lanes"),
+            Self::Sink => "Store::export of 1 region to FileSink (1 new file)".to_owned(),
             Self::Fresh(n, r) => format!(
                 "{n} new file(s) at once, {}",
                 match r {
@@ -380,15 +374,14 @@ fn once(
             })?;
             return Ok(r);
         }
-        Shape::Sink(_) | Shape::Fresh(..) | Shape::Copy(_) => {}
+        Shape::Sink | Shape::Fresh(..) | Shape::Copy(_) => {}
     }
     std::fs::create_dir(&dir).map_err(|e| text("make a directory", &e))?;
     let t = Instant::now();
     let done = match shape {
         Shape::Fresh(n, r) => write_new(z, &dir, n, r, run, None),
         Shape::Copy(n) => write_new(z, &dir, n, Ready::Allocated, run, Some(&files.source)),
-        Shape::Sink(lanes) => export(z, ctx, store, &dir, lanes),
-        _ => Err("not a shape that makes a directory".to_owned()),
+        _ => export(z, ctx, store, &dir),
     };
     let r = rate(t.elapsed().as_secs_f64());
     let checked = done.and_then(|()| match shape {
@@ -396,7 +389,6 @@ fn once(
         Shape::Copy(n) => check(z, &paths(&dir, n), |k, at| {
             marked(0, 0, k as u64 * (z.total / n as u64) + at)
         }),
-        Shape::Sink(n) if n > 0 => check_lanes(z, &dir, n),
         _ => check(z, &[dir.join("region-00000.data")], |_, at| {
             marked(0, 0, at)
         }),
@@ -410,33 +402,9 @@ fn paths(dir: &Path, n: usize) -> Vec<PathBuf> {
     (0..n).map(|k| dir.join(k.to_string())).collect()
 }
 
-/// The one region's pieces where a striped export puts them (docs/FORMAT.md,
-/// E5: stripes of 256 KiB in turn, after a head of 64 KiB in each lane).
-fn check_lanes(z: Size, dir: &Path, n: usize) -> Result<(), String> {
-    const STRIPE: u64 = 256 << 10;
-    let mut lanes = Vec::with_capacity(n);
-    for k in 0..n {
-        let p = dir.join(format!("lane-{k:02}.data"));
-        lanes.push(RawFile::open(&p).map_err(|e| text("open a lane", &e))?);
-    }
-    let mut b = AlignedBuf::zeroed(4096);
-    for at in (0..z.total).step_by(z.piece as usize) {
-        let stripe = at / STRIPE;
-        let place = (64 << 10) + stripe / n as u64 * STRIPE + at % STRIPE;
-        let _n = lanes[(stripe % n as u64) as usize]
-            .read_at(b.as_mut_slice(), place)
-            .map_err(|e| text("read a lane", &e))?;
-        if b.as_slice()[..16] != marked(0, 0, at) {
-            return Err(format!("the lanes hold other bytes for {at}"));
-        }
-    }
-    Ok(())
-}
-
-/// One export of `store`'s one region into a `FileSink` in `dir`, striped
-/// over `lanes` unless 0.
-fn export(z: Size, ctx: &Ctx, store: &SioStore, dir: &Path, lanes: usize) -> Result<(), String> {
-    let mut o = FileSinkOptions::default().with_lanes(lanes);
+/// One export of `store`'s one region into a `FileSink` in `dir`.
+fn export(z: Size, ctx: &Ctx, store: &SioStore, dir: &Path) -> Result<(), String> {
+    let mut o = FileSinkOptions::default();
     o.store = ctx.opts.clone();
     let mut sink = store_io_engine::file_sink(sio::platform(&ctx.opts)?, dir, o)
         .map_err(|e| sioerr("FileSink", &e))?;

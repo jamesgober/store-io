@@ -125,7 +125,7 @@ impl SwapOptions {
 /// the source; `NotWritten(NoStamp)` if `copy` holds no source stamp
 /// (a finished swap removed it); `Corruption(Metadata)` for a stamp that
 /// does not decode, or a [`SWAPPING`] that does not where no store is beside
-/// it (delete that file, then put the copy in place by hand);
+/// it (put the copy in place by hand, then delete that file);
 /// `NotWritten(SourceChanged)` for a store that differs
 /// from the stamp, or an `expect` of another copy;
 /// `NotWritten(LossyCopy)` for losses not accepted; `Unsupported {
@@ -226,9 +226,8 @@ pub fn swap_into<P: Platform>(
             return Ok(report(true));
         }
         (Some(_), None) if cut.is_some() => {
-            // Between the steps of the rename, after every check of the
-            // source: the copy goes to
-            // the free name. One written to since too, for it is the only
+            // Between the steps of the rename: the copy goes to the free
+            // name. One written to since too, for it is the only
             // store there is: `SourceChanged` would ask for its removal.
             let (copy, _copy_held) =
                 locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;

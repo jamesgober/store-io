@@ -1073,8 +1073,8 @@ impl World {
         self.fail_rename = plan;
     }
 
-    /// Every remove of this name, and every rename across directories onto
-    /// it, fails with this error and changes nothing. `None` clears it.
+    /// Every remove of this name, and every rename onto it across
+    /// directories or as a free name (`rename_noreplace`), fails with this error and changes nothing. `None` clears it.
     pub fn set_refuse_name(&mut self, plan: Option<(&str, OsError)>) {
         self.refuse_name = plan.map(|(name, raw)| (name.to_owned(), raw));
     }
@@ -1403,6 +1403,7 @@ impl World {
         from: &str,
         to: &str,
     ) -> Result<(), OsError> {
+        self.refused(to)?;
         if self.cfg.faults.read_only_media {
             return Err(EROFS);
         }

@@ -419,3 +419,35 @@ fn test_only_the_name_itself_is_taken() {
         assert_eq!(held(&d, n).as_deref(), Some(n.as_bytes()), "{n}");
     }
 }
+
+/// The first rename refused: the old file stays, and the new one is not
+/// renamed over it in one go, which could lose both.
+#[test]
+fn test_a_replace_whose_first_rename_is_refused_changes_nothing() {
+    let p = world(9609, &[("x", b"old")]);
+    let d = open(&p);
+    let raw = OsError {
+        code: 32,
+        source: OsErrorSource::Win32,
+    };
+    p.with_world(|w| {
+        w.set_refusals_known(true);
+        w.set_refuse_name(Some((READY_X, raw)));
+    });
+    let e = d.replace("x", b"new").unwrap_err();
+    assert!(
+        matches!(
+            e,
+            Error::NotWritten {
+                cause: NotWrittenCause::NameBusy,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(held(&d, "x").as_deref(), Some(&b"old"[..]));
+    assert!(!there(&p, "x.sio-tmp") && !there(&p, READY_X));
+    p.with_world(|w| w.set_refuse_name(None));
+    d.replace("x", b"new").unwrap();
+    assert_eq!(held(&d, "x").as_deref(), Some(&b"new"[..]));
+}

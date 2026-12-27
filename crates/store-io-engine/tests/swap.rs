@@ -704,12 +704,12 @@ fn test_an_unfinished_swap_takes_a_copy_written_to_since() {
     let _receipt = s.slot("manifest").unwrap().commit(b"later").unwrap();
     drop(s);
     assert!(swap(&p, None, false).unwrap().resumed);
+    assert!(!has(&p, TO, CONTAINER) && !has(&p, DIR, SWAPPING));
     let s = Store::open(p.clone(), Path::new(DIR), opts()).unwrap();
     assert_eq!(
         s.slot("manifest").unwrap().read().unwrap().unwrap(),
         b"later"
     );
-    assert!(!has(&p, TO, CONTAINER) && !has(&p, DIR, SWAPPING));
 }
 
 /// Another copy does not take the place, nor one given with another copy's
@@ -762,8 +762,39 @@ fn test_a_swap_replaces_the_mark_of_an_earlier_one() {
     let st = stamp_in(&p);
     write_file(&p, DIR, SWAPPING, b"of no copy", true);
     assert!(!swap(&p, None, false).unwrap().resumed);
-    assert_swapped(&p, st.copy_volume);
+    // By the swap: `assert_swapped` opens the store, which removes one too.
     assert!(!has(&p, DIR, SWAPPING));
+    assert_swapped(&p, st.copy_volume);
+}
+
+/// A rename refused leaves no mark, unless it is not known whether the copy
+/// was renamed: then the mark stays, for the store may be gone.
+#[test]
+fn test_a_refused_swap_leaves_no_mark() {
+    let raw = OsError {
+        code: 32,
+        source: OsErrorSource::Win32,
+    };
+    for known in [true, false] {
+        let p = SimPlatform::new(SimConfig {
+            journaled_names: true,
+            ..SimConfig::volatile(8270)
+        });
+        drop(source(&p));
+        copy(&p);
+        p.with_world(|w| {
+            w.set_refusals_known(known);
+            w.set_refuse_name(Some((CONTAINER, raw)));
+        });
+        let e = swap(&p, None, false).unwrap_err();
+        assert_eq!(matches!(e, Error::DurabilityUnknown { .. }), !known);
+        // The name now, durable or not: beside a store it means nothing.
+        let mark = p.with_world(|w| w.file_id(&PathBuf::from(DIR), SWAPPING).is_some());
+        assert_eq!(mark, !known, "{e:?}");
+        p.with_world(|w| w.set_refuse_name(None));
+        assert!(!swap(&p, None, false).unwrap().resumed);
+        assert!(!has(&p, DIR, SWAPPING));
+    }
 }
 
 /// The mark a swap cut before its rename left beside the store goes with the
@@ -777,6 +808,9 @@ fn test_a_writable_open_removes_the_mark_beside_its_store() {
     });
     drop(source(&p));
     write_file(&p, DIR, SWAPPING, &[], true);
+    // There is a store: no swap to finish is named.
+    let e = Store::create(p.clone(), Path::new(DIR), opts()).unwrap_err();
+    assert!(matches!(e, Error::AlreadyExists { .. }), "{e:?}");
     drop(Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap());
     assert!(has(&p, DIR, SWAPPING));
     drop(Store::open(p.clone(), Path::new(DIR), opts()).unwrap());

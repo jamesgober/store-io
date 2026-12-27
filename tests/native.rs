@@ -1326,12 +1326,14 @@ fn test_a_replace_cut_between_its_steps_is_finished() {
     put("a.new42z5", b"new a");
     put("b", b"old b");
     put("b.new6fqa", b"new b");
+    // Listed first, and last.
+    put("0.newer", b"no name of ours");
     put("c.newer", b"no name of ours");
     let d = open();
     assert_eq!(d.read("a").unwrap(), b"new a");
     assert_eq!(d.read("b").unwrap(), b"old b");
     assert!(there("a") && !there("a.new42z5") && there("b.new6fqa"));
-    assert!(there("c.newer"));
+    assert!(there("0.newer") && there("c.newer"));
     d.remove("a").unwrap();
     assert!(!there("a") && !there("a.new42z5"));
     assert!(matches!(d.read("a"), Err(Error::NotFound { .. })));
@@ -1366,7 +1368,9 @@ fn test_a_cut_replace_is_found_by_every_spelling_of_the_name() {
         assert!(matches!(open().read(made), Err(Error::NotFound { .. })));
         // Alone it is the file.
         std::fs::write(&left, b"new").unwrap();
-        assert_eq!(d.read(asked).unwrap(), b"new", "{made} as {asked}");
+        for n in [made, asked] {
+            assert_eq!(d.read(n).unwrap(), b"new", "{made} as {n}");
+        }
         d.remove(asked).unwrap();
         assert!(!left.exists());
         assert!(matches!(open().read(made), Err(Error::NotFound { .. })));

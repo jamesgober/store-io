@@ -112,6 +112,7 @@ impl Member {
         };
         d.backup_failed = nv.backup_failed;
         d.fua_supported = leaf.fua;
+        d.capacity = leaf.capacity;
         d.logical_block = leaf.logical;
         d.physical_block = leaf.physical;
         d.optimal_write = leaf.io_min;
@@ -202,6 +203,9 @@ fn join(a: Member, b: Member) -> Member {
     }
     d.backup_failed = any(d.backup_failed, o.backup_failed);
     d.fua_supported = all(d.fua_supported, o.fua_supported);
+    if d.capacity != o.capacity {
+        d.capacity = 0;
+    }
     d.logical_block = d.logical_block.max(o.logical_block);
     d.physical_block = d.physical_block.max(o.physical_block);
     d.optimal_write = d.optimal_write.max(o.optimal_write);
@@ -353,8 +357,6 @@ mod tests {
     #[test]
     fn test_an_array_is_classed_as_its_weakest_member() {
         let plain = Trust::default();
-        let mut certified = Trust::default();
-        certified.certificate = Some(CertId(1));
         let mut attested = Trust::default();
         attested.attestation = Some(CertId(2));
         let all = every();
@@ -363,10 +365,9 @@ mod tests {
                 let both = weakest([a.clone(), b.clone()]).unwrap();
                 let weaker = class(a, &plain).min(class(b, &plain));
                 assert_eq!(class(&both, &plain), weaker, "{a:?} and {b:?}");
-                for t in [&certified, &attested] {
-                    let weaker = class(a, t).min(class(b, t));
-                    assert!(class(&both, t) <= weaker, "{t:?}: {a:?} and {b:?}");
-                }
+                let t = &attested;
+                let weaker = class(a, t).min(class(b, t));
+                assert!(class(&both, t) <= weaker, "{a:?} and {b:?}");
             }
         }
     }
@@ -451,11 +452,14 @@ mod tests {
         // Two of one model are that model; two firmwares are none.
         let mut twin = a.clone();
         twin.device.firmware = Some("1".to_owned());
+        twin.device.capacity = 1 << 40;
         let j = weakest([a.clone(), twin.clone()]).unwrap();
+        assert_eq!(j.device.capacity, 0, "two sizes are none");
         assert_eq!(j.device.model.as_deref(), Some("a"));
         assert_eq!(j.device.firmware, None);
         let j = weakest([twin.clone(), twin]).unwrap();
         assert_eq!(j.device.firmware.as_deref(), Some("1"));
+        assert_eq!(j.device.capacity, 1 << 40);
         // One disk is reported as it is.
         let alone = weakest([a.clone()]).unwrap();
         assert_eq!(alone.device, a.device);

@@ -62,8 +62,9 @@ impl fmt::Display for IoClass {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DurabilityClass {
-    /// The device reports no volatile write cache (or an exact-model
-    /// certificate says so) and its health is known to be good: a completed
+    /// The device reports no volatile write cache (or store-io's own list
+    /// holds a power-cut certificate for that exact drive) and its health is
+    /// known to be good: a completed
     /// direct write into a ready region is durable; barriers need no flush.
     PowerSafe,
     /// The device has a volatile cache and the stack passes flushes: data is
@@ -131,7 +132,8 @@ impl fmt::Display for DurabilityClass {
 }
 
 flag_enum! {
-    /// Why a device was classed below power-safe, or refused.
+    /// Why a device was classed below power-safe or refused, or why no
+    /// certificate counts for it.
     #[non_exhaustive]
     pub enum Reason {
         /// filesystem cannot provide durable direct I/O (tmpfs, FUSE, network, 9p, FAT, RAM disk)
@@ -162,7 +164,7 @@ flag_enum! {
         CacheLayer = 12,
         /// a thin, copy-on-write or virtual-disk layer may allocate on overwrite
         AllocatingLayer = 13,
-        /// running under a hypervisor without a certificate for this volume type
+        /// running under a hypervisor, which may drop or delay flushes
         Hypervisor = 14,
         /// a filter driver or software encryption layer sits in the stack
         FilterDriver = 15,
@@ -184,6 +186,8 @@ flag_enum! {
         StoragePool = 23,
         /// mount options or file flags could not be read (one of them may make writes unsafe)
         MountUnread = 24,
+        /// this drive model has a power-cut certificate, but none covers this firmware, capacity, block format, file system and stack, or one of them could not be read
+        CertificateDiffers = 25,
     }
 }
 
@@ -221,8 +225,9 @@ pub type ReasonSet = BitSet<Reason>;
 /// Set of [`Missing`] evidence items.
 pub type MissingSet = BitSet<Missing>;
 
-/// Opaque identity of a certificate (exact model, firmware, capacity and LBA
-/// format, backed by a power-cut rig log) or of an operator attestation.
+/// The number of a certificate on store-io's own list
+/// ([`Certificate`](crate::certificate::Certificate)), or one the operator
+/// chose for an attestation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CertId(pub u64);
 
@@ -236,7 +241,9 @@ pub struct CertId(pub u64);
 pub enum ReceiptLabel {
     /// The class comes from the device's own evidence.
     Evidence,
-    /// The class comes from a certificate for this exact device model and firmware.
+    /// store-io's own list holds a power-cut certificate for this exact
+    /// drive ([`CERTIFICATES`](crate::certificate::CERTIFICATES)). No caller
+    /// can set it.
     Certified(CertId),
     /// The class was lifted from unverified by an operator attestation.
     Attested(CertId),

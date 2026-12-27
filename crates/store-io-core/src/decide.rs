@@ -14,20 +14,23 @@
 //! 2. **Unverified** when the evidence could hide suppressed flushes: an
 //!    unqualified filesystem, weak error modes, write-through reported over an
 //!    unreadable cache state, USB bridges, write-behind mirrors, filter
-//!    drivers, loop devices, a hypervisor without a certificate, or mount
+//!    drivers, loop devices, a hypervisor, or mount
 //!    options or file flags that could not be read. An attestation lifts
 //!    this to flush-required.
 //! 3. Otherwise **power-safe** only when the device itself reports no volatile
 //!    cache, its health shows the backup capacitors working, and no layer can
-//!    allocate on overwrite, cache writes, or (Linux) is unknown; or when an
-//!    exact-model certificate says so. A device reporting no cache with
-//!    unreadable health is flush-required, flagged as a power-safe
-//!    candidate. macOS is never power-safe.
+//!    allocate on overwrite, cache writes, or (Linux) is unknown; or, on the
+//!    same conditions but for the cache report, when store-io's own list
+//!    holds a power-safe certificate for the exact drive. A device reporting
+//!    no cache with unreadable health is flush-required, flagged as a
+//!    power-safe candidate. macOS is never power-safe.
 //! 4. Otherwise **flush-required** when the OS passes flushes to a device with
 //!    a volatile cache.
 //!
-//! Operating-system cache toggles, vendor tables and timings never promote.
+//! Operating-system cache toggles, vendor tables, timings and a caller's word
+//! never promote to power-safe.
 
+use crate::certificate::{CERTIFICATES, Certificate, Match, find};
 use crate::class::{CertId, DurabilityClass, Missing, MissingSet, Reason, ReasonSet, ReceiptLabel};
 use crate::evidence::{Bus, Evidence, FsKind, OsCacheMode, PlatformKind, StackLayer, Tri};
 
@@ -35,9 +38,6 @@ use crate::evidence::{Bus, Evidence, FsKind, OsCacheMode, PlatformKind, StackLay
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Trust {
-    /// A certificate for this exact device model, firmware, capacity and LBA
-    /// format, backed by a power-cut rig log: may promote to power-safe.
-    pub certificate: Option<CertId>,
     /// An operator attestation for this stack: lifts unverified to flush-required.
     pub attestation: Option<CertId>,
     /// Allow durable opens on unverified or unsafe devices; every receipt is
@@ -46,13 +46,6 @@ pub struct Trust {
 }
 
 impl Trust {
-    /// Sets [`Self::certificate`].
-    #[must_use]
-    pub const fn with_certificate(mut self, certificate: CertId) -> Self {
-        self.certificate = Some(certificate);
-        self
-    }
-
     /// Sets [`Self::attestation`].
     #[must_use]
     pub const fn with_attestation(mut self, attestation: CertId) -> Self {
@@ -75,7 +68,7 @@ impl Trust {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DurableOpen {
-    /// Allowed on the class's own evidence, certificate or attestation.
+    /// Allowed on the evidence, a certificate or an attestation.
     Allowed,
     /// Allowed only because the caller overrode a refusal.
     Overridden,
@@ -103,11 +96,14 @@ pub struct ClassDecision {
     pub class: DurabilityClass,
     /// The label every receipt minted under this decision carries.
     pub label: ReceiptLabel,
-    /// Why the class is not power-safe, or why it was refused.
+    /// Why the class is not power-safe, why it was refused, or why no
+    /// certificate counts ([`Reason::CertificateDiffers`], which a
+    /// power-safe store can carry too).
     pub reasons: ReasonSet,
     /// Evidence that could not be obtained.
     pub missing: MissingSet,
-    /// The device reports no volatile cache but its health could not be read.
+    /// The device reports no volatile cache, or has a power-safe
+    /// certificate, but its health could not be read.
     pub power_safe_candidate: bool,
     /// Whether a durable open may proceed.
     pub durable_open: DurableOpen,
@@ -138,6 +134,11 @@ impl ClassDecision {
 /// [`FsFacts::shared`]: crate::evidence::FsFacts::shared
 #[must_use]
 pub fn decide(ev: &Evidence, trust: &Trust) -> ClassDecision {
+    decide_by(ev, trust, CERTIFICATES)
+}
+
+/// [`decide`] with `list` for the certificates.
+fn decide_by(ev: &Evidence, trust: &Trust, list: &[Certificate]) -> ClassDecision {
     let unsafe_r = unsafe_reasons(ev);
     let unverified_r = unverified_reasons(ev);
     let missing = ev.missing;
@@ -180,21 +181,30 @@ pub fn decide(ev: &Evidence, trust: &Trust) -> ClassDecision {
     // Sharing alone keeps the class from PowerSafe: FlushRequired.
     let only_sharing = sharing && !ps_blocked_other;
 
-    if let Some(id) = trust.certificate {
-        if !ps_blocked && d.backup_failed != Tri::Yes {
+    let certificate = match find(ev, list) {
+        Match::Holds(c) => Some(c),
+        Match::Differs => {
+            reasons.insert(Reason::CertificateDiffers);
+            None
+        }
+        Match::Unlisted => None,
+    };
+    let power_certificate = certificate.filter(|c| c.class == DurabilityClass::PowerSafe);
+    if let Some(c) = power_certificate.filter(|_| d.backup_failed == Tri::No) {
+        if !ps_blocked {
             return allowed(
                 DurabilityClass::PowerSafe,
-                ReceiptLabel::Certified(id),
+                ReceiptLabel::Certified(c.id),
                 reasons,
                 missing,
                 false,
             );
         }
         // Where the certificate alone would have made it PowerSafe.
-        if only_sharing && d.backup_failed != Tri::Yes {
+        if only_sharing {
             return allowed(
                 DurabilityClass::FlushRequired,
-                ReceiptLabel::Certified(id),
+                ReceiptLabel::Certified(c.id),
                 reasons,
                 missing,
                 false,
@@ -244,12 +254,25 @@ pub fn decide(ev: &Evidence, trust: &Trust) -> ClassDecision {
         };
     }
     if flushes_reach_device(ev) {
+        // A certificate for the drive's flushes: they were shown honest.
+        let label = match certificate {
+            Some(c)
+                if c.class == DurabilityClass::FlushRequired
+                    && !ps_blocked_other
+                    && d.backup_failed != Tri::Yes =>
+            {
+                ReceiptLabel::Certified(c.id)
+            }
+            _ => ReceiptLabel::Evidence,
+        };
+        let health_unread =
+            power_certificate.is_some() && !ps_blocked_other && d.backup_failed == Tri::Unknown;
         return allowed(
             DurabilityClass::FlushRequired,
-            ReceiptLabel::Evidence,
+            label,
             reasons,
             missing,
-            false,
+            health_unread,
         );
     }
     reasons.insert(Reason::CacheStateUnknown);
@@ -447,6 +470,7 @@ fn refused(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::certificate::tests::{become_listed, listed};
     use crate::class::Missing;
     use crate::evidence::{Hypervisor, SharedExtents};
 
@@ -460,13 +484,9 @@ mod tests {
     #[test]
     fn test_trust_builders_set_their_fields() {
         let t = Trust::default()
-            .with_certificate(CertId(1))
             .with_attestation(CertId(2))
             .with_override_refusal(true);
-        assert_eq!(
-            (t.certificate, t.attestation, t.override_refusal),
-            (Some(CertId(1)), Some(CertId(2)), true)
-        );
+        assert_eq!((t.attestation, t.override_refusal), (Some(CertId(2)), true));
     }
 
     /// A healthy consumer NVMe on Linux ext4: volatile cache, OS write-back.
@@ -490,6 +510,20 @@ mod tests {
         ev.device.os_cache_mode = OsCacheMode::WriteThrough;
         ev
     }
+
+    /// The decision for the same stack on a drive certified as `as_class`.
+    fn certified(ev: &Evidence, trust: &Trust, as_class: DurabilityClass) -> ClassDecision {
+        let mut ev = ev.clone();
+        become_listed(&mut ev);
+        decide_by(&ev, trust, &[listed(3, as_class)])
+    }
+
+    /// [`certified`] as power-safe, on evidence alone.
+    fn power_certified(ev: &Evidence) -> ClassDecision {
+        certified(ev, &Trust::default(), DurabilityClass::PowerSafe)
+    }
+
+    const CERTIFIED: ReceiptLabel = ReceiptLabel::Certified(CertId(3));
 
     fn class(ev: &Evidence) -> (DurabilityClass, DurableOpen) {
         let d = decide(ev, &Trust::default());
@@ -679,8 +713,11 @@ mod tests {
             let mut ev = plp_linux();
             ev.device.os_cache_mode = OsCacheMode::WriteBack;
             edit(&mut ev);
-            let t = Trust::default().with_certificate(CertId(1));
-            assert_eq!(decide(&ev, &t).class, DurabilityClass::FlushRequired);
+            for as_class in [DurabilityClass::PowerSafe, DurabilityClass::FlushRequired] {
+                let d = certified(&ev, &Trust::default(), as_class);
+                assert_eq!(d.class, DurabilityClass::FlushRequired);
+                assert_eq!(d.label, ReceiptLabel::Evidence);
+            }
         }
         let mut ev = plp_linux();
         ev.platform = PlatformKind::MacOs;
@@ -688,6 +725,11 @@ mod tests {
         ev.fs.full_flush = Tri::Yes;
         ev.device.internal = Tri::Yes;
         assert_eq!(class(&ev).0, DurabilityClass::FlushRequired);
+        for as_class in [DurabilityClass::PowerSafe, DurabilityClass::FlushRequired] {
+            let d = certified(&ev, &Trust::default(), as_class);
+            assert_eq!(d.class, DurabilityClass::FlushRequired);
+            assert_eq!(d.label, ReceiptLabel::Evidence, "never on macOS");
+        }
         for not_internal in [Tri::No, Tri::Unknown] {
             ev.device.internal = not_internal;
             let d = decide(&ev, &Trust::default());
@@ -703,10 +745,98 @@ mod tests {
     fn test_certificate_promotes_a_clean_stack() {
         let mut ev = consumer_linux();
         ev.device.cache_present = Tri::Unknown;
-        let t = Trust::default().with_certificate(CertId(3));
-        let d = decide(&ev, &t);
-        assert_eq!(d.class, DurabilityClass::PowerSafe);
-        assert_eq!(d.label, ReceiptLabel::Certified(CertId(3)));
+        for cache in [Tri::Unknown, Tri::Yes, Tri::No] {
+            ev.device.cache_present = cache;
+            let d = power_certified(&ev);
+            assert_eq!(d.class, DurabilityClass::PowerSafe, "{cache:?}");
+            assert_eq!(d.label, CERTIFIED);
+        }
+    }
+
+    /// Whatever a caller passes, only the list gives the label.
+    #[test]
+    fn test_no_trust_input_makes_a_receipt_certified() {
+        for base in [consumer_linux(), plp_linux()] {
+            let mut ev = base;
+            become_listed(&mut ev);
+            for attestation in [None, Some(CertId(3))] {
+                for override_refusal in [false, true] {
+                    let t = Trust {
+                        attestation,
+                        override_refusal,
+                    };
+                    let d = decide(&ev, &t);
+                    assert_eq!(d, decide(&ev, &Trust::default()));
+                    assert_eq!(d.label, ReceiptLabel::Evidence);
+                }
+            }
+        }
+    }
+
+    /// A power-safe certificate counts only while the drive's health log
+    /// says its backup works.
+    #[test]
+    fn test_a_power_certificate_needs_good_health() {
+        let mut ev = consumer_linux();
+        ev.device.backup_failed = Tri::Unknown;
+        let d = power_certified(&ev);
+        assert_eq!(d.class, DurabilityClass::FlushRequired);
+        assert_eq!(d.label, ReceiptLabel::Evidence);
+        assert!(d.power_safe_candidate, "readable health would make it");
+        ev.device.backup_failed = Tri::Yes;
+        let d = power_certified(&ev);
+        assert_eq!(d.class, DurabilityClass::FlushRequired);
+        assert_eq!(d.label, ReceiptLabel::Evidence);
+        assert!(!d.power_safe_candidate);
+        assert!(!decide(&consumer_linux(), &Trust::default()).power_safe_candidate);
+    }
+
+    /// A certificate for a drive's flushes changes the label, never the
+    /// class, and only where flushes are sent.
+    #[test]
+    fn test_a_flush_certificate_promotes_nothing() {
+        let flush = DurabilityClass::FlushRequired;
+        let t = Trust::default();
+        let mut ev = consumer_linux();
+        for backup in [Tri::No, Tri::Unknown] {
+            ev.device.backup_failed = backup;
+            let d = certified(&ev, &t, flush);
+            assert_eq!((d.class, d.label), (flush, CERTIFIED));
+            assert!(!d.power_safe_candidate);
+        }
+        ev.device.backup_failed = Tri::Yes;
+        assert_eq!(certified(&ev, &t, flush).label, ReceiptLabel::Evidence);
+        ev.device.backup_failed = Tri::No;
+        ev.device.cache_present = Tri::Unknown;
+        ev.device.os_cache_mode = OsCacheMode::Unknown;
+        let d = certified(&ev, &t, flush);
+        assert_eq!(d.class, DurabilityClass::Unverified, "no flush is known");
+        let d = certified(&plp_linux(), &t, flush);
+        assert_eq!(d.class, DurabilityClass::PowerSafe, "by its evidence");
+        assert_eq!(d.label, ReceiptLabel::Evidence);
+    }
+
+    /// A certified model with new firmware keeps the class its evidence
+    /// gives, and the report says why it is not certified.
+    #[test]
+    fn test_new_firmware_falls_back_to_the_evidence_with_a_reason() {
+        let list = [listed(3, DurabilityClass::PowerSafe)];
+        for base in [consumer_linux(), plp_linux()] {
+            let mut ev = base;
+            become_listed(&mut ev);
+            ev.device.firmware = Some("1.1".to_owned());
+            let plain = decide(&ev, &Trust::default());
+            let d = decide_by(&ev, &Trust::default(), &list);
+            assert_eq!((d.class, d.label), (plain.class, ReceiptLabel::Evidence));
+            assert_eq!(d.durable_open, DurableOpen::Allowed);
+            assert!(d.reasons.contains(Reason::CertificateDiffers));
+            assert!(!plain.reasons.contains(Reason::CertificateDiffers));
+            assert!(
+                !power_certified(&ev)
+                    .reasons
+                    .contains(Reason::CertificateDiffers)
+            );
+        }
     }
 
     /// A file system whose options or flags were not read is not shown to
@@ -723,12 +853,8 @@ mod tests {
                 assert!(d.reasons.contains(Reason::MountUnread));
                 assert!(!d.reasons.contains(Reason::FsUnqualified));
                 assert!(d.missing.contains(m), "the error names it");
-                let mut t = Trust {
-                    certificate: Some(CertId(1)),
-                    ..Trust::default()
-                };
-                assert_eq!(decide(&ev, &t).class, DurabilityClass::Unverified);
-                t.attestation = Some(CertId(2));
+                assert_eq!(power_certified(&ev).class, DurabilityClass::Unverified);
+                let t = Trust::default().with_attestation(CertId(2));
                 let d = decide(&ev, &t);
                 assert_eq!(d.class, DurabilityClass::FlushRequired);
                 assert_eq!(d.label, ReceiptLabel::Attested(CertId(2)));
@@ -744,14 +870,10 @@ mod tests {
         let mut ev = plp_linux();
         ev.missing.insert(Missing::Stack);
         assert_eq!(class(&ev).0, DurabilityClass::Unverified);
-        let t = Trust {
-            certificate: Some(CertId(1)),
-            ..Trust::default()
-        };
-        assert_eq!(decide(&ev, &t).class, DurabilityClass::Unverified);
+        assert_eq!(power_certified(&ev).class, DurabilityClass::Unverified);
         ev.device.os_cache_mode = OsCacheMode::WriteBack;
         assert_eq!(class(&ev).0, DurabilityClass::FlushRequired);
-        assert_eq!(decide(&ev, &t).class, DurabilityClass::FlushRequired);
+        assert_eq!(power_certified(&ev).class, DurabilityClass::FlushRequired);
         // Windows never lists its layers.
         ev.platform = PlatformKind::Windows;
         assert_eq!(class(&ev).0, DurabilityClass::PowerSafe);
@@ -818,6 +940,13 @@ mod tests {
         decide(&ev, trust)
     }
 
+    /// [`decide_shared`] on a drive certified as power-safe.
+    fn certified_shared(ev: &Evidence, shared: SharedExtents) -> ClassDecision {
+        let mut ev = ev.clone();
+        ev.fs.shared = shared;
+        power_certified(&ev)
+    }
+
     const SHARING: [SharedExtents; 3] = [
         SharedExtents::Yes,
         SharedExtents::Unknown,
@@ -826,15 +955,15 @@ mod tests {
 
     #[test]
     fn test_sharing_not_asked_or_none_changes_nothing() {
-        let cert = Trust::default().with_certificate(CertId(4));
         for ev in [consumer_linux(), plp_linux()] {
-            for t in [Trust::default(), cert.clone()] {
-                let d = decide(&ev, &t);
-                for s in [SharedExtents::NotAsked, SharedExtents::No] {
-                    assert_eq!(decide_shared(&ev, &t, s), d);
-                }
-                assert!(!d.reasons.contains(Reason::AllocatingLayer));
+            let t = Trust::default();
+            let (d, c) = (decide(&ev, &t), power_certified(&ev));
+            for s in [SharedExtents::NotAsked, SharedExtents::No] {
+                assert_eq!(decide_shared(&ev, &t, s), d);
+                assert_eq!(certified_shared(&ev, s), c);
             }
+            assert!(!d.reasons.contains(Reason::AllocatingLayer));
+            assert!(!c.reasons.contains(Reason::AllocatingLayer));
         }
     }
 
@@ -877,26 +1006,24 @@ mod tests {
     fn test_shared_extents_under_a_certificate_keep_its_label() {
         let mut ev = consumer_linux();
         ev.device.cache_present = Tri::Unknown;
-        let t = Trust::default().with_certificate(CertId(3));
         for s in SHARING {
-            let d = decide_shared(&ev, &t, s);
+            let d = certified_shared(&ev, s);
             assert_eq!(d.class, DurabilityClass::FlushRequired);
-            assert_eq!(d.label, ReceiptLabel::Certified(CertId(3)));
+            assert_eq!(d.label, CERTIFIED);
             assert!(d.reasons.contains(Reason::AllocatingLayer));
         }
         // A failed backup: the certificate would not have made it
         // PowerSafe, so sharing changes nothing but its reason.
         ev.device.backup_failed = Tri::Yes;
         ev.device.os_cache_mode = OsCacheMode::WriteThrough;
-        let d = decide(&ev, &t);
-        let s = decide_shared(&ev, &t, SharedExtents::Yes);
+        let d = power_certified(&ev);
+        let s = certified_shared(&ev, SharedExtents::Yes);
         assert_eq!(d.class, DurabilityClass::Unverified);
         assert_eq!((s.class, s.label), (d.class, d.label));
     }
 
     #[test]
     fn test_shared_extents_beside_another_layer_keep_todays_path() {
-        let cert = Trust::default().with_certificate(CertId(5));
         for edit in [
             (|e: &mut Evidence| e.stack.push(StackLayer::Thin)) as fn(&mut Evidence),
             |e| e.stack.push(StackLayer::WriteBackCache),
@@ -904,9 +1031,14 @@ mod tests {
         ] {
             let mut ev = plp_linux();
             edit(&mut ev);
-            for t in [Trust::default(), cert.clone()] {
-                let d = decide(&ev, &t);
-                let s = decide_shared(&ev, &t, SharedExtents::Yes);
+            let t = Trust::default();
+            for (d, s) in [
+                (decide(&ev, &t), decide_shared(&ev, &t, SharedExtents::Yes)),
+                (
+                    power_certified(&ev),
+                    certified_shared(&ev, SharedExtents::Yes),
+                ),
+            ] {
                 assert_eq!((s.class, s.label), (d.class, d.label));
                 assert!(s.reasons.contains(Reason::AllocatingLayer));
             }
@@ -915,7 +1047,6 @@ mod tests {
 
     #[test]
     fn test_sharing_never_raises_the_class() {
-        let cert = Trust::default().with_certificate(CertId(6));
         for base in [consumer_linux(), plp_linux()] {
             for cache in [Tri::Yes, Tri::No, Tri::Unknown] {
                 for backup in [Tri::Yes, Tri::No, Tri::Unknown] {
@@ -924,10 +1055,15 @@ mod tests {
                         ev.device.cache_present = cache;
                         ev.device.backup_failed = backup;
                         ev.device.os_cache_mode = mode;
-                        for t in [Trust::default(), cert.clone()] {
-                            let d = decide(&ev, &t);
+                        let t = Trust::default();
+                        for certified in [false, true] {
+                            let of = |ev: &Evidence, s| match certified {
+                                true => certified_shared(ev, s),
+                                false => decide_shared(ev, &t, s),
+                            };
+                            let d = of(&ev, SharedExtents::No);
                             for s in SHARING {
-                                let x = decide_shared(&ev, &t, s);
+                                let x = of(&ev, s);
                                 assert!(
                                     rank_of(x.class) <= rank_of(d.class),
                                     "{cache:?} {backup:?} {mode:?} {s:?}: {:?} over {:?}",

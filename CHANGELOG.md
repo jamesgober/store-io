@@ -13,6 +13,21 @@
 
 ### Changed
 
+- **Breaking: a caller can no longer make a receipt say `Certified`.**
+  `Trust::certificate` and `Trust::with_certificate` are removed. They
+  took any number and, on a stack with nothing else against it, made the
+  class `PowerSafe`, and so left out the flushes of a drive that might
+  need them. store-io now carries its own list of drives that passed its
+  power-cut test and matches the probed drive against it (model,
+  firmware, capacity, block size, system, file system, one drive with
+  only partitions or linear mappings above it; nothing matches on
+  Windows, which does not list its layers). This is a correction: no
+  drive has been tested yet, the list is empty, and nothing says
+  `Certified`. To vouch for a stack store-io calls `Unverified`, use
+  `Trust::attestation`: its receipts say `Attested`, and flushes are
+  sent.
+- A power-safe certificate counts only while the drive's health log is
+  readable and shows its power-loss backup working.
 - CI: the crash replay on ext4 and XFS has a second workload, of whole
   files made, replaced and renamed: a `Directory`'s `replace`,
   `replace_batch` and `remove`, `copy_store`, an export and its import, an
@@ -23,6 +38,16 @@
   `StoreSet` on that device: a dependent record must never be there
   without the one it depends on. Only the simulator had crashed these
   before.
+
+### Added
+
+- `Reason::CertificateDiffers`: the drive's model has a certificate, but
+  none covers this firmware, capacity, block format, file system and
+  stack. The class and label stay what the evidence gives.
+- `StoreReport` (`store-io info`) prints the drive's firmware, capacity
+  and block size beside its model.
+- `DeviceFacts::capacity`: the disk's or namespace's size in bytes (Linux,
+  Windows; 0 when unknown).
 
 ## [0.8.1] - 2026-12-27
 

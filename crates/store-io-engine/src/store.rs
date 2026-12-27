@@ -53,7 +53,7 @@ pub const CONTAINER: &str = "store.sio";
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct StoreOptions {
-    /// Certificate, attestation and override inputs to the class decision.
+    /// Attestation and override inputs to the class decision.
     pub trust: Trust,
     /// Minimum block (slot) size in bytes; the device may require more.
     pub block_size: Option<u32>,

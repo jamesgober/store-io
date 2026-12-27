@@ -34,12 +34,12 @@ store-io's one promise is the **receipt**. A `DurableReceipt` exists only once t
 
 | Class | Meaning | How a write becomes durable |
 |---|---|---|
-| `PowerSafe` | The device keeps its write cache through power loss, shown by its own evidence or a certificate for the exact model and firmware. | At completion. A barrier issues no flush. |
+| `PowerSafe` | The device keeps its write cache through power loss, shown by its own evidence or by a power-cut certificate on store-io's own list (none yet). | At completion. A barrier issues no flush. |
 | `FlushRequired` | The device has a volatile write cache and honours flushes. | A device flush, shared between concurrent writers. |
 | `Unverified` | The evidence is incomplete (a virtual disk, an unreadable stack). | Refused unless you attest or override. |
 | `Unsafe` | The stack is known to drop or fake durability (`nobarrier`, tmpfs, network or FUSE file systems). | Refused unless you override. |
 
-A receipt also carries a **label** saying why the class is trusted: `Evidence`, `Certified`, `Attested` or `Overridden`. An overridden receipt proves only that store-io issued the most conservative primitive it had; treat it accordingly.
+A receipt also carries a **label** saying why the class is trusted: `Evidence`, `Certified` (the exact drive passed store-io's power-cut test; none has yet), `Attested` or `Overridden`. An overridden receipt proves only that store-io issued the most conservative primitive it had; treat it accordingly.
 
 Receipts cannot be forged. Positions (`RegionPos`), write tickets (`WriteTicket`) and receipts have no public constructors, so a sequence number can never stand in for a position, and a barrier can never be skipped by accident. `receipt.covers(&ticket)` tells you exactly whether a receipt proves a given write durable.
 
@@ -251,9 +251,8 @@ store-io info  /var/lib/mydb/orders
 store-io copy  /var/lib/mydb/orders /var/lib/mydb/orders-2
 ```
 
-When a device is refused, you have three ways forward, each recorded in every receipt's label:
+When a device is refused, you have two ways forward, each recorded in every receipt's label:
 
-- **Certificate** (`Trust::certificate`): a certificate for this exact device model, firmware, capacity and LBA format, backed by a power-cut rig log. It may promote the device to `PowerSafe`.
 - **Attestation** (`Trust::attestation`): your operator vouches for this stack, lifting `Unverified` to `FlushRequired`.
 - **Override** (`Trust::override_refusal`): proceed anyway on an unverified or unsafe device. Receipts are labelled `Overridden` and prove only that the most conservative primitive was issued.
 

@@ -21,7 +21,7 @@ impl core::fmt::Display for StoreReport {
         if d.power_safe_candidate {
             writeln!(
                 f,
-                "note             device reports no volatile cache; health unreadable (power-safe candidate)"
+                "note             device reports no volatile cache, or has a power-safe certificate; health unreadable (power-safe candidate)"
             )?;
         }
         for r in d.reasons.iter() {
@@ -52,6 +52,16 @@ impl core::fmt::Display for StoreReport {
         writeln!(f, "internal         {:?}", self.evidence.device.internal)?;
         if let Some(m) = &self.evidence.device.model {
             writeln!(f, "model            {m}")?;
+        }
+        if let Some(fw) = &self.evidence.device.firmware {
+            writeln!(f, "firmware         {fw}")?;
+        }
+        if self.evidence.device.capacity != 0 {
+            writeln!(
+                f,
+                "capacity         {} bytes, blocks of {}",
+                self.evidence.device.capacity, self.evidence.device.logical_block
+            )?;
         }
         for u in &self.unavailable {
             writeln!(f, "unavailable      {u}")?;

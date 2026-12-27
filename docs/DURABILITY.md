@@ -36,7 +36,7 @@ Source: [`crates/store-io-engine/src/receipt.rs`](../crates/store-io-engine/src/
 
 | Class | Report text | Meaning | Durable open |
 |---|---|---|---|
-| `PowerSafe` | `power-safe` | The device keeps its write cache through power loss: it reports no volatile write cache and its health shows the backup working, or an exact-model certificate says so. A completed durable write is durable; barriers need no flush. | Allowed |
+| `PowerSafe` | `power-safe` | The device keeps its write cache through power loss: it reports no volatile write cache and its health shows the backup working, or store-io's own list holds a power-cut certificate for that exact drive (none yet, section 6) and its health shows the same. A completed durable write is durable; barriers need no flush. | Allowed |
 | `FlushRequired` | `flush-required` | The device has a volatile cache and the operating system passes flushes to it. Data is durable once a flush issued after the write completed has itself completed. | Allowed |
 | `Unverified` | `unverified` | The evidence could hide suppressed flushes. | Refused unless attested or overridden |
 | `Unsafe` | `unsafe` | Something in the stack is known to drop or fake durability. | Refused unless overridden |
@@ -55,7 +55,7 @@ The decision is a pure function of the evidence and the caller's trust inputs (s
 2. **Unverified**, if any unverified reason applies: an unqualified file system, a weak error mode, write-through reported over a cache whose presence is unknown, a USB device, a write-behind mirror member, a filter driver, a loop device, a remote target, a storage pool, a hypervisor, or mount options or file flags that could not be read; on macOS, a device not known to be internal, or a full-flush primitive not checked. An attestation lifts this to `FlushRequired`.
 3. Otherwise nothing known makes the stack unsafe, and three facts can still block power-safe: a layer that may allocate on overwrite (thin provisioning, deduplication, a virtual-disk file, a copy-on-write file system, a sparse file, or a container whose blocks a writable open found shared with another file or could not read whole: a reflink copy, D-198), a write-back cache layer, and, on Linux, a stack that could not be followed whole (`Stack` is listed as missing). The first two add their reason to the report; macOS also blocks power-safe.
    Where possibly shared blocks are the *only* thing in the way, a device that would have been power-safe (by its evidence in step 5 or a certificate in step 4) is **FlushRequired** at once, keeping the label it would have had: its writes are durable, and the flush is for the new block a write into a shared one allocates.
-4. **PowerSafe (certified)**, if the caller supplies a certificate, nothing blocks power-safe, and the device has not reported a failed backup.
+4. **PowerSafe (certified)**, if store-io's own list holds a power-safe certificate for the probed drive (section 6), nothing blocks power-safe, and the drive's health shows its backup working. No drive is on the list yet.
 5. If the device reports **no volatile write cache** and nothing blocks power-safe:
    - health readable and the backup working: **PowerSafe**;
    - health reports a failed backup: **FlushRequired** where the OS passes flushes, **Unverified** where that is not known (reason `BackupFailed`; known to pass none is `Unsafe`, step 1);
@@ -73,7 +73,7 @@ Source: [`crates/store-io-core/src/decide.rs`](../crates/store-io-core/src/decid
 
 ## 4. Reasons
 
-A reason says why a device is below power-safe, or why it was refused. The report and the `UnsafeDevice` and `Unverified` errors print the text in the second column.
+A reason says why a device is below power-safe, why it was refused, or (`CertificateDiffers`) why no certificate counts for it. The report and the `UnsafeDevice` and `Unverified` errors print the text in the second column.
 
 | Reason | Text | Effect | Raised when |
 |---|---|---|---|
@@ -91,7 +91,7 @@ A reason says why a device is below power-safe, or why it was refused. The repor
 | `WriteBehind` | mirror member acknowledges before writing (write-behind) | Unverified | An MD array whose write-intent bitmap has a non-zero write-behind backlog. |
 | `CacheLayer` | a write-back cache layer sits in the stack | Blocks power-safe | An LVM cache or writecache volume, bcache in write-back mode, or dm-integrity (its journal is held in memory until a flush). |
 | `AllocatingLayer` | a thin, copy-on-write or virtual-disk layer may allocate on overwrite | Blocks power-safe; Unverified for a loop device | An LVM thin pool or snapshot, VDO deduplication, a copy-on-write file system, a sparse file (Windows), or a container that shares blocks with a reflink copy or whose extent map cannot be read whole (`StoreReport::shared`; for sharing found, `Store::unshare` ends it at the next open); a loop device makes it Unverified. A virtual-disk-file layer is reported for a macOS disk image. |
-| `Hypervisor` | running under a hypervisor without a certificate for this volume type | Unverified | A hypervisor is detected, or the disk is a virtual device. |
+| `Hypervisor` | running under a hypervisor, which may drop or delay flushes | Unverified | A hypervisor is detected, or the disk is a virtual device. |
 | `FilterDriver` | a filter driver or software encryption layer sits in the stack | Unverified | A filter layer in the stack. Defined, but no backend detects one yet. |
 | `UntrustedBus` | device bus (USB) commonly drops or reorders flushes | Unverified | The device is attached over USB. (An unknown bus does not raise it.) |
 | `RemoteTarget` | device kept by another system: over a network or fabric (NVMe over fabrics, iSCSI, Fibre Channel, NBD, RBD) or a user-space server | Unverified | What it acknowledges is the remote target's to keep, and no evidence of that target's storage reaches the probe. Linux: an NVMe namespace with a controller whose `transport` is not `pcie` (or Apple silicon's `apple-nvme`), every controller of a multipath subsystem counted; a SCSI disk under an iSCSI session or a Fibre Channel remote port, or on an SRP, iSCSI or Fibre Channel host driver; NBD, Ceph RBD, RNBD, DRBD, ATA-over-Ethernet, ublk, s390 DASD, PowerFlex and Portworx devices. Windows: the iSCSI and Fibre Channel bus types. An NVMe transport that cannot be read leaves the bus unknown instead, and the namespace's Identify and SMART data unused (so not power-safe from them). |
@@ -101,6 +101,7 @@ A reason says why a device is below power-safe, or why it was refused. The repor
 | `CacheStateUnknown` | volatile write cache state could not be read | Unverified | Write-through reported over a cache of unknown presence, or no rule could show that flushes reach the device. |
 | `FullFlushUnsupported` | the full-flush primitive (macOS F_FULLFSYNC) is not supported, or was not checked | Unsafe if known unsupported, Unverified if unknown | macOS only: `F_FULLFSYNC` refused on the store's file or directory; unknown on a read-only open, which makes no flush check. |
 | `KnownBug` | known kernel or driver bug affecting this configuration | &mdash; | Reserved: no rule raises it yet. |
+| `CertificateDiffers` | this drive model has a power-cut certificate, but none covers this firmware, capacity, block format, file system and stack, or one of them could not be read | None: the class is the one the evidence gives | A drive of a listed model that no entry covers whole: newer firmware, for example, or a file system or encryption layer the test did not have (section 6). Not listed where the store is `Unsafe` or `Unverified` for other reasons, and never while the list is empty. |
 | `DeviceNotInternal` | device not known to be internal (an external drive, a disk image, or not identified) | Unverified | macOS only: the device, read through DiskArbitration, is not known to be built in. Internal means all of: DiskArbitration calls it internal; its protocol is `Apple Fabric` (on Apple silicon, decided by the machine, not the build: only that), or on an Intel Mac also `PCI-Express` or `SATA`; its media is known to be neither removable nor ejectable; the mount is not removable; it is neither a disk image nor a virtual machine's disk; IOKit shows its media on a single line of parents (no RAID set or multi-store container) hanging from no Thunderbolt-tunnelled PCIe link (`IOPCITunnelled`); and its registry path names no Thunderbolt or USB controller. Anything else is not known to be internal: an SD card, an external enclosure, a Mac Pro's PCIe card on Apple silicon, a device DiskArbitration does not describe or IOKit cannot read. |
 
 Source: [`crates/store-io-core/src/class.rs`](../crates/store-io-core/src/class.rs) (`Reason`), [`crates/store-io-core/src/decide.rs`](../crates/store-io-core/src/decide.rs), [`crates/store-io-posix/src/probe/`](../crates/store-io-posix/src/probe/), [`crates/store-io-posix/src/mac/probe.rs`](../crates/store-io-posix/src/mac/probe.rs), [`crates/store-io-win/src/probe/`](../crates/store-io-win/src/probe/)
@@ -133,16 +134,24 @@ Source: [`crates/store-io-core/src/class.rs`](../crates/store-io-core/src/class.
 
 ## 6. Trust inputs and receipt labels
 
-`StoreOptions::trust` carries three explicit inputs. Each one changes the label on every receipt the store issues, so the choice is never hidden.
+`StoreOptions::trust` carries two explicit inputs. Each one changes the label on every receipt the store issues where it takes effect, so the choice is never hidden.
 
 | Input | Effect | Label |
 |---|---|---|
 | none | The class from evidence alone. | `Evidence` |
-| `certificate: Some(id)` | Promotes to `PowerSafe` (rule 4 in section 3) when nothing makes the stack unsafe or unverified, nothing blocks power-safe, and the device has not reported a failed backup. It cannot lift an unsafe or unverified stack. | `Certified(id)` when it promoted, or would have but for shared blocks (rule 3); otherwise the label the other rules give |
 | `attestation: Some(id)` | Lifts `Unverified` to `FlushRequired`. Has no effect on any other class. | `Attested(id)` when it lifted |
 | `override_refusal: true` | Allows a durable open on an `Unverified` or `Unsafe` device. The class stays `Unverified` or `Unsafe`, and every barrier issues a device flush. | `Overridden(reasons)` |
 
-A `CertId` is an opaque 64-bit identifier chosen by the caller. A certificate is meant to cover one exact device model, firmware, capacity and LBA format, backed by a power-cut rig log, but **store-io does not verify a certificate**: it records the id, applies it if the stack allows, and prints it. Supplying the right certificate for the right device is the caller's responsibility.
+The number in an attestation (`CertId`) is the operator's own: store-io records it and prints it, and checks nothing about it.
+
+**`Certified(id)` is store-io's own statement, and no caller can set it.** store-io carries the list of drives that passed its power-cut test and matches the probed drive against it: the same model, firmware, capacity (the namespace's) and logical block size, on an NVMe bus, one drive with nothing between it and the file system but partitions or plain linear mappings (an ordinary LVM volume), on a system and file system the test ran on. Windows does not tell store-io which layers lie under a volume (BitLocker, a caching filter), so no certificate counts there until the probe can see them. **The list is empty: no drive has been tested yet, so no receipt says `Certified`** (section 13, "Planned"). There are two kinds of certificate:
+
+- **Power-safe**: writes survived the cuts with no flush sent. It makes the drive `PowerSafe` (rule 4 in section 3) while its health log can be read and shows the backup working. With the health unreadable the class stays what the evidence gives, flagged as a power-safe candidate.
+- **Flush-required**: flushed writes survived, so the drive's flushes are honest. It promotes nothing: where the class is `FlushRequired` because the drive has a volatile cache, only the label changes.
+
+A drive of a listed model that no entry covers, one with newer firmware for example, keeps the class and the label its evidence gives, and the report says why (`CertificateDiffers`). A certificate never lifts an unsafe or unverified stack, and there is none for a virtual machine's disk, a USB drive or a Mac.
+
+Up to 0.8, `Trust::certificate` took any number from the caller. On a stack with nothing else against it, the class became `PowerSafe`, the label `Certified`, and flushes were left out, with nothing to show that the drive could do without them. It is gone. A caller who vouches for a stack uses `attestation`, which never leaves a flush out.
 
 An `Overridden` receipt proves only that store-io issued the most conservative primitive it had: a plain write, and a device flush at every barrier. Use an override for development on virtual machines, CI runners and laptops, never for data you cannot lose.
 
@@ -264,7 +273,7 @@ A receipt **proves**:
 
 A receipt **does not** prove:
 
-- **More than the class.** `FlushRequired` relies on the device honouring flushes; `PowerSafe` relies on the device's power-loss protection as reported by its own evidence, or as asserted by the caller's certificate. An `Overridden` receipt proves only that the most conservative primitive was issued.
+- **More than the class.** `FlushRequired` relies on the device honouring flushes; `PowerSafe` relies on the device's power-loss protection as reported by its own evidence, or as shown by a power-cut certificate on store-io's list (none yet). An `Overridden` receipt proves only that the most conservative primitive was issued.
 - **That the bytes are correct.** store-io does not frame or checksum caller data. Your records need their own length and checksum, and the region generation if you recycle.
 - **That the bytes stay readable.** Later media errors are reported by reads and scans (`Corruption(MediaError)`, `ScanItem::Unreadable`), never hidden.
 - **Anything about writes it does not cover.** A write that completed but was not yet covered by a receipt may be lost, or, if it overwrote a page in place, found torn after a crash. Writes of other regions, other generations and other opens are outside its scope, even when the same flush happened to make them durable.
@@ -382,7 +391,7 @@ Every decoder of bytes read from a disk or a file has a fuzz target (`fuzz/fuzz_
 
 These are on the [roadmap](../dev/ROADMAP.md) and the [later list](../dev/TODO.md):
 
-- **Power-cut certification** (0.9, before the 1.0 API and format freeze): a rig that cuts the test machine's power while a second machine logs acknowledgements (a whole-machine cut leaves the drive the power supply's hold-up time, often 10-20 ms, which can hide a drive that acknowledges flushes it has not done; cutting the drive's own power is the stronger test, and is the follow-up); at least 500 cycles per device class and 3,000 per certified model and firmware, with the rig logs published with the release. Until then, no store-io receipt has been checked against a real power cut.
+- **Power-cut certification** (0.9, before the 1.0 API and format freeze): a rig that cuts the drive's own power while a second machine holds the log of acknowledgements (switching the whole machine off at the wall leaves the drive the power supply's hold-up time, often 10-20 ms, which can hide a drive that acknowledges flushes it has not done, so such a cut gives no certificate); at least 500 cycles per device class and 3,000 per certified model and firmware, with the rig logs published with the release. Until then, no store-io receipt has been checked against a real power cut.
 
 Source: [`crates/store-io-sim/`](../crates/store-io-sim/), [`crates/store-io-engine/tests/`](../crates/store-io-engine/tests/), [`crates/store-io-format/src/slot.rs`](../crates/store-io-format/src/slot.rs) (tests), [`crates/store-io-engine/src/domain/mod.rs`](../crates/store-io-engine/src/domain/mod.rs), [`crates/store-io-engine/src/frontier.rs`](../crates/store-io-engine/src/frontier.rs), [`crates/store-io-engine/src/gate.rs`](../crates/store-io-engine/src/gate.rs), [`crates/store-io-buf/src/queue.rs`](../crates/store-io-buf/src/queue.rs), [`crates/store-io-buf/src/stack.rs`](../crates/store-io-buf/src/stack.rs), [`crates/store-io-engine/src/receipt.rs`](../crates/store-io-engine/src/receipt.rs) (compile-fail tests), [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), [`tests/crash.rs`](../tests/crash.rs), [`dev/tools/mutate.py`](../dev/tools/mutate.py), [`.github/workflows/mutation.yml`](../.github/workflows/mutation.yml), [`dev/ROADMAP.md`](../dev/ROADMAP.md), [`dev/TODO.md`](../dev/TODO.md)
 

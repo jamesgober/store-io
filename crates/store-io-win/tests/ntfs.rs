@@ -364,6 +364,7 @@ fn test_probe_reports_windows_evidence() {
     assert!(ev.fs.os_atomic_unit > 0);
     assert!(ev.fs.dio_offset_align > 0);
     assert!(ev.device.logical_block > 0, "{ev:?}");
+    assert!(ev.device.capacity > 0, "{ev:?}");
     assert_ne!(ev.device.os_flush_supported, Tri::Unknown, "{ev:?}");
     assert_ne!(ev.device.user_power_protection, Tri::Unknown);
     assert!(

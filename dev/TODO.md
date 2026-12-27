@@ -10,7 +10,7 @@ A local test box is approved (2026-10-20), not yet bought: a bare-metal Linux ma
 
 - [ ] **Power-loss-protected enterprise NVMe** (for example a used Samsung PM9A3). Unlocks: the power-safe performance gates (durable write in ~6-12 us) and every "power-safe" measurement.
 - [ ] **Bare-metal Linux box** (the test box). Unlocks: real Linux latency numbers, kernel-version matrix (5.15, 6.1, 6.6, 6.12, mainline), `blktrace`/`nvme` traces, null_blk CPU ceilings.
-- [ ] **Power-cut rig** (the test box, a smart plug cutting its power, the workstation logging acknowledgements over the network and checking them after each reboot). Unlocks: proof that acknowledged writes survive real power loss, 500 / 3,000-cycle certification, and certifying (or ruling out) the fast write-through path on Windows (Windows on a second partition of the test box's boot drive).
+- [ ] **Power-cut rig** (the test box, a relay cutting the drive's own power, a small second machine logging acknowledgements over the network and checking them after each cut; a smart plug on the box as an extra test, which gives no certificate). Unlocks: proof that acknowledged writes survive real power loss, 500 / 3,000-cycle certification, and certifying (or ruling out) the fast write-through path on Windows (Windows on a second partition of the test box's boot drive).
 - [ ] **Mac measurements** (the maintainer's MacBook, when offered; an external Thunderbolt NVMe if possible). Unlocks: macOS flush costs per model, beyond the CI runners.
 
 ## API additions

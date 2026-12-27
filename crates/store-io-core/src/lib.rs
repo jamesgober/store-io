@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod align;
+pub mod certificate;
 pub mod class;
 pub mod decide;
 pub mod errno;

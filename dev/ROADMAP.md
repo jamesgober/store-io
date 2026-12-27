@@ -216,7 +216,7 @@ Exit criteria:
 
 ## v0.9 &mdash; Certification
 
-Everything in [`dev/TODO.md`](./TODO.md) that needs hardware: power-cut rig (the test machine, a switched power distribution unit cutting its power, a second machine as controller; at least 500 cycles per device class, 3,000 per certified model and firmware), power-safe reference measurements, bare-metal Linux kernel matrix, macOS measurements per model.
+Everything in [`dev/TODO.md`](./TODO.md) that needs hardware: power-cut rig (the test machine, a relay cutting the drive's own power, a second machine as controller; at least 500 cycles per device class, 3,000 per certified model and firmware), power-safe reference measurements, bare-metal Linux kernel matrix, macOS measurements per model.
 
 Exit criteria:
 - [ ] Rig logs published with the release.

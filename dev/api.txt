@@ -35,7 +35,6 @@ const fn store_io::ShadowOptions::with_page_size(self: Self, bytes: u32) -> Self
 const fn store_io::ShadowOptions::with_pages(self: Self, pages: u32) -> Self
 const fn store_io::ShadowOptions::with_reserve(self: Self, pages: u32) -> Self
 const fn store_io::Trust::with_attestation(self: Self, attestation: store_io::CertId) -> Self
-const fn store_io::Trust::with_certificate(self: Self, certificate: store_io::CertId) -> Self
 const fn store_io::Trust::with_override_refusal(self: Self, override_refusal: bool) -> Self
 const fn store_io::VolumeId::as_bytes(self: &Self) -> &[u8; 16]
 const fn store_io::VolumeId::from_bytes(bytes: [u8; 16]) -> Self
@@ -1807,6 +1806,7 @@ store_io::Reason::AllocatingLayer
 store_io::Reason::BackupFailed
 store_io::Reason::CacheLayer
 store_io::Reason::CacheStateUnknown
+store_io::Reason::CertificateDiffers
 store_io::Reason::DataJournal
 store_io::Reason::DeviceNotInternal
 store_io::Reason::FilterDriver
@@ -1944,7 +1944,6 @@ store_io::TagSpace.physical: u64
 store_io::TagSpace.reserved: u64
 store_io::TagSpace.tag: u32
 store_io::Trust.attestation: core::option::Option<store_io::CertId>
-store_io::Trust.certificate: core::option::Option<store_io::CertId>
 store_io::Trust.override_refusal: bool
 store_io::Unavailable::ContainerShort { needed: u64, actual: u64 }
 store_io::Unavailable::EntryInvalid
@@ -1987,6 +1986,7 @@ store_io::evidence::DeviceFacts.backup_failed: store_io::evidence::Tri
 store_io::evidence::DeviceFacts.bus: store_io::evidence::Bus
 store_io::evidence::DeviceFacts.cache_enabled: store_io::evidence::Tri
 store_io::evidence::DeviceFacts.cache_present: store_io::evidence::Tri
+store_io::evidence::DeviceFacts.capacity: u64
 store_io::evidence::DeviceFacts.firmware: core::option::Option<alloc::string::String>
 store_io::evidence::DeviceFacts.fua_supported: store_io::evidence::Tri
 store_io::evidence::DeviceFacts.identity: store_io::evidence::DeviceIdentity

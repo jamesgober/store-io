@@ -409,6 +409,8 @@ pub(crate) struct LeafFacts {
     pub cache_mode_read: bool,
     /// `queue/fua`.
     pub fua: Tri,
+    /// `size` (512-byte sectors, whatever the block size) in bytes.
+    pub capacity: u64,
     /// `queue/logical_block_size`.
     pub logical: u32,
     /// `queue/physical_block_size`.
@@ -459,6 +461,10 @@ pub(crate) fn leaf_facts(leaf: &Path) -> LeafFacts {
         fua: read_sysfs(&q.join("fua"))
             .as_deref()
             .map_or(Tri::Unknown, parse_flag01),
+        capacity: read_sysfs(&leaf.join("size"))
+            .as_deref()
+            .and_then(parse_sectors)
+            .unwrap_or(0),
         logical: read_sysfs(&q.join("logical_block_size"))
             .as_deref()
             .and_then(parse_u32)
@@ -501,6 +507,11 @@ pub(crate) fn leaf_facts(leaf: &Path) -> LeafFacts {
         firmware,
         vendor,
     }
+}
+
+/// A disk's `size`: 512-byte sectors, in bytes.
+fn parse_sectors(s: &str) -> Option<u64> {
+    s.trim().parse::<u64>().ok()?.checked_mul(512)
 }
 
 /// `queue/write_cache` values.
@@ -1133,6 +1144,7 @@ pub(crate) mod tests {
             &[
                 ("md0/md/level", "raid1"),
                 ("sda/slaves/", ""),
+                ("sda/size", "1875385008"),
                 ("sda/queue/write_cache", "write through"),
                 ("sdb/slaves/", ""),
                 ("sdb/queue/write_cache", "write back"),
@@ -1150,6 +1162,13 @@ pub(crate) mod tests {
             .map(|l| leaf_facts(&l.node).cache_mode)
             .collect();
         assert_eq!(modes, [OsCacheMode::WriteThrough, OsCacheMode::WriteBack]);
+        // `size` counts 512-byte sectors; a disk without one is unknown.
+        let sizes: Vec<u64> = w
+            .leaves
+            .iter()
+            .map(|l| leaf_facts(&l.node).capacity)
+            .collect();
+        assert_eq!(sizes, [960_197_124_096, 0]);
         let _gone = fs::remove_dir_all(&root);
     }
 

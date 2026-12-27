@@ -82,7 +82,7 @@ Names are 1 to 24 bytes with no NUL.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `trust: Trust` | none | Certificate, attestation and override inputs to the class decision. |
+| `trust: Trust` | none | Attestation and override inputs to the class decision. |
 | `block_size: Option<u32>` | device's | Minimum block size; the device may require more. |
 | `log2_table_slot: u8` | 14 | Region-table slot size as a power of two, used within the block size and 64 KiB: a value outside is not refused (a 16 KiB table page holds 169 regions; the table holds 65,536 by default). |
 | `max_io: usize` | 1 MiB | Largest single I/O of the blocking calls, and the batch buffer size. Used within 128 KiB to 1 GiB, rounded up to a power of two: a value outside is not refused. |
@@ -296,9 +296,9 @@ A caller's `scan` is a background call (I/O class `Background`): it reads in `ba
 | `COPY_UNPROVED` | The mark (`store.sio.unproved`) beside a store whose name was never proved durable ([Format, Part IV](./FORMAT.md#part-iv-the-source-stamp-storesiosource)). |
 | `swap_into(copy_dir, source_dir, SwapOptions) -> Result<SwapReport>` | Puts the copy in `copy_dir` (made by `copy_store` from the store in `source_dir`) in its source's place, in one rename, only if neither store changed since the copy (its stamp compared: [FORMAT Part IV](FORMAT.md#part-iv-the-source-stamp-storesiosource)), else `NotWritten(SourceChanged)` with nothing moved. The source's directory synced first, then the copy's, then the stamp removed; run again after a crash, it finishes (`SwapReport::resumed`). `Locked` while a writer holds the source, anyone holds the copy, or another swap (`SWAP_LOCK`, `store.sio.swap-lock` in the source's directory) or copy (`COPY_LOCK`) runs there; readers of the source keep the old store. `NotWritten(NoStamp)` without a stamp, `NotWritten(LossyCopy)` for losses not accepted (`SwapOptions::accept_losses`; `SwapReport::losses` counts them), `Unsupported(Platform)` across file systems, `NotWritten(NameBusy)` while another program has the source or the copy open without sharing deletes (Windows; nothing moved, run it again; on a volume that is not local NTFS or ReFS it can be `DurabilityUnknown`), `NotWritten(AccessDenied)` over a read-only source (Windows, a local NTFS or ReFS volume; nothing moved: allow the access, then run it again). `SwapOptions::expect` takes the copy's report: with it, any other copy found there is `NotWritten(SourceChanged)`. The swapped store has the copy's volume id. `CopyReport::losses()` gives a report's counts as the stamp records them (`CopyLosses`). |
 | `DurabilityClass` | `PowerSafe`, `FlushRequired`, `Unverified`, `Unsafe`, from the strongest. `at_least(floor)`: whether it promises at least what `floor` does; `allows_durable()`, `needs_flush()`. |
-| `ReceiptLabel` | `Evidence`, `Certified(id)`, `Attested(id)`, `Overridden(reasons)`. `is_backed()`: whether the device's evidence or a certificate stands behind it (the first two). |
+| `ReceiptLabel` | `Evidence`, `Certified(id)`, `Attested(id)`, `Overridden(reasons)`. `is_backed()`: whether the device's evidence or a certificate on store-io's own list stands behind it (the first two). The list is empty today, and no caller can set `Certified` ([Durability](./DURABILITY.md), section 6). |
 | `ClassDecision` | `class`, `label`, `durable_open: DurableOpen` (`Allowed`, `Overridden`, `RefusedUnsafe`, `RefusedUnverified`; `proceeds()` for the first two), `reasons: ReasonSet`, `missing: MissingSet`, `power_safe_candidate`. |
-| `Trust` | `certificate`, `attestation` (`Option<CertId>`), `override_refusal: bool`; `#[non_exhaustive]`, a `with_*` method for each. |
+| `Trust` | `attestation: Option<CertId>`, `override_refusal: bool`; `#[non_exhaustive]`, a `with_*` method for each. |
 | `Reason`, `Missing` | One reason a device is refused or capped, and one piece of missing evidence: the members of `ReasonSet` and `MissingSet` ([Durability](./DURABILITY.md), sections 4 and 5). |
 | `RegionId`, `Generation`, `VolumeId` | A region's id in the region table, a region's generation, and the store's identity. |
 | `CONTAINER` | The container's file name inside the store directory (`store.sio`). |
@@ -620,7 +620,7 @@ These cannot grow, and why:
 | `evidence::Tri` | A fact is so, is not so, or could not be read. A fact with more answers has a type of its own, as `SharedExtents` does. |
 | `ByteRange` | A start and an end. |
 | `OsError` | What an operating system reports of a failure: one number, and whose numbering it is (`OsErrorSource`, which can grow). |
-| `CertId` | A certificate's identity, one number. What a certificate says is not in it. |
+| `CertId` | The number of a certificate on store-io's list, or one you choose for an attestation. What either says is not in it. |
 
 ### Traits you implement
 
@@ -678,7 +678,7 @@ A method added to one of them later has a default, so your implementation keeps 
 | `stack: Vec<StackLayer>` | The layers from the file system down to the device: `Linear`, `Crypt`, `Thin`, `WriteBackCache`, `Mirror`, `ParityProtected`, `ParityUnprotected`, `WriteBehind`, `Loop`, `Dedupe`, `VirtualDisk`, `Filter`, `Pool`. |
 | `missing: MissingSet` | What could not be obtained. |
 | `timings: Timings` | Not filled by any platform yet (all `None`); advisory, never part of the decision: `flush_idle_ns`, `flush_loaded_ns`, `fua_extra_ns`, `flush_blocks_writes_pct`. |
-| `device: DeviceFacts` | `model`, `firmware`, `bus` (`Bus`), `internal`; the cache: `cache_present`, `cache_enabled`, `os_cache_mode`, `os_flush_supported`, `user_power_protection` (Windows' "turn off write-cache buffer flushing"), `backup_failed`, `fua_supported`; sizes in bytes: `logical_block`, `physical_block`, `optimal_write`, `max_transfer`; `atomic` (`AtomicFields`: NVMe's `awupf`, `nsabp`, `nawupf`, `nabspf`, `nabo`, raw); `numa_node`, `multi_controller`, `identity`, `members`. |
+| `device: DeviceFacts` | `model`, `firmware`, `capacity` (bytes, 0 when unknown), `bus` (`Bus`), `internal`; the cache: `cache_present`, `cache_enabled`, `os_cache_mode`, `os_flush_supported`, `user_power_protection` (Windows' "turn off write-cache buffer flushing"), `backup_failed`, `fua_supported`; sizes in bytes: `logical_block`, `physical_block`, `optimal_write`, `max_transfer`; `atomic` (`AtomicFields`: NVMe's `awupf`, `nsabp`, `nawupf`, `nabspf`, `nabo`, raw); `numa_node`, `multi_controller`, `identity`, `members`. |
 | `fs: FsFacts` | `kind` (`FsKind`); what weakens it: `data_journal`, `no_barrier`, `sync_disabled`, `weak_error_mode`, `transformed` (compressed, or encrypted in software); `cow`, `shared`; what it supports: `direct_io`, `full_flush` (macOS), `dir_flush`; `os_atomic_unit`, `dio_mem_align`, `dio_offset_align` in bytes; `device`. |
 
 ---

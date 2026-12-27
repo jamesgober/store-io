@@ -659,6 +659,70 @@ fn workload(dir: &Path, acks_path: &Path, dm: Option<String>) {
     eprintln!("{} acknowledgements and attempts marked", acks.n);
 }
 
+#[test]
+#[ignore = "run by the NTFS workflow"]
+fn crash_phase_full_write() {
+    full_workload(
+        &env_path("STORE_IO_CRASH_DIR"),
+        &env_path("STORE_IO_CRASH_ACKS"),
+        std::env::var("STORE_IO_CRASH_DM").ok(),
+    );
+}
+
+/// A store that has its full length, written and flushed, before the first
+/// record: nothing of it grows after that, while files are made and renamed
+/// beside it. What a file system's journal can lose of such a store.
+fn full_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
+    let mut acks = Acks {
+        file: std::fs::File::create(acks_path).unwrap(),
+        dm,
+        n: 0,
+    };
+    let beside = root.join("beside");
+    std::fs::create_dir(&beside).unwrap();
+    let store = Store::create(root.join("store"), opts()).unwrap();
+    let wal = store.provision_append_region("wal", 8 << 20).unwrap();
+    let pages = store.provision_page_region("pages", 4 << 20).unwrap();
+    let slot = store.provision_slot("manifest").unwrap();
+    let container = root.join("store").join(store_io::CONTAINER);
+    let len = || std::fs::metadata(&container).unwrap().len();
+    let full = len();
+    acks.note("created");
+    let mut made = 0;
+    let mut busy = || {
+        let new = beside.join("new");
+        let mut f = std::fs::File::create(&new).unwrap();
+        std::io::Write::write_all(&mut f, &[1; 5000]).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        std::fs::rename(&new, beside.join(format!("file-{made}"))).unwrap();
+        made += 1;
+    };
+    let mut i = 0;
+    // Longer than NTFS leaves between two checkpoints.
+    for round in 0..12u64 {
+        for _ in 0..4 {
+            busy();
+            let (pos, _r) = wal.append_durable(&record(i)).unwrap();
+            acks.note(&format!("append {i} {}", pos.offset()));
+            i += 1;
+        }
+        busy();
+        let (offset, seed) = (round * RECORD as u64, 10_000 + round);
+        pages
+            .write_durable(pages.pos(offset).unwrap(), &record(seed))
+            .unwrap();
+        acks.note(&format!("page {offset} {seed}"));
+        busy();
+        acks.note(&format!("slot-try {round}"));
+        slot.commit(&round.to_le_bytes()).unwrap();
+        acks.note(&format!("slot {round}"));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    assert_eq!(len(), full, "the container kept its length");
+    eprintln!("{} acknowledgements and attempts marked", acks.n);
+}
+
 // ----- the second workload: files made, replaced and renamed ----------------------
 
 /// The marks of the second workload: what must hold of a file or a store
@@ -1010,49 +1074,87 @@ fn files_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
 const FILES: [&str; 4] = ["one", "two", "three", "four"];
 
 /// States found between the two steps of a rename over a file, as NTFS makes
-/// it, and finished by the library: files, and swaps.
+/// it, and finished by the library: of files, and of a swap.
 static FINISHED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
-/// A file's bytes; none for no such file.
-type Bytes = Option<Vec<u8>>;
+/// The bytes of each of [`FILES`]; none for no such file.
+type Found = BTreeMap<&'static str, Option<Vec<u8>>>;
 
-/// The files of the [`Directory`] in `dir` as its user finds them after the
-/// restart: the open gives a file cut between the steps of its rename its
-/// name back.
-fn reader(dir: &Path) -> Result<impl Fn(&str) -> Result<Bytes, String>, String> {
-    let between = |name: &str| {
-        // Its new version under the other name, and nothing under its own.
-        let of = |n: std::fs::DirEntry| n.file_name().to_string_lossy().into_owned();
-        !dir.join(name).exists()
-            && std::fs::read_dir(dir).is_ok_and(|all| {
-                all.flatten()
-                    .any(|n| of(n).starts_with(&format!("{name}.new")))
-            })
+/// The files of the [`Directory`] in `dir` as a user finds them after the
+/// restart. The open gives a file cut between the steps of its rename its
+/// name back; a reader for whom it cannot finds the same.
+fn read_files(dir: &Path) -> Result<Found, String> {
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| format!("its directory: {e}"))?
+        .flatten()
+        .map(|n| n.file_name().to_string_lossy().into_owned())
+        .collect();
+    let has = |n: &str| names.iter().any(|x| x == n);
+    // The new version under its other name, and nothing under its own.
+    let cut: Vec<(&str, &String)> = FILES
+        .into_iter()
+        .filter(|n| !has(n))
+        .filter_map(|n| {
+            let ready = names.iter().find(|x| x.starts_with(&format!("{n}.new")));
+            Some((n, ready?))
+        })
+        .collect();
+    let read = || {
+        let trust = Trust::default().with_override_refusal(true);
+        let opened = Directory::open_with(dir, DirectoryOptions::default().with_trust(trust))
+            .map_err(|e| format!("its directory: {e}"))?;
+        let one = |name| match opened.read(name) {
+            Ok(b) => Ok((name, Some(b))),
+            Err(Error::NotFound { .. }) => Ok((name, None)),
+            Err(e) => Err(format!("file {name}: {e}")),
+        };
+        FILES
+            .into_iter()
+            .map(one)
+            .collect::<Result<Found, String>>()
     };
-    let cut = FILES.into_iter().filter(|n| between(n)).count();
-    FINISHED[0].fetch_add(cut as u64, Ordering::Relaxed);
-    let trust = Trust::default().with_override_refusal(true);
-    let opened = match Directory::open_with(dir, DirectoryOptions::default().with_trust(trust)) {
-        Ok(d) => Some(d),
-        Err(Error::NotFound { .. }) => None,
-        Err(e) => return Err(format!("its directory: {e}")),
-    };
-    let dir = dir.to_owned();
-    Ok(
-        move |name: &str| match opened.as_ref().map(|d| d.read(name)) {
-            None | Some(Err(Error::NotFound { .. })) => Ok(None),
-            Some(Err(e)) => Err(format!("file {name}: {e}")),
-            Some(Ok(b)) if dir.join(name).exists() => Ok(Some(b)),
-            Some(Ok(_)) => Err(format!(
-                "file {name} is read, and has not got its name back"
-            )),
-        },
-    )
+    let named = |name: &str| dir.join(name).exists();
+    let mut before = None;
+    if !cut.is_empty() {
+        let held: Vec<std::fs::File> = cut.iter().map(|(_, r)| hold(&dir.join(r))).collect();
+        before = Some(read()?);
+        if let Some((name, _)) = cut.iter().find(|(n, _)| named(n)) {
+            return Err(format!("file {name} was held, and got its name"));
+        }
+        drop(held);
+    }
+    let after = read()?;
+    if before.is_some_and(|b| b != after) {
+        return Err("a file reads otherwise once it has its name back".to_owned());
+    }
+    let whole = cut.iter().filter(|(n, _)| after[n].is_some());
+    if let Some((name, _)) = whole.clone().find(|(n, _)| !named(n)) {
+        return Err(format!(
+            "file {name} is read, and has not got its name back"
+        ));
+    }
+    FINISHED[0].fetch_add(u64::from(whole.count() > 0), Ordering::Relaxed);
+    Ok(after)
+}
+
+/// `path` open so that nobody can rename it meanwhile.
+fn hold(path: &Path) -> std::fs::File {
+    let mut o = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // FILE_SHARE_READ and FILE_SHARE_WRITE, not FILE_SHARE_DELETE.
+        o.share_mode(3);
+    }
+    o.read(true).open(path).unwrap()
 }
 
 fn finished() -> String {
     let [files, swaps] = FINISHED.each_ref().map(|n| n.load(Ordering::Relaxed));
-    format!("{files} files and {swaps} swaps found between the two steps of a rename, and finished")
+    format!(
+        "{files} states had a file between the two steps of its rename, and {swaps} a swap: each \
+         read or named so, then finished"
+    )
 }
 
 /// Runs a swap that a crash cut between the steps of its rename again, as
@@ -1281,10 +1383,9 @@ fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
     if !pairs.is_empty() || passed.contains(&&Made::Ready) {
         check_pairs(root, &pairs)?;
     }
-    let dir = root.join("dir");
-    let read = reader(&dir)?;
+    let mut found = read_files(&root.join("dir"))?;
     for (name, (was, tried)) in files {
-        let found = read(name)?;
+        let found = found.remove(name).flatten();
         let is = |v: Option<u64>| found == v.map(|v| file_bytes(name, v));
         if !is(was) && !tried.is_some_and(is) {
             // An older version, or one whose length went back, is lost.
@@ -1882,6 +1983,21 @@ fn given_up(why: &str) -> bool {
     why.contains(LOST)
 }
 
+/// What a check found without the numbers in it, to count the same ones.
+fn kind(why: &str) -> String {
+    let line = why.lines().next().unwrap_or_default();
+    line.split_inclusive(|c: char| !c.is_ascii_alphanumeric())
+        .map(|w| {
+            let end = w.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+            if end.contains(|c: char| c.is_ascii_digit()) {
+                format!("#{}", &w[end.len()..])
+            } else {
+                w.to_owned()
+            }
+        })
+        .collect()
+}
+
 /// [`LOST`] if `lost`.
 fn if_lost(lost: bool) -> &'static str {
     if lost { LOST } else { "" }
@@ -2033,7 +2149,9 @@ fn crash_phase_subsets() {
     let mut passed: Vec<&Ack> = Vec::new();
     let mut created = false;
     let (mut runs, mut states, mut tears, mut largest) = (0u64, 0u64, 0u64, 0usize);
-    let mut failed = Vec::new();
+    // Each kind of loss, and whether NTFS's journal explains it: where in the
+    // log.
+    let mut kinds: BTreeMap<(bool, String), Vec<usize>> = BTreeMap::new();
     // Out of order in NTFS's journal: such states, and those that lost
     // something.
     let mut gaps = (0u64, 0u64);
@@ -2042,7 +2160,7 @@ fn crash_phase_subsets() {
     let mut cache = Cache::default();
     let mut n = 0;
     // One past the last entry: what the cache held at the end.
-    while n <= entries.len() && failed.len() < 12 {
+    while n <= entries.len() {
         let e = entries.get(n);
         let durable = e.is_none_or(|e| is_cached_write(e) || is_durable_write(e));
         let run: Vec<(usize, Entry)> = if own {
@@ -2074,9 +2192,6 @@ fn crash_phase_subsets() {
                 sets.extend(torn);
             }
             for (k, kept) in sets.iter().enumerate() {
-                if failed.len() >= 12 {
-                    break;
-                }
                 let extra: Vec<&Entry> = kept.iter().map(|k| &k.1).collect();
                 let state = State {
                     log: &log,
@@ -2113,6 +2228,13 @@ fn crash_phase_subsets() {
                     excused = only;
                     why = format!("{why}\n    compared: {said}");
                 }
+                gaps.1 += u64::from(excused);
+                let same = kinds.entry((excused, kind(&why))).or_default();
+                same.push(n);
+                // The first of a kind in full, the others counted.
+                if same.len() > 1 {
+                    continue;
+                }
                 let which: Vec<String> = kept
                     .iter()
                     .map(|(i, e)| {
@@ -2140,11 +2262,6 @@ fn crash_phase_subsets() {
                         _ => "NOT THE JOURNAL",
                     }
                 );
-                if excused {
-                    gaps.1 += 1;
-                } else {
-                    failed.push((n, which));
-                }
             }
             runs += 1;
             largest = largest.max(run.len());
@@ -2175,7 +2292,14 @@ fn crash_phase_subsets() {
     eprintln!(
         "{states} subset states checked over {runs} runs of cached writes (largest {largest}, at most {cap} subsets each), {tears} of them with a torn write"
     );
-    assert!(failed.is_empty(), "states that lost something: {failed:?}");
+    for ((excused, kind), at) in &kinds {
+        let why = if *excused { "" } else { "NOT EXPLAINED, " };
+        eprintln!("  {why}{} states, before entries {at:?}: {kind}", at.len());
+    }
+    assert!(
+        kinds.keys().all(|(excused, _)| *excused),
+        "states that lost something"
+    );
     assert!(created, "the log has no mark for the store's creation");
     assert_eq!(
         passed.len(),

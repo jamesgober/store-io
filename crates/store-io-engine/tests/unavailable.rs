@@ -89,6 +89,17 @@ fn test_a_healthy_store_reports_no_unavailable_region() {
 
 #[test]
 fn test_a_region_whose_header_is_destroyed_is_reported_and_never_not_found() {
+    destroyed_header(0xEE);
+}
+
+/// What a file has past its valid length when that went back, as NTFS can
+/// leave it: never a new region, nor an empty one.
+#[test]
+fn test_a_region_whose_header_reads_as_zeros_is_reported_and_never_new() {
+    destroyed_header(0);
+}
+
+fn destroyed_header(with: u8) {
     let p = SimPlatform::new(SimConfig::volatile(61));
     let s = Store::create(p.clone(), Path::new(DIR), opts()).unwrap();
     let wal = s.provision_append_region("wal", 1 << 20).unwrap();
@@ -100,8 +111,8 @@ fn test_a_region_whose_header_is_destroyed_is_reported_and_never_not_found() {
     // the two blocks before it. Destroy both copies.
     let m = media(&p);
     let at = m.windows(15).position(|w| w == b"WAL-RECORD-0001").unwrap() as u64;
-    scribble(&p, at - 2 * BLOCK, 0xEE);
-    scribble(&p, at - BLOCK, 0xEE);
+    scribble(&p, at - 2 * BLOCK, with);
+    scribble(&p, at - BLOCK, with);
 
     let s = Store::open(p.clone(), Path::new(DIR), opts()).unwrap();
     let r = s.append_region("wal");

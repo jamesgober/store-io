@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        work: [store, files, probe, rename]
+        work: [store, files, full, probe, rename]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable

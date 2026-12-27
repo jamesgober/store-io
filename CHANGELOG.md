@@ -19,7 +19,10 @@
   export straight into a store, and `swap_into`. At every state the device
   log shows, and at subsets of the writes a cache could still lose, each
   file and store must be as last acknowledged or as the change under way
-  makes it, whole either way. Only the simulator had crashed these before.
+  makes it, whole either way. It also writes across two stores of one
+  `StoreSet` on that device: a dependent record must never be there
+  without the one it depends on. Only the simulator had crashed these
+  before.
 
 ## [0.8.1] - 2026-12-27
 

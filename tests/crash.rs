@@ -46,7 +46,15 @@
 //!    exported, imported, exported straight into a store, copied and
 //!    swapped in, then written again. In every state each file and store is
 //!    as last acknowledged or as the change attempted after it makes it,
-//!    whole either way, and an export is whole or refused.
+//!    whole either way, and an export is whole or refused. It also writes
+//!    pairs of records over two stores of one [`StoreSet`]: an index record
+//!    written after its value is never there without it (the program writes
+//!    them in that order; what the log shows is that the value was flushed
+//!    before the index record went out). The two stores are on one device,
+//!    because each device has a log of its own and two logs have no common
+//!    order between marks; so a flush of one store that never came may be
+//!    covered by the other's, and stores on two devices are the simulator's
+//!    (`crates/store-io-engine/tests/multi_crash.rs`).
 //!
 //! 5. `flush_probe_write` and `flush_probe_replay` (R5.14, exit criterion
 //!    3), on a log of their own: whether a barrier through one file makes
@@ -75,7 +83,7 @@ use std::process::Command;
 use store_io::submit::{Done, SubmitterConfig, WriteMode};
 use store_io::{
     CopyOptions, Directory, DirectoryOptions, Error, FileSinkOptions, FileSourceOptions,
-    ImportOptions, ImportSource as _, RegionOptions, SinkError, Store, StoreOptions,
+    ImportOptions, ImportSource as _, RegionOptions, SinkError, Store, StoreOptions, StoreSet,
     StoreSinkOptions, SwapOptions, Trust, copy_store, file_sink, file_source, import, store_sink,
     swap_into,
 };
@@ -380,7 +388,8 @@ fn workload(dir: &Path, acks_path: &Path, dm: Option<String>) {
 /// once its mark has been passed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Made {
-    /// The directory and the source store are there: the first state checked.
+    /// The directory, the source store and the two stores of the pairs are
+    /// there: the first state checked.
     Ready,
     /// A change of `dir/<name>` attempted, or acknowledged: the version its
     /// bytes are of, `None` for no such file.
@@ -397,6 +406,20 @@ enum Made {
     },
     /// The export in `<name>`, attempted or acknowledged.
     Export { name: String, acked: bool },
+    /// Record `i` of the `values` store and record `i` of the `index`
+    /// store.
+    Pair { i: u64, got: Got },
+}
+
+/// How far a pair was acknowledged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Got {
+    /// Attempted only.
+    Nothing,
+    /// Its value.
+    Value,
+    /// Both records.
+    Both,
 }
 
 /// What a directory holds of a store.
@@ -443,6 +466,14 @@ fn parse_made(w: &[&str]) -> Option<Made> {
         "export" => Made::Export {
             name: w[2].to_owned(),
             acked,
+        },
+        "pair" => Made::Pair {
+            i: w[2].parse().unwrap(),
+            got: if acked { Got::Both } else { Got::Nothing },
+        },
+        "pair-value" => Made::Pair {
+            i: w[2].parse().unwrap(),
+            got: Got::Value,
         },
         _ => return None,
     })
@@ -498,6 +529,60 @@ fn make_source(dir: &Path) -> String {
     s.volume().to_string()
 }
 
+const PAIRS: u64 = 12;
+
+/// Whether pair `i`'s index record is written after its value, once that is
+/// durable; else both are written and one barrier covers them.
+const fn dependent(i: u64) -> bool {
+    i % 2 == 0
+}
+
+fn value_record(i: u64) -> Vec<u8> {
+    record(2000 + i)
+}
+
+fn index_record(i: u64) -> Vec<u8> {
+    record(3000 + i)
+}
+
+/// An empty store with one log, for the pairs.
+fn make_log(dir: &Path) -> Store {
+    let s = Store::create(dir, small_opts()).unwrap();
+    s.provision_append_region("log", PAIRS * RECORD as u64)
+        .unwrap();
+    s
+}
+
+/// The pairs over two stores: every second index record depends on its
+/// value, the others share a barrier with it.
+fn write_pairs(set: &StoreSet, acks: &mut Acks) {
+    let mut logs = set.iter().map(|s| s.append_region("log").unwrap());
+    let (values, index) = (logs.next().unwrap(), logs.next().unwrap());
+    for i in 0..PAIRS {
+        acks.note(&format!("pair-try {i}"));
+        if dependent(i) {
+            let (_, value) = values.append_durable(&value_record(i)).unwrap();
+            // Noted before the index store flushes: that flush would bring
+            // a value never flushed into the log with it.
+            acks.note(&format!("pair-value {i}"));
+            let t = set
+                .append_after(&index, &[value], &index_record(i))
+                .unwrap();
+            set.barrier(&[&t]).unwrap();
+        } else {
+            let v = values.append(&value_record(i)).unwrap();
+            let t = index.append(&index_record(i)).unwrap();
+            let flushes = || set.iter().map(|s| s.domain_stats().flushes);
+            let before: Vec<u64> = flushes().collect();
+            set.barrier(&[&v, &t]).unwrap();
+            // One device: the log cannot tell a store's flush from the
+            // other's, so that both came is asked of the stores.
+            assert!(flushes().zip(before).all(|(now, was)| now > was));
+        }
+        acks.note(&format!("pair {i}"));
+    }
+}
+
 fn volume_of(dir: &Path) -> String {
     Store::open_readonly(dir).unwrap().volume().to_string()
 }
@@ -513,7 +598,8 @@ fn crash_phase_files_write() {
 }
 
 /// The workload of [`crash_phase_files_write`], in `root`: a directory's
-/// files replaced, replaced in a batch and removed; a store copied,
+/// files replaced, replaced in a batch and removed; pairs of records
+/// written over two stores; a store copied,
 /// exported, imported, exported straight into a store, copied and swapped,
 /// then written again.
 fn files_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
@@ -531,6 +617,7 @@ fn files_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
             .with_trust(Trust::default().with_override_refusal(true)),
     )
     .unwrap();
+    let set = StoreSet::new([make_log(&at("values")), make_log(&at("index"))]).unwrap();
     acks.note("ready");
     acks.note(&format!("store a {source} 0"));
     for version in 1..4u64 {
@@ -557,6 +644,9 @@ fn files_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
         acks.note("file four gone");
     }
     drop(dir);
+
+    write_pairs(&set, &mut acks);
+    drop(set);
 
     let copy = || CopyOptions::default().with_store(small_opts());
     acks.note("store-try copied any 0");
@@ -728,15 +818,61 @@ fn read_export(dir: &Path) -> Result<Result<(), String>, SinkError> {
     })
 }
 
+/// The pairs whose record is whole in the store in `dir`.
+fn records_in(dir: &Path, want: fn(u64) -> Vec<u8>) -> Result<Vec<bool>, String> {
+    let store = Store::open_readonly_with(dir, small_opts()).map_err(|e| format!("open: {e}"))?;
+    if store.frozen() || !store.unavailable_regions().is_empty() {
+        return Err("frozen, or a region unavailable".to_owned());
+    }
+    let log = store
+        .append_region("log")
+        .map_err(|e| format!("log: {e}"))?;
+    let mut back = vec![0u8; PAIRS as usize * RECORD];
+    log.read(0, &mut back).map_err(|e| format!("log: {e}"))?;
+    Ok((0..PAIRS)
+        .zip(back.chunks(RECORD))
+        .map(|(i, got)| got == want(i))
+        .collect())
+}
+
+/// Checks the pairs over two stores, of which `pairs` were attempted: what
+/// was acknowledged is there, and an index record written after its value is
+/// never there without it.
+fn check_pairs(root: &Path, pairs: &BTreeMap<u64, Got>) -> Result<(), String> {
+    let values =
+        records_in(&root.join("values"), value_record).map_err(|e| format!("values: {e}"))?;
+    let index = records_in(&root.join("index"), index_record).map_err(|e| format!("index: {e}"))?;
+    for (&i, &got) in pairs {
+        let (value, entry) = (values[i as usize], index[i as usize]);
+        let lost = match got {
+            Got::Nothing => false,
+            Got::Value => !value,
+            Got::Both => !(value && entry),
+        };
+        if lost {
+            return Err(format!(
+                "pair {i} acknowledged ({got:?}): value {value}, index {entry}"
+            ));
+        }
+        if dependent(i) && entry && !value {
+            return Err(format!(
+                "pair {i}: its index record names a value that is lost"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Checks one crash state of the second workload: each file and store is as
 /// last acknowledged or as the change attempted after it makes it, whole
 /// either way; an export acknowledged reads back whole, and one that was
-/// not is refused or whole, never wrong.
+/// not is refused or whole, never wrong; the pairs as [`check_pairs`] says.
 fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
     type Versions = (Option<u64>, Option<Option<u64>>);
     let mut files: BTreeMap<&str, Versions> = BTreeMap::new();
     let mut stores: BTreeMap<&str, (Place, Option<Place>)> = BTreeMap::new();
     let mut exports: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut pairs: BTreeMap<u64, Got> = BTreeMap::new();
     for m in passed {
         match m {
             Made::Ready => {}
@@ -763,7 +899,13 @@ fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
             Made::Export { name, acked } => {
                 exports.insert(name, *acked);
             }
+            Made::Pair { i, got } => {
+                pairs.insert(*i, *got);
+            }
         }
+    }
+    if !pairs.is_empty() || passed.contains(&&Made::Ready) {
+        check_pairs(root, &pairs)?;
     }
     for (name, (was, tried)) in files {
         let found = match std::fs::read(root.join("dir").join(name)) {
@@ -1469,6 +1611,47 @@ fn test_a_change_under_way_leaves_the_old_or_the_new() {
     assert!(check_files(&root, &marks.iter().collect::<Vec<_>>()).is_err());
     marks.push(store(&volumes[1], true));
     assert!(!holds(&marks, "old") && holds(&marks, "new"));
+
+    // A pair over two stores: its index record never without its value.
+    // What the check says of stores holding the first records only.
+    let holding = |values: u64, index: u64, marks: &[(u64, Got)]| {
+        for (name, n, of) in [
+            ("values", values, value_record as fn(u64) -> Vec<u8>),
+            ("index", index, index_record),
+        ] {
+            let store = make_log(&root.join(name));
+            let log = store.append_region("log").unwrap();
+            for i in 0..n {
+                log.append_durable(&of(i)).unwrap();
+            }
+        }
+        let marks: Vec<Made> = marks
+            .iter()
+            .map(|&(i, got)| Made::Pair { i, got })
+            .collect();
+        let said = check_files(&root, &marks.iter().collect::<Vec<_>>());
+        for name in ["values", "index"] {
+            std::fs::remove_dir_all(root.join(name)).unwrap();
+        }
+        said
+    };
+    assert!(dependent(0) && !dependent(1));
+    let under_way = [(0, Got::Nothing)];
+    for (values, index) in [(0, 0), (1, 0), (1, 1)] {
+        holding(values, index, &under_way).unwrap();
+    }
+    let why = holding(0, 1, &under_way).unwrap_err();
+    assert!(why.contains("names a value that is lost"), "{why}");
+    holding(1, 0, &[(0, Got::Value)]).unwrap();
+    let why = holding(0, 0, &[(0, Got::Value)]).unwrap_err();
+    assert!(why.contains("pair 0 acknowledged (Value)"), "{why}");
+    holding(1, 1, &[(0, Got::Both)]).unwrap();
+    let why = holding(1, 0, &[(0, Got::Both)]).unwrap_err();
+    assert!(why.contains("pair 0 acknowledged"), "{why}");
+    // The second pair's records depend on nothing until acknowledged.
+    holding(1, 2, &[(0, Got::Both), (1, Got::Nothing)]).unwrap();
+    let why = holding(1, 2, &[(0, Got::Both), (1, Got::Both)]).unwrap_err();
+    assert!(why.contains("pair 1 acknowledged"), "{why}");
 
     // An export under way: absent, empty or unfinished.
     let export = |acked| Made::Export {

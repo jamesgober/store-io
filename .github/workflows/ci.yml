@@ -302,7 +302,7 @@ jobs:
         run: cargo test --test crash --no-run
       # Two workloads, a log each: the store's own changes, then files made,
       # replaced and renamed (a directory's, copies, imports, exports, a
-      # swap).
+      # swap) and pairs of records over two stores.
       - name: Log the workloads
         run: |
           set -eux

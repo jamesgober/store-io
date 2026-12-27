@@ -25,7 +25,7 @@ use crate::layout::Layout;
 use crate::slots::{PairRead, read_pair};
 use crate::space::Accounting;
 use crate::store::*;
-use crate::swap::no_store_in;
+use crate::swap::{forget_swap, no_store_in};
 use crate::v2::read_retried;
 
 impl<P: Platform> Store<P>
@@ -128,6 +128,7 @@ where
                     raw: Some(e),
                     ctx: ErrorContext::default(),
                 })?;
+            forget_swap(&platform, &dir);
             // The container's own name, before any write: a copy (and, from
             // v0.6, an import or a swap) that renamed it into place and
             // stopped before its directory flush leaves a name a power cut

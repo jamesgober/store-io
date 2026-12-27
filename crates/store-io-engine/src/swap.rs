@@ -206,9 +206,14 @@ pub fn swap_into<P: Platform>(
         }
         (Some(_), None) if identity_at(p, &sdir, &name(SWAPPING)?)?.is_some() => {
             // Between the steps of the rename, after every check of the
-            // source: the copy, if it is still as it was closed, goes to
-            // the free name.
-            let (copy, _copy_held) = closed_copy(p, &cdir, &container, &stamp)?;
+            // source: the copy goes to
+            // the free name. One written to since too, for it is the only
+            // store there is: `SourceChanged` would ask for its removal.
+            let (copy, _copy_held) =
+                locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;
+            if read_volume(p, &cdir, &copy)?.volume != stamp.copy_volume {
+                return Err(refused(NotWrittenCause::SourceChanged));
+            }
             rename_in(p, &cdir, &sdir, &container, &copy)?;
             finish(p, &sdir, &cdir, &stamp_name)?;
             return Ok(report(true));
@@ -307,7 +312,20 @@ fn rename_in<P: Platform>(
 pub(crate) fn no_store_in<P: Platform>(p: &P, dir: &P::Dir) -> Error {
     match name(SWAPPING).and_then(|n| identity_at(p, dir, &n)) {
         Ok(Some(_)) => refused(NotWrittenCause::SwapUnfinished),
-        _ => Error::not_found(Named::Store),
+        Ok(None) => Error::not_found(Named::Store),
+        Err(e) => e,
+    }
+}
+
+/// Removes the mark of a swap from beside the store in `dir`, which a
+/// writable open holds: a swap cut before its rename left it, and it would
+/// speak once that store is moved away. The open's directory flush makes it
+/// durable; a mark that stays is looked at again by the next open.
+pub(crate) fn forget_swap<P: Platform>(p: &P, dir: &P::Dir) {
+    if p.replaces_in_steps() {
+        if let Ok(mark) = name(SWAPPING) {
+            let _none = p.unlink(dir, &mark);
+        }
     }
 }
 

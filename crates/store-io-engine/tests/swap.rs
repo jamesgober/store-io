@@ -679,10 +679,11 @@ fn test_a_swap_cut_between_the_steps_of_its_rename_is_told_and_finished() {
     assert!(between > 0, "no cut between the two changes of the rename");
 }
 
-/// Between the steps, a copy that somebody wrote to since is not put in the
-/// store's place.
+/// Between the steps the copy is the only store there is. One that somebody
+/// wrote to since is swapped in as well, with what they wrote: nobody is
+/// told to remove it.
 #[test]
-fn test_an_unfinished_swap_of_a_changed_copy_is_refused() {
+fn test_an_unfinished_swap_takes_a_copy_written_to_since() {
     let p = SimPlatform::new(SimConfig {
         journaled_names: true,
         ..SimConfig::volatile(8266)
@@ -692,9 +693,34 @@ fn test_an_unfinished_swap_of_a_changed_copy_is_refused() {
     write_file(&p, DIR, SWAPPING, &[], true);
     let dir = p.open_dir(Path::new(DIR), false).unwrap();
     p.unlink(&dir, &FileName::new(CONTAINER).unwrap()).unwrap();
-    drop(Store::open(p.clone(), Path::new(TO), opts()).unwrap());
-    assert!(changed(&swap(&p, None, false).unwrap_err()));
-    assert!(has(&p, TO, CONTAINER));
+    let s = Store::open(p.clone(), Path::new(TO), opts()).unwrap();
+    let _receipt = s.slot("manifest").unwrap().commit(b"later").unwrap();
+    drop(s);
+    assert!(swap(&p, None, false).unwrap().resumed);
+    let s = Store::open(p.clone(), Path::new(DIR), opts()).unwrap();
+    assert_eq!(
+        s.slot("manifest").unwrap().read().unwrap().unwrap(),
+        b"later"
+    );
+    assert!(!has(&p, TO, CONTAINER) && !has(&p, DIR, SWAPPING));
+}
+
+/// The mark a swap cut before its rename left beside the store goes with the
+/// next writable open: that store moved away, a new one can be made there.
+/// A read-only open changes nothing.
+#[test]
+fn test_a_writable_open_removes_the_mark_beside_its_store() {
+    let p = SimPlatform::new(SimConfig {
+        journaled_names: true,
+        ..SimConfig::volatile(8267)
+    });
+    drop(source(&p));
+    write_file(&p, DIR, SWAPPING, &[], true);
+    drop(Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap());
+    assert!(has(&p, DIR, SWAPPING));
+    drop(Store::open(p.clone(), Path::new(DIR), opts()).unwrap());
+    p.with_world(|w| w.crash(&CrashMode::LoseAll));
+    assert!(!has(&p, DIR, SWAPPING));
 }
 
 /// What only one comparison sees, each refused with nothing moved: another

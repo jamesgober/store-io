@@ -59,13 +59,34 @@ fn world(seed: u64, files: &[(&str, &[u8])]) -> SimPlatform {
     p
 }
 
-/// Runs `op` on forks of `base`, the power cut at each of its steps in turn
-/// and at last not at all, and for each cut loses it with every number of the
-/// unsynced changes of names kept. `check` gets each state before anything
-/// opened it, and whether `op` had returned `Ok`.
+/// A `Directory` opened while another process holds the change lock, so that
+/// it finished nothing: what a crash left is there for the next call.
+fn open_late(p: &SimPlatform) -> Directory<SimPlatform> {
+    let dir = p.open_dir(Path::new(DIR), false).unwrap();
+    let name = FileName::new(".sio-lock").unwrap();
+    let file = p.open_file(&dir, &name, FileMode::ReadWrite).unwrap();
+    let _held = p.lock_exclusive(&file).unwrap();
+    open(p)
+}
+
+/// Runs `op`, a call of an open `Directory` that finished nothing itself, on
+/// forks of `base`, cut as [`every_cut_of`] says.
 fn every_cut(
     base: &SimPlatform,
     op: impl Fn(&Directory<SimPlatform>) -> Result<(), Error>,
+    check: impl FnMut(&SimPlatform, bool, &str),
+) {
+    every_cut_of(base, open_late, op, check);
+}
+
+/// Runs `op` on forks of `base`, `prepare`d, the power cut at each of its
+/// steps in turn and at last not at all, and for each cut loses it with every
+/// number of the unsynced changes of names kept. `check` gets each state
+/// before anything opened it, and whether `op` had returned `Ok`.
+fn every_cut_of<T>(
+    base: &SimPlatform,
+    prepare: impl Fn(&SimPlatform) -> T,
+    op: impl Fn(&T) -> Result<(), Error>,
     mut check: impl FnMut(&SimPlatform, bool, &str),
 ) {
     let (mut k, mut done) = (1, false);
@@ -73,7 +94,7 @@ fn every_cut(
         let mut kept = 0;
         loop {
             let p = base.fork();
-            let d = open(&p);
+            let d = prepare(&p);
             let at = Arc::new(AtomicUsize::new(0));
             p.with_world(|w| {
                 w.set_step_probe(Some(Arc::new(move || {
@@ -238,16 +259,43 @@ fn test_a_removed_file_does_not_come_back() {
 }
 
 /// Whoever lists the directory finds the file under its name once a
-/// `Directory` was opened there.
+/// `Directory` was opened there; one beside its file is left alone. The
+/// open cut at any step loses nothing either.
 #[test]
 fn test_an_open_finishes_the_rename() {
     let (old, new) = (bytes(1, 6000), bytes(2, 9000));
     for (gap, want) in [(true, &new), (false, &old)] {
-        let p = cut_replace(9605, gap, &old, &new);
-        let d = open(&p);
-        assert!(there(&p, "x") && !there(&p, "x.sio-new"), "gap {gap}");
-        assert_eq!(held(&d, "x").as_ref(), Some(want));
+        let base = cut_replace(9605, gap, &old, &new);
+        every_cut_of(
+            &base,
+            SimPlatform::clone,
+            |p| Directory::open(p.clone(), Path::new(DIR), &DirectoryOptions::default()).map(drop),
+            |p, _, at| {
+                let d = open(p);
+                assert!(there(p, "x"), "gap {gap}: {at}");
+                assert_eq!(there(p, "x.sio-new"), !gap, "gap {gap}: {at}");
+                assert_eq!(held(&d, "x").as_ref(), Some(want), "gap {gap}: {at}");
+            },
+        );
     }
+}
+
+/// Where a rename over a file is one step, `.sio-new` says nothing: such a
+/// file is somebody's, and no call touches it or takes it for another.
+#[test]
+fn test_a_file_of_that_name_is_let_alone_where_a_rename_is_one_step() {
+    let p = SimPlatform::new(SimConfig::volatile(9609));
+    let d = open(&p);
+    let dir = p.open_dir(Path::new(DIR), false).unwrap();
+    let theirs = FileName::new("x.sio-new").unwrap();
+    drop(p.create_file(&dir, &theirs).unwrap());
+    drop(open(&p));
+    assert_eq!(held(&d, "x"), None);
+    assert!(matches!(d.remove("x"), Err(Error::NotFound { .. })));
+    d.replace("x", b"1").unwrap();
+    d.replace_batch(&[("x", b"2".as_slice())]).unwrap();
+    d.remove("x").unwrap();
+    assert!(there(&p, "x.sio-new"));
 }
 
 /// While another process is changing the directory: a read finds the file

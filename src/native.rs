@@ -101,7 +101,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// `AlreadyExists`, `UnsafeDevice`, `Unverified`, `NoSpace`, `Io`.
+    /// `AlreadyExists`, `UnsafeDevice`, `Unverified`, `NoSpace`, `Io`;
+    /// `NotWritten(SwapUnfinished)` where a crash cut a [`swap_into`] short.
     pub fn create(path: impl AsRef<Path>, opts: StoreOptions) -> Result<Self, Error> {
         store_io_engine::Store::create(platform(opts.linux_tier)?, path_of(&path), opts).map(Self)
     }
@@ -113,8 +114,9 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// `NotFound`, `Locked`, `UnsafeDevice`, `Unverified`, `Corruption`,
-    /// `DurabilityUnknown` (a dead owner's writes could not be made
+    /// `NotFound`, `Locked`, `NotWritten(SwapUnfinished)` where a crash cut a
+    /// [`swap_into`] short (Windows: run it again), `UnsafeDevice`,
+    /// `Unverified`, `Corruption`, `DurabilityUnknown` (a dead owner's writes could not be made
     /// durable), `Io`; `Unsupported(FormatVersion)` for a newer format and for a
     /// store of container format 1 (before 0.5), which opens read-only
     /// ([`Self::open_readonly`]) and moves to format 2 by [`copy_store`]
@@ -985,7 +987,9 @@ impl core::iter::FusedIterator for StoreSetIter<'_> {}
 pub struct Directory(store_io_engine::Directory<NativePlatform>);
 
 impl Directory {
-    /// Opens the existing directory `path` with the default options.
+    /// Opens the existing directory `path` with the default options. On
+    /// Windows it finishes a replace that a crash cut short, where it can
+    /// (a file left as `<name>.sio-new` gets its name).
     ///
     /// # Errors
     ///
@@ -1052,7 +1056,8 @@ impl Directory {
     /// and digits) or a Windows device name; and, compared as a
     /// case-insensitive file system compares names (case folded, ignorable
     /// code points dropped), empty, ending in `.` or a space, or the
-    /// directory's own `.sio-lock` or a name ending in `.sio-tmp`.
+    /// directory's own `.sio-lock` or a name ending in `.sio-tmp` or
+    /// `.sio-new`.
     /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
     /// cannot be flushed (found at open; nothing is written).
     /// `NotWritten(TooLarge)` for `data` longer than [`Self::max_object`].
@@ -1060,8 +1065,11 @@ impl Directory {
     /// anything reached the device (the target is untouched).
     /// `NotWritten(NameBusy)` (Windows, a local NTFS or ReFS volume) when
     /// another handle or process holds the name: the rename over it failed
-    /// and changed nothing, the new file is removed (best effort), and the
-    /// handle is not poisoned; replace again. It has the file open without
+    /// and changed nothing, the new file is removed, and the handle is not
+    /// poisoned; replace again. (Where the new file cannot be removed, held
+    /// open too, it is `DurabilityUnknown`: it would become the file once
+    /// the old one is gone.) `Io` for a leftover of a crash that cannot be
+    /// finished first; nothing changed. The other has the file open without
     /// sharing deletes, or it is removing it: a removed name stays until
     /// the remover's handle closes. On any other file system that failure
     /// is `DurabilityUnknown`: one that replaces in steps may have changed
@@ -1114,7 +1122,9 @@ impl Directory {
     /// `Locked` or `Io(Lock)`; `Io(Open)` opening an existing `.sio-lock`;
     /// `Io(Create)` creating a new file; `UnsafeDevice`, `Unverified` or
     /// `Io(Probe)` from the device check; `NoSpace` or `Io(Allocate)`
-    /// allocating; `NotWritten(PoolExhausted)` or `NotWritten(QueueFull)`;
+    /// allocating; `Io(Open | Rename | Unlink)` for a leftover of a crash
+    /// that cannot be finished first (Windows);
+    /// `NotWritten(PoolExhausted)` or `NotWritten(QueueFull)`;
     /// `Io(Write)` when a write's submission is refused (nothing was
     /// written; the handle is not poisoned); `Poisoned` if the handle was
     /// poisoned meanwhile. A rename meeting a name held by another
@@ -1174,10 +1184,14 @@ impl Directory {
     /// `NotWritten(NameBusy)` when another program has the file open without
     /// sharing deletes (Windows, a local NTFS or ReFS volume; nothing
     /// changed, the handle not poisoned; remove again);
-    /// `NotWritten(AccessDenied)`, in the same way, for a read-only file; `DurabilityUnknown` if the unlink or the directory flush failed (the
+    /// `NotWritten(AccessDenied)`, in the same way, for a read-only file;
+    /// `DurabilityUnknown` if the unlink or the directory flush failed (the
     /// handle is poisoned); `Poisoned`; `NotWritten(InvalidName)` as for
-    /// [`Self::replace`]. A remove takes no lock: it touches no temporary
-    /// file. A replace and a remove of one name racing each other end in
+    /// [`Self::replace`]. A remove takes no lock, but for one case: on
+    /// Windows, with a `<name>.sio-new` there, left by a replace that a
+    /// crash cut short, it finishes that first (`Locked` while another
+    /// handle or process is changing the directory, `Io` if it cannot be
+    /// finished; nothing removed). A replace and a remove of one name racing each other end in
     /// either order on Linux and macOS (a rename over a name just removed
     /// makes it again). On Windows the name of a removed file stays until
     /// the remover's handle closes, so the replace may instead fail
@@ -1348,8 +1362,10 @@ pub fn verify_copy(
 /// The store under the source's name then has the copy's volume id.
 /// [`SwapOptions::expect`] (the copy's report, where the caller has it)
 /// must be this copy's; a copy with losses is swapped in only with
-/// [`SwapOptions::accept_losses`]. Run again after a crash or a failure, it finishes or
-/// refuses. See the [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md).
+/// [`SwapOptions::accept_losses`]. Run again after a crash or a failure, it
+/// finishes or refuses. On Windows a crash can leave no store in `store`,
+/// the copy whole in `copy` and the only one: open and create say
+/// `NotWritten(SwapUnfinished)` there until the swap is run again. See the [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md).
 ///
 /// # Errors
 ///

@@ -206,21 +206,21 @@ let store = Store::open("data/orders")?;
 let wal = store.append_region("wal")?;
 let mut last = wal.generation().get() as u32; // the checksum before the first record
 let next = wal.recover(0, |_at, bytes| {
-    // This log's records: [length: 4][checksum: 4][payload], the length of it all,
-    // at most LONGEST.
-    let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    // This log's records: [checksum: 4][length: 4][payload], the length of it all,
+    // at most LONGEST, the checksum over all that follows it.
+    let length = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
     if length > LONGEST {
         return None; // past the end the bytes can be anything
     }
     let Some(record) = bytes.get(..length) else {
         return Some(length); // longer than these bytes: asked again with all of it
     };
-    let sum = u32::from_le_bytes(record.get(4..8)?.try_into().ok()?);
-    if sum != checksum(last, &record[8..]) {
+    let sum = u32::from_le_bytes(record.get(..4)?.try_into().ok()?);
+    if sum != checksum(last, record.get(4..)?) {
         return None; // no record of this log starts here
     }
     last = sum;
-    replay(&record[8..]);
+    replay(record.get(8..)?);
     Some(length)
 })?;
 println!("the next append starts at {next}");
@@ -237,7 +237,7 @@ println!("the next append starts at {next}");
 - **The checksum taken over the one before it too**, as above, starting from the region's generation. After a crash, records that were on their way can lie past the end, whole, even where one before them is missing. A checksum of the record alone lets them back in, out of order. The generation keeps out what a recycled region held before (section 11).
 - **Something new at the start of each run**: after a reopen, begin with a record that holds a random number or the time. Else, if you write again the same bytes that were lost, a record behind them that you were never told of fits the chain again and comes back.
 
-**When you may say that a record is safe.** Only when everything before it is durable too: the walk ends at the first record that is missing, and one behind it is lost. `append_durable`, `sync_through` and a batch's commit see to it. A `Submitter` can give one append's receipt while an earlier append is still on its way: wait for a receipt whose `is_prefix()` is true.
+**When you may say that a record is safe.** Only when everything before it is durable too: the walk ends at the first record that is missing, and one behind it is lost. `append_durable`, `sync_through` and a batch's commit see to it. A `Submitter` can give one append's receipt while an earlier append is still on its way: the record is safe once a receipt whose `is_prefix()` is true has a `durable_through()` at or past the record's end. If none comes (a `Submitter::barrier` gives none), collect the completions and call `sync_through`.
 
 **Look at every byte yourself.** A scan hands you a region's bytes in order, keeping several large direct reads in flight. It works on a read-only store, and it never stops at bad data: a range the device cannot read is narrowed down to the failing sectors (512 bytes on most drives, even inside a 4 KiB store block), reported as `Unreadable`, and skipped. Every other byte is still delivered. A plain `read` that hits a bad sector fails with `Corruption(MediaError)` naming the same exact range.
 
@@ -572,7 +572,7 @@ So check your own records in the copy, and that every region you expect is there
 
 **Swapping the copy in.** To put the copy where the old store was, in one rename, run `store-io swap data/orders-2 data/orders` (or `store_io::swap_into("data/orders-2", "data/orders", SwapOptions::default().with_expect(report))`):
 
-- **Cut short on Windows.** NTFS renames over a file in two steps, and a crash between them leaves no store in the old place and the copy, whole, still in its own. `open` and `create` there are refused with `NotWritten(SwapUnfinished)` instead of `NotFound` and a new, empty store. Run the swap again: it finishes.
+- **Cut short on Windows.** NTFS renames over a file in two steps, and a crash between them leaves no store in the old place and the copy, whole, still in its own. `open` and `create` there are refused with `NotWritten(SwapUnfinished)` instead of `NotFound` and a new, empty store. Run the swap again: it finishes, also if you have written to the copy since. Until then the copy is the only store there is: do not remove it.
 - **Only if nothing changed.** The swap compares both stores with the copy's stamp: if the old store was opened for writing since the copy (a writer may have acknowledged writes the copy does not hold), another file is under its name, or the copy itself was opened for writing, it is refused with `NotWritten(SourceChanged)` and nothing moves. Remove the copy and its stamp (`store.sio` and `store.sio.source` in the copy's directory, and `store.sio.unproved` if it is there) and copy again. A source whose other volume slot is damaged is refused too, as the stamp cannot show a writer there ([FORMAT Part IV](FORMAT.md#part-iv-the-source-stamp-storesiosource)): open it for writing once, which heals the slot, then remove the copy and its stamp and copy again. The two directories must differ (`NotWritten(InvalidOptions)`).
 - **Who holds what.** A writer of the old store, any handle of the copy, another swap into the old store's directory, or a copy into the copy's directory makes it `Locked`. Readers of the old store are left alone: they keep reading the old store until they close. A writer that tries to open the old path while the swap runs gets `Locked`; one that opened it just before the swap and took its lock after the swap returned ends up on the new store (its open checks the file it locked).
 - **The new store is a different store.** It has the copy's volume id: receipts and tickets of the old store cover nothing in it.

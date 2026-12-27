@@ -97,8 +97,9 @@ where
         // take the place of the store that swap has ready.
         let container = container_name()?;
         if identity_at(&platform, &dir, &container)?.is_none() {
-            if let e @ Error::NotWritten { .. } = no_store_in(&platform, &dir) {
-                return Err(e);
+            match no_store_in(&platform, &dir) {
+                Error::NotFound { .. } => {}
+                e => return Err(e),
             }
         }
         let name = name.clone();

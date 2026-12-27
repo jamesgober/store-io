@@ -334,8 +334,17 @@ where
             trouble: vec![format!("the site does not open for reading: {e}")],
             ..Seen::default()
         };
+        // A swap cut between the steps of its rename (Windows): nothing is
+        // lost, and nothing opens there until it is run again.
+        let small = || match open("small") {
+            Err(Error::NotWritten {
+                cause: NotWrittenCause::SwapUnfinished,
+                ..
+            }) => self.swap().and_then(|()| open("small")),
+            opened => opened,
+        };
         open("store")
-            .and_then(|store| self.with_files(store, open("small")?, false))
+            .and_then(|store| self.with_files(store, small()?, false))
             .map_or_else(trouble, |opened| opened.look())
     }
 

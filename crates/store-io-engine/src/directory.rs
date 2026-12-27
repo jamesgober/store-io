@@ -49,7 +49,7 @@ use store_io_core::decide::{ClassDecision, Trust, decide};
 use store_io_core::error::{
     CorruptionKind, Error, ErrorContext, FirstCause, Named, NotWrittenCause, Op, OsError,
 };
-use store_io_platform::{FileMode, FileName, IoOp, Platform, QueueConfig};
+use store_io_platform::{FileMode, FileName, IoOp, Platform, QueueConfig, RawResult};
 
 use crate::dirmode::{HandleCache, Lookup, folded, key_of};
 use crate::exec::{QueueSet, Ran, run};
@@ -492,7 +492,9 @@ impl<P: Platform> Directory<P> {
     /// it was to have, so that whoever lists the directory finds it. As far
     /// as it can: where it cannot (another handle is changing the directory,
     /// a read-only file system), a `read` finds the file all the same, and
-    /// the next change of the name finishes it or fails.
+    /// the next change of the name finishes it or fails. One beside its file
+    /// stays, for the next change of the name to remove: nothing is lost by
+    /// it, and an open deletes nothing.
     fn finish_replaces(&self) {
         if self.dir_flush.is_some() || !self.platform.replaces_in_steps() {
             return;
@@ -509,18 +511,29 @@ impl<P: Platform> Directory<P> {
         };
         for ready in left {
             let name = ready.as_str().strip_suffix(READY_SUFFIX);
-            if let Some(Ok(target)) = name.map(object_name) {
-                let _later = self.finish_replace(&target, &ready);
+            let Some(Ok(target)) = name.map(object_name) else {
+                continue;
+            };
+            if let Ok(file) = self
+                .platform
+                .open_file(&self.dir, &ready, FileMode::ReadWrite)
+            {
+                let _there_or_later = self
+                    .platform
+                    .rename_noreplace(&self.dir, &ready, &target, &file);
             }
         }
     }
 
-    /// Under the change lock: `ready`, if a crash left it, becomes `target`
-    /// where nothing has that name, and is removed where something has.
-    /// Durable with the directory's next flush, and as good before it: a
-    /// crash leaves `ready` again.
+    /// Before a change of `target`, under the change lock: `ready`, if a
+    /// crash left it, becomes `target` where nothing has that name, and is
+    /// removed where something has. Durable with the directory's next flush,
+    /// and as good before it: a crash leaves `ready` again.
     fn finish_replace(&self, target: &FileName, ready: &FileName) -> Result<(), Error> {
         let p = &self.platform;
+        if !p.replaces_in_steps() {
+            return Ok(());
+        }
         let file = match p.open_file(&self.dir, ready, FileMode::ReadWrite) {
             Ok(f) => f,
             Err(raw) if store_io_core::errno::is_not_found(raw) => return Ok(()),
@@ -542,6 +555,9 @@ impl<P: Platform> Directory<P> {
     /// replace going on elsewhere made is gone in a moment (the two orders
     /// are both right), so with the lock taken it is looked for again.
     fn settle_ready(&self, target: &FileName, ready: &FileName) -> Result<(), Error> {
+        if !self.platform.replaces_in_steps() {
+            return Ok(());
+        }
         let mut tries = 0;
         loop {
             match self.platform.path_identity(&self.dir, ready) {
@@ -723,8 +739,11 @@ impl<P: Platform> Directory<P> {
     /// anything reached the device (the target is untouched).
     /// `NotWritten(NameBusy)` (Windows, a local NTFS or ReFS volume) when
     /// another handle or process holds the name: the rename over it failed
-    /// and changed nothing, the new file is removed (best effort), and the
-    /// handle is not poisoned; replace again. It has the file open without
+    /// and changed nothing, the new file is removed, and the handle is not
+    /// poisoned; replace again. (Where the new file cannot be removed, held
+    /// open too, it is `DurabilityUnknown`: it would become the file once
+    /// the old one is gone.) `Io` for a leftover of a crash that cannot be
+    /// finished first; nothing changed. The other has the file open without
     /// sharing deletes, or it is removing it: a removed name stays until
     /// the remover's handle closes. On any other file system that failure
     /// is `DurabilityUnknown`: one that replaces in steps may have changed
@@ -830,7 +849,9 @@ impl<P: Platform> Directory<P> {
     /// `Locked` or `Io(Lock)`; `Io(Open)` opening an existing `.sio-lock`;
     /// `Io(Create)` creating a new file; `UnsafeDevice`, `Unverified` or
     /// `Io(Probe)` from the device check; `NoSpace` or `Io(Allocate)`
-    /// allocating; `NotWritten(PoolExhausted)` or `NotWritten(QueueFull)`;
+    /// allocating; `Io(Open | Rename | Unlink)` for a leftover of a crash
+    /// that cannot be finished first (Windows);
+    /// `NotWritten(PoolExhausted)` or `NotWritten(QueueFull)`;
     /// `Io(Write)` when a write's submission is refused (nothing was
     /// written; the handle is not poisoned); `Poisoned` if the handle was
     /// poisoned meanwhile. A rename meeting a name held by another
@@ -1104,25 +1125,14 @@ impl<P: Platform> Directory<P> {
         let (file, ticket) = match self.cache.lookup(name) {
             Lookup::Hit(f) => (f, None),
             Lookup::Miss(t) => {
-                let open = |n| self.platform.open_file(&self.dir, n, FileMode::ReadOnly);
-                let f = open(&names.target)
-                    .or_else(|raw| {
-                        // Gone between the steps of a rename a crash cut
-                        // short: the new file, not yet renamed.
-                        if store_io_core::errno::is_not_found(raw) {
-                            open(&names.ready)
-                        } else {
-                            Err(raw)
-                        }
-                    })
-                    .map_err(|raw| {
-                        if store_io_core::errno::is_not_found(raw) {
-                            Error::not_found(Named::File)
-                        } else {
-                            io(Op::Open, raw)
-                        }
-                    })?;
-                (Arc::new(f), Some(t))
+                let (f, own_name) = self.open_live(&names).map_err(|raw| {
+                    if store_io_core::errno::is_not_found(raw) {
+                        Error::not_found(Named::File)
+                    } else {
+                        io(Op::Open, raw)
+                    }
+                })?;
+                (Arc::new(f), own_name.then_some(t))
             }
         };
         let out = self.read_file(&file)?;
@@ -1132,6 +1142,26 @@ impl<P: Platform> Directory<P> {
             t.insert(file);
         }
         Ok(out)
+    }
+
+    /// The file a read of `names.target` is of, and whether it has that
+    /// name. If not, a crash cut a rename short between its steps, and it is
+    /// the new file, whole, under the other name; it is only read, never
+    /// renamed here. (Not to be kept open: a replace under way in another
+    /// process may have made it, and be refused.)
+    fn open_live(&self, names: &Names) -> RawResult<(P::File, bool)> {
+        let missing = |r: &RawResult<P::File>| matches!(r, Err(raw) if store_io_core::errno::is_not_found(*raw));
+        let open = |n| self.platform.open_file(&self.dir, n, FileMode::ReadOnly);
+        let target = open(&names.target);
+        if !missing(&target) || !self.platform.replaces_in_steps() {
+            return target.map(|f| (f, true));
+        }
+        let ready = open(&names.ready);
+        if !missing(&ready) {
+            return ready.map(|f| (f, false));
+        }
+        // Another handle may have finished that rename between the two.
+        open(&names.target).map(|f| (f, true))
     }
 
     /// The whole of `file`.
@@ -1212,8 +1242,9 @@ impl<P: Platform> Directory<P> {
     /// directory flush failed (the handle is poisoned); `Poisoned`;
     /// `NotWritten(InvalidName)` as for [`Self::replace`]. A remove takes no
     /// lock, but for one case: with a `<name>.sio-new` there, left by a
-    /// replace that a crash cut short (Windows), it is `Locked` while
-    /// another handle or process is replacing in the directory. A replace and a remove of one name racing each other end in
+    /// replace that a crash cut short (Windows), it finishes that first
+    /// (`Locked` while another handle or process is changing the directory,
+    /// `Io` if it cannot be finished; nothing removed). A replace and a remove of one name racing each other end in
     /// either order on Linux and macOS (a rename over a name just removed
     /// makes it again). On Windows the name of a removed file stays until
     /// the remover's handle closes, so the replace may instead fail

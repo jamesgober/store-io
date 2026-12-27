@@ -101,7 +101,8 @@
   same gap: a store cut short there is now reported
   (`NotWritten(SwapUnfinished)`) by `open` and `create`, and the swap run
   again finishes it. Names that end in `.sio-new` are the library's own
-  now and refused, as `.sio-tmp` is.
+  now and refused everywhere, as `.sio-tmp` is; on Windows a file of yours
+  with such a name can be renamed or removed: rename it before updating.
 - A commit, recycle, release, growth or provisioning waiting for the flush
   of a header or table it had written, when another call's failure poisoned
   the store, returns `DurabilityUnknown`, with that failure's operation and

@@ -157,7 +157,7 @@ where
     ///
     /// A length, and a checksum that no block of zeros passes. The checksum
     /// must cover the checksum of the record before it (for the record at
-    /// offset 0: the region's generation) beside the record's own bytes:
+    /// offset 0: the region's generation) beside the record's own bytes, its length included:
     /// after a crash, records can lie past the end that were on their way,
     /// whole, and one after a gap must not be taken for the next.
     ///
@@ -167,8 +167,12 @@ where
     ///   The walk ends at the first record that is missing, so one behind it
     ///   is lost. [`Self::append_durable`], [`Self::sync_through`] and a
     ///   batch's commit see to it. A [`crate::Submitter`] can give one
-    ///   append's receipt while an earlier append is still on its way: wait
-    ///   for a receipt with [`crate::DurableReceipt::is_prefix`].
+    ///   append's receipt while an earlier append is still on its way: the
+    ///   record is safe once a receipt with
+    ///   [`crate::DurableReceipt::is_prefix`] has a
+    ///   [`crate::DurableReceipt::durable_through`] at or past the record's
+    ///   end. If none comes (its barrier gives none), collect the
+    ///   completions and call [`Self::sync_through`].
     /// - **Begin what you write after a reopen with a record that holds
     ///   something new** (a random number, the time). Else, if you write the
     ///   same bytes again that were lost, a record behind them that you were

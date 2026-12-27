@@ -1311,8 +1311,10 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
 }
 
 /// What a power cut between NTFS's two steps of a rename leaves, laid out by
-/// hand: a file only under its `.sio-new` name is read under its own, and on
-/// Windows an open gives it that name; one beside its file is not it.
+/// hand: a file only under its `.sio-new` name is read under its own, and an
+/// open gives it that name; one beside its file is not it, and stays until
+/// the next change of the name.
+#[cfg(windows)]
 #[test]
 fn test_a_replace_cut_between_its_steps_is_finished() {
     let t = TempDir::new("dirsteps");
@@ -1328,9 +1330,7 @@ fn test_a_replace_cut_between_its_steps_is_finished() {
     let d = open();
     assert_eq!(d.read("a").unwrap(), b"new a");
     assert_eq!(d.read("b").unwrap(), b"old b");
-    if cfg!(windows) {
-        assert!(there("a") && !there("a.sio-new") && !there("b.sio-new"));
-    }
+    assert!(there("a") && !there("a.sio-new") && there("b.sio-new"));
     assert!(there("c.sio-newer"));
     d.remove("a").unwrap();
     assert!(!there("a") && !there("a.sio-new"));
@@ -1338,6 +1338,36 @@ fn test_a_replace_cut_between_its_steps_is_finished() {
     d.replace("b", b"newer b").unwrap();
     assert_eq!(d.read("b").unwrap(), b"newer b");
     assert!(!there("b.sio-new"));
+}
+
+/// Several handles that find one leftover at once, each finishing it: every
+/// one reads the file, whole, under its name, whoever renames it and when.
+#[cfg(windows)]
+#[test]
+fn test_a_cut_replace_finished_by_several_at_once_is_always_there() {
+    let t = TempDir::new("dirstepsrace");
+    let (opts, _) = options_for(t.path());
+    let open = || Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
+    drop(open());
+    let (file, left) = (t.path().join("a"), t.path().join("a.sio-new"));
+    for round in 0..100u32 {
+        let _none = std::fs::remove_file(&file);
+        std::fs::write(&left, round.to_le_bytes()).unwrap();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    start.wait();
+                    let read = open().read("a");
+                    assert!(
+                        matches!(&read, Ok(b) if *b == round.to_le_bytes()),
+                        "round {round}: {read:?}"
+                    );
+                });
+            }
+        });
+        assert!(file.exists() && !left.exists(), "round {round}");
+    }
 }
 
 /// A swap cut short there: no store, the mark beside its place. Told by an

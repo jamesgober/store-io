@@ -164,21 +164,21 @@ fn guide_10() -> Tried {
     let wal = store.append_region("wal")?;
     let mut last = wal.generation().get() as u32; // the checksum before the first record
     let next = wal.recover(0, |_at, bytes| {
-        // This log's records: [length: 4][checksum: 4][payload], the length of it all,
-        // at most LONGEST.
-        let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+        // This log's records: [checksum: 4][length: 4][payload], the length of it all,
+        // at most LONGEST, the checksum over all that follows it.
+        let length = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
         if length > LONGEST {
             return None; // past the end the bytes can be anything
         }
         let Some(record) = bytes.get(..length) else {
             return Some(length); // longer than these bytes: asked again with all of it
         };
-        let sum = u32::from_le_bytes(record.get(4..8)?.try_into().ok()?);
-        if sum != checksum(last, &record[8..]) {
+        let sum = u32::from_le_bytes(record.get(..4)?.try_into().ok()?);
+        if sum != checksum(last, record.get(4..)?) {
             return None; // no record of this log starts here
         }
         last = sum;
-        replay(&record[8..]);
+        replay(record.get(8..)?);
         Some(length)
     })?;
     println!("the next append starts at {next}");

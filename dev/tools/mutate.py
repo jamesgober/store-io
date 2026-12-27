@@ -3500,12 +3500,18 @@ M += [
  (CHECK_SRC, '        return Err(refused(NotWrittenCause::WrongWayRound));', '        return Err(refused(NotWrittenCause::InvalidOptions));', CHECKT),
  ('src/bin/store-io.rs', '            match verify(source, copy) {', '            match verify(copy, source) {', ["-p", "store-io", "--features", "cli", "--test", "cli"]),
  # 0.9: a rename over a file in two steps: the ready name, the swap's mark.
+ ('crates/store-io-engine/src/directory.rs', '        let ready = open(&names.ready);\n        if !missing(&ready) {\n            return ready.map(|f| (f, false));\n        }\n', '', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '        if !missing(&target) || !self.platform.replaces_in_steps() {', '        if !missing(&target) {', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '        if !p.replaces_in_steps() {\n            return Ok(());\n        }\n', '', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '        if !self.platform.replaces_in_steps() {\n            return Ok(());\n        }\n        let mut tries', '        let mut tries', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '        // Another handle may have finished that rename between the two.\n        open(&names.target).map(|f| (f, true))', '        target.map(|f| (f, true))', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
+ ('crates/store-io-engine/src/swap.rs', '            if read_volume(p, &cdir, &copy)?.volume != stamp.copy_volume {', '            if read_volume(p, &cdir, &copy)? != closed_view(&stamp, &read_volume(p, &cdir, &copy)?) {', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/open.rs', '            forget_swap(&platform, &dir);\n', '', ["-p", "store-io-engine", "--test", "swap"]),
  ('crates/store-io-engine/src/directory.rs', 'folded.ends_with(TEMP_SUFFIX) || folded.ends_with(READY_SUFFIX) || folded == LOCK_NAME;', 'folded.ends_with(TEMP_SUFFIX) || folded == LOCK_NAME;', ["-p", "store-io-engine", "--test", "journaled_names"]),
  ('crates/store-io-engine/src/directory.rs', '        let steps = p.replaces_in_steps()\n', '        let steps = false && p.replaces_in_steps()\n', ["-p", "store-io-engine", "--test", "journaled_names"]),
  ('crates/store-io-engine/src/directory.rs', '                first.and_then(|()| p.rename_replace(&self.dir, from, &names.target, f))', '                let _ = first;\n                p.rename_replace(&self.dir, from, &names.target, f)', ["-p", "store-io-engine", "--test", "journaled_names"]),
  ('crates/store-io-engine/src/directory.rs', "        // One a crash left between a rename's steps is the live version.\n        self.finish_replace(target, ready)?;\n", '        let _ = ready;\n', ["-p", "store-io-engine", "--test", "journaled_names"]),
  ('crates/store-io-engine/src/directory.rs', '            self.finish_replace(&n.target, &n.ready)\n                .map_err(BatchError::before)?;\n', '            let _ = &n.ready;\n', ["-p", "store-io-engine", "--test", "journaled_names"]),
- ('crates/store-io-engine/src/directory.rs', '                            open(&names.ready)\n', '                            Err(raw)\n', ["-p", "store-io-engine", "--test", "journaled_names"]),
  ('crates/store-io-engine/src/directory.rs', '        self.settle_ready(&target, &ready)?;\n', '        let _ = &ready;\n', ["-p", "store-io-engine", "--test", "journaled_names"]),
  ('crates/store-io-engine/src/directory.rs', '                Err(Error::Locked) if tries < READY_TRIES => tries += 1,\n                Err(e) => return Err(e),', '                Err(Error::Locked) if tries < READY_TRIES => tries += 1,\n                Err(_) => return Ok(()),', ["-p", "store-io-engine", "--test", "journaled_names"]),
  ('crates/store-io-engine/src/directory.rs', '        opened.finish_replaces();\n', '', ["-p", "store-io-engine", "--test", "journaled_names"]),
@@ -3522,9 +3528,9 @@ M += [
  ('crates/store-io-engine/src/open.rs', '                Error::NotFound { .. } => no_store_in(platform, dir),', '                Error::NotFound { .. } if !read_only => no_store_in(platform, dir),', ["-p", "store-io-engine", "--test", "swap"]),
  ('crates/store-io-engine/src/create.rs', '        if identity_at(&platform, &dir, &container)?.is_none() {', '        if false {', ["-p", "store-io-engine", "--test", "swap"]),
  ('crates/store-io-engine/src/create.rs', '        if identity_at(&platform, &dir, &container)?.is_none() {', '        if true {', ["-p", "store-io-engine", "--test", "swap"]),
- ('crates/store-io-win/src/platform.rs', '    fn replaces_in_steps(&self) -> bool {\n        true', '    fn replaces_in_steps(&self) -> bool {\n        false', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_between_its"]),
- ('crates/store-io-win/src/dir.rs', '                if name.ends_with(suffix) {', '                if !name.ends_with(suffix) {', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_between_its"]),
- ('crates/store-io-win/src/dir.rs', '            ControlFlow::Continue(())\n        })?;\n        Ok(found)', '            ControlFlow::Break(())\n        })?;\n        Ok(found)', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_between_its"]),
+ ('crates/store-io-win/src/platform.rs', '    fn replaces_in_steps(&self) -> bool {\n        true', '    fn replaces_in_steps(&self) -> bool {\n        false', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
+ ('crates/store-io-win/src/dir.rs', '                if name.ends_with(suffix) {', '                if !name.ends_with(suffix) {', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
+ ('crates/store-io-win/src/dir.rs', '            ControlFlow::Continue(())\n        })?;\n        Ok(found)', '            ControlFlow::Break(())\n        })?;\n        Ok(found)', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
 ]
 
 def kill_stuck_tests():

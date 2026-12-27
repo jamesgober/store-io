@@ -2264,6 +2264,51 @@ fn ntfs_at(image: &Path) -> u64 {
     at
 }
 
+/// The page at `place` of the device a state is, before anything mounts it.
+fn before_mount(state: &State<'_>, place: u64) -> Vec<u8> {
+    let mut page = vec![0; PAGE as usize];
+    let base = std::fs::File::open(state.base).unwrap();
+    stack::read_at(&base, &mut page, place);
+    for e in state.extra {
+        // A write need not begin or end where a page does.
+        let (from, to) = (place.max(e.at), (place + PAGE).min(e.at + e.len));
+        if from < to {
+            let into = &mut page[(from - place) as usize..(to - place) as usize];
+            stack::read_at(state.log, into, e.data + (from - e.at));
+        }
+    }
+    page
+}
+
+/// What Windows' check of the volume at `mnt` finds, changing nothing, or
+/// with `repair` putting it right: whether it found it sound.
+fn chkdsk(mnt: &Path, repair: bool) -> (bool, String) {
+    let drive = mnt.to_str().unwrap().trim_end_matches('\\');
+    let mut check = std::process::Command::new("chkdsk");
+    check.arg(drive).stdin(std::process::Stdio::null());
+    if repair {
+        check.args(["/f", "/x"]);
+    }
+    let out = check.output().unwrap();
+    let said: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|l| {
+            let l = l.to_lowercase();
+            [
+                "corrupt", "correct", "delet", "insert", "bitmap", "problems",
+            ]
+            .iter()
+            .any(|w| l.contains(w))
+        })
+        .map(str::to_owned)
+        .collect();
+    let code = out.status.code();
+    // 0: sound; 1: repaired; 2 and 3: something is left to do.
+    assert!(matches!(code, Some(0..=3)), "chkdsk {drive}: {code:?}");
+    (code == Some(0), format!("{code:?} {said:?}"))
+}
+
 /// What a state holds: each container's bytes, and where every file lies.
 struct Contents {
     containers: BTreeMap<PathBuf, Vec<u8>>,
@@ -2366,21 +2411,23 @@ fn history(log: &std::fs::File, before: &[Entry], page: &[u8], place: Option<u64
     )
 }
 
-/// Whether a damaged store is one whose valid length went back: each page of
-/// each container in `state` is as in the state that keeps all of the cache,
-/// `whole`, or none of it, `none`, or zeros. What was compared, and of any
-/// other page where in the log, of which `before` is the part passed, it was
-/// ever written.
-fn zeroed(
+/// Whether NTFS alone explains a damaged store: each page of each container
+/// in `state` is as in the state that keeps all of the cache, `whole`, or
+/// none of it, `none`, or zeros, its valid length gone back; or it lay whole
+/// on the device before the mount and was written over since, by Windows,
+/// which took the clusters for free. What was compared, and of any other page
+/// where in the log, of which `before` is the part passed, it was ever
+/// written. The number: the pages written over.
+fn explained(
     state: &State<'_>,
     whole: &State<'_>,
     none: &State<'_>,
     before: &[Entry],
-) -> (bool, String) {
+) -> (bool, usize, String) {
     let part = ntfs_at(state.base);
     let found = Contents::of(state, part);
     let refs = [Contents::of(whole, part), Contents::of(none, part)];
-    let (mut only, mut said) = (true, Vec::new());
+    let (mut only, mut taken, mut said) = (true, 0, Vec::new());
     let shared = found.shared();
     if !shared.is_empty() {
         only = false;
@@ -2401,10 +2448,22 @@ fn zeroed(
                 if zero { &mut zeros } else { &mut odd }.push(at);
             }
         }
-        only &= odd.is_empty();
+        // Right on the device, until NTFS mounted it.
+        let was_right = |at: usize| {
+            let was = before_mount(state, found.place(name, at as u64)?);
+            let right = |r: &Contents| {
+                let page = r.containers.get(name)?.get(at..at + was.len())?;
+                Some(page == was)
+            };
+            Some(refs.iter().any(|r| right(r) == Some(true)))
+        };
+        let over = odd.iter().filter(|at| was_right(**at) == Some(true));
+        let over = over.count();
+        only &= over == odd.len();
+        taken += over;
         said.push(format!(
             "{}: {} bytes at {:?}, whole {:?}, {} pages zeros in place of data (from {:?}), \
-             {} other pages",
+             {} other pages, {over} of them right on the device before the mount",
             name.display(),
             bytes.len(),
             found.runs.get(name),
@@ -2425,7 +2484,33 @@ fn zeroed(
             ));
         }
     }
-    (only, said.join("\n      "))
+    (only, taken, said.join("\n      "))
+}
+
+/// What Windows' own check says of the volume of a state whose check `held`,
+/// and what is left of the state once it was repaired: in short, and in full.
+fn after_repair(mnt: &Path, passed: &[&Ack], held: bool) -> (String, String) {
+    let say = |ok| if ok { "holds" } else { "lost something" };
+    let (sound, found) = chkdsk(mnt, false);
+    if sound {
+        let what = format!("{}, the volume sound", say(held));
+        return (what.clone(), what);
+    }
+    let (_, done) = chkdsk(mnt, true);
+    // The second look at a state counts nothing.
+    let counted = LEFT_OF.lock().unwrap().clone();
+    let again = check_state(mnt, passed);
+    *LEFT_OF.lock().unwrap() = counted;
+    let what = format!(
+        "{}, the volume damaged; repaired: {}",
+        say(held),
+        say(again.is_ok())
+    );
+    let full = format!(
+        "{what}\n    found: {found}\n    repair: {done}\n    then: {again:?}\n    there: {}",
+        listing(mnt, 2)
+    );
+    (what, full)
 }
 
 /// What is under `dir`, two levels of it.
@@ -2500,6 +2585,9 @@ fn crash_phase_subsets() {
     // Out of order in NTFS's journal: such states, and those that lost
     // something.
     let mut gaps = (0u64, 0u64);
+    // What Windows' own check says of the volume of each such state, and what
+    // its repair leaves.
+    let mut volumes: BTreeMap<String, u64> = BTreeMap::new();
     let own = entries.iter().any(|e| e.flags & HELD != 0);
     assert_eq!(own, cfg!(windows), "a log of the other kind");
     let mut cache = Cache::default();
@@ -2549,11 +2637,20 @@ fn crash_phase_subsets() {
                     work: &work,
                     name: &format!("subset-{n}-{k}"),
                 };
-                let checked = stack::with_state(&state, |mnt| {
-                    check_state(mnt, &passed)
-                        .map_err(|why| format!("{why}\n    there: {}", listing(mnt, 2)))
-                });
                 let gap = own && journal_gap(&log, &run, kept, &cache.beside);
+                let checked = stack::with_state(&state, |mnt| {
+                    let held = check_state(mnt, &passed)
+                        .map_err(|why| format!("{why}\n    there: {}", listing(mnt, 2)));
+                    if gap {
+                        let what = after_repair(mnt, &passed, held.is_ok());
+                        let of = volumes.entry(what.0).or_insert_with(|| {
+                            eprintln!("crash before entry {n}, chkdsk: {}", what.1);
+                            0
+                        });
+                        *of += 1;
+                    }
+                    held
+                });
                 gaps.0 += u64::from(gap);
                 if gap {
                     *gaps_at.entry(now - from).or_default() += 1;
@@ -2563,7 +2660,7 @@ fn crash_phase_subsets() {
                     continue;
                 };
                 let mut excused = gap && given_up(&why);
-                if gap && !excused && why.contains("corruption") {
+                if gap && !excused && (why.contains("corruption") || why.contains("altered")) {
                     let all: Vec<&Entry> = run.iter().map(|r| &r.1).collect();
                     let whole = State {
                         extra: &all,
@@ -2573,8 +2670,12 @@ fn crash_phase_subsets() {
                         extra: &[],
                         ..state
                     };
-                    let (only, said) = zeroed(&state, &whole, &none, &entries[..n]);
-                    excused = only;
+                    let (only, taken, said) = explained(&state, &whole, &none, &entries[..n]);
+                    // Bytes that carry no checksum: only this explains them.
+                    excused = only && (taken > 0 || why.contains("corruption"));
+                    if taken > 0 {
+                        why = format!("Windows wrote over it after the cut: {why}");
+                    }
                     why = format!("{why}\n    compared: {said}");
                 }
                 gaps.1 += u64::from(excused);
@@ -2640,6 +2741,9 @@ fn crash_phase_subsets() {
             gaps.0, gaps.1
         );
         eprintln!("such states by when (ms after the first state): {gaps_at:?}");
+        for (what, n) in &volumes {
+            eprintln!("  chkdsk, {n} of these states: {what}");
+        }
     }
     eprintln!("{}", finished());
     eprintln!(

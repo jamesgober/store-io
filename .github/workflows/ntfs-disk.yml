@@ -1,0 +1,122 @@
+# Whether NTFS can be replayed on a CI machine: Windows' own iSCSI initiator
+# formats and uses a disk of ours (logdisk/) that logs its writes and
+# flushes. Prints what Windows asked of it. Runs only on a branch made for it.
+name: NTFS on a logged disk
+
+on:
+  push:
+    branches: ["ntfs-*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  format:
+    name: Format, write, flush (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and test the disk
+        working-directory: logdisk
+        run: |
+          cargo test
+          cargo build --release
+      - name: Format it and use it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $w = "$env:RUNNER_TEMP\ntfs"
+          New-Item -ItemType Directory $w | Out-Null
+          $server = Start-Process -PassThru -NoNewWindow `
+            logdisk\target\release\logdisk.exe `
+            "--mib 256 --log $w\log.img --trace $w\trace.txt"
+          function Order($line) {
+            $c = [Net.Sockets.TcpClient]::new('127.0.0.1', 3261)
+            $s = $c.GetStream()
+            $out = [IO.StreamWriter]::new($s); $in = [IO.StreamReader]::new($s)
+            $out.WriteLine($line); $out.Flush()
+            $said = $in.ReadLine(); $c.Close()
+            "$line -> $said"
+          }
+          function Timed($what, $do) {
+            $t = [Diagnostics.Stopwatch]::StartNew()
+            $r = & $do
+            Write-Host "$what`: $($t.ElapsedMilliseconds) ms"
+            $r
+          }
+          try {
+            Start-Sleep 1
+            Get-Service MSiSCSI | Format-List Status, StartType | Out-Host
+            Set-Service MSiSCSI -StartupType Manual
+            Timed 'start the initiator' { Start-Service MSiSCSI }
+            Timed 'portal' { New-IscsiTargetPortal -TargetPortalAddress 127.0.0.1 -TargetPortalPortNumber 3260 } | Out-Host
+            Get-IscsiTarget | Out-Host
+            $name = 'iqn.2026-12.local.store-io:log'
+            Timed 'connect' { Connect-IscsiTarget -NodeAddress $name -TargetPortalAddress 127.0.0.1 -TargetPortalPortNumber 3260 } | Out-Host
+            $disk = $null
+            foreach ($i in 1..100) {
+              $disk = Get-Disk | Where-Object SerialNumber -like 'SIO0001*'
+              if ($disk) { break }
+              Start-Sleep -Milliseconds 100
+            }
+            $disk | Format-List Number, FriendlyName, SerialNumber, BusType, OperationalStatus, PartitionStyle, Size, IsReadOnly | Out-Host
+            $n = $disk.Number
+            if ($disk.IsOffline) { Set-Disk -Number $n -IsOffline $false }
+            Order 'mark format'
+            Timed 'initialize' { Initialize-Disk -Number $n -PartitionStyle GPT }
+            $p = Timed 'partition' { New-Partition -DiskNumber $n -UseMaximumSize -DriveLetter S }
+            Timed 'format' { Format-Volume -DriveLetter S -FileSystem NTFS } | Out-Host
+            fsutil fsinfo volumeinfo S:
+            fsutil behavior query disablelastaccess
+            Order 'mark buffered write'
+            [IO.File]::WriteAllBytes('S:\a', [byte[]]::new(65536))
+            Order 'mark flush'
+            $f = [IO.File]::Open('S:\a', 'Open', 'ReadWrite')
+            $f.WriteByte(1); $f.Flush($true); $f.Close()
+            Order 'mark write-through'
+            $f = [IO.FileStream]::new('S:\b', 'CreateNew', 'ReadWrite', 'None', 4096, 'WriteThrough')
+            $f.Write([byte[]]::new(4096), 0, 4096); $f.Flush($false); $f.Close()
+            Order 'mark away'
+            Timed 'offline' { Set-Disk -Number $n -IsOffline $true }
+            Order 'mark back'
+            Timed 'online' { Set-Disk -Number $n -IsOffline $false }
+            Get-ChildItem S:\ | Out-Host
+            Set-Disk -Number $n -IsOffline $true
+            Timed 'disconnect' { Disconnect-IscsiTarget -NodeAddress $name -Confirm:$false }
+            Order 'end'
+          } finally {
+            if (-not $server.HasExited) { $server.Kill() }
+            Write-Host '--- what Windows asked (first 60, then each kind counted)'
+            Get-Content "$w\trace.txt" -TotalCount 60
+            Get-Content "$w\trace.txt" | Where-Object { $_ -match '^scsi (..)(..)' } |
+              ForEach-Object {
+                $fua = if ($Matches[1] -in '2a', '8a' -and ([Convert]::ToInt32($Matches[2], 16) -band 8)) { ' durable' } else { '' }
+                "$($Matches[1])$fua $(if ($_ -match 'REFUSED .*') { $Matches[0] })"
+              } | Group-Object | Sort-Object Count -Descending |
+              Format-Table Count, Name -AutoSize | Out-Host
+          }
+      - name: The log
+        if: always()
+        shell: bash
+        run: |
+          python - "$RUNNER_TEMP/ntfs/log.img" <<'PY'
+          import struct, sys
+          f = open(sys.argv[1], 'rb')
+          magic, version, entries, sector = struct.unpack('<QQQI', f.read(28))
+          assert magic == 0x6A736677736872 and version == 1, hex(magic)
+          print(entries, 'entries')
+          at, since = 512, [0, 0, 0]
+          for _ in range(entries):
+              f.seek(at)
+              first, count, flags, n = struct.unpack('<QQQQ', f.read(32))
+              if flags & 8:
+                  print('  ', since, 'writes, durable ones, flushes')
+                  print('mark', f.read(n).decode())
+                  since = [0, 0, 0]
+              else:
+                  since[2 if flags & 1 else 1 if flags & 2 else 0] += 1
+              at += 512 + count * 512
+          print('  ', since)
+          PY

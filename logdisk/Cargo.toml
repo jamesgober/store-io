@@ -1,0 +1,16 @@
+# =============================================================================
+#  store-io log disk (standalone workspace, never published)
+# =============================================================================
+# A disk served over iSCSI that logs every write and flush in the order it
+# performed them, so that a crash of NTFS can be replayed as dm-log-writes
+# replays one of ext4 or XFS. For CI: it holds its disk in memory.
+[package]
+name         = "store-io-logdisk"
+version      = "0.0.0"
+edition      = "2024"
+rust-version = "1.85"
+publish      = false
+description  = "An iSCSI disk that logs its writes and flushes, for store-io's crash replay."
+license      = "Apache-2.0 OR MIT"
+
+[workspace]

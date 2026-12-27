@@ -104,12 +104,23 @@ fn main() -> ExitCode {
         // The name and the order of 0.8, for the scripts there are.
         ["check", copy, source] if !is_flag(copy) && !is_flag(source) => {
             err!(
-                "store-io: `check <copy> <source>` goes in the next release: use \
+                "store-io: `check <copy> <source>` goes in 1.0: use \
                  `store-io verify <source> <copy>`, the order `store-io copy` has"
             );
             match verify(source, copy) {
                 // Not a complete copy: exit status 3.
                 Ok(false) => return ExitCode::from(3),
+                Err(store_io::Error::NotWritten {
+                    cause: store_io::NotWrittenCause::WrongWayRound,
+                    ..
+                }) => {
+                    // The error's own advice is for the order of `verify`.
+                    err!(
+                        "store-io: the two stores are the wrong way round: the second is a \
+                         copy made from the first (`check` takes the copy first)"
+                    );
+                    return ExitCode::FAILURE;
+                }
                 other => other.map(drop),
             }
         }

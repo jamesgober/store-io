@@ -32,7 +32,7 @@
 
   | Before | Now |
   |---|---|
-  | `check_copy(copy, source, CheckOptions)`, the other way round from `copy_store(from, to)` | `verify_copy(from, to, VerifyOptions)`: **swap the arguments**. The wrong way round is `NotWritten(WrongWayRound)` |
+  | `check_copy(copy, source, CheckOptions)`, the other way round from `copy_store(from, to)` | `verify_copy(from, to, VerifyOptions)`: **swap the arguments**. The wrong way round is `NotWritten(WrongWayRound)` for a copy with its stamp (not for an import, or a copy made before 0.6.3) |
   | `store-io check <copy> <source>` | `store-io verify <old> <new>`, the order `store-io copy` has. `check` still works in 0.9, with a hint, and goes in 1.0 |
   | `AppendRegion::tail()`, `durable_through()` gave 0 when the position was not known (after a reopen, on a read-only open) | `Option<u64>`: `None` when not known |
   | `len()`, `is_empty()` of append and page regions | `size()`: the bytes provisioned, never how much was written |

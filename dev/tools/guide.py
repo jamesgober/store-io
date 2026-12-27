@@ -89,6 +89,7 @@ fn checksum(_before: u32, _bytes: &[u8]) -> u32 {
     0
 }
 fn replay(_payload: &[u8]) {}
+const LONGEST: usize = 1 << 20;
 fn record(_tag: u64, _receipt: Option<DurableReceipt>) {}
 fn ship(_offset: u64, _bytes: &[u8]) {}
 const TENANT_42: u32 = 42;

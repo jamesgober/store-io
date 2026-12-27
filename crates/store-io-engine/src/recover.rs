@@ -50,8 +50,11 @@ where
     /// The next bytes of the region. `Ok(true)`: the end is found.
     fn bytes(&mut self, bytes: &[u8]) -> Result<bool, Error> {
         let used = (self.at - self.base) as usize;
-        self.buf.copy_within(used.., 0);
-        self.buf.truncate(self.buf.len() - used);
+        // Nothing is behind the walk while a long record comes in.
+        if used > 0 {
+            self.buf.copy_within(used.., 0);
+            self.buf.truncate(self.buf.len() - used);
+        }
         self.base = self.at;
         self.buf
             .try_reserve(bytes.len())
@@ -123,10 +126,16 @@ impl<P: Platform> AppendRegion<P>
 where
     P::Queue: Send,
 {
-    /// After a reopen: walks your records from the block-aligned offset
-    /// `from`, finds where they end and puts the append position there
-    /// ([`Self::scan`] and [`Self::resume_at`] in one). Returns where the
-    /// next append starts.
+    /// After a reopen: walks your records from `from`, finds where they end
+    /// and puts the append position there ([`Self::scan`] and
+    /// [`Self::resume_at`] in one). Returns where the next append starts.
+    ///
+    /// `from` is 0, or the start of an append (or of a batch) whose records
+    /// and all after it you want: **not any block**. The first record there
+    /// must prove itself: with a checksum chained as below, `record_at`
+    /// starts from the checksum of the record *before* `from`, so keep that
+    /// with the offset. If the first record is not recognised, `from` itself
+    /// is the end, and the next append goes over what is there.
     ///
     /// `record_at` says whether a record starts at a region offset, given
     /// the bytes from there on: `Some(length)`, all of it, or `None`.
@@ -138,18 +147,32 @@ where
     /// - For a record longer than the bytes it got, it returns the length
     ///   its header says, and is asked again with at least that many. So it
     ///   proves a record (its checksum) once the record is all there, and
-    ///   only then uses it.
+    ///   only then uses it. For a length above the longest record you write
+    ///   it returns `None`: past the end the bytes can be anything, and each
+    ///   length that fits the region is read and held in memory.
     /// - It is called once for each record it proves, in order, so it can
     ///   apply them on the way.
     ///
     /// # What the records must carry
     ///
     /// A length, and a checksum that no block of zeros passes. The checksum
-    /// must cover the checksum of the record before it (for the first
-    /// record: the region's generation) beside the record's own bytes:
-    /// after a crash, records can lie past the end that were on their way
-    /// and never acknowledged, whole, and one after a gap must not be taken
-    /// for the next.
+    /// must cover the checksum of the record before it (for the record at
+    /// offset 0: the region's generation) beside the record's own bytes:
+    /// after a crash, records can lie past the end that were on their way,
+    /// whole, and one after a gap must not be taken for the next.
+    ///
+    /// Two rules for what you write:
+    ///
+    /// - **Acknowledge a record only when everything before it is durable.**
+    ///   The walk ends at the first record that is missing, so one behind it
+    ///   is lost. [`Self::append_durable`], [`Self::sync_through`] and a
+    ///   batch's commit see to it. A [`crate::Submitter`] can give one
+    ///   append's receipt while an earlier append is still on its way: wait
+    ///   for a receipt with [`crate::DurableReceipt::is_prefix`].
+    /// - **Begin what you write after a reopen with a record that holds
+    ///   something new** (a random number, the time). Else, if you write the
+    ///   same bytes again that were lost, a record behind them that you were
+    ///   never told of fits the chain again and comes back.
     ///
     /// A record that was acknowledged and has been damaged since looks like
     /// the end. Nothing is overwritten before the next append, so where you
@@ -160,11 +183,13 @@ where
     /// # use store_io_core::error::Error;
     /// # use store_io_engine::AppendRegion;
     /// # use store_io_sim::SimPlatform;
+    /// # const LONGEST: usize = 1 << 20;
     /// # fn proved(_: u64, _: &[u8]) -> bool { true }
     /// # fn f(wal: &AppendRegion<SimPlatform>) -> Result<(), Error> {
     /// let _next = wal.recover(0, |at, bytes| {
     ///     let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
     ///     match bytes.get(..length) {
+    ///         None if length > LONGEST => None,          // no record of mine
     ///         None => Some(length),                      // asked again with all of it
     ///         Some(record) => proved(at, record).then_some(length),
     ///     }

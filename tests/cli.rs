@@ -364,6 +364,9 @@ fn test_verify_compares_a_copy_with_its_source() {
     assert!(stdout.starts_with("complete: "), "{stdout}");
     assert!(stderr.contains("store-io verify"), "{stderr}");
     assert_eq!(run(&["check", new_s, old_s]).0, Some(3));
+    let (code, _, stderr) = run(&["check", old_s, third.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("`check` takes the copy first"), "{stderr}");
     assert_eq!(run(&["check", new_s]).0, Some(2));
     // Not finished.
     let writer = Store::open_with(&old, opts).unwrap();

@@ -384,7 +384,7 @@ impl CopyCheck {
 
 /// Says whether the store in `to` is a complete copy of the store in
 /// `from`, and if not, why: the two paths as [`copy_store`](crate::copy_store)
-/// took them. Both are both opened read-only and compared, every
+/// took them. Both are opened read-only and compared, every
 /// region's attributes and every byte. No byte of either store is changed,
 /// so a copy with its stamp can still be swapped in afterwards
 /// ([`swap_into`](crate::swap_into)). If nothing differs, the copy's

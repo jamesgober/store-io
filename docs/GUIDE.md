@@ -206,8 +206,12 @@ let store = Store::open("data/orders")?;
 let wal = store.append_region("wal")?;
 let mut last = wal.generation().get() as u32; // the checksum before the first record
 let next = wal.recover(0, |_at, bytes| {
-    // This log's records: [length: 4][checksum: 4][payload], the length of it all.
+    // This log's records: [length: 4][checksum: 4][payload], the length of it all,
+    // at most LONGEST.
     let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    if length > LONGEST {
+        return None; // past the end the bytes can be anything
+    }
     let Some(record) = bytes.get(..length) else {
         return Some(length); // longer than these bytes: asked again with all of it
     };
@@ -223,13 +227,17 @@ println!("the next append starts at {next}");
 ```
 
 - **It passes over a half-written record.** Your records lie back to back within one append or batch, and a new append always starts a new block. A crash can leave a cut record in the middle of a block, with the records of the next run behind it. A walk of your own that stops at the cut one loses those.
+- **It can start later than 0**, at a checkpoint: where an append or a batch started, never at any other block, and with `last` the checksum of the record before it, which you kept with the offset. A first record that is not recognised makes the start itself the end, and the next append goes over what is there.
 - **It never takes unreadable bytes for the end.** If the device cannot read where a record may lie, the call is `Corruption(MediaError)` with the range, and the region stays unpositioned. Decide with a scan (below).
 - **Nothing is overwritten before your next append.** A record that was acknowledged and got damaged later looks like the end. If you keep a position you know to be durable elsewhere (a checkpoint in a slot), compare it with `next` before you append.
 
 **What your records must carry.** store-io does not frame your bytes:
 
 - **Their length, and a checksum** that a block of zeros does not pass. The rest of an append's last block is zeros; the unwritten part of a region reads as zeros, or as a keyed incompressible pattern if `StoreOptions::keyed_fill` is set.
-- **The checksum taken over the one before it too**, as above, starting from the region's generation. After a crash, records that were on their way and never acknowledged can lie past the end, whole, even where one before them is missing. A checksum of the record alone lets them back in, out of order. The generation keeps out what a recycled region held before (section 11).
+- **The checksum taken over the one before it too**, as above, starting from the region's generation. After a crash, records that were on their way can lie past the end, whole, even where one before them is missing. A checksum of the record alone lets them back in, out of order. The generation keeps out what a recycled region held before (section 11).
+- **Something new at the start of each run**: after a reopen, begin with a record that holds a random number or the time. Else, if you write again the same bytes that were lost, a record behind them that you were never told of fits the chain again and comes back.
+
+**When you may say that a record is safe.** Only when everything before it is durable too: the walk ends at the first record that is missing, and one behind it is lost. `append_durable`, `sync_through` and a batch's commit see to it. A `Submitter` can give one append's receipt while an earlier append is still on its way: wait for a receipt whose `is_prefix()` is true.
 
 **Look at every byte yourself.** A scan hands you a region's bytes in order, keeping several large direct reads in flight. It works on a read-only store, and it never stops at bad data: a range the device cannot read is narrowed down to the failing sectors (512 bytes on most drives, even inside a 4 KiB store block), reported as `Unreadable`, and skipped. Every other byte is still delivered. A plain `read` that hits a bad sector fails with `Corruption(MediaError)` naming the same exact range.
 
@@ -547,7 +555,7 @@ The limits. None is a difference between the stores; each is something nobody ha
 | `SharedBlocks`, `SharingUnknown` | The copy shares blocks with another file, or whether it does could not be read: both stores may have read the same blocks, and a device that loses them loses them for both. |
 | `NoStamp`, `StampDamaged` | No source stamp that reads: an import, or a copy made before 0.6.3. What it left out is not known. |
 | `OpenedSince` | The copy was opened for writing since it was made: somebody used it. Without a stamp, also a plain file copy of a store that was reopened after its creation. |
-| `SourceUnproved` | The source carries the mark `store.sio.unproved`: it is itself a copy whose name was never proved, or the two were given the wrong way round. (With the copy's stamp there, the wrong way round is refused, `NotWritten(InvalidOptions)`.) |
+| `SourceUnproved` | The source carries the mark `store.sio.unproved`: it is itself a copy whose name was never proved, or the two were given the wrong way round. (With the copy's stamp there, the wrong way round is refused, `NotWritten(WrongWayRound)`.) |
 
 **What a yes cannot tell.** That the source itself is right: the check finds what differs, and what each store reports as damaged. Both can hold the same older or wrong bytes, and compare the same, when:
 

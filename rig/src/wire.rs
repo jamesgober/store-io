@@ -208,6 +208,13 @@ mod tests {
         };
         let text = seen_text(&seen);
         assert_eq!(parse_seen(&text).unwrap(), seen);
+        // A run told in one line goes on for its whole length.
+        let six: Vec<Found> = (30..36).map(whole).collect();
+        let mut long = seen.clone();
+        let _was = long.regions.insert("c".to_owned(), region(Kind::Log, six));
+        let line = seen_text(&long);
+        assert_eq!(line.matches("blocks ").count(), 7, "{line}");
+        assert_eq!(parse_seen(&line).unwrap(), long);
         // Eleven blocks in six lines: fill, 10 to 12, 12, the last, two
         // alike, fill.
         assert_eq!(text.matches("blocks ").count(), 6, "{text}");

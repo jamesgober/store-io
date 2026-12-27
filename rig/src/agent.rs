@@ -989,3 +989,30 @@ fn file(data: &[u8]) -> Part {
         Part::Other
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_a_file_is_one_write_s_or_something_else() {
+        let whole = run(7, FILE_BLOCKS);
+        assert_eq!(file(&whole), Part::Stamp(7));
+        // As long, but its last block another write's, or never written.
+        let last = whole.len() - BLOCK;
+        for other in [run(20, 1), vec![0; BLOCK]] {
+            assert_eq!(file(&[&whole[..last], &other].concat()), Part::Other);
+        }
+        assert_eq!(file(&whole[..last]), Part::Other);
+        assert_eq!(file(&[whole.as_slice(), &[0]].concat()), Part::Other);
+        assert_eq!(file(&[]), Part::Other);
+        assert_eq!(file(&vec![0; whole.len()]), Part::Other);
+    }
+
+    #[test]
+    fn test_an_object_of_zeros_was_never_committed() {
+        assert_eq!(object(&bytes(9)[..SECTOR]), Part::Stamp(9));
+        assert_eq!(object(&[0; SECTOR]), Part::Other);
+        assert_eq!(object(&bytes(9)[..SECTOR - 1]), Part::Other);
+    }
+}

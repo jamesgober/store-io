@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use store_io_rig::agent::{Agent, Draw, Flaw, Opened, Orders, Scene, Sizes, Stop, Witness};
-use store_io_rig::log::{Event, Op, line, parse};
+use store_io_rig::log::{Event, Kind, Op, line, parse};
 use store_io_rig::model::{Model, Seen};
 use store_io_rig::wire::{parse_seen, seen_text};
 use store_io_sim::{CrashMode, DeviceKind, SimConfig, SimPlatform};
@@ -74,6 +74,51 @@ fn past_old_end(events: &[Event]) -> u64 {
         }
     }
     past
+}
+
+/// A log is only written on from its end: over what it has, even the agent's
+/// own bytes would hide a loss.
+fn logs_are_written_on(events: &[Event]) {
+    let mut ends: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut open = BTreeMap::new();
+    for e in events {
+        match e {
+            Event::Try { id, op } => {
+                match op {
+                    Op::Write { region, at, .. } => {
+                        let end = ends.get(region.as_str());
+                        assert!(end.is_none_or(|end| at >= end), "{end:?}: {op:?}");
+                    }
+                    // Not known until it is done: a cut may leave either.
+                    Op::Recycle { region } | Op::Release { region } => {
+                        let _was = ends.remove(region.as_str());
+                    }
+                    _ => {}
+                }
+                let _none = open.insert(*id, op);
+            }
+            Event::Done { id, .. } => match open.remove(id) {
+                Some(Op::Make {
+                    region,
+                    kind: Kind::Log,
+                    ..
+                }) => {
+                    let _was = ends.insert(region, 0);
+                }
+                Some(Op::Recycle { region }) => {
+                    let _was = ends.insert(region, 0);
+                }
+                Some(Op::Write {
+                    region, at, count, ..
+                }) => {
+                    if let Some(end) = ends.get_mut(region.as_str()) {
+                        *end = (*end).max(at + count);
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
 }
 
 /// A loss: the cut it was seen after, and what the judge said.
@@ -169,6 +214,7 @@ fn campaign(
     // The log read back as text is the log.
     let events = kept.0.into_inner().unwrap();
     tally.past_old_end = past_old_end(&events);
+    logs_are_written_on(&events);
     let text: String = events.iter().zip(0..).map(|(e, n)| line(n, e)).collect();
     assert_eq!(parse(&text).unwrap(), events);
     Ok(tally)

@@ -6,11 +6,14 @@
 //!
 //! The disk starts as zeros, or as `--image`. On the control port each line
 //! is an order, answered with a line once it is done: `mark NAME` marks the
-//! place in the log, `counts` says what the disk was asked, and `end` closes
-//! the log and ends the program. Both ports are open to this machine only.
+//! place in the log, `counts` says what the disk was asked, `close` ends the
+//! log, `show FILE` makes the disk what the file holds (the log ended),
+//! `put AT LEN FROM FILE` puts that part of a file at that byte of the disk,
+//! and `end` ends the log and the program. Take the disk offline before
+//! `show` and `put`. Both ports are open to this machine only.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -23,6 +26,18 @@ const NAME: &str = "iqn.2026-12.local.store-io:log";
 
 type Failed = Box<dyn std::error::Error + Send + Sync>;
 
+/// `put`'s order: where to, and what.
+fn part(order: &str) -> Result<(u64, Vec<u8>), Failed> {
+    let mut words = order.splitn(4, ' ');
+    let mut next = || words.next().ok_or("put AT LEN FROM FILE");
+    let (at, len, from) = (next()?.parse()?, next()?.parse()?, next()?.parse()?);
+    let mut file = File::open(next()?)?;
+    let _at = file.seek(SeekFrom::Start(from))?;
+    let mut data = vec![0; len];
+    file.read_exact(&mut data)?;
+    Ok((at, data))
+}
+
 /// Whether the program goes on.
 fn control(stream: TcpStream, target: &Target) -> Result<bool, Failed> {
     let mut to = stream.try_clone()?;
@@ -33,6 +48,21 @@ fn control(stream: TcpStream, target: &Target) -> Result<bool, Failed> {
             Some(("mark", name)) => {
                 disk.mark(name)?;
                 "marked".to_owned()
+            }
+            Some(("show", file)) => match disk.show(std::fs::read(file)?) {
+                true => "shown".to_owned(),
+                false => "refused".to_owned(),
+            },
+            Some(("put", order)) => {
+                let (at, data) = part(order)?;
+                match disk.put(at, &data) {
+                    true => "put".to_owned(),
+                    false => "refused".to_owned(),
+                }
+            }
+            _ if line == "close" => {
+                disk.close_log()?;
+                "closed".to_owned()
             }
             _ if line == "counts" => format!("{:?}", disk.counts),
             _ if line == "end" => {

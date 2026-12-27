@@ -67,10 +67,18 @@ pub struct Counts {
 }
 
 /// A disk in memory, and the log of what was done to it.
+///
+/// The log is in the order things became durable, as `dm-log-writes` keeps
+/// it: a write that asked for it at once, any other only with the flush
+/// after it, a mark at once. So the disk rebuilt up to an entry holds what a
+/// power cut there is sure to have kept, and nothing of the cache.
 #[derive(Debug)]
 pub struct Disk {
     data: Vec<u8>,
     log: Option<Log>,
+    /// Written since the last flush, in order: the cache, while there is a
+    /// log.
+    cached: Vec<(u64, Vec<u8>)>,
     /// What it was asked.
     pub counts: Counts,
 }
@@ -87,6 +95,7 @@ impl Disk {
         Self {
             data,
             log: None,
+            cached: Vec::new(),
             counts: Counts::default(),
         }
     }
@@ -139,7 +148,35 @@ impl Disk {
         self.counts.written += data.len() as u64;
         let at = sector as usize * SECTOR;
         self.data[at..at + data.len()].copy_from_slice(data);
-        self.note(sector, data, if fua { FUA } else { 0 }, "")
+        if self.log.is_none() {
+            return Ok(());
+        }
+        if fua {
+            self.supersede(sector, sector + (data.len() / SECTOR) as u64);
+            return self.note(sector, data, FUA, "");
+        }
+        self.cached.push((sector, data.to_vec()));
+        Ok(())
+    }
+
+    /// Sectors `from..to` of the cache are gone: something newer there is
+    /// durable, and what was cached before it can never come back.
+    fn supersede(&mut self, from: u64, to: u64) {
+        let mut kept = Vec::with_capacity(self.cached.len());
+        for (at, data) in self.cached.drain(..) {
+            let end = at + (data.len() / SECTOR) as u64;
+            if end <= from || to <= at {
+                kept.push((at, data));
+                continue;
+            }
+            if at < from {
+                kept.push((at, data[..(from - at) as usize * SECTOR].to_vec()));
+            }
+            if to < end {
+                kept.push((to, data[(to - at) as usize * SECTOR..].to_vec()));
+            }
+        }
+        self.cached = kept;
     }
 
     /// Everything written is durable once this returns.
@@ -149,6 +186,9 @@ impl Disk {
     /// The log's.
     pub fn flush(&mut self) -> std::io::Result<()> {
         self.counts.flushes += 1;
+        for (sector, data) in std::mem::take(&mut self.cached) {
+            self.note(sector, &data, 0, "")?;
+        }
         self.note(0, &[], FLUSH, "")
     }
 
@@ -165,13 +205,41 @@ impl Disk {
         self.note(0, &[], MARK, &name[..end])
     }
 
-    /// Makes the log so far readable.
+    /// Ends the log: what is written from now on is not in it. What the
+    /// cache still holds is not either.
     ///
     /// # Errors
     ///
     /// The log's.
     pub fn close_log(&mut self) -> std::io::Result<()> {
-        self.log.as_mut().map_or(Ok(()), Log::close)
+        self.cached.clear();
+        self.log.take().map_or(Ok(()), |mut log| log.close())
+    }
+
+    /// Becomes the disk that holds `data`, as large as before, asked
+    /// nothing yet. False, and nothing changed, for another size or while
+    /// there is a log.
+    pub fn show(&mut self, data: Vec<u8>) -> bool {
+        if self.log.is_some() || data.len() != self.data.len() {
+            return false;
+        }
+        self.data = data;
+        self.counts = Counts::default();
+        true
+    }
+
+    /// Puts `data` at byte `at`, as if it had always been there. False, and
+    /// nothing changed, past the end or while there is a log.
+    pub fn put(&mut self, at: u64, data: &[u8]) -> bool {
+        let Some(to) = usize::try_from(at)
+            .ok()
+            .filter(|_| self.log.is_none())
+            .and_then(|at| self.data.get_mut(at..at.checked_add(data.len())?))
+        else {
+            return false;
+        };
+        to.copy_from_slice(data);
+        true
     }
 
     fn note(&mut self, sector: u64, data: &[u8], flags: u64, name: &str) -> std::io::Result<()> {
@@ -179,5 +247,89 @@ impl Disk {
             Some(log) => log.entry(sector, data, flags, name),
             None => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// The log's entries: where, how many sectors, the flags and the first
+    /// byte of the data or the mark's name.
+    fn entries(path: &std::path::Path) -> Vec<(u64, u64, u64, String)> {
+        let log = std::fs::read(path).unwrap();
+        let n = |at: usize| u64::from_le_bytes(log[at..at + 8].try_into().unwrap());
+        assert_eq!((n(0), n(8)), (MAGIC, 1));
+        let mut at = SECTOR;
+        let mut out = Vec::new();
+        for _ in 0..n(16) {
+            let (sector, count, flags, len) = (n(at), n(at + 8), n(at + 16), n(at + 24) as usize);
+            let name = String::from_utf8(log[at + 32..at + 32 + len].to_vec()).unwrap();
+            at += SECTOR;
+            let first = log.get(at).filter(|_| count > 0);
+            out.push((sector, count, flags, first.map_or(name, u8::to_string)));
+            at += count as usize * SECTOR;
+        }
+        assert_eq!(at, log.len());
+        out
+    }
+
+    fn sectors(byte: u8, count: usize) -> Vec<u8> {
+        vec![byte; count * SECTOR]
+    }
+
+    #[test]
+    fn test_a_cached_write_is_logged_with_its_flush_and_a_durable_one_at_once() {
+        let path = std::env::temp_dir().join(format!("sio-logdisk-{}", std::process::id()));
+        let mut d = Disk::new(sectors(0, 100));
+        d.log_to(File::create(&path).unwrap()).unwrap();
+        d.write(10, &sectors(1, 4), false).unwrap();
+        d.write(50, &sectors(2, 1), true).unwrap();
+        d.mark("before").unwrap();
+        // Durable over the middle of a cached write: of that, only the ends
+        // are still to come.
+        d.write(11, &sectors(3, 2), true).unwrap();
+        d.write(10, &sectors(4, 1), false).unwrap();
+        d.flush().unwrap();
+        d.mark("after").unwrap();
+        // Never flushed: never durable.
+        d.write(70, &sectors(5, 1), false).unwrap();
+        assert!(!d.show(sectors(9, 100)), "it is logged");
+        assert!(!d.put(0, &[1]), "it is logged");
+        d.close_log().unwrap();
+        d.write(71, &sectors(6, 1), true).unwrap();
+        let text = |s: &str| s.to_owned();
+        assert_eq!(
+            entries(&path),
+            [
+                (50, 1, FUA, text("2")),
+                (0, 0, MARK, text("before")),
+                (11, 2, FUA, text("3")),
+                (10, 1, 0, text("1")),
+                (13, 1, 0, text("1")),
+                (10, 1, 0, text("4")),
+                (0, 0, FLUSH, text("")),
+                (0, 0, MARK, text("after")),
+            ]
+        );
+        assert_eq!(d.read(10, 1), sectors(4, 1));
+        assert_eq!(d.read(13, 1), sectors(1, 1));
+        assert_eq!(d.read(70, 1), sectors(5, 1));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn test_the_disk_becomes_another_of_its_size() {
+        let mut d = Disk::new(sectors(0, 4));
+        d.write(0, &sectors(1, 1), false).unwrap();
+        assert!(!d.show(sectors(9, 3)) && !d.show(sectors(9, 5)));
+        assert_eq!(d.read(0, 1), sectors(1, 1));
+        assert!(d.show(sectors(9, 4)));
+        assert_eq!(d.counts, Counts::default());
+        assert!(d.put(3 * SECTOR as u64, &sectors(7, 1)));
+        assert!(!d.put(3 * SECTOR as u64 + 1, &sectors(8, 1)));
+        assert!(!d.put(u64::MAX, &[1]));
+        assert_eq!(d.read(2, 2), [sectors(9, 1), sectors(7, 1)].concat());
     }
 }

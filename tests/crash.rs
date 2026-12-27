@@ -61,11 +61,16 @@
 //!    another file's unsynced writes durable on this kernel and file
 //!    system. The outcomes are printed as a table, never asserted.
 //!
+//! On Windows the same phases run on NTFS, by the workflow "NTFS on a logged
+//! disk": Windows mounts a disk of ours over iSCSI (`logdisk/`), which keeps
+//! the same log and then becomes each state, so that NTFS recovers its own
+//! journal. What marks the log and mounts a state is in the module `stack`.
+//!
 //! The phases are `#[ignore]`d: they make sense only inside that job. The
 //! log reader, the subset generator and the probe's outcomes are
 //! unit-tested here.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -76,9 +81,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use store_io::submit::{Done, SubmitterConfig, WriteMode};
 use store_io::{
@@ -114,7 +117,7 @@ struct Entry {
 /// header sector followed, for a write, by its data.
 fn read_log(log: &std::fs::File) -> Vec<Entry> {
     let mut sup = [0u8; 28];
-    log.read_exact_at(&mut sup, 0).unwrap();
+    stack::read_at(log, &mut sup, 0);
     let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
     assert_eq!(u64_at(&sup, 0), MAGIC, "not a dm-log-writes log");
     assert_eq!(u64_at(&sup, 8), 1, "log version");
@@ -125,7 +128,7 @@ fn read_log(log: &std::fs::File) -> Vec<Entry> {
     let mut pos = ss;
     let mut head = vec![0u8; ss as usize];
     for _ in 0..n {
-        log.read_exact_at(&mut head, pos).unwrap();
+        stack::read_at(log, &mut head, pos);
         let sector = u64_at(&head, 0);
         let sectors = u64_at(&head, 8);
         let flags = u64_at(&head, 16);
@@ -160,9 +163,278 @@ fn apply(log: &std::fs::File, image: &std::fs::File, e: &Entry) {
     }
     let mut buf = vec![0u8; e.len as usize];
     if e.flags & DISCARD == 0 {
-        log.read_exact_at(&mut buf, e.data).unwrap();
+        stack::read_at(log, &mut buf, e.data);
     }
-    image.write_all_at(&buf, e.at).unwrap();
+    stack::write_at(image, &buf, e.at);
+}
+
+// ----- the system: the log's marks, and a state of the device mounted -------------
+
+/// A state of the device to mount.
+struct State<'a> {
+    log: &'a std::fs::File,
+    log_path: &'a Path,
+    /// The device rebuilt so far, never mounted itself.
+    base: &'a Path,
+    /// Writes of the log that this state holds besides.
+    extra: &'a [&'a Entry],
+    fs: &'a str,
+    mnt: &'a Path,
+    work: &'a Path,
+    /// Its file's name, where it has one.
+    name: &'a str,
+}
+
+#[cfg(target_os = "linux")]
+mod stack {
+    use super::{Entry, State, apply};
+    use std::os::unix::fs::FileExt as _;
+    use std::path::Path;
+    use std::process::Command;
+
+    pub fn read_at(f: &std::fs::File, to: &mut [u8], at: u64) {
+        f.read_exact_at(to, at).unwrap();
+    }
+
+    pub fn write_at(f: &std::fs::File, data: &[u8], at: u64) {
+        f.write_all_at(data, at).unwrap();
+    }
+
+    /// Marks the log of the `log-writes` target `dm`.
+    pub fn mark(dm: &str, mark: &str) {
+        let ok = Command::new("sudo")
+            .args(["dmsetup", "message", dm, "0", "mark", mark])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "could not mark the log");
+    }
+
+    pub fn sync_dir(dir: &Path) {
+        std::fs::File::open(dir).unwrap().sync_all().unwrap();
+    }
+
+    pub fn system() -> String {
+        std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .map_or_else(|_| "Linux".to_owned(), |k| format!("Linux {}", k.trim()))
+    }
+
+    /// Unmounts, retrying while the kernel is still letting go of the file
+    /// system (io_uring releases registered files from a work queue).
+    fn umount(mnt: &Path) {
+        for _ in 0..100 {
+            if Command::new("sudo")
+                .arg("umount")
+                .arg(mnt)
+                .status()
+                .unwrap()
+                .success()
+            {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("could not unmount {}", mnt.display());
+    }
+
+    /// Mounts a copy of the state, as after a crash (a fresh file each
+    /// time, so no loop device can hold a stale one), and runs `check` on
+    /// it. The copy of a state that fails is kept for the job to upload.
+    pub fn with_state(
+        s: &State<'_>,
+        check: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let path = s.work.join(format!("{}.img", s.name));
+        // Written out first: `cp` asks where the holes are.
+        std::fs::File::open(s.base).unwrap().sync_data().unwrap();
+        let copied = Command::new("cp")
+            .arg("--sparse=always")
+            .args([s.base, &path])
+            .output()
+            .unwrap();
+        assert!(
+            copied.status.success(),
+            "cp: {}",
+            String::from_utf8_lossy(&copied.stderr)
+        );
+        let copy = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        s.extra.iter().for_each(|e: &&Entry| apply(s.log, &copy, e));
+        drop(copy);
+        let _unread = s.log_path;
+        let mounted = Command::new("sudo")
+            .args(["mount", "-o"])
+            .arg(if s.fs == "xfs" { "loop,nouuid" } else { "loop" })
+            .args([&path, s.mnt])
+            .output()
+            .unwrap();
+        let checked = if mounted.status.success() {
+            let c = check(s.mnt);
+            umount(s.mnt);
+            c
+        } else {
+            Err(format!(
+                "the file system does not mount: {}",
+                String::from_utf8_lossy(&mounted.stderr).trim()
+            ))
+        };
+        if checked.is_ok() {
+            std::fs::remove_file(&path).unwrap();
+        } else {
+            eprintln!("kept the failing state as {}", path.display());
+        }
+        checked
+    }
+}
+
+#[cfg(windows)]
+mod stack {
+    use super::State;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpStream;
+    use std::os::windows::fs::{FileExt as _, OpenOptionsExt as _};
+    use std::path::Path;
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    pub fn read_at(f: &std::fs::File, to: &mut [u8], at: u64) {
+        let mut done = 0;
+        while done < to.len() {
+            let n = f.seek_read(&mut to[done..], at + done as u64).unwrap();
+            assert!(n > 0, "the file ends at {}", at + done as u64);
+            done += n;
+        }
+    }
+
+    pub fn write_at(f: &std::fs::File, data: &[u8], at: u64) {
+        let mut done = 0;
+        while done < data.len() {
+            done += f.seek_write(&data[done..], at + done as u64).unwrap();
+        }
+    }
+
+    /// Gives the disk's program, at `control`, an order; its answer.
+    fn order(control: &str, line: &str) -> String {
+        let mut to = TcpStream::connect(control).unwrap();
+        writeln!(to, "{line}").unwrap();
+        let mut said = String::new();
+        BufReader::new(to).read_line(&mut said).unwrap();
+        said.trim_end().to_owned()
+    }
+
+    pub fn mark(control: &str, mark: &str) {
+        assert_eq!(order(control, &format!("mark {mark}")), "marked");
+    }
+
+    pub fn sync_dir(dir: &Path) {
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)
+            .unwrap()
+            .sync_all()
+            .unwrap();
+    }
+
+    pub fn system() -> String {
+        "Windows".to_owned()
+    }
+
+    /// One PowerShell for every order: starting one takes longer than a
+    /// state does.
+    struct Shell {
+        _child: Child,
+        to: ChildStdin,
+        from: BufReader<ChildStdout>,
+    }
+
+    static SHELL: Mutex<Option<Shell>> = Mutex::new(None);
+
+    fn run(command: &str) -> Result<(), String> {
+        let mut shell = SHELL.lock().unwrap_or_else(PoisonError::into_inner);
+        let shell = shell.get_or_insert_with(|| {
+            let mut child = Command::new("powershell")
+                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            Shell {
+                to: child.stdin.take().unwrap(),
+                from: BufReader::new(child.stdout.take().unwrap()),
+                _child: child,
+            }
+        });
+        writeln!(
+            shell.to,
+            "try {{ {command} -ErrorAction Stop | Out-Null; 'did it' }} catch {{ \"failed: $_\" }}"
+        )
+        .unwrap();
+        shell.to.flush().unwrap();
+        loop {
+            let mut said = String::new();
+            assert!(
+                shell.from.read_line(&mut said).unwrap() > 0,
+                "PowerShell ended"
+            );
+            let said = said.trim();
+            if said.ends_with("did it") {
+                return Ok(());
+            }
+            if let Some(at) = said.find("failed: ") {
+                return Err(said[at..].to_owned());
+            }
+        }
+    }
+
+    /// Sets the disk on or off line, tried again while Windows has it busy.
+    fn offline(off: bool) {
+        let disk: u32 = std::env::var("STORE_IO_CRASH_DISK")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while let Err(why) = run(&format!("Set-Disk -Number {disk} -IsOffline ${off}")) {
+            assert!(Instant::now() < end, "disk {disk}, offline {off}: {why}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The disk becomes the state while it is offline, so that Windows
+    /// keeps nothing of the last one; back online, NTFS finds a disk whose
+    /// power was cut.
+    pub fn with_state(
+        s: &State<'_>,
+        check: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _unread = (s.log, s.fs, s.work, s.name);
+        let control = std::env::var("STORE_IO_CRASH_DM").unwrap();
+        offline(true);
+        let base = s.base.display();
+        assert_eq!(order(&control, &format!("show {base}")), "shown");
+        for e in s.extra {
+            let log = s.log_path.display();
+            let put = format!("put {} {} {} {log}", e.at, e.len, e.data);
+            assert_eq!(order(&control, &put), "put");
+        }
+        offline(false);
+        let end = Instant::now() + Duration::from_secs(20);
+        while let Err(e) = std::fs::read_dir(s.mnt) {
+            if Instant::now() > end {
+                return Err(format!("the file system does not mount: {e}"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let checked = check(s.mnt);
+        // Asked nothing: what was checked came from somewhere else.
+        let counts = order(&control, "counts");
+        assert!(
+            !counts.contains("reads: 0,"),
+            "the disk was not read: {counts}"
+        );
+        checked
+    }
 }
 
 // ----- the workload ------------------------------------------------------------
@@ -193,7 +465,7 @@ fn opts() -> StoreOptions {
 /// Logs acknowledgements, each followed by a mark naming it.
 struct Acks {
     file: std::fs::File,
-    /// The log-writes target to mark; `None` for a dry run off the CI job.
+    /// What keeps the log to mark; `None` for a dry run off the CI job.
     dm: Option<String>,
     n: u64,
 }
@@ -209,12 +481,7 @@ impl Acks {
         writeln!(self.file, "{mark} {what}").unwrap();
         self.file.sync_all().unwrap();
         if let Some(dm) = &self.dm {
-            let ok = Command::new("sudo")
-                .args(["dmsetup", "message", dm, "0", "mark", &mark])
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "could not mark the log");
+            stack::mark(dm, &mark);
         }
     }
 }
@@ -657,7 +924,7 @@ fn files_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
 
     // The sink syncs its directory, not the name that directory has.
     std::fs::create_dir(at("exported")).unwrap();
-    sync_dir(root);
+    stack::sync_dir(root);
     acks.note("export-try exported");
     {
         let store = Store::open_readonly_with(at("a"), small_opts()).unwrap();
@@ -1025,33 +1292,6 @@ fn parse_acks(text: &str) -> BTreeMap<String, Ack> {
     out
 }
 
-/// Unmounts, retrying while the kernel is still letting go of the file
-/// system (io_uring releases registered files from a work queue).
-fn umount(mnt: &Path) {
-    for _ in 0..100 {
-        if Command::new("sudo")
-            .arg("umount")
-            .arg(mnt)
-            .status()
-            .unwrap()
-            .success()
-        {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    panic!("could not unmount {}", mnt.display());
-}
-
-fn sh(cmd: &mut Command) {
-    let out = cmd.output().unwrap();
-    assert!(
-        out.status.success(),
-        "{cmd:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 /// Checks one crash state: the store opens read-only and every
 /// acknowledgement passed so far holds.
 fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
@@ -1158,7 +1398,8 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
 #[test]
 #[ignore = "run by the crash-replay CI job"]
 fn crash_phase_replay() {
-    let log = std::fs::File::open(env_path("STORE_IO_CRASH_LOG")).unwrap();
+    let log_path = env_path("STORE_IO_CRASH_LOG");
+    let log = std::fs::File::open(&log_path).unwrap();
     let size: u64 = std::env::var("STORE_IO_CRASH_SIZE")
         .unwrap()
         .parse()
@@ -1195,25 +1436,18 @@ fn crash_phase_replay() {
         if n < created {
             continue;
         }
-        // The device as it stood after entry `n`, mounted as after a crash
-        // (a fresh file each time, so no loop device can hold a stale one).
-        base.sync_data().unwrap();
-        let state_path = work.join(format!("state-{n}.img"));
-        sh(Command::new("cp")
-            .args(["--sparse=always"])
-            .arg(&base_path)
-            .arg(&state_path));
-        let mut mount = Command::new("sudo");
-        mount.args(["mount", "-o"]);
-        mount.arg(if fs == "xfs" { "loop,nouuid" } else { "loop" });
-        mount.arg(&state_path).arg(&mnt);
-        sh(&mut mount);
-        let checked = check_state(&mnt, &passed);
-        umount(&mnt);
-        if checked.is_ok() {
-            std::fs::remove_file(&state_path).unwrap();
-        }
-        if let Err(why) = checked {
+        // The device as it stood after entry `n`, mounted as after a crash.
+        let state = State {
+            log: &log,
+            log_path: &log_path,
+            base: &base_path,
+            extra: &[],
+            fs: &fs,
+            mnt: &mnt,
+            work: &work,
+            name: &format!("state-{n}"),
+        };
+        if let Err(why) = stack::with_state(&state, |mnt| check_state(mnt, &passed)) {
             panic!(
                 "crash state after entry {n} of {} (flags {:#x}, mark {:?}): {why}",
                 entries.len(),
@@ -1307,56 +1541,6 @@ fn subsets(k: usize, cap: usize, seed: u64) -> Vec<Vec<usize>> {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-/// Copies `base`, applies `extra` writes, mounts the copy as after a crash
-/// and checks `passed`; the copy is removed.
-fn check_copy(
-    work: &Path,
-    base_path: &Path,
-    log: &std::fs::File,
-    extra: &[&Entry],
-    fs: &str,
-    mnt: &Path,
-    passed: &[&Ack],
-    name: &str,
-) -> Result<(), String> {
-    let state_path = work.join(format!("{name}.img"));
-    sh(Command::new("cp")
-        .args(["--sparse=always"])
-        .arg(base_path)
-        .arg(&state_path));
-    let state = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&state_path)
-        .unwrap();
-    for e in extra {
-        apply(log, &state, e);
-    }
-    drop(state);
-    let mut mount = Command::new("sudo");
-    mount.args(["mount", "-o"]);
-    mount.arg(if fs == "xfs" { "loop,nouuid" } else { "loop" });
-    mount.arg(&state_path).arg(mnt);
-    let mounted = mount.output().unwrap();
-    let checked = if mounted.status.success() {
-        let c = check_state(mnt, passed);
-        umount(mnt);
-        c
-    } else {
-        Err(format!(
-            "the file system does not mount: {}",
-            String::from_utf8_lossy(&mounted.stderr).trim()
-        ))
-    };
-    // A failing state is kept for the CI job to upload.
-    if checked.is_ok() {
-        std::fs::remove_file(&state_path).unwrap();
-    } else {
-        eprintln!("kept the failing state as {}", state_path.display());
-    }
-    checked
-}
-
 /// Subset states (SIM-05): for every run of cached writes from the store's
 /// creation on, the device as a crash before their flush could leave it,
 /// keeping only some of them: the store opens and every acknowledgement
@@ -1365,7 +1549,8 @@ fn check_copy(
 #[test]
 #[ignore = "run by the crash-replay CI job"]
 fn crash_phase_subsets() {
-    let log = std::fs::File::open(env_path("STORE_IO_CRASH_LOG")).unwrap();
+    let log_path = env_path("STORE_IO_CRASH_LOG");
+    let log = std::fs::File::open(&log_path).unwrap();
     let size: u64 = std::env::var("STORE_IO_CRASH_SIZE")
         .unwrap()
         .parse()
@@ -1394,12 +1579,19 @@ fn crash_phase_subsets() {
                 .take_while(|e| is_cached_write(e))
                 .count();
             let run: Vec<&Entry> = entries[n..end].iter().collect();
-            base.sync_data().unwrap();
             for s in subsets(run.len(), cap, n as u64) {
                 let kept: Vec<&Entry> = s.iter().map(|i| run[*i]).collect();
-                if let Err(why) =
-                    check_copy(&work, &base_path, &log, &kept, &fs, &mnt, &passed, "subset")
-                {
+                let state = State {
+                    log: &log,
+                    log_path: &log_path,
+                    base: &base_path,
+                    extra: &kept,
+                    fs: &fs,
+                    mnt: &mnt,
+                    work: &work,
+                    name: "subset",
+                };
+                if let Err(why) = stack::with_state(&state, |mnt| check_state(mnt, &passed)) {
                     panic!(
                         "crash keeping writes {s:?} of the {} cached before entry {end}: {why}",
                         run.len()
@@ -1739,17 +1931,14 @@ impl Probe {
 
 fn mark_log(dm: Option<&str>, mark: &str) {
     if let Some(dm) = dm {
-        let ok = Command::new("sudo")
-            .args(["dmsetup", "message", dm, "0", "mark", mark])
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "could not mark the log");
+        stack::mark(dm, mark);
     }
 }
 
-fn sync_dir(dir: &Path) {
-    std::fs::File::open(dir).unwrap().sync_all().unwrap();
+/// Syncs a file through a handle of its own.
+fn sync_file(path: &Path) {
+    let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    f.sync_all().unwrap();
 }
 
 /// Writes `len` bytes of `byte` at `at`, with no sync.
@@ -1759,16 +1948,16 @@ fn write_unsynced(path: &Path, byte: u8, at: u64, len: usize, create: bool) {
         .create_new(create)
         .open(path)
         .unwrap();
-    f.write_all_at(&vec![byte; len], at).unwrap();
+    stack::write_at(&f, &vec![byte; len], at);
 }
 
 /// A barrier through F, as one of [`ROUNDS`] makes it.
 fn barrier(f: &std::fs::File, extend: bool, end: &mut u64, n: u8) {
     if extend {
-        f.write_all_at(&[n; PROBE_BLOCK], *end).unwrap();
+        stack::write_at(f, &[n; PROBE_BLOCK], *end);
         *end += PROBE_BLOCK as u64;
     } else {
-        f.write_all_at(&[n; PROBE_BLOCK], 0).unwrap();
+        stack::write_at(f, &[n; PROBE_BLOCK], 0);
     }
     f.sync_data().unwrap();
 }
@@ -1785,7 +1974,7 @@ fn probe_write(dir: &Path, dm: Option<&str>) {
         .create_new(true)
         .open(&f_path)
         .unwrap();
-    f.write_all_at(&vec![OLD; PROBE_LEN], 0).unwrap();
+    stack::write_at(&f, &vec![OLD; PROBE_LEN], 0);
     f.sync_all().unwrap();
     let mut end = PROBE_LEN as u64;
     let mut n = 0u8;
@@ -1793,9 +1982,9 @@ fn probe_write(dir: &Path, dm: Option<&str>) {
         for p in [Probe::InPlace, Probe::Extended] {
             let path = dir.join(p.file(round));
             write_unsynced(&path, OLD, 0, PROBE_LEN, true);
-            std::fs::File::open(&path).unwrap().sync_all().unwrap();
+            sync_file(&path);
         }
-        sync_dir(dir);
+        stack::sync_dir(dir);
         mark_log(dm, &format!("pf-{round}-setup"));
         write_unsynced(
             &dir.join(Probe::InPlace.file(round)),
@@ -1827,13 +2016,10 @@ fn probe_write(dir: &Path, dm: Option<&str>) {
     }
     for (round, _, _) in ROUNDS {
         for p in Probe::ALL {
-            std::fs::File::open(dir.join(p.file(round)))
-                .unwrap()
-                .sync_all()
-                .unwrap();
+            sync_file(&dir.join(p.file(round)));
         }
     }
-    sync_dir(dir);
+    stack::sync_dir(dir);
     mark_log(dm, "pf-end");
 }
 
@@ -1934,7 +2120,8 @@ fn flush_probe_write() {
 #[test]
 #[ignore = "run by the crash-replay CI job"]
 fn flush_probe_replay() {
-    let log = std::fs::File::open(env_path("STORE_IO_FLUSH_LOG")).unwrap();
+    let log_path = env_path("STORE_IO_FLUSH_LOG");
+    let log = std::fs::File::open(&log_path).unwrap();
     let size: u64 = std::env::var("STORE_IO_FLUSH_SIZE")
         .unwrap()
         .parse()
@@ -1942,8 +2129,7 @@ fn flush_probe_replay() {
     let mnt = env_path("STORE_IO_FLUSH_MNT");
     let work = env_path("STORE_IO_FLUSH_WORK");
     let fs = std::env::var("STORE_IO_FLUSH_FS").unwrap_or_default();
-    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease")
-        .map_or_else(|_| "unknown".to_owned(), |k| k.trim().to_owned());
+    let system = stack::system();
     let entries = read_log(&log);
     let base_path = work.join("probe-base.img");
     let base = std::fs::File::create(&base_path).unwrap();
@@ -1956,28 +2142,29 @@ fn flush_probe_replay() {
             continue;
         };
         // The device as it stood at the mark, mounted as after a crash.
-        base.sync_data().unwrap();
-        let state_path = work.join("probe-state.img");
-        sh(Command::new("cp")
-            .args(["--sparse=always"])
-            .arg(&base_path)
-            .arg(&state_path));
-        let mut mount = Command::new("sudo");
-        mount.args(["mount", "-o"]);
-        mount.arg(if fs == "xfs" { "loop,nouuid" } else { "loop" });
-        mount.arg(&state_path).arg(&mnt);
-        sh(&mut mount);
         let mut held: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
-        held.insert("f".to_owned(), read_probe(&mnt.join("f")));
-        for (round, _, _) in ROUNDS {
-            for p in Probe::ALL {
-                let name = p.file(round);
-                let data = read_probe(&mnt.join(&name));
-                held.insert(name, data);
+        let state = State {
+            log: &log,
+            log_path: &log_path,
+            base: &base_path,
+            extra: &[],
+            fs: &fs,
+            mnt: &mnt,
+            work: &work,
+            name: "probe-state",
+        };
+        stack::with_state(&state, |mnt| {
+            held.insert("f".to_owned(), read_probe(&mnt.join("f")));
+            for (round, _, _) in ROUNDS {
+                for p in Probe::ALL {
+                    let name = p.file(round);
+                    let data = read_probe(&mnt.join(&name));
+                    held.insert(name, data);
+                }
             }
-        }
-        umount(&mnt);
-        std::fs::remove_file(&state_path).unwrap();
+            Ok(())
+        })
+        .unwrap();
         for (r, (round, _, _)) in ROUNDS.iter().enumerate() {
             for stage in [1u8, 2] {
                 if mark == format!("pf-{round}-{stage}") {
@@ -2029,7 +2216,7 @@ fn flush_probe_replay() {
     expected.push("pf-end".to_owned());
     assert_eq!(seen, expected, "the probe's marks, in order");
     // The table (stable: one row per barrier and probe, in this order).
-    eprintln!("### Flush sharing on {fs}, Linux {kernel}");
+    eprintln!("### Flush sharing on {fs}, {system}");
     eprintln!("| F's barrier | Probe (G without a sync of its own) | G at the barrier's mark |");
     eprintln!("|---|---|---|");
     for (r, (_, barrier, _)) in ROUNDS.iter().enumerate() {

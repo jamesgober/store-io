@@ -64,7 +64,7 @@ impl Machine {
                 Fault::Misses(every) => n / every,
                 _ => 0,
             };
-            let start = if self.fault == Fault::KeepsRunning {
+            let start = if matches!(self.fault, Fault::KeepsRunning | Fault::StaysOn) {
                 0
             } else {
                 n
@@ -84,6 +84,10 @@ impl Machine {
                 Ok(End::Over) => return,
                 Ok(End::Again) => {}
                 Ok(End::Stopped(_)) | Err(_) => {
+                    if self.fault == Fault::StaysOn {
+                        // Nothing happened to it: it connects again.
+                        continue;
+                    }
                     if !self.drive.with_world(|w| w.powered_off()) {
                         // The controller gave up.
                         return;
@@ -139,6 +143,9 @@ impl Power for &Machine {
     }
 
     fn restore(&mut self) -> std::io::Result<()> {
+        if self.fault == Fault::StaysOn {
+            return Ok(());
+        }
         self.wait(true);
         let _before = self.cycles.fetch_add(1, Ordering::SeqCst);
         self.drive.with_world(|w| w.crash(&CrashMode::Random));
@@ -198,6 +205,22 @@ fn test_a_clean_campaign_counts_every_scene() {
     assert_eq!(judge_again(&c.dir).unwrap(), o);
 }
 
+/// Each scene gets its share, however few cuts are asked for in all.
+#[test]
+fn test_a_scene_s_share_is_asked_for_by_itself() {
+    let c = Campaign {
+        cuts: 1,
+        each: 1,
+        during: 0,
+        ..campaign("each", 12)
+    };
+    let o = run(&c, SimConfig::volatile(12), Fault::None);
+    assert_eq!(o.loss, None);
+    for s in Scene::ALL {
+        assert!(o.counted.get(&s) >= Some(&1), "{s:?}: {o:?}");
+    }
+}
+
 /// What was fixed stays fixed, and a void cut is not made to count.
 #[test]
 fn test_a_campaign_s_files_cannot_be_bent() {
@@ -213,7 +236,54 @@ fn test_a_campaign_s_files_cannot_be_bent() {
     let text = std::fs::read_to_string(&cuts).unwrap();
     std::fs::write(&cuts, text.replace(" void ", " counts ")).unwrap();
     assert!(judge_again(&c.dir).is_err());
-    std::fs::write(&cuts, text).unwrap();
+    std::fs::write(&cuts, &text).unwrap();
+    assert_eq!(judge_again(&c.dir).unwrap(), o);
+    // What the log does not have, in both places that say it: another kind of
+    // change under way, or more of them.
+    let entry = text.lines().find(|l| l.contains(" under-way=1 ")).unwrap();
+    let n: u64 = entry.split(' ').next().unwrap().parse().unwrap();
+    let cut = c.dir.join(format!("{n:05}.cut"));
+    let kept = std::fs::read_to_string(&cut).unwrap();
+    let (rest, during) = kept.trim_end().rsplit_once(' ').unwrap();
+    let (rest, under_way) = rest.rsplit_once(' ').unwrap();
+    assert_eq!(under_way, "1");
+    let other = ["swap", "recycle"].into_iter().find(|k| *k != during);
+    for (many, kind) in [("1", other.unwrap()), ("9", during)] {
+        std::fs::write(&cut, format!("{rest} {many} {kind}\n")).unwrap();
+        let bent = entry
+            .replace(" under-way=1 ", &format!(" under-way={many} "))
+            .replace(&format!(" during={during} "), &format!(" during={kind} "));
+        assert_ne!(bent, entry);
+        std::fs::write(&cuts, text.replace(entry, &bent)).unwrap();
+        let said = judge_again(&c.dir).unwrap_err();
+        assert!(said.contains("the judge says"), "{said}");
+    }
+    std::fs::write(&cut, kept).unwrap();
+    // The entry is what was noted at the cut.
+    let bent = entry.replace(" left-mv=120 ", " left-mv=119 ");
+    assert_ne!(bent, entry);
+    std::fs::write(&cuts, text.replace(entry, &bent)).unwrap();
+    let said = judge_again(&c.dir).unwrap_err();
+    assert!(said.contains("the judge says"), "{said}");
+    std::fs::write(&cuts, &text).unwrap();
+    // The start of a line, the machine gone before its end, says nothing.
+    let log = c.dir.join(format!("{n:05}.log"));
+    let whole = std::fs::read_to_string(&log).unwrap();
+    std::fs::write(&log, format!("{whole}7 try 9")).unwrap();
+    assert_eq!(judge_again(&c.dir).unwrap(), o);
+    std::fs::write(&log, whole).unwrap();
+    // A cut after which nobody looked proves nothing.
+    let last = format!("{:05}", text.lines().count());
+    let looks = ["found", "seen"].map(|what| c.dir.join(format!("{last}.{what}")));
+    let were = looks.clone().map(|f| std::fs::read(f).unwrap());
+    for f in &looks {
+        std::fs::remove_file(f).unwrap();
+    }
+    let said = judge_again(&c.dir).unwrap_err();
+    assert!(said.contains("the judge says"), "{said}");
+    for (f, was) in looks.iter().zip(were) {
+        std::fs::write(f, was).unwrap();
+    }
     assert_eq!(judge_again(&c.dir).unwrap(), o);
 
     let mut other = c.clone();
@@ -268,6 +338,14 @@ fn test_a_campaign_with_a_planted_flaw_finds_it_and_keeps_the_proof() {
         std::fs::write(&cuts, &text[..last]).unwrap();
         let again = judge_again(&c.dir).unwrap().loss;
         assert_eq!(again, o.loss, "{name}");
+        // Not if it stopped before the cut was noted: what was heard is then
+        // not known, and neither is whether anything was lost.
+        let noted = c.dir.join(format!("{cut:05}.cut"));
+        let kept = std::fs::read(&noted).unwrap();
+        std::fs::remove_file(&noted).unwrap();
+        let said = judge_again(&c.dir).unwrap_err();
+        assert!(said.contains("cannot"), "{name}: {said}");
+        std::fs::write(&noted, kept).unwrap();
         // And going on does not get past it: no agent is waited for.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let machine = Machine::new(SimConfig::volatile(3), Fault::None);
@@ -298,13 +376,20 @@ fn test_a_missing_entry_is_missed() {
 }
 
 /// What was found when a store was looked at once more counts too.
+/// So does what was lost before the first cut, once the site was made.
 #[test]
 fn test_a_loss_found_later_stays_found() {
+    for cuts in [0, 4] {
+        found_later(cuts);
+    }
+}
+
+fn found_later(cuts: u64) {
     let c = Campaign {
-        cuts: 4,
+        cuts,
         each: 0,
         during: 0,
-        ..campaign("later", 7)
+        ..campaign(&format!("later-{cuts}"), 7)
     };
     let machine = Arc::new(Machine::new(SimConfig::volatile(7), Fault::None));
     let o = machine.run(&c).unwrap();
@@ -315,7 +400,9 @@ fn test_a_loss_found_later_stays_found() {
     drop(new.create().unwrap());
     let c = Campaign { cuts: 9, ..c };
     let o = other.run(&c).unwrap();
-    assert!(o.loss.is_some(), "{o:?}");
+    let (at, _) = o.loss.as_ref().expect("the loss is found");
+    assert!(*at >= cuts, "{o:?}");
+    assert!(cuts > 0 || *at == 0, "{o:?}");
     assert_eq!(judge_again(&c.dir).unwrap().loss, o.loss);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     assert_eq!(c.run(&listener, &mut &*other).unwrap().loss, o.loss);
@@ -345,7 +432,10 @@ fn test_a_switch_that_does_not_cut_ends_the_campaign() {
     let c = few("stays-on", 9);
     let machine = Arc::new(Machine::new(SimConfig::volatile(9), Fault::StaysOn));
     let said = machine.run(&c).unwrap_err();
-    assert!(said.contains("goes on though"), "{said}");
+    // An agent that says nothing for a moment is taken for one without
+    // power, until it says hello from the same start.
+    let known = ["goes on though", "did not restart"];
+    assert!(known.iter().any(|k| said.contains(k)), "{said}");
 }
 
 /// The switch fails, someone turns the machine on by hand, and the

@@ -1943,6 +1943,30 @@ fn torn(run: &[(usize, Entry)], cap: usize, seed: u64) -> Vec<Vec<(usize, Entry)
     out
 }
 
+/// The states that cut one write of `run` short after each of its pages, what
+/// came before it whole and nothing after it: for each write of the journal
+/// not in `done`, which it then is. A rename in two steps shows between them
+/// where a page of the journal ends there.
+fn cuts_short(
+    log: &std::fs::File,
+    run: &[(usize, Entry)],
+    done: &mut std::collections::BTreeSet<usize>,
+) -> Vec<Vec<(usize, Entry)>> {
+    let whole = |i: usize| (i, run[i].1.clone());
+    let mut out = Vec::new();
+    for (i, (n, e)) in run.iter().enumerate() {
+        let mut first = [0; 4];
+        stack::read_at(log, &mut first, e.data);
+        if first != *b"RCRD" || !done.insert(*n) {
+            continue;
+        }
+        for len in (PAGE..e.len).step_by(PAGE as usize) {
+            out.push((0..i).map(whole).chain([(i, piece(e, 0, len))]).collect());
+        }
+    }
+    out
+}
+
 /// Whether a state holds a page of NTFS's journal and lost another one
 /// written before it: `run`, of which it keeps `kept` (each with its place
 /// in `run`), and the writes durable `beside` it.
@@ -2218,6 +2242,7 @@ fn crash_phase_subsets() {
     // journal was missing, lost or not.
     let mut kinds: BTreeMap<(bool, String), Vec<(usize, u64)>> = BTreeMap::new();
     let mut gaps_at: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut done = std::collections::BTreeSet::new();
     // Out of order in NTFS's journal: such states, and those that lost
     // something.
     let mut gaps = (0u64, 0u64);
@@ -2253,7 +2278,8 @@ fn crash_phase_subsets() {
                         .map(|(i, r)| (i, r.1))
                         .collect(),
                 );
-                let torn = torn(&run, cap / 8, n as u64);
+                let mut torn = torn(&run, cap / 8, n as u64);
+                torn.extend(cuts_short(&log, &run, &mut done));
                 tears += torn.len() as u64;
                 sets.extend(torn);
             }
@@ -2462,6 +2488,16 @@ fn test_the_cache_the_tears_and_the_journals_gap() {
         8,
         "first or last pages, with and without the rest"
     );
+    // The journal's write of three pages, cut after its first and its second,
+    // once: no page of it is kept past one that is lost.
+    let mut done = std::collections::BTreeSet::new();
+    let short = cuts_short(&log, &run, &mut done);
+    let lens: Vec<u64> = short.iter().map(|c| c[1].1.len / PAGE).collect();
+    assert_eq!(lens, [1, 2]);
+    for c in &short {
+        assert!(c.len() == 2 && c[0].1 == run[0].1 && !journal_gap(&log, &run, c, &[]));
+    }
+    assert!(cuts_short(&log, &run, &mut done).is_empty());
     // A piece from the middle of the journal's pages: page 31 is missing.
     let last = [
         (0, run[0].1.clone()),

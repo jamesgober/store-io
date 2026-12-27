@@ -1338,8 +1338,9 @@ pub fn check_copy(
 /// file systems; `NotWritten(NameBusy)` while another program has the
 /// source or the copy open without sharing deletes (Windows; nothing
 /// moved, run it again; on a volume that is not local NTFS or ReFS it can
-/// be `DurabilityUnknown`); `NotWritten(AccessDenied)`, on the same terms,
-/// over a read-only source; `DurabilityUnknown` if the rename or a directory sync
+/// be `DurabilityUnknown`); `NotWritten(AccessDenied)` over a
+/// read-only source (a local NTFS or ReFS volume; nothing moved: allow the
+/// access, then run it again); `DurabilityUnknown` if the rename or a directory sync
 /// after it failed (run it again).
 pub fn swap_into(
     copy_dir: impl AsRef<Path>,

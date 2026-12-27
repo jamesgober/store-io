@@ -118,8 +118,9 @@ impl SwapOptions {
 /// `NotWritten(NameBusy)` while another program has the source or the copy
 /// open without sharing deletes (Windows; nothing moved: run it again; on
 /// a volume that is not local NTFS or ReFS it can be `DurabilityUnknown`);
-/// `NotWritten(AccessDenied)`, on the same terms, if Windows refuses the
-/// rename, as over a read-only file; `Io` for a
+/// `NotWritten(AccessDenied)` if Windows refuses the rename, as over a
+/// read-only file (a local NTFS or ReFS volume; nothing moved: allow the
+/// access, then run it again); `Io` for a
 /// failure before the rename (nothing moved), or while removing the
 /// copy's name or the stamp after it (the swap is made: run it again to
 /// finish); `DurabilityUnknown` if the rename or a directory sync after

@@ -34,7 +34,8 @@
 - Directory and `swap_into`, Windows on a local NTFS or ReFS volume: a
   rename or a remove that is refused access, as for a read-only file, is
   `NotWritten(AccessDenied)`, a new cause, and does not poison the handle:
-  such a refusal comes before anything changes. It was
+  such a refusal comes before anything changes (a batch that already
+  renamed some files: `PartlyApplied` with that cause). It was
   `DurabilityUnknown`, and still is elsewhere: a network file system may
   refuse after it changed something (Linux's SMB client may remove the
   target first). Calling again does not help until the access is allowed.

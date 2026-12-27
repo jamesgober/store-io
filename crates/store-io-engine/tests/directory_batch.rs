@@ -864,8 +864,7 @@ fn test_a_replace_meeting_a_busy_name_is_refused_and_cleaned_up() {
         });
     };
     // Being removed; open elsewhere without sharing deletes; then refused
-    // access, where the platform knows that comes first.
-    p.with_world(|w| w.set_refusals_known(true));
+    // access.
     for (code, cause) in [
         (BUSY.code, NotWrittenCause::NameBusy),
         (32, NotWrittenCause::NameBusy),

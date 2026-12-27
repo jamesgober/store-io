@@ -19,8 +19,8 @@
   (virus scanners, indexers and backup tools do so for a moment) stopped
   `Directory::replace`, `replace_batch` and `remove` with
   `DurabilityUnknown` and poisoned the handle, though nothing had changed.
-  On local NTFS and ReFS volumes they now return `NotWritten(NameBusy)` (a
-  batch that already renamed some files, `PartlyApplied`): nothing was changed, the temporary files are
+  On local NTFS and ReFS volumes (ReFS not tested) they now return
+  `NotWritten(NameBusy)` (a batch that already renamed some files, `PartlyApplied`): nothing was changed, the temporary files are
   removed (best effort) and the handle stays usable. Call again after a
   moment; store-io does not retry by itself. `swap_into` had the same
   fault without a handle to poison, and answers the same for the old store
@@ -38,8 +38,8 @@
   name, which removes them first: open the directory again, `read` the
   name, and if the old file is gone, copy that file before replacing. In a
   `replace_batch` this is the refused item's file; the later items' new
-  files are removed and their old files stay. `remove` and `swap_into` ask
-  the same question before they answer `NameBusy`.
+  files are removed and their old files stay. `remove` and the rename
+  of `swap_into` ask the same question before they answer `NameBusy`.
 - Platform: **`refused_unchanged`**, a provided method (false), says
   whether such a failure is known to have changed nothing.
 - Windows: a queue kept its own handle to up to 64 of the files it used

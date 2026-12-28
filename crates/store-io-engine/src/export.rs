@@ -47,7 +47,7 @@ use store_io_core::error::{Error, ErrorContext, NotWrittenCause, Op, OsError};
 use store_io_core::id::RegionId;
 use store_io_format::exportinfo::{self, InfoHeader, RegionRecord};
 use store_io_format::meta::{FillPattern, RegionKind, RegionName};
-use store_io_format::meta2::max_object;
+use store_io_format::meta2::{COMPAT_NEXT_USED, COMPAT_OLDER, max_object};
 use store_io_platform::Platform;
 
 use crate::call::{self, CallState};
@@ -77,6 +77,12 @@ pub struct ExportOptions {
     /// what is left out is in the header's [`VolumeFacts`]. A region of a
     /// stale page is exported in full, and only from a read-only open.
     pub accept_stale_pages: bool,
+    /// Export a log or page region that may be an older generation than its
+    /// last as it is, as
+    /// [`CopyOptions::accept_older`](crate::CopyOptions::accept_older): the
+    /// export says so ([`RegionInfo::maybe_older`]), and an import's region
+    /// is in doubt as the source's is.
+    pub accept_older: bool,
 }
 
 impl ExportOptions {
@@ -91,6 +97,13 @@ impl ExportOptions {
     #[must_use]
     pub fn with_depth(mut self, depth: usize) -> Self {
         self.depth = Some(depth);
+        self
+    }
+
+    /// Sets [`Self::accept_older`].
+    #[must_use]
+    pub fn with_accept_older(mut self, accept_older: bool) -> Self {
+        self.accept_older = accept_older;
         self
     }
 
@@ -180,6 +193,15 @@ pub struct RegionInfo {
     pub full_copy: bool,
     /// Possibly superseded.
     pub superseded: bool,
+    /// A log or page region that may be an older generation than its last
+    /// ([`AppendRegion::may_be_older`](crate::AppendRegion::may_be_older);
+    /// exported only with [`ExportOptions::accept_older`]). An import's
+    /// region says so too.
+    pub maybe_older: bool,
+    /// A log or page region whose next generation's number may have been a
+    /// lost one's, records of which may still lie in its data: its next
+    /// recycle leaves that number out. An import keeps it.
+    pub next_used: bool,
 }
 
 impl RegionInfo {
@@ -275,6 +297,8 @@ impl RegionInfo {
             stream_len: self.stream_len(),
             full_copy: self.full_copy,
             superseded: self.superseded,
+            maybe_older: self.maybe_older,
+            next_used: self.next_used,
         })
     }
 
@@ -295,6 +319,8 @@ impl RegionInfo {
             object_len: rec.object_len.map(u64::from),
             full_copy: rec.full_copy,
             superseded: rec.superseded,
+            maybe_older: rec.maybe_older,
+            next_used: rec.next_used,
         }
     }
 
@@ -687,6 +713,8 @@ where
     /// it); `NotWritten(NotReady)` for an unavailable region or an entry
     /// that does not decode, `NotWritten(Frozen)` for a stale or lost table
     /// page (both unless [`ExportOptions::accept_stale_pages`]);
+    /// `NotWritten(MayBeOlder)` for a log or page region that may be an older
+    /// generation, without [`ExportOptions::accept_older`],
     /// `NotWritten(TooLarge)` for a slot object a format-2 slot cannot
     /// hold; `NotWritten(StaleGeneration)` for a region that changed while
     /// the plan read it; `NotWritten(PoolExhausted)` with too few buffers
@@ -737,7 +765,12 @@ where
                 ));
             }
         }
-        let plan = self.plan_of(opts.accept_stale_pages, opts.regions.as_deref(), false)?;
+        let plan = self.plan_of(
+            opts.accept_stale_pages,
+            opts.accept_older,
+            opts.regions.as_deref(),
+            false,
+        )?;
         // A region of a stale page is read by container offset: on a
         // writable open an accepted rollback may free its extra extent
         // under it. A superseded or at-risk region may be made writable
@@ -1047,6 +1080,8 @@ where
             object_len: object.as_ref().map(|o| o.len() as u64),
             full_copy: f.full.is_some(),
             superseded: f.superseded,
+            maybe_older: f.attrs.compat & COMPAT_OLDER != 0,
+            next_used: f.attrs.compat & COMPAT_NEXT_USED != 0,
         };
         sink.region(&info).map_err(sunk(id))?;
         if let Some(o) = object.filter(|o| !o.is_empty()) {

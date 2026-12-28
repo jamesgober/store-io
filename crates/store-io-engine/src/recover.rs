@@ -199,7 +199,12 @@ where
     ///    durable elsewhere, then [`Self::recycle`]: the new generation is
     ///    two on, so nothing there passes for its own.
     /// 3. None found: nothing was written since, or what the damaged copy
-    ///    held was a growth. [`Self::accept_older`], then call this again.
+    ///    held was a growth that did not finish (the header of one that did,
+    ///    lost, makes the region unavailable: there is no handle).
+    ///    [`Self::accept_older`], then call this again.
+    ///
+    /// The number one on is the only one to look for: a recycle never leaves
+    /// a copy of the header more than one generation behind.
     ///
     /// ```no_run
     /// # use store_io_core::error::Error;

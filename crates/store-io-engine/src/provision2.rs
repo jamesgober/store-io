@@ -26,7 +26,7 @@ use store_io_core::id::{Generation, RegionId};
 use store_io_format::judge::Standing;
 use store_io_format::meta::{FillPattern, RegionKind, RegionName, RegionState};
 use store_io_format::meta2::{
-    Entry2, FLAG_CAPPED, PAGE_HEADER_LEN, PageHeader, RegionHeader2, encode_page,
+    COMPAT_OLDER, Entry2, FLAG_CAPPED, PAGE_HEADER_LEN, PageHeader, RegionHeader2, encode_page,
     encode_region_header, entries_per_page,
 };
 use store_io_format::shadow::{
@@ -311,6 +311,7 @@ where
             fill,
             fill_key,
             generation,
+            compat: copied.map_or(0, |c| c.compat),
             shadow,
             root: None,
         };
@@ -551,7 +552,7 @@ where
             map,
             header_at: [pl.offset, pl.offset + block],
             header: Mutex::new(header),
-            maybe_older: std::sync::atomic::AtomicBool::new(false),
+            maybe_older: std::sync::atomic::AtomicBool::new(pl.compat & COMPAT_OLDER != 0),
             frontier: (pl.kind == RegionKind::Append).then(|| {
                 AppendFrontier::new(
                     0,
@@ -600,7 +601,7 @@ where
             state: RegionState::Ready,
             fill: pl.fill,
             flags: pl.flags,
-            compat_flags: 0,
+            compat_flags: pl.compat,
             log2_block: inner.layout.log2_block,
             extent_count: pl.extents.len() as u16,
             region_generation: pl.generation.get(),
@@ -1027,6 +1028,8 @@ struct Placed {
     fill: FillPattern,
     fill_key: [u8; 16],
     generation: Generation,
+    /// Its header's may-ignore flags (a copied region's).
+    compat: u8,
     /// A shadow region's geometry (`kind` is then `RegionKind::Shadow`).
     shadow: Option<Geometry>,
     /// A shadow region `copy_store` recreates: its source's root used.

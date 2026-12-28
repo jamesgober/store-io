@@ -91,8 +91,14 @@
 - `AppendRegion::may_be_older()` and `accept_older()`, on page regions
   too. See "Fixed".
 - `CopyReport::maybe_older` and `ExportReport::maybe_older`: the slots,
-  logs and page regions, by name, for which the source said so (the copy's
-  own are written new). `store-io copy` lists them and exits with 3.
+  logs and page regions, by name, for which the source said so. `store-io
+  copy` lists them and exits with 3.
+- `CopyOptions::accept_older` and `ExportOptions::accept_older`
+  (`store-io copy --accept-older`): a log or page region that may be an
+  older generation is copied as it is, and the copy's is in doubt as the
+  source's is. Without it the copy or export is refused,
+  `NotWritten(MayBeOlder)`. `RegionInfo::maybe_older` and `next_used` carry
+  it through an export.
 - An error about a file of a `Directory` other than the one named in the
   call names it (`ErrorContext::file()`).
 - `Reason::CertificateDiffers`: the drive's model has a certificate, but
@@ -112,10 +118,12 @@
   records, whole and acknowledged, were not found, and the next append went
   over them. Now `may_be_older()` and the open's report
   (`lost_header_writes`) say it after any close, and `recover`,
-  `resume_at` and `grow` are refused `NotWritten(MayBeOlder)` until the
-  caller recycles the region or accepts the older generation
-  (`accept_older`). A recycle in that state leaves the lost generation's
-  number out. The simulator cut the power at every step of a recycle and of
+  `resume_at`, `grow`, every write to a page region, and a copy or an
+  export of the store are refused `NotWritten(MayBeOlder)` until the caller
+  recycles the region or accepts the older generation (`accept_older`). A
+  recycle in that state, or the first one after accepting, leaves the lost
+  generation's number out and writes both copies of the header, so that a
+  second loss of the same block hides nothing either. The simulator cut the power at every step of a recycle and of
   a growth, whole writes lost and single sectors torn: none looked like
   such damage up to 20 extents (19 growths into new space).
 - **Windows: a power cut in the middle of a replace could leave neither the

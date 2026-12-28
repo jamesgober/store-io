@@ -144,8 +144,9 @@ where
             self.recycle_header2(r)
         } else {
             self.rewrite_header(r, RegionState::Ready)
+                .map(|g| (g, false))
         };
-        let generation = match rewritten {
+        let (generation, in_doubt) = match rewritten {
             Ok(g) => g,
             Err(e) => {
                 // Nothing changed on disk unless the write was submitted, in
@@ -190,7 +191,7 @@ where
             map: r.map.clone(),
             header_at: r.header_at,
             header: std::sync::Mutex::new(header),
-            maybe_older: std::sync::atomic::AtomicBool::new(false),
+            maybe_older: std::sync::atomic::AtomicBool::new(in_doubt),
             frontier: (r.kind == RegionKind::Append).then(|| {
                 AppendFrontier::new(
                     0,
@@ -203,7 +204,9 @@ where
                     ),
                 )
             }),
-            positioned: std::sync::atomic::AtomicBool::new(true),
+            // A new generation starts at 0, unless it is not settled that it
+            // is the last (`recycle_header2`).
+            positioned: std::sync::atomic::AtomicBool::new(!in_doubt),
             gate: Gate::new(),
             // A runtime setting of the region, shared with its next
             // generation.

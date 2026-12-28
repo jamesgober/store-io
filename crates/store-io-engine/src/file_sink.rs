@@ -2101,6 +2101,8 @@ mod tests {
             object_len: None,
             full_copy: false,
             superseded: false,
+            maybe_older: false,
+            next_used: false,
         };
         sink.region(&info).unwrap();
         sink
@@ -2490,6 +2492,8 @@ mod tests {
             object_len: None,
             full_copy: false,
             superseded: false,
+            maybe_older: false,
+            next_used: false,
         };
         sink.region(&info).unwrap();
         p.with_world(|w| w.hold_reaps(1 << 40));
@@ -2699,6 +2703,8 @@ mod tests {
             object_len: None,
             full_copy: false,
             superseded: false,
+            maybe_older: false,
+            next_used: false,
         };
         sink.region(&info).unwrap();
         // Every piece the call may hold, held here (another part's).

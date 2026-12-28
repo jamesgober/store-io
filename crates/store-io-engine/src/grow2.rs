@@ -41,6 +41,7 @@ use store_io_platform::Platform;
 
 use crate::io::{ctx, not_written};
 use crate::layout::DATA_ALIGN;
+use crate::lifecycle2::HeaderChange;
 use crate::provision2::Holds;
 use crate::slots::PairRead;
 use crate::space::lock_acct;
@@ -290,16 +291,14 @@ where
             .and_then(|b| decode_region_header(b, inner.layout.log2_block, u64::MAX).ok())
             .map_or(0, |v| usize::from(v.header.extent_count));
         if listed > committed {
-            let _same = self.rewrite_header2(r, header, RegionState::Ready, 0, committed, None)?;
+            let _same =
+                self.rewrite_header2(r, header, committed, HeaderChange::to(RegionState::Ready))?;
         }
-        let _same = self.rewrite_header2(
-            r,
-            header,
-            RegionState::Ready,
-            0,
-            committed,
-            Some((at, ext_len)),
-        )?;
+        let change = HeaderChange {
+            append: Some((at, ext_len)),
+            ..HeaderChange::to(RegionState::Ready)
+        };
+        let _same = self.rewrite_header2(r, header, committed, change)?;
         // 3. The commit: the page as it is now (other operations may have
         // written it meanwhile), at the next `meta_seq`. Refused before
         // submission, the header stays one extent ahead (on disk and here);

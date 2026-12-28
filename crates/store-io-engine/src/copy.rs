@@ -48,12 +48,15 @@ use store_io_core::error::{Error, ErrorContext, NotWrittenCause, Op};
 use store_io_core::id::RegionId;
 use store_io_format::judge::Standing;
 use store_io_format::meta::{FillPattern, REGION_META_LEN, RegionKind, RegionMeta};
-use store_io_format::meta2::{FLAG_CAPPED, decode_region_header, max_object};
+use store_io_format::meta2::{
+    COMPAT_NEXT_USED, COMPAT_OLDER, FLAG_CAPPED, decode_region_header, max_object,
+};
 use store_io_format::slot::{FORMAT_2, SlotIndex, SlotStatus};
 use store_io_format::stamp::{Losses, OtherSlot, SourceStamp};
 use store_io_platform::{IoOp, Platform};
 
 use crate::exec::{Ran, clear_stale, run};
+use crate::lifecycle2::header_compat;
 use crate::pace::Pace;
 use crate::qos::Qos;
 use crate::settle::settle_read;
@@ -114,6 +117,15 @@ pub struct CopyOptions {
     ///
     /// Default false: such a source is refused.
     pub accept_stale_pages: bool,
+    /// Copy a log or page region that may be an older generation than its
+    /// last ([`AppendRegion::may_be_older`](crate::AppendRegion::may_be_older))
+    /// as it is, instead of refusing the source `NotWritten(MayBeOlder)`.
+    /// Its bytes are copied whole, the lost generation's records among
+    /// them, and the copy's region is in doubt as the source's is: it
+    /// refuses the same calls until it is recycled or accepted. Listed in
+    /// [`CopyReport::maybe_older`]. Default false: settle it in the source
+    /// first.
+    pub accept_older: bool,
     /// Whether the regions' data shares the source's blocks instead of
     /// being written (D-198). Default [`ShareBlocks::Never`].
     pub share: ShareBlocks,
@@ -131,6 +143,13 @@ impl CopyOptions {
     #[must_use]
     pub fn with_accept_stale_pages(mut self, accept_stale_pages: bool) -> Self {
         self.accept_stale_pages = accept_stale_pages;
+        self
+    }
+
+    /// Sets [`Self::accept_older`].
+    #[must_use]
+    pub fn with_accept_older(mut self, accept_older: bool) -> Self {
+        self.accept_older = accept_older;
         self
     }
 
@@ -188,7 +207,10 @@ pub struct CopyReport {
     /// ([`Slot::may_be_older`](crate::Slot::may_be_older)), a log's or a
     /// page region's generation
     /// ([`AppendRegion::may_be_older`](crate::AppendRegion::may_be_older)).
-    /// The copy's do not say so again: they are written new.
+    /// The copy's logs and page regions (only with `accept_older`) say so
+    /// as the source's do; its slots do not: they are written new. Slots are
+    /// listed and never refused, because an ordinary crash in a commit that
+    /// never returned leaves one looking the same.
     pub maybe_older: Vec<String>,
     /// The source stamp written beside the copy: which copy this reports,
     /// for [`swap_into`](crate::swap_into)'s `expect`.
@@ -273,6 +295,8 @@ pub(crate) struct CopyAttrs {
     pub(crate) fill: FillPattern,
     pub(crate) fill_key: [u8; 16],
     pub(crate) tag: u32,
+    /// The header's may-ignore flags: what is in doubt of its generation.
+    pub(crate) compat: u8,
 }
 
 /// A region's header facts, from a plan's header pass.
@@ -281,8 +305,12 @@ pub(crate) struct HeaderFacts {
     pub(crate) fill_key: [u8; 16],
     pub(crate) capped: bool,
     pub(crate) object: Option<Vec<u8>>,
-    /// The slot's object may be older than the last one committed.
+    /// The slot's object, or the region's generation, may be older than the
+    /// last one.
     pub(crate) maybe_older: bool,
+    /// A log's or page region's may-ignore flags for its copy: the doubt,
+    /// and a number used up.
+    pub(crate) compat: u8,
     pub(crate) shadow: Option<ShadowFacts>,
 }
 
@@ -591,7 +619,9 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// far as they can be; a full copy's read fails as a region read does:
 /// `Corruption(MediaError)` naming the region and range, `Io`,
 /// `NotWritten(Interrupted | QueueFull)`, or `Corruption(Metadata)` for a
-/// read cut short, `NotWritten(PoolExhausted)`), `NotWritten(TooLarge)` for
+/// read cut short, `NotWritten(PoolExhausted)`), `NotWritten(MayBeOlder)`
+/// for a log or page region that may be an older generation, without
+/// [`CopyOptions::accept_older`], `NotWritten(TooLarge)` for
 /// a slot object larger than a format-2
 /// slot holds (that region in the context), all before anything is
 /// created; `Io` if whether `to` holds a store cannot be told (any failure
@@ -683,7 +713,7 @@ where
     // The placement and the registrar asked for are the target's: the
     // source is held only while its bytes are read.
     let src = Store::open_readonly(platform.clone(), from, opts.store.unplaced())?;
-    let plan = src.copy_plan(opts.accept_stale_pages)?;
+    let plan = src.copy_plan(opts.accept_stale_pages, opts.accept_older)?;
     let source = src.source_side()?;
     let whole = plan.whole(src.report().metadata.clean_close);
     let CopyPlan {
@@ -1044,6 +1074,17 @@ where
                 .ok_or_else(crate::store::corrupt)?;
             (m.fill, m.fill_key, false)
         };
+        // Its records come along, so what they are in doubt of does too.
+        let compat = if r.kind == RegionKind::Slot {
+            0
+        } else {
+            let kept = if format_2 {
+                header_compat(&header, inner.layout.log2_block) & (COMPAT_OLDER | COMPAT_NEXT_USED)
+            } else {
+                0
+            };
+            kept | if maybe_older { COMPAT_OLDER } else { 0 }
+        };
         let object = if r.kind == RegionKind::Slot {
             committed_object(&header, &inner.layout, crate::io::ctx(r))?
         } else {
@@ -1055,6 +1096,7 @@ where
             capped,
             object,
             maybe_older,
+            compat,
             shadow: None,
         })
     }
@@ -1092,6 +1134,7 @@ where
             capped: false,
             object: None,
             maybe_older: false,
+            compat: 0,
             shadow: Some(ShadowFacts {
                 geometry: st.geometry,
                 root: now.root_used().to_vec(),
@@ -1169,6 +1212,7 @@ where
                 fill: h.fill,
                 fill_key: h.fill_key,
                 tag,
+                compat: h.compat,
             },
             object: h.object,
             full,
@@ -1193,11 +1237,12 @@ where
     ///
     /// `StaleGeneration` as above; without `accept`, `NotReady` for an
     /// unavailable region or an entry that does not decode, `Frozen` for a
-    /// stale or lost page; `TooLarge` for a slot object a format-2 slot
+    /// stale or lost page; without `older`, `MayBeOlder` for a log or page
+    /// region in doubt; `TooLarge` for a slot object a format-2 slot
     /// cannot hold; `Corruption(Metadata)` for a header or entry that does
     /// not decode.
-    pub(crate) fn copy_plan(&self, accept: bool) -> Result<CopyPlan, Error> {
-        self.plan_of(accept, None, true)
+    pub(crate) fn copy_plan(&self, accept: bool, older: bool) -> Result<CopyPlan, Error> {
+        self.plan_of(accept, older, None, true)
     }
 
     /// [`Self::copy_plan`] of the regions `subset` names (each once; all
@@ -1217,6 +1262,7 @@ where
     pub(crate) fn plan_of(
         &self,
         accept: bool,
+        older: bool,
         subset: Option<&[String]>,
         shadows: bool,
     ) -> Result<CopyPlan, Error> {
@@ -1328,6 +1374,11 @@ where
                 .is_some_and(|o| o.len() > max_object(log2))
             {
                 return Err(refused(NotWrittenCause::TooLarge, Some(r.id)));
+            }
+            // A slot in doubt is listed, not refused: an ordinary crash in a
+            // commit leaves one looking the same.
+            if h.maybe_older && r.kind != RegionKind::Slot && !older {
+                return Err(refused(NotWrittenCause::MayBeOlder, Some(r.id)));
             }
             if h.maybe_older {
                 maybe_older.push(r.name.as_str().to_owned());
@@ -1911,7 +1962,7 @@ mod plan_tests {
     /// Plans `s` with `act` run between its passes.
     fn plan_with(s: &Store<SimPlatform>, act: Action) -> Result<super::CopyPlan, Error> {
         lib_tests::at(Step::PlanHeaders, act);
-        let plan = s.copy_plan(false);
+        let plan = s.copy_plan(false, false);
         lib_tests::clear();
         plan
     }
@@ -1935,6 +1986,27 @@ mod plan_tests {
             .map(|r| r.id)
     }
 
+    /// A region recreated in doubt is so from its first handle on, not only
+    /// from the next open.
+    #[test]
+    fn test_a_recreated_region_is_in_doubt_at_once() {
+        let s = store(61, FORMAT_2);
+        let mut attrs = s.copy_plan(false, false).unwrap().facts[0].attrs;
+        for (compat, doubt) in [
+            (super::COMPAT_OLDER, true),
+            (super::COMPAT_NEXT_USED, false),
+        ] {
+            attrs.compat = compat;
+            let name = format!("copy{compat}");
+            let opts = crate::RegionOptions::default().with_size(1 << 16);
+            let kind = super::RegionKind::Append;
+            let _made = s
+                .provision2(&name, kind, opts, None, Some(&attrs), None)
+                .unwrap();
+            assert_eq!(s.append_region(&name).unwrap().may_be_older(), doubt);
+        }
+    }
+
     /// A plan made while a recycle has rewritten its region's header but
     /// not yet swapped the region list's entry (the list still names the
     /// old generation) fails `StaleGeneration`, never a plan pairing the
@@ -1950,14 +2022,14 @@ mod plan_tests {
             lib_tests::at(
                 Step::RecycleRewritten,
                 Box::new(move || {
-                    let plan = s2.copy_plan(false);
+                    let plan = s2.copy_plan(false, false);
                     *out.lock().unwrap() = Some(stale(&plan, p_id));
                 }),
             );
             let _q = s.page_region("p").unwrap().recycle().unwrap();
             lib_tests::clear();
             assert_eq!(*seen.lock().unwrap(), Some(true), "format {format}");
-            assert!(s.copy_plan(false).is_ok());
+            assert!(s.copy_plan(false, false).is_ok());
         }
     }
 
@@ -2025,7 +2097,7 @@ mod plan_tests {
                 }),
             );
             assert!(stale(&r, a_id), "released, format {format}: {:?}", r.err());
-            assert!(s.copy_plan(false).is_ok(), "unchanged since");
+            assert!(s.copy_plan(false, false).is_ok(), "unchanged since");
         }
     }
 
@@ -2055,7 +2127,7 @@ mod plan_tests {
                 });
                 let mut planned = 0;
                 while !ops.is_finished() || planned == 0 {
-                    match s.copy_plan(false) {
+                    match s.copy_plan(false, false) {
                         Ok(_) => planned += 1,
                         Err(e) => assert!(
                             matches!(

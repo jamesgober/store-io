@@ -13,7 +13,8 @@ use store_io_core::id::Generation;
 use store_io_format::judge::Standing;
 use store_io_format::meta::RegionState;
 use store_io_format::meta2::{
-    PAGE_HEADER_LEN, PageHeader, decode_region_header, encode_page, encode_region_header,
+    COMPAT_NEXT_USED, COMPAT_OLDER, PAGE_HEADER_LEN, PageHeader, decode_region_header, encode_page,
+    encode_region_header,
 };
 use store_io_format::slot::FORMAT_2;
 use store_io_platform::Platform;
@@ -184,8 +185,13 @@ where
             // other slot (section 22).
             self.write_released(r, &mut header, w)
         } else {
-            self.rewrite_header2(r, &mut header, RegionState::Released, 0, committed, None)
-                .map(|_| ())
+            self.rewrite_header2(
+                r,
+                &mut header,
+                committed,
+                HeaderChange::to(RegionState::Released),
+            )
+            .map(|_| ())
         };
         match rewritten {
             Ok(()) => {}
@@ -205,18 +211,54 @@ where
     /// Recycles a format-2 region's header (spec §12): one header write
     /// under the region lock, Ready, its region generation one more, its
     /// entry's extents (never an extra one) and everything else kept.
-    /// Returns the new region generation.
-    pub(crate) fn recycle_header2(&self, r: &LiveRegion) -> Result<Generation, Error> {
+    ///
+    /// Where the next number may have been a lost generation's
+    /// ([`COMPAT_OLDER`], [`COMPAT_NEXT_USED`]) it is left out, for that
+    /// one's records still lie there, and the new header goes to **both**
+    /// copies: with one of them lost the other still shows a generation
+    /// whose next number was never given out, so what is looked for one on
+    /// is there, or nowhere. The first of the two writes says the region is
+    /// in doubt, the second no longer: a cut between them hides nothing.
+    ///
+    /// Returns the new region generation, and whether it is still in doubt
+    /// (the second write was refused before it was submitted).
+    pub(crate) fn recycle_header2(&self, r: &LiveRegion) -> Result<(Generation, bool), Error> {
         let mut header = r.header.lock().unwrap_or_else(PoisonError::into_inner);
         let committed = self.committed_count(r)?;
-        // A generation that may have been lost keeps its number: its records
-        // still lie there, and must not pass for the new one's.
-        let step = 1 + u64::from(r.maybe_older.load(Ordering::Acquire));
-        self.rewrite_header2(r, &mut header, RegionState::Ready, step, committed, None)
+        let ready = HeaderChange::to(RegionState::Ready);
+        let used = r.maybe_older.load(Ordering::Acquire)
+            || header_compat(&header, self.inner.layout.log2_block)
+                & (COMPAT_OLDER | COMPAT_NEXT_USED)
+                != 0;
+        if !used {
+            let change = HeaderChange { step: 1, ..ready };
+            return Ok((
+                self.rewrite_header2(r, &mut header, committed, change)?,
+                false,
+            ));
+        }
+        let first = HeaderChange {
+            step: 2,
+            set: COMPAT_OLDER,
+            clear: COMPAT_NEXT_USED,
+            ..ready
+        };
+        let generation = self.rewrite_header2(r, &mut header, committed, first)?;
+        crate::test_hook::step(crate::test_hook::Step::RecycleHalf);
+        let second = HeaderChange {
+            clear: COMPAT_OLDER,
+            ..ready
+        };
+        match self.rewrite_header2(r, &mut header, committed, second) {
+            Ok(_same) => Ok((generation, false)),
+            Err(e) if self.inner.domain.poisoned().is_some() => Err(e),
+            Err(_not_written) => Ok((generation, true)),
+        }
     }
 
     /// The header in use written over the copy that may have held a newer
-    /// one, which settles the doubt for every later open.
+    /// one, which settles the doubt for every later open; the number after
+    /// it stays used up ([`COMPAT_NEXT_USED`]).
     pub(crate) fn accept_older(&self, r: &LiveRegion) -> Result<(), Error> {
         self.ready_for(r)?;
         let mut header = r.header.lock().unwrap_or_else(PoisonError::into_inner);
@@ -224,7 +266,12 @@ where
             return Ok(());
         }
         let committed = self.committed_count(r)?;
-        let _same = self.rewrite_header2(r, &mut header, RegionState::Ready, 0, committed, None)?;
+        let change = HeaderChange {
+            set: COMPAT_NEXT_USED,
+            clear: COMPAT_OLDER,
+            ..HeaderChange::to(RegionState::Ready)
+        };
+        let _same = self.rewrite_header2(r, &mut header, committed, change)?;
         r.maybe_older.store(false, Ordering::Release);
         Ok(())
     }
@@ -244,21 +291,16 @@ where
             .ok_or_else(corrupt)
     }
 
-    /// Writes the region's header again with `state` and its region
-    /// generation moved on by `generation_step`: its first `committed`
-    /// extents (the entry's count, never an extra one a header may list),
-    /// then `append` (a growth beyond capacity: the header is one extent
-    /// ahead of its entry until the page commits), its fill and key, its
-    /// may-ignore flags and its object as they were. The caller holds the
-    /// region lock (`header`).
+    /// Writes the region's header again as `change` says: its first
+    /// `committed` extents (the entry's count, never an extra one a header
+    /// may list), its fill and key, its other may-ignore flags and its
+    /// object as they were. The caller holds the region lock (`header`).
     pub(crate) fn rewrite_header2(
         &self,
         r: &LiveRegion,
         header: &mut PairRead,
-        state: RegionState,
-        generation_step: u64,
         committed: usize,
-        append: Option<(u64, u64)>,
+        change: HeaderChange,
     ) -> Result<Generation, Error> {
         let inner = &self.inner;
         let c = ctx(r);
@@ -270,13 +312,14 @@ where
         let view = decode_region_header(bytes, inner.layout.log2_block, u64::MAX)
             .map_err(|_| metadata())?;
         let mut extents: Vec<(u64, u64)> = view.extents().take(committed).collect();
-        extents.extend(append);
+        extents.extend(change.append);
         let mut h = view.header;
-        h.state = state;
+        h.state = change.state;
+        h.compat_flags = (h.compat_flags & !change.clear) | change.set;
         h.extent_count = extents.len() as u16;
         h.region_generation = h
             .region_generation
-            .checked_add(generation_step)
+            .checked_add(change.step)
             .ok_or_else(metadata)?;
         // Converted before the write, so nothing can fail after it.
         let generation = Generation::from_raw(h.region_generation).ok_or_else(metadata)?;
@@ -309,6 +352,43 @@ where
         *header = written;
         Ok(generation)
     }
+}
+
+/// What a write of a region's header changes in it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HeaderChange {
+    /// The state it says.
+    pub(crate) state: RegionState,
+    /// How far its region generation moves on.
+    pub(crate) step: u64,
+    /// An extent added (a growth beyond capacity: the header is one extent
+    /// ahead of its entry until the page commits).
+    pub(crate) append: Option<(u64, u64)>,
+    /// May-ignore flags set, and those cleared.
+    pub(crate) set: u8,
+    pub(crate) clear: u8,
+}
+
+impl HeaderChange {
+    /// `state`, and nothing else changed.
+    pub(crate) fn to(state: RegionState) -> Self {
+        Self {
+            state,
+            step: 0,
+            append: None,
+            set: 0,
+            clear: 0,
+        }
+    }
+}
+
+/// The may-ignore flags of the region header in `pair` (0 where none
+/// decodes).
+pub(crate) fn header_compat(pair: &PairRead, log2_block: u8) -> u8 {
+    pair.payload
+        .as_deref()
+        .and_then(|b| decode_region_header(b, log2_block, u64::MAX).ok())
+        .map_or(0, |v| v.header.compat_flags)
 }
 
 /// The first `committed` extents the header in `pair` lists (the entry's;

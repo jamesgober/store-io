@@ -100,6 +100,62 @@ fn test_copy_names_a_slot_that_may_be_older() {
     assert_eq!(read.as_deref(), Some(&b"version one"[..]));
 }
 
+/// A log that may be an older generation: no copy without
+/// `--accept-older`; with it the log is named, exit status 3, and the
+/// copy's is in doubt too.
+#[test]
+fn test_copy_takes_a_log_in_doubt_only_when_asked() {
+    let t = TempDir::new("copy-older-log");
+    let probe = store_io::probe(t.path()).unwrap();
+    let refused = !matches!(probe.decision.durable_open, store_io::DurableOpen::Allowed);
+    let opts = StoreOptions::default().with_trust(Trust::default().with_override_refusal(refused));
+    let (old, new) = (t.path().join("old"), t.path().join("new"));
+    let file = old.join("store.sio");
+    let read = || std::fs::read(&file).unwrap();
+    let mut before = Vec::new();
+    {
+        let s = Store::create(&old, opts.clone()).unwrap();
+        let wal = s.provision_append_region("wal", 1 << 20).unwrap();
+        drop((wal, s));
+        before.extend(read());
+        let s = Store::open_with(&old, opts).unwrap();
+        drop(s.append_region("wal").unwrap().recycle().unwrap());
+    }
+    let mut b = read();
+    // The region's header blocks are the last that changed.
+    let at = (0..b.len())
+        .step_by(4096)
+        .rfind(|&i| before.get(i..i + 4096) != b.get(i..i + 4096))
+        .unwrap();
+    b[at + 100] ^= 0x5a;
+    std::fs::write(&file, b).unwrap();
+    let copy = |older: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_store-io"));
+        c.arg("copy");
+        if refused {
+            c.arg("--override-refusal");
+        }
+        if older {
+            c.arg("--accept-older");
+        }
+        let out = c.arg(&old).arg(&new).output().unwrap();
+        let said = [out.stdout.clone(), out.stderr.clone()].concat();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&said).into_owned(),
+        )
+    };
+    let (code, said) = copy(false);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("accept_older"), "{said}");
+    assert!(!new.join("store.sio").exists());
+    let (code, said) = copy(true);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("possibly older: wal"), "{said}");
+    let s = Store::open_readonly(&new).unwrap();
+    assert!(s.append_region("wal").unwrap().may_be_older());
+}
+
 #[test]
 fn test_copy_copies_a_store_and_refuses_a_second_time() {
     let t = TempDir::new("copy");

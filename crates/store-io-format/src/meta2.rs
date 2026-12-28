@@ -33,6 +33,15 @@ pub const FLAG_CAPPED: u8 = 1 << 1;
 /// Must-understand entry flags this version knows.
 pub const KNOWN_FLAGS: u8 = FLAG_UNWRITTEN | FLAG_CAPPED;
 
+/// Region header `compat_flags` bit, append and page regions: a newer
+/// generation of the region may have been lost to sight, and nobody has
+/// decided since what to do about it (`docs/FORMAT.md` section 9).
+pub const COMPAT_OLDER: u8 = 1 << 0;
+/// Region header `compat_flags` bit, append and page regions: the number
+/// after `region_generation` may have been a lost generation's, whose
+/// records still lie in the data area: the next recycle leaves it out.
+pub const COMPAT_NEXT_USED: u8 = 1 << 1;
+
 /// Container blocks and table slots: `log2` from 12 to 16 (4 KiB to 64 KiB).
 pub const LOG2_RANGE: core::ops::RangeInclusive<u8> = 12..=16;
 

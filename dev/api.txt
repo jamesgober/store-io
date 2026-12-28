@@ -150,6 +150,7 @@ fn store_io::CombiningRegion::region(self: &Self) -> &store_io::AppendRegion<P>
 fn store_io::CombiningRegion::sync_through(self: &Self, p: &store_io::Packed) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
 fn store_io::CopyCheck::is_complete(self: &Self) -> bool
 fn store_io::CopyLosses::is_empty(self: &Self) -> bool
+fn store_io::CopyOptions::with_accept_older(self: Self, accept_older: bool) -> Self
 fn store_io::CopyOptions::with_accept_stale_pages(self: Self, accept_stale_pages: bool) -> Self
 fn store_io::CopyOptions::with_share(self: Self, share: store_io::ShareBlocks) -> Self
 fn store_io::CopyOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
@@ -188,6 +189,7 @@ fn store_io::ErrorContext::file(self: &Self) -> core::option::Option<&str>
 fn store_io::ErrorContext::with_file(self: Self, name: &str) -> Self
 fn store_io::ExportHeader::from_bytes(bytes: &[u8]) -> core::result::Result<Self, store_io::Error>
 fn store_io::ExportHeader::to_bytes(self: &Self) -> core::result::Result<alloc::vec::Vec<u8>, store_io::Error>
+fn store_io::ExportOptions::with_accept_older(self: Self, accept_older: bool) -> Self
 fn store_io::ExportOptions::with_accept_stale_pages(self: Self, accept_stale_pages: bool) -> Self
 fn store_io::ExportOptions::with_depth(self: Self, depth: usize) -> Self
 fn store_io::ExportOptions::with_regions(self: Self, regions: alloc::vec::Vec<alloc::string::String>) -> Self
@@ -1656,6 +1658,7 @@ store_io::CopyLosses.omitted: u32
 store_io::CopyLosses.shadow_rollbacks: u32
 store_io::CopyLosses.stale_pages: u32
 store_io::CopyLosses.superseded: u32
+store_io::CopyOptions.accept_older: bool
 store_io::CopyOptions.accept_stale_pages: bool
 store_io::CopyOptions.share: store_io::ShareBlocks
 store_io::CopyOptions.store: store_io::StoreOptions
@@ -1736,6 +1739,7 @@ store_io::ExportHeader.lend: usize
 store_io::ExportHeader.region_count: u32
 store_io::ExportHeader.total: u64
 store_io::ExportHeader.writable: bool
+store_io::ExportOptions.accept_older: bool
 store_io::ExportOptions.accept_stale_pages: bool
 store_io::ExportOptions.depth: core::option::Option<usize>
 store_io::ExportOptions.regions: core::option::Option<alloc::vec::Vec<alloc::string::String>>
@@ -1939,7 +1943,9 @@ store_io::RegionInfo.fill_key: [u8; 16]
 store_io::RegionInfo.full_copy: bool
 store_io::RegionInfo.generation: u64
 store_io::RegionInfo.kind: store_io::RegionKind
+store_io::RegionInfo.maybe_older: bool
 store_io::RegionInfo.name: alloc::string::String
+store_io::RegionInfo.next_used: bool
 store_io::RegionInfo.object_len: core::option::Option<u64>
 store_io::RegionInfo.superseded: bool
 store_io::RegionInfo.tag: u32

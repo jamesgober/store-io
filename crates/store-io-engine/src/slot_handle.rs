@@ -104,9 +104,10 @@ where
     /// receipt's generation is used again after a lost commit).
     ///
     /// False again once a commit replaced the copy, whichever handle made
-    /// it: ask before you read. One loss it cannot see: a slot's very first
-    /// commit whose block reads back as zeros is the same as a slot never
-    /// committed.
+    /// it: ask before you read. Two losses it cannot see: a commit whose
+    /// block never reached the medium, the two versions before it still
+    /// whole; and a slot's very first commit whose block reads back as
+    /// zeros, the same as a slot never committed.
     #[must_use]
     pub fn may_be_older(&self) -> bool {
         self.state

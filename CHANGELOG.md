@@ -30,7 +30,7 @@
   sent.
 - **Breaking: names and answers that could mislead**, changed now because
   the 1.0 interface is frozen after this release. The compiler finds every
-  place but the one marked:
+  place but those marked:
 
   | Before | Now |
   |---|---|
@@ -38,10 +38,10 @@
   | `store-io check <copy> <source>` | `store-io verify <old> <new>`, the order `store-io copy` has. `check` still works in 0.9, with a hint, and goes in 1.0 |
   | `AppendRegion::tail()`, `durable_through()` gave 0 when the position was not known (after a reopen, on a read-only open) | `Option<u64>`: `None` when not known |
   | `len()`, `is_empty()` of append and page regions | `size()`: the bytes provisioned, never how much was written |
-  | `Slot::read() -> Option<Vec<u8>>` gave `None` for a header that does not decode | `Result<Option<Vec<u8>>>`; and `may_be_older()` |
+  | `Slot::read() -> Option<Vec<u8>>` gave `None` for a header that does not decode | `Result<Option<Vec<u8>>>`; and `may_be_older()`. **Not found by the compiler:** `slot.read().map_or(false, \|_\| true)` and the like now say yes for an empty slot; write `slot.read()?.is_some()` |
   | `AppendBatch::append`, `append_with` returned a `u64` that read like a region offset | `BatchOffset`; `pos.record(at)` gives the region offset |
   | `Store::reserve(bytes, tag)`, the other way round from `set_cap(tag, cap)` | `reserve_for(tag, bytes)`: **swap the arguments** |
-  | `StoreSet::barrier_each`, `ditto`, `ditto_pages` returned a `Vec` of results | `Each`: indexed and iterated as before, counts (`succeeded()`) and warns when unused |
+  | `StoreSet::barrier_each`, `ditto`, `ditto_pages` returned a `Vec` of results | `Each`: indexed and iterated as before, counts (`succeeded()`) and warns when unused. `len()` still counts failures too (**not found by the compiler**) |
   | `StoreSet::distinct(i, j) -> bool`, a panic for a store not in the set | `Option<bool>` |
   | `StoreSet::iter()` returned a slice's iterator | `StoreSetIter` |
   | `Directory::replace`, `replace_batch`, `remove`, `sync` returned `()` | `DirectoryReceipt`: the durability class and label |
@@ -105,12 +105,15 @@
   two steps. The window is very small, and the new file was whole under
   its temporary name, but `Directory::replace` and `replace_batch` promised
   the old or the new after any crash. Now the finished file first gets a
-  free name, `CURRENT.new9pvx` for `CURRENT` (four characters computed
+  free name, `CURRENT.sio9pvx` for `CURRENT` (four characters computed
   from the name); opening the directory, or a `replace` or a `remove` of
   the name, finishes what a crash left, and a `read` finds it before that.
   `swap_into` had the same gap: a store cut short there is now reported
   (`NotWritten(SwapUnfinished)`) by `open` and `create`, and the swap run
-  again with the same copy finishes it.
+  again with the same copy finishes it. A file whose name ends in `.sio`
+  and exactly the four characters that belong to the name before them is
+  refused by a `Directory` from now on, and taken for such a leftover on
+  Windows.
 - A commit, recycle, release, growth or provisioning waiting for the flush
   of a header or table it had written, when another call's failure poisoned
   the store, returns `DurabilityUnknown`, with that failure's operation and

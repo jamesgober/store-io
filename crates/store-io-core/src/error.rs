@@ -312,9 +312,9 @@ pub enum NotWrittenCause {
     AccessDenied,
     /// An append region whose header may be older than the last one written
     /// (`AppendRegion::may_be_older`): a newer generation, with
-    /// acknowledged records, may lie where the next append would go. The
-    /// append position was not set, or the region not grown; nothing was
-    /// written. Look for that generation's records, then recycle the
+    /// acknowledged records, may lie where the next append or page would go.
+    /// The append position was not set, the page not written, the region not
+    /// grown, or the store not copied; nothing was written. Look for that generation's records, then recycle the
     /// region, or go on with this generation (`accept_older`). See
     /// `AppendRegion::recover`.
     MayBeOlder,
@@ -369,7 +369,7 @@ impl fmt::Display for NotWrittenCause {
                 "the system refused access to the name (a read-only file, or its permissions): the target was not changed"
             }
             Self::MayBeOlder => {
-                "the region's newest header is damaged or gone, and an older one is in use: a newer generation's records may lie where the next append would go (look for them, then recycle the region, or accept_older)"
+                "the region's newest header is damaged or gone, and an older one is in use: a newer generation's records may lie where the next write would go (look for them, then recycle the region, or accept_older)"
             }
             Self::SwapPending => {
                 "the directory holds a copy's source stamp and no store: finish the swap out of it, or remove store.sio.source"

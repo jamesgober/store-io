@@ -13,7 +13,12 @@ param(
     [int]$Subsets = 16,
     [int]$Mib = 512,
     # Another number, other states; for rename, the half of the ways checked (0 or 1).
-    [int]$Seed = 0
+    [int]$Seed = 0,
+    # A directory with an earlier run's log.img and acks (store, files or
+    # full): no workload, only the states before entry $Only of that
+    # recording, with that run's -Subsets and -Seed.
+    [string]$Recording,
+    [int]$Only = -1
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -23,6 +28,8 @@ $name = 'iqn.2026-12.local.store-io:log'
 $control = '127.0.0.1:3261'
 $w = "$env:RUNNER_TEMP\$Work"
 New-Item -ItemType Directory $w | Out-Null
+# The disk's own log: of nothing, where a recording is looked at.
+$log = if ($Recording) { "$w\none.img" } else { "$w\log.img" }
 
 function Order($line) {
     $c = [Net.Sockets.TcpClient]::new('127.0.0.1', 3261)
@@ -45,7 +52,7 @@ function Phase($test) {
 }
 
 $server = Start-Process -PassThru -NoNewWindow logdisk\target\release\logdisk.exe `
-    "--mib $Mib --log $w\log.img --trace $w\trace.txt"
+    "--mib $Mib --log $log --trace $w\trace.txt"
 $clock = [Diagnostics.Stopwatch]::StartNew()
 try {
     foreach ($i in 1..100) {
@@ -65,6 +72,26 @@ try {
         throw 'our disk is not there, or not empty'
     }
     $n = $disk.Number
+    if ($Recording) {
+        if ($Work -in 'probe', 'rename' -or $Only -lt 0) { throw 'a recording of these is not read' }
+        Set-Disk -Number $n -IsOffline $true
+        if ((Order 'close') -ne 'closed') { throw 'the log did not close' }
+        $env:STORE_IO_CRASH_DM = $control
+        $env:STORE_IO_CRASH_DISK = "$n"
+        $env:STORE_IO_CRASH_LETTER = 'S'
+        $env:STORE_IO_CRASH_LOG = "$Recording\log.img"
+        $env:STORE_IO_CRASH_ACKS = "$Recording\acks"
+        $env:STORE_IO_CRASH_SIZE = "$($Mib * 1MB)"
+        $env:STORE_IO_CRASH_MNT = 'S:\'
+        $env:STORE_IO_CRASH_WORK = $w
+        $env:STORE_IO_CRASH_FS = 'ntfs'
+        $env:STORE_IO_CRASH_SUBSETS = "$Subsets"
+        $env:STORE_IO_CRASH_SEED = "$Seed"
+        $env:STORE_IO_CRASH_ONLY = "$Only"
+        Phase crash_phase_subsets
+        "over after $($clock.Elapsed.TotalSeconds) s"
+        return
+    }
     if ($disk.IsOffline) { Set-Disk -Number $n -IsOffline $false }
     Initialize-Disk -Number $n -PartitionStyle GPT
     New-Partition -DiskNumber $n -UseMaximumSize -DriveLetter S | Out-Null

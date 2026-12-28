@@ -65,7 +65,12 @@ const R_FULL_COPY: u16 = 1 << 2;
 const R_SUPERSEDED: u16 = 1 << 3;
 /// A slot with a committed object (an empty one included).
 const R_OBJECT: u16 = 1 << 4;
-const R_KNOWN: u16 = R_CAPPED | R_DURABLE | R_FULL_COPY | R_SUPERSEDED | R_OBJECT;
+/// An append or page region that may be an older generation than its last.
+const R_OLDER: u16 = 1 << 5;
+/// An append or page region whose next generation's number is used up.
+const R_NEXT_USED: u16 = 1 << 6;
+const R_KNOWN: u16 =
+    R_CAPPED | R_DURABLE | R_FULL_COPY | R_SUPERSEDED | R_OBJECT | R_OLDER | R_NEXT_USED;
 /// The smallest and largest store block (512 B to 64 KiB).
 const LOG2_MIN: u8 = 9;
 const LOG2_MAX: u8 = 16;
@@ -248,6 +253,12 @@ pub struct RegionRecord {
     pub full_copy: bool,
     /// Possibly superseded (its source held it read-only).
     pub superseded: bool,
+    /// An append or page region that may be an older generation than its
+    /// last (`meta2::COMPAT_OLDER`).
+    pub maybe_older: bool,
+    /// An append or page region whose next generation's number is used up
+    /// (`meta2::COMPAT_NEXT_USED`).
+    pub next_used: bool,
 }
 
 impl RegionRecord {
@@ -283,7 +294,7 @@ impl RegionRecord {
         if self.object_len.is_some() && !slot {
             return Err(InfoError::Field("object_len"));
         }
-        if self.full_copy && slot {
+        if (self.full_copy || self.maybe_older || self.next_used) && slot {
             return Err(InfoError::Field("flags"));
         }
         let stream = if slot {
@@ -316,6 +327,12 @@ impl RegionRecord {
         }
         if self.object_len.is_some() {
             flags |= R_OBJECT;
+        }
+        if self.maybe_older {
+            flags |= R_OLDER;
+        }
+        if self.next_used {
+            flags |= R_NEXT_USED;
         }
         let mut w = Writer::new(&mut out);
         // Every write fits: the buffer is the record's length.
@@ -396,6 +413,8 @@ impl RegionRecord {
             stream_len,
             full_copy: flags & R_FULL_COPY != 0,
             superseded: flags & R_SUPERSEDED != 0,
+            maybe_older: flags & R_OLDER != 0,
+            next_used: flags & R_NEXT_USED != 0,
         };
         rec.check()?;
         Ok(rec)
@@ -940,6 +959,8 @@ mod tests {
             stream_len,
             full_copy: false,
             superseded: false,
+            maybe_older: false,
+            next_used: false,
         }
     }
 
@@ -1162,6 +1183,27 @@ mod tests {
         assert_eq!(enc(&[1, 3], &[2, 4], &[]), None);
     }
 
+    /// What is in doubt of a log or page region is kept, each flag by
+    /// itself, and no slot has either.
+    #[test]
+    fn test_a_doubt_is_kept_and_never_a_slot_s() {
+        for kind in [RegionKind::Append, RegionKind::Page] {
+            for (maybe_older, next_used) in [(true, false), (false, true), (true, true)] {
+                let mut r = record("log", kind, 4096);
+                r.maybe_older = maybe_older;
+                r.next_used = next_used;
+                assert_eq!(RegionRecord::decode(&r.encode()), Ok(r));
+            }
+        }
+        for older in [true, false] {
+            let mut r = record("slot", RegionKind::Slot, 0);
+            assert_eq!(r.check(), Ok(()));
+            r.maybe_older = older;
+            r.next_used = !older;
+            assert!(r.check().is_err());
+        }
+    }
+
     /// A region record's own fields, refused once the CRC is resealed.
     #[test]
     fn test_each_record_field_out_of_range_is_refused() {
@@ -1169,7 +1211,7 @@ mod tests {
         assert_eq!(edited(&[(R0 + 24, &[4])]), Some(InfoError::Field("kind")));
         assert_eq!(edited(&[(R0 + 25, &[2])]), Some(InfoError::Field("fill")));
         assert_eq!(
-            edited(&[(R0 + 26, &[0x20])]),
+            edited(&[(R0 + 26, &[0x80])]),
             Some(InfoError::Field("flags"))
         );
         assert_eq!(

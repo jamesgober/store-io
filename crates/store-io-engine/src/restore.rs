@@ -15,7 +15,7 @@ use std::path::Path;
 
 use store_io_core::error::{Error, ErrorContext, NotWrittenCause, Op, ReserveTag};
 use store_io_format::meta::RegionKind;
-use store_io_format::meta2::max_object;
+use store_io_format::meta2::{COMPAT_NEXT_USED, COMPAT_OLDER, max_object};
 use store_io_format::slot::FORMAT_2;
 use store_io_platform::Platform;
 
@@ -178,6 +178,8 @@ where
             fill: info.fill,
             fill_key: info.fill_key,
             tag: info.tag,
+            compat: if info.maybe_older { COMPAT_OLDER } else { 0 }
+                | if info.next_used { COMPAT_NEXT_USED } else { 0 },
         };
         let made = self
             .store

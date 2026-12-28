@@ -363,8 +363,8 @@ where
     /// # Errors
     ///
     /// As [`Self::ditto`]; also before any write, a position its region
-    /// refuses (`ForeignPosition`, `StaleGeneration`, `OutOfBounds`,
-    /// `Misaligned`, `Empty`).
+    /// refuses (`ForeignPosition`, `StaleGeneration`, `MayBeOlder`,
+    /// `OutOfBounds`, `Misaligned`, `Empty`).
     pub fn ditto_pages(
         &self,
         writes: &[(&PageRegion<P>, RegionPos)],

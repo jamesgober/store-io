@@ -83,6 +83,9 @@ pub enum Step {
     /// is about to swap the region list's entry for the new generation (it
     /// holds no lock).
     RecycleRewritten,
+    /// A recycle that leaves a number out wrote the first of its two
+    /// copies.
+    RecycleHalf,
     /// A release's table names its region released, durably; about to write
     /// the region's header (it holds the metadata lock).
     ReleaseCommitted,

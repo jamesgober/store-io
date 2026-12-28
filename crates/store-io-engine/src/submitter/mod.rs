@@ -446,10 +446,11 @@ where
     ///
     /// # Errors
     ///
-    /// [`Rejected`], with the buffer: `NotWritten` (foreign, stale,
-    /// misaligned, out of range, submitter full, read-only, another store's
-    /// buffer), `Poisoned`, or `Io` if the OS refused it (nothing reached
-    /// the device).
+    /// [`Rejected`], with the buffer: `NotWritten` (foreign, stale, a
+    /// region that may be older ([`PageRegion::may_be_older`]), misaligned,
+    /// out of range, submitter full, read-only, another store's buffer),
+    /// `Poisoned`, or `Io` if the OS refused it (nothing reached the
+    /// device).
     pub fn write(
         &mut self,
         region: &PageRegion<P>,

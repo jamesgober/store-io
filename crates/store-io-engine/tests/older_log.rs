@@ -21,8 +21,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use format2_util::*;
 use store_io_core::error::{Error, NotWrittenCause};
 use store_io_engine::{
-    AppendRegion, CONTAINER, Chunk, CopyOptions, ExportHeader, ExportSink, RegionInfo, SinkError,
-    Store, copy_store,
+    AppendRegion, CONTAINER, Chunk, CopyOptions, ExportHeader, ExportOptions, ExportSink,
+    RegionInfo, SinkError, Store, StoreSet, StoreSinkOptions, SubmitterConfig, SwapOptions,
+    WriteMode, copy_store, store_sink, swap_into,
 };
 use store_io_format::crc32c::crc32c_append;
 use store_io_sim::{CrashMode, Fate, SimConfig, SimPlatform};
@@ -247,15 +248,6 @@ fn test_an_older_log_accepted_goes_on() {
     b[..100].copy_from_slice(&after[header..header + 100]);
     put(&p, header as u64, &b);
 
-    let to = Path::new("/copy");
-    let o = CopyOptions::default().with_store(opts());
-    let r = copy_store(p.clone(), Path::new(DIR), to, o).unwrap();
-    assert_eq!(r.maybe_older, ["wal"], "the copy says so");
-    let s = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
-    let r = s.export(&mut NoSink).unwrap();
-    assert_eq!(r.maybe_older, ["wal"], "the export says so");
-    drop(s);
-
     let s = open(&p);
     let wal = s.append_region("wal").unwrap();
     refused(recovered(&wal).0);
@@ -317,7 +309,21 @@ fn test_a_page_region_whose_newest_header_is_lost_says_so() {
     assert!(pages.may_be_older());
     assert_eq!(s.report().metadata.lost_header_writes.len(), 1);
     refused(pages.grow(2 * CAP));
+    // Nor written, any way: a page marked with the newer generation would
+    // look empty to a caller that has this one.
+    let page = [7u8; B as usize];
+    let at = || pages.pos(0).unwrap();
+    refused(pages.write(at(), &page));
+    refused(pages.write_durable(at(), &page));
+    refused(pages.batch().write(at(), &page));
+    let set = StoreSet::new(vec![s.clone()]).unwrap();
+    refused(set.ditto_pages(&[(&pages, at())], &page));
+    let mut sub = s.submitter(SubmitterConfig::default()).unwrap();
+    let buf = sub.take_buf(B as usize).unwrap();
+    assert!(sub.write(&pages, at(), buf, WriteMode::Plain, 1).is_err());
+    drop(sub);
     pages.accept_older().unwrap();
+    pages.write_durable(at(), &page).unwrap();
     assert!(!pages.may_be_older());
     pages.grow(2 * CAP).unwrap();
     drop(pages);
@@ -409,4 +415,339 @@ fn test_a_cut_recycle_or_growth_is_in_doubt_only_past_twenty_extents() {
     eprintln!("operation: [states, in doubt, with a torn write]: {told:?}");
     assert!(told["recycle, 24 extents"][1] > 0, "{told:?}");
     assert!(told.values().all(|t| t[2] > 0), "{told:?}");
+}
+
+/// The two blocks of the log's header pair in [`lost`]'s store.
+fn header_blocks(p: &SimPlatform) -> [u64; 2] {
+    let q = SimPlatform::new(SimConfig::volatile(9911));
+    let s = create(&q);
+    let wal = s.provision_append_region("wal", CAP).unwrap();
+    let before = media(&q);
+    drop(wal.recycle().unwrap());
+    let after = media(&q);
+    let b = (0..before.len())
+        .step_by(B as usize)
+        .find(|&i| before[i..i + B as usize] != after[i..i + B as usize])
+        .unwrap() as u64;
+    assert!(media(p).len() as u64 > b);
+    [b - B, b]
+}
+
+fn damage(p: &SimPlatform, at: u64) {
+    let i = at as usize;
+    let mut b = media(p)[i..i + B as usize].to_vec();
+    b[100] ^= 0x5a;
+    put(p, at, &b);
+}
+
+/// How many records of `generation` lie from the log's start on.
+fn walked(wal: &Log, generation: u64) -> usize {
+    let mut all = Vec::new();
+    wal.scan(0, |item| {
+        if let store_io_engine::ScanItem::Data { bytes, .. } = item {
+            all.extend_from_slice(bytes);
+        }
+        core::ops::ControlFlow::Continue(())
+    })
+    .unwrap();
+    let mut seen = Vec::new();
+    let mut one = chain(generation, &mut seen);
+    for block in all.chunks(B as usize) {
+        if one(0, block).is_none() {
+            break;
+        }
+    }
+    drop(one);
+    seen.len()
+}
+
+/// The records a caller who takes the documented steps ends up with: those
+/// of the next generation where there are any, else what `recover` gives
+/// once the generation in use is accepted.
+fn by_the_steps(wal: &Log) -> usize {
+    if wal.may_be_older() {
+        refused(wal.resume_at(0));
+        let newer = walked(wal, wal.generation().get() + 1);
+        if newer > 0 {
+            return newer;
+        }
+        wal.accept_older().unwrap();
+    }
+    let (r, seen) = recovered(wal);
+    r.unwrap();
+    seen.len()
+}
+
+fn records(wal: &Log, n: u8) {
+    let mut last = wal.generation().get() as u32;
+    for i in 0..n {
+        wal.append_durable(&frame(&mut last, &[i; 100])).unwrap();
+    }
+}
+
+/// The ways out of a doubt, the power cut at every step of them; then five
+/// records with receipts, and either copy of the header damaged. Whoever
+/// takes the documented steps has the five, and no number was given to two
+/// generations.
+#[test]
+fn test_a_second_lost_header_costs_nothing() {
+    let (mut cuts, mut half) = (0u32, 0u32);
+    for way in [
+        "recycle",
+        "accept, then recycle",
+        "accept, crash, then recycle",
+        "accept and recycle, cut in either",
+    ] {
+        for k in 1..80u64 {
+            let mut cut = false;
+            for (mode, block) in [
+                (CrashMode::KeepAll, 0),
+                (CrashMode::KeepAll, 1),
+                (CrashMode::LoseAll, 0),
+                (CrashMode::LoseAll, 1),
+            ] {
+                let at = format!("{way}, step {k}, {mode:?}, block {block}");
+                let p = lost(1, Lost::Damaged, false);
+                let blocks = header_blocks(&p);
+                let s = open(&p);
+                let mut wal = s.append_region("wal").unwrap();
+                let mut s = s;
+                let either = way == "accept and recycle, cut in either";
+                if way != "recycle" && !either {
+                    wal.accept_older().unwrap();
+                    assert_eq!(recovered(&wal).0.unwrap(), 0, "{at}");
+                }
+                if way == "accept, crash, then recycle" {
+                    drop(wal);
+                    crash_open(&p, s);
+                    s = open(&p);
+                    wal = s.append_region("wal").unwrap();
+                    assert!(!wal.may_be_older(), "{at}: accepted");
+                }
+                let steps = Arc::new(AtomicU64::new(0));
+                let count = Arc::clone(&steps);
+                p.with_world(|w| {
+                    w.set_step_probe(Some(Arc::new(move || {
+                        count.fetch_add(1, Ordering::SeqCst) + 1 == k
+                    })));
+                });
+                // Made and settled: cut between its two writes it is made,
+                // and its handle says that it is still in doubt.
+                let accepted = !either || wal.accept_older().is_ok();
+                let done = accepted && wal.recycle().is_ok_and(|w| !w.may_be_older());
+                cut |= steps.load(Ordering::SeqCst) >= k;
+                p.with_world(|w| w.set_step_probe(None));
+                std::mem::forget((s, wal));
+                p.with_world(|w| w.crash(&mode));
+
+                let s = open(&p);
+                let mut wal = s.append_region("wal").unwrap();
+                let now = wal.generation().get();
+                assert!(now == 3 || (now == 1 && !done), "{at}: {now}");
+                assert!(!done || !wal.may_be_older(), "{at}");
+                half += u32::from(now == 3 && wal.may_be_older());
+                if now == 1 {
+                    // As before: the caller recycles again.
+                    wal = wal.recycle().unwrap();
+                    assert_eq!(wal.generation().get(), 3, "{at}");
+                } else {
+                    assert_eq!(by_the_steps(&wal), 0, "{at}: old records");
+                }
+                records(&wal, 5);
+                drop(wal);
+                crash_open(&p, s);
+                damage(&p, blocks[block]);
+
+                let s = open(&p);
+                let wal = s.append_region("wal").unwrap();
+                let used = wal.generation().get();
+                assert_eq!(by_the_steps(&wal), 5, "{at}: records lost");
+                // And once more round: a number of its own, nothing in it.
+                let next = wal.recycle().unwrap();
+                let number = next.generation().get();
+                assert!(number > used, "{at}");
+                drop((wal, next));
+                crash_open(&p, s);
+                let s = open(&p);
+                let wal = s.append_region("wal").unwrap();
+                assert_eq!(recovered(&wal), (Ok(0), Vec::new()), "{at}: {number}");
+                cuts += 1;
+            }
+            if !cut {
+                break;
+            }
+        }
+    }
+    // Two header writes and their flushes, and the call left whole.
+    assert!(cuts >= 40 && half >= 16, "{cuts} cuts, {half} between");
+}
+
+/// An older generation accepted, appended to, then recycled: the lost
+/// one's records, of the same length, still lie behind the new ones and
+/// are not taken for theirs. The number stays left out over a growth, a
+/// reopen, a copy and an export.
+#[test]
+fn test_a_lost_number_is_never_given_out_again() {
+    for copied in ["no", "crashed", "copied", "exported"] {
+        let p = lost(1, Lost::Damaged, false);
+        let s = open(&p);
+        let wal = s.append_region("wal").unwrap();
+        wal.accept_older().unwrap();
+        recovered(&wal).0.unwrap();
+        records(&wal, 1);
+        wal.grow(2 * CAP).unwrap();
+        drop(wal);
+        if copied == "crashed" {
+            crash_open(&p, s);
+        } else {
+            drop(s);
+        }
+        let mut dir = Path::new(DIR);
+        let to = Path::new("/copy");
+        if copied == "exported" {
+            let s = Store::open_readonly(p.clone(), dir, opts()).unwrap();
+            let so = StoreSinkOptions::default().with_store(opts());
+            let mut sink = store_sink(p.clone(), to, so).unwrap();
+            assert!(s.export(&mut sink).unwrap().maybe_older.is_empty());
+            let i = &sink.restored()[0];
+            assert_eq!((i.maybe_older, i.next_used), (false, true));
+            dir = to;
+        }
+        if copied == "copied" {
+            let o = CopyOptions::default().with_store(opts());
+            let r = copy_store(p.clone(), dir, to, o).unwrap();
+            assert!(r.maybe_older.is_empty(), "settled");
+            dir = to;
+        }
+        let s = Store::open(p.clone(), dir, opts()).unwrap();
+        let wal = s.append_region("wal").unwrap();
+        assert!(!wal.may_be_older());
+        let old = wal;
+        let wal = old.recycle().unwrap();
+        drop(old);
+        assert_eq!(wal.generation().get(), 3, "copied {copied}");
+        assert_eq!(walked(&wal, 2), 0, "the first is overwritten");
+        records(&wal, 1);
+        drop(wal);
+        crash_open(&p, s);
+        let s = Store::open(p.clone(), dir, opts()).unwrap();
+        let wal = s.append_region("wal").unwrap();
+        assert_eq!(by_the_steps(&wal), 1, "copied {copied}");
+        // A settled one is recycled as any other: one on.
+        assert_eq!(wal.recycle().unwrap().generation().get(), 4);
+    }
+}
+
+/// A copy and an export of a store in doubt are refused, unless asked for;
+/// then the copy's region is in doubt as the source's is, a swap puts no
+/// other in its place, and the records are still found.
+#[test]
+fn test_a_copy_and_an_import_keep_the_doubt() {
+    let p = lost(1, Lost::Damaged, false);
+    let (from, to, back) = (Path::new(DIR), Path::new("/copy"), Path::new("/import"));
+    let o = CopyOptions::default().with_store(opts());
+    refused(copy_store(p.clone(), from, to, o.clone()));
+    let s = Store::open_readonly(p.clone(), from, opts()).unwrap();
+    refused(s.export(&mut NoSink).map_err(|e| e.error));
+    let e = ExportOptions::default().with_accept_older(true);
+    let so = StoreSinkOptions::default().with_store(opts());
+    let mut sink = store_sink(p.clone(), back, so).unwrap();
+    let r = s.export_with(&mut sink, e).unwrap();
+    assert_eq!(r.maybe_older, ["wal"]);
+    assert!(sink.restored()[0].maybe_older);
+    drop((sink, s));
+    let r = copy_store(p.clone(), from, to, o.with_accept_older(true)).unwrap();
+    assert_eq!(r.maybe_older, ["wal"]);
+    assert!(r.losses().is_empty(), "nothing is lost");
+    let r = swap_into(p.clone(), to, from, SwapOptions::default()).unwrap();
+    assert!(r.losses.is_empty());
+    for dir in [from, back] {
+        let s = Store::open(p.clone(), dir, opts()).unwrap();
+        let told = s.report().metadata.lost_header_writes.len();
+        assert_eq!(told, 1, "{dir:?}: the open's report");
+        let wal = s.append_region("wal").unwrap();
+        assert!(wal.may_be_older(), "{dir:?}");
+        refused(recovered(&wal).0);
+        assert_eq!(by_the_steps(&wal), 3, "{dir:?}: the records");
+        assert_eq!(wal.recycle().unwrap().generation().get(), 3);
+        drop((wal, s));
+        let s = Store::open(p.clone(), dir, opts()).unwrap();
+        assert!(!s.append_region("wal").unwrap().may_be_older());
+        assert!(s.report().metadata.lost_header_writes.is_empty());
+    }
+}
+
+/// The second of the two header writes refused before it reached the
+/// drive: the recycle is made, and still in doubt, so that nothing is
+/// written on the word of one copy.
+#[test]
+fn test_a_recycle_whose_second_write_is_refused_stays_in_doubt() {
+    for crashed in [false, true] {
+        for again in [true, false] {
+            a_recycle_half_made(crashed, again);
+        }
+    }
+}
+
+/// A header that says so itself beside an erased copy: one region, told once.
+#[test]
+fn test_a_region_in_doubt_twice_over_is_listed_once() {
+    let p = lost(1, Lost::Damaged, false);
+    let blocks = header_blocks(&p);
+    let s = open(&p);
+    let wal = s.append_region("wal").unwrap();
+    p.with_world(|w| {
+        let second = w.write_submits() + 2;
+        w.faults_mut().fail_submit = Some((second, 5));
+    });
+    assert!(wal.recycle().unwrap().may_be_older());
+    drop((wal, s));
+    put(&p, blocks[0], &vec![0; B as usize]);
+    let s = open(&p);
+    let wal = s.append_region("wal").unwrap();
+    assert!(wal.generation().get() == 3 && wal.may_be_older());
+    assert_eq!(s.report().metadata.lost_header_writes.len(), 1);
+}
+
+/// Recycled once `again`, as the documentation says, or accepted; with or
+/// without a crash first.
+fn a_recycle_half_made(crashed: bool, again: bool) {
+    let p = lost(1, Lost::Damaged, false);
+    let s = open(&p);
+    let wal = s.append_region("wal").unwrap();
+    p.with_world(|w| {
+        let second = w.write_submits() + 2;
+        w.faults_mut().fail_submit = Some((second, 5));
+    });
+    let next = wal.recycle().unwrap();
+    assert_eq!(next.generation().get(), 3);
+    assert!(next.may_be_older());
+    assert!(next.append(b"x").is_err());
+    refused(next.resume_at(0));
+    drop(wal);
+    let (mut s, mut next) = (s, next);
+    if crashed {
+        drop(next);
+        crash_open(&p, s);
+        s = open(&p);
+        next = s.append_region("wal").unwrap();
+        assert!(next.generation().get() == 3 && next.may_be_older());
+    }
+    let next = if again {
+        let new = next.recycle().unwrap();
+        assert_eq!(new.generation().get(), 5);
+        new
+    } else {
+        next.accept_older().unwrap();
+        next
+    };
+    assert!(!next.may_be_older());
+    assert_eq!(recovered(&next), (Ok(0), Vec::new()));
+    records(&next, 2);
+    drop(next);
+    crash_open(&p, s);
+    let s = open(&p);
+    let wal = s.append_region("wal").unwrap();
+    assert!(!wal.may_be_older());
+    assert_eq!(by_the_steps(&wal), 2);
 }

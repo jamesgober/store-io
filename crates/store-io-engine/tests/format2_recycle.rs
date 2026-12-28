@@ -72,8 +72,8 @@ fn test_recycle_moves_the_region_generation_on() {
     audit(&p);
 }
 
-/// A log whose newest header copy is damaged is listed by a copy of it: the
-/// copy's own header is new and cannot say so.
+/// A log whose newest header copy is damaged is refused by a copy, and
+/// copied and listed where that is asked for.
 #[test]
 fn test_a_log_with_a_damaged_header_copy_is_listed_in_a_copy() {
     let p = fresh(1090);
@@ -87,7 +87,15 @@ fn test_a_log_with_a_damaged_header_copy_is_listed_in_a_copy() {
     put(&p, BASE + B, &b);
     let to = std::path::Path::new("/copy");
     let o = store_io_engine::CopyOptions::default().with_store(opts());
-    let r = store_io_engine::copy_store(p, std::path::Path::new(DIR), to, o).unwrap();
+    let from = std::path::Path::new(DIR);
+    let e = store_io_engine::copy_store(p.clone(), from, to, o.clone()).unwrap_err();
+    assert_eq!(cause(&e), Some(NotWrittenCause::MayBeOlder));
+    assert!(
+        matches!(&e, Error::NotWritten { ctx, .. } if ctx.region.is_some()),
+        "which one: {e:?}"
+    );
+    let o = o.with_accept_older(true);
+    let r = store_io_engine::copy_store(p, from, to, o).unwrap();
     assert_eq!(r.regions, 1);
     assert_eq!(r.maybe_older, ["log"]);
 }
@@ -302,14 +310,15 @@ fn test_recycle_counts_the_region_generation_and_keeps_the_fill() {
     let pages = s.page_region("pages").unwrap();
     assert_eq!(pages.generation().get(), 5);
     // Its other header copy is blank though the pair is at its ninth: a
-    // newer generation may be lost, whose number is left out.
+    // newer generation may be lost, whose number is left out, and both
+    // copies are written.
     assert!(pages.may_be_older());
     let next = pages.recycle().unwrap();
     assert_eq!(next.generation().get(), 7);
     drop((pages, next));
     drop(s);
     let h = header_of(&p, 0, [BASE, BASE + B]).unwrap();
-    assert_eq!((h.header.region_generation, h.slot_generation), (7, 10));
+    assert_eq!((h.header.region_generation, h.slot_generation), (7, 11));
     assert_eq!(
         (h.header.fill, h.header.fill_key),
         (FillPattern::KeyedV1, [3; 16])

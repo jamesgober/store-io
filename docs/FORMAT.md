@@ -450,7 +450,7 @@ A 64-byte fixed part, then the extents (append and page regions), the slot objec
 | 9 | 1 | u8 | `state` | `1` Ready, `2` Released (written by release; forensic) |
 | 10 | 1 | u8 | `fill` | `0` zeros, `1` keyed pattern version 1 (section 12) |
 | 11 | 1 | u8 | `flags` | Must-understand flags; must equal the entry's |
-| 12 | 1 | u8 | `compat_flags` | May-ignore flags: none is defined; kept on every rewrite |
+| 12 | 1 | u8 | `compat_flags` | May-ignore flags: `0x01` older and `0x02` next used, append and page regions (below); any other is kept on every rewrite |
 | 13 | 1 | u8 | `log2_block` | The region's data block: `log2(B)`, or `9` for an append region with 512-byte blocks |
 | 14 | 2 | u16 | `extent_count` | Extents listed: the entry's `extent_count`, or one more after a crash inside a growth beyond capacity (never more for a slot region) |
 | 16 | 8 | u64 | `region_generation` | The region's generation: `1` at provisioning (a region `copy_store` recreates keeps its source's); one more at each recycle |
@@ -493,12 +493,28 @@ The header pair's slot generation counts every header write. The region's genera
 |---|---|---|
 | Provisioning | slot A, slot generation 1, Ready; one extent (none for a slot region). A shadow region: slots A and B, generations 1 and 2, the same first root, slot A's flagged a twin (section 22) | 1 (or the copied region's) |
 | Growth beyond capacity (not a shadow region) | the entry's extents and the new one | unchanged |
-| Recycle | Ready, the entry's extents only | + 1 |
+| Recycle | Ready, the entry's extents only | + 1 (+ 2 where the next number is left out: below) |
 | Slot commit | the same fixed part with the new `object_len`, then the object | unchanged |
 | Shadow commit or accepted rollback | the same fixed part with the new `object_len`, the extent, then the new root (section 22) | unchanged |
 | Release | Released, the entry's extents only (a shadow region's root kept) | unchanged |
 
 Every rewrite keeps `fill`, `fill_key`, `flags`, `compat_flags` and `log2_block` as they were, and lists only the entry's committed extents (dropping an extra one a header may list), except a growth beyond capacity's own write, which adds its extent.
+
+### A lost generation
+
+An append or page region's records carry its generation, and a header lost to damage must not make a later one hide them. Two `compat_flags` bits of these regions say what is known (0.9 and later write them; an earlier release ignores and keeps them, and nothing in the store depends on them):
+
+| Bit | Name | Meaning |
+|---|---|---|
+| `0x01` | older | A generation newer than `region_generation` may have been lost to sight, and that is not settled: the open reports the region in doubt whatever the pair's other slot shows |
+| `0x02` | next used | The number `region_generation + 1` may have been a lost generation's, records of which may still lie in the data area |
+
+The open holds an append or page region in doubt when the pair's other slot may have held a newer header (section 6), or when the header in use has the bit *older*. Settling it:
+
+- **Accepting** the generation in use writes the same header over the slot in doubt, *older* cleared and *next used* set.
+- **Recycling** a region in doubt, or one with *next used* set, leaves the next number out and writes **both** slots, one after the other, each durable before the next step: first a header with `region_generation + 2` and *older* set, then the same with neither bit. A cut between the two leaves the new generation in doubt.
+
+So the two slots of a region that is not in doubt never hold generations more than one apart, and a lost generation's number is always the one after the header in use. `copy_store` and an export keep both bits (as the source is judged, for *older*), since they copy the data area with whatever lies in it.
 
 ### Slot objects
 
@@ -797,7 +813,7 @@ Source: [`crates/store-io-engine/src/footprint.rs`](../crates/store-io-engine/sr
 | `flags` | Volume record, offset 56 | Must be `0`: non-zero is `Unsupported(FormatVersion)`. |
 | Payload lengths | Every payload | Exact. The volume record's is 64 bytes, and a longer one is a newer layout (`Unsupported(FormatVersion)`). A page's follows from `count` (otherwise the page is Lost), a region header's from `extent_count` or `object_len` (otherwise the region is unavailable). An entry is 96 bytes; a different size is a new `format_major`. |
 | `flags` | Entry, offset 6; region header, offset 11 | Must-understand. Known: `0x01` unwritten, `0x02` capped. An unknown bit makes the entry fail its checks, or the header fail to decode: that region is unavailable, never the store. An entry with an unknown bit is never changed by a writer. |
-| `compat_flags` | Entry, offset 7; region header, offset 12 | May-ignore. No bit is defined; kept byte for byte on every rewrite. |
+| `compat_flags` | Entry, offset 7; region header, offset 12 | May-ignore. In the header of an append or page region: `0x01` older, `0x02` next used (section 9). No other bit is defined, and none in an entry; an unknown one is kept byte for byte on every rewrite. |
 | `kind`, `state`, `fill` | Entries, region headers | Undefined values fail the entry checks or the header's decoding (that region unavailable). A new fill pattern gets a new `fill` value; version 1 never changes. Kind `4` (shadow, section 22) was added in a 0.6 release without a new `format_major`: an earlier reader finds such a region unavailable and the rest of the store usable. |
 
 Source: [`crates/store-io-format/src/slot.rs`](../crates/store-io-format/src/slot.rs) (`KNOWN_INCOMPAT`, `KNOWN_RO_COMPAT`, `SlotInfo::writable`), [`crates/store-io-format/src/meta2.rs`](../crates/store-io-format/src/meta2.rs) (`KNOWN_FLAGS`), [`crates/store-io-engine/src/v2.rs`](../crates/store-io-engine/src/v2.rs) (`decode_volume`, `open_metadata`), [`crates/store-io-engine/src/slots.rs`](../crates/store-io-engine/src/slots.rs) (`plan_next`)
@@ -1746,6 +1762,8 @@ Integers are little-endian. The record is, in order:
 | 2 (`0x0004`) | full copy | A region of a stale page, copied over its whole capacity (an extra extent its header lists and that is safe to read included, so `data_size` can be larger than the source's entry says); never a slot |
 | 3 (`0x0008`) | superseded | Its bytes may be another region's: possibly superseded (section 15), or on a page that is Unconfirmed or possibly accepted while another page is one of those or Lost |
 | 4 (`0x0010`) | object | A slot with a committed object, an empty one included (clear: none committed); only on a slot |
+| 5 (`0x0020`) | older | The region may be an older generation than its last (section 9's bit of that name, as the source was judged); never on a slot. 0.9 and later; an earlier release refuses the record |
+| 6 (`0x0040`) | next used | The number after `generation` may have been a lost generation's (section 9); never on a slot. 0.9 and later; an earlier release refuses the record |
 
 The record is followed by its span CRCs: one u32 CRC-32C per 1 MiB (2^20 bytes) of its data file, in order, the last covering what is left: `ceil(stream_len / 2^20)` of them, none for an empty file. A reader checks each span of a data file against its CRC as it reads it, whatever its read sizes.
 

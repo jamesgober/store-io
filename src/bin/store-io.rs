@@ -3,7 +3,8 @@
 //! ```text
 //! store-io probe <dir>    what store-io learns about the device under <dir>
 //! store-io info <store>   a store's device report, regions and space (read-only)
-//! store-io copy [--override-refusal] [--accept-stale-pages] <old> <new>
+//! store-io copy [--override-refusal] [--accept-stale-pages] [--accept-older]
+//!               <old> <new>
 //!                         copy a store into a new format-2 store
 //! store-io verify <old> <new>
 //!                         compare a copy with the store it was made from
@@ -18,7 +19,8 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   store-io probe <dir>    show the evidence and durability class of <dir>'s device
   store-io info <store>   show a store's report, regions and space (read-only)
-  store-io copy [--override-refusal] [--accept-stale-pages] <old> <new>
+  store-io copy [--override-refusal] [--accept-stale-pages] [--accept-older]
+                <old> <new>
                           copy the store in <old> into a new format-2 store in <new>
                           (<old> is never written; <new> must hold no store);
                           --override-refusal creates the copy even on a device
@@ -28,6 +30,10 @@ const USAGE: &str = "usage:
                           damaged (frozen, or with unavailable regions) as far
                           as it can, and lists what it left out or could not
                           verify;
+                          --accept-older copies a store with a log or page
+                          region that may be an older generation than its last
+                          (refused without it) as it is: the copy's is in
+                          doubt too;
                           any copy lists the slots that may hold an older
                           version than the last one committed;
                           exit status 3, the copy made, when it lists anything
@@ -228,6 +234,7 @@ fn info(path: &str) -> Result<(), store_io::Error> {
 struct CopyFlags {
     override_refusal: bool,
     accept_stale_pages: bool,
+    accept_older: bool,
 }
 
 /// `copy`'s arguments: each flag at most once, in any order, before the
@@ -239,6 +246,7 @@ fn copy_args<'a>(args: &[&'a str]) -> Option<(&'a str, &'a str, CopyFlags)> {
         let set = match a {
             "--override-refusal" => &mut flags.override_refusal,
             "--accept-stale-pages" => &mut flags.accept_stale_pages,
+            "--accept-older" => &mut flags.accept_older,
             _ => return None,
         };
         if *set {
@@ -260,6 +268,7 @@ fn copy(from: &str, to: &str, flags: CopyFlags) -> Result<bool, store_io::Error>
     let mut opts = store_io::CopyOptions::default();
     opts.store.trust.override_refusal = flags.override_refusal;
     opts.accept_stale_pages = flags.accept_stale_pages;
+    opts.accept_older = flags.accept_older;
     let r = store_io::copy_store(from, to, opts)?;
     out!(
         "copied {} regions, {} bytes, from format {} to format 2{}",

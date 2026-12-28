@@ -290,10 +290,18 @@ where
     /// region, rewrites the region header with the next generation, makes it
     /// durable, and returns a handle to the new generation with its append
     /// position at 0. No other I/O: the old bytes stay on disk, so records
-    /// must carry their generation. Where a newer generation may have been
-    /// lost ([`Self::may_be_older`]) its number is left out: the new one is
-    /// two on. Every handle, ticket and position of the
-    /// old generation is refused from then on (`StaleGeneration`).
+    /// must carry their generation. Every handle, ticket and position of the
+    /// old generation is refused from then on (`StaleGeneration`). **If this
+    /// region [may be older](Self::may_be_older), ask the new handle the
+    /// same:** `Ok` with a handle that still says so is a recycle half made.
+    /// It refuses appends; call this again on it.
+    ///
+    /// Where a newer generation may have been lost ([`Self::may_be_older`]),
+    /// and once after [`Self::accept_older`], its number is left out: the
+    /// new one is two on, and both copies of the header are written, one
+    /// after the other. Half made is one whose second write the system
+    /// refused before the device had it: nothing of the new generation was
+    /// written yet, so recycling once more loses nothing.
     ///
     /// Must not be called from inside this region's own scan visitor, nor by
     /// a thread whose own [`crate::Submitter`] has operations on this region
@@ -632,7 +640,11 @@ where
     /// nothing shows that it was the older one. The region's bytes are not
     /// in doubt, only which of them count. While it says so,
     /// [`Self::recover`], [`Self::resume_at`] and [`Self::grow`] are refused
-    /// `NotWritten(MayBeOlder)`; [`Self::recover`] says what to do.
+    /// `NotWritten(MayBeOlder)`, and so is a copy or an export of the store
+    /// unless its options accept it
+    /// ([`CopyOptions::accept_older`](crate::CopyOptions::accept_older): the
+    /// copy's region is then in doubt too); [`Self::recover`] says what to
+    /// do.
     ///
     /// An ordinary power cut in a recycle or a growth does not look so: the
     /// header of a region of up to 20 extents (its first, and one for each
@@ -640,10 +652,15 @@ where
     /// where the drive wrote the block in part. False again once a
     /// [`Self::recycle`] or [`Self::accept_older`] wrote that copy.
     ///
-    /// Two losses it cannot see: a header write that never reached the
+    /// Three losses it cannot see: a header write that never reached the
     /// medium though the drive said so, the copies before it still whole;
-    /// and a region's very first recycle whose block reads back as zeros,
-    /// the same as a region never recycled.
+    /// a region's very first recycle whose block reads back as zeros, the
+    /// same as a region never recycled; and, after a crash, damage to the
+    /// newest copy of a page of the region table: a log that grew is then
+    /// short again, and its records past the old size out of reach, or a
+    /// region made since is missing. Only the open's report shows that one:
+    /// `damaged_slots`, as `InFlight`, and `healed`, of that one open. Look
+    /// at it before you write.
     #[must_use]
     pub fn may_be_older(&self) -> bool {
         self.state.maybe_older.load(Ordering::Acquire)
@@ -904,6 +921,11 @@ where
         if pos.generation != self.state.generation {
             return Err(not_written(NotWrittenCause::StaleGeneration, c));
         }
+        // A page marked with a newer generation looks empty to a caller
+        // that has this one.
+        if self.may_be_older() {
+            return Err(not_written(NotWrittenCause::MayBeOlder, c));
+        }
         if len == 0 {
             return Err(not_written(NotWrittenCause::Empty, c));
         }
@@ -939,8 +961,12 @@ where
 
     /// Whether a newer generation of this region than the one in use may
     /// have been lost to sight, as [`AppendRegion::may_be_older`] says of a
-    /// log. Reads and writes go on; [`Self::grow`] is refused
-    /// `NotWritten(MayBeOlder)`.
+    /// log. Reads go on. Every write, and [`Self::grow`], is refused
+    /// `NotWritten(MayBeOlder)`: a page marked with the newer generation
+    /// looks empty to a caller that has this one, and would be written
+    /// over. Look for pages marked one on; then [`Self::recycle`], once
+    /// what you need of them is durable elsewhere, or, where there are none,
+    /// [`Self::accept_older`].
     #[must_use]
     pub fn may_be_older(&self) -> bool {
         self.state.maybe_older.load(Ordering::Acquire)

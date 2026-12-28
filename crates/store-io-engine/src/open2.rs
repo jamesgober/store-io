@@ -12,7 +12,7 @@ use store_io_core::id::{Generation, RegionId, VolumeId};
 use store_io_format::footprint::{check_region, footprint_len};
 use store_io_format::judge::Standing;
 use store_io_format::meta::{MetaError, RegionKind};
-use store_io_format::meta2::{Entry2, EntryLimits, decode_region_header};
+use store_io_format::meta2::{COMPAT_OLDER, Entry2, EntryLimits, decode_region_header};
 use store_io_format::shadow::{self, Loss, RollbackCause, ShadowEntry};
 use store_io_format::slot::FORMAT_2;
 use store_io_platform::Queue;
@@ -486,7 +486,8 @@ pub(crate) fn check_regions<Q: Queue>(
                 let doubt = c.header.doubt();
                 c.maybe_older = doubt.any();
                 let told = report.clean_close || entry.kind != RegionKind::Slot;
-                if doubt.newer || (doubt.damaged && told) || doubt.erased {
+                let listed = doubt.newer || (doubt.damaged && told) || doubt.erased;
+                if listed {
                     pushed(
                         &mut report.lost_header_writes,
                         RegionId::from_raw(id),
@@ -516,6 +517,21 @@ pub(crate) fn check_regions<Q: Queue>(
                         c.extra = view.extents().nth(committed);
                     }
                     c.decoded = Some((view.header.region_generation, info.writable()));
+                    // What the header itself says: a doubt a copy carried
+                    // across, or a recycle that was to settle one cut
+                    // between its two writes.
+                    if matches!(entry.kind, RegionKind::Append | RegionKind::Page)
+                        && view.header.compat_flags & COMPAT_OLDER != 0
+                    {
+                        c.maybe_older = true;
+                        if !listed {
+                            pushed(
+                                &mut report.lost_header_writes,
+                                RegionId::from_raw(id),
+                                &mut truncated,
+                            );
+                        }
+                    }
                     c.small = view.header.log2_block == 9;
                     c.outcome = check_region(id, &entry, &view, &lim, &mut scratch)
                         .map(|fp| scratch[..fp.ranges].to_vec())

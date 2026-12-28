@@ -61,11 +61,17 @@
 //!    another file's unsynced writes durable on this kernel and file
 //!    system. The outcomes are printed as a table, never asserted.
 //!
+//! On Windows the same phases run on NTFS, by the workflow "NTFS on a logged
+//! disk": Windows mounts a disk of ours over iSCSI (`logdisk/`), which keeps
+//! such a log, and in it also when its cache took a write, and then becomes
+//! each state, so that NTFS recovers its own
+//! journal. What marks the log and mounts a state is in the module `stack`.
+//!
 //! The phases are `#[ignore]`d: they make sense only inside that job. The
 //! log reader, the subset generator and the probe's outcomes are
 //! unit-tested here.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -76,9 +82,8 @@
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use store_io::submit::{Done, SubmitterConfig, WriteMode};
 use store_io::{
@@ -95,6 +100,12 @@ const FLUSH: u64 = 1 << 0;
 const FUA: u64 = 1 << 1;
 const DISCARD: u64 = 1 << 2;
 const MARK: u64 = 1 << 3;
+/// Only in the log of `logdisk/`: a write the cache took here, durable where
+/// it is logged again.
+const HELD: u64 = 1 << 16;
+/// Only there: a flush that left writes in the cache, which had no answer
+/// yet when it was sent.
+const LEFT: u64 = 1 << 17;
 
 /// One logged event, in the order the device completed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,7 +125,7 @@ struct Entry {
 /// header sector followed, for a write, by its data.
 fn read_log(log: &std::fs::File) -> Vec<Entry> {
     let mut sup = [0u8; 28];
-    log.read_exact_at(&mut sup, 0).unwrap();
+    stack::read_at(log, &mut sup, 0);
     let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
     assert_eq!(u64_at(&sup, 0), MAGIC, "not a dm-log-writes log");
     assert_eq!(u64_at(&sup, 8), 1, "log version");
@@ -125,7 +136,7 @@ fn read_log(log: &std::fs::File) -> Vec<Entry> {
     let mut pos = ss;
     let mut head = vec![0u8; ss as usize];
     for _ in 0..n {
-        log.read_exact_at(&mut head, pos).unwrap();
+        stack::read_at(log, &mut head, pos);
         let sector = u64_at(&head, 0);
         let sectors = u64_at(&head, 8);
         let flags = u64_at(&head, 16);
@@ -153,16 +164,287 @@ fn read_log(log: &std::fs::File) -> Vec<Entry> {
 }
 
 /// Applies one entry to the device image: a write's data, a discard as
-/// zeroes (what a discarding device may return), nothing for the rest.
+/// zeroes (what a discarding device may return), nothing for the rest (a
+/// write only held in a cache among it).
 fn apply(log: &std::fs::File, image: &std::fs::File, e: &Entry) {
-    if e.len == 0 {
+    if e.len == 0 || e.flags & HELD != 0 {
         return;
     }
     let mut buf = vec![0u8; e.len as usize];
     if e.flags & DISCARD == 0 {
-        log.read_exact_at(&mut buf, e.data).unwrap();
+        stack::read_at(log, &mut buf, e.data);
     }
-    image.write_all_at(&buf, e.at).unwrap();
+    stack::write_at(image, &buf, e.at);
+}
+
+// ----- the system: the log's marks, and a state of the device mounted -------------
+
+/// A state of the device to mount.
+#[derive(Clone, Copy)]
+struct State<'a> {
+    log: &'a std::fs::File,
+    log_path: &'a Path,
+    /// The device rebuilt so far, never mounted itself.
+    base: &'a Path,
+    /// Writes of the log that this state holds besides.
+    extra: &'a [&'a Entry],
+    fs: &'a str,
+    mnt: &'a Path,
+    work: &'a Path,
+    /// Its file's name, where it has one.
+    name: &'a str,
+}
+
+#[cfg(target_os = "linux")]
+mod stack {
+    use super::{Entry, State, apply};
+    use std::os::unix::fs::FileExt as _;
+    use std::path::Path;
+    use std::process::Command;
+
+    pub fn read_at(f: &std::fs::File, to: &mut [u8], at: u64) {
+        f.read_exact_at(to, at).unwrap();
+    }
+
+    pub fn write_at(f: &std::fs::File, data: &[u8], at: u64) {
+        f.write_all_at(data, at).unwrap();
+    }
+
+    /// Marks the log of the `log-writes` target `dm`.
+    pub fn mark(dm: &str, mark: &str) {
+        let ok = Command::new("sudo")
+            .args(["dmsetup", "message", dm, "0", "mark", mark])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "could not mark the log");
+    }
+
+    pub fn sync_dir(dir: &Path) {
+        std::fs::File::open(dir).unwrap().sync_all().unwrap();
+    }
+
+    pub fn system() -> String {
+        std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .map_or_else(|_| "Linux".to_owned(), |k| format!("Linux {}", k.trim()))
+    }
+
+    /// Unmounts, retrying while the kernel is still letting go of the file
+    /// system (io_uring releases registered files from a work queue).
+    fn umount(mnt: &Path) {
+        for _ in 0..100 {
+            if Command::new("sudo")
+                .arg("umount")
+                .arg(mnt)
+                .status()
+                .unwrap()
+                .success()
+            {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("could not unmount {}", mnt.display());
+    }
+
+    /// Mounts a copy of the state, as after a crash (a fresh file each
+    /// time, so no loop device can hold a stale one), and runs `check` on
+    /// it. The copy of a state that fails is kept for the job to upload.
+    pub fn with_state(
+        s: &State<'_>,
+        check: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let path = s.work.join(format!("{}.img", s.name));
+        // Written out first: `cp` asks where the holes are.
+        std::fs::File::open(s.base).unwrap().sync_data().unwrap();
+        let copied = Command::new("cp")
+            .arg("--sparse=always")
+            .args([s.base, &path])
+            .output()
+            .unwrap();
+        assert!(
+            copied.status.success(),
+            "cp: {}",
+            String::from_utf8_lossy(&copied.stderr)
+        );
+        let copy = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        s.extra.iter().for_each(|e: &&Entry| apply(s.log, &copy, e));
+        drop(copy);
+        let _unread = s.log_path;
+        let mounted = Command::new("sudo")
+            .args(["mount", "-o"])
+            .arg(if s.fs == "xfs" { "loop,nouuid" } else { "loop" })
+            .args([&path, s.mnt])
+            .output()
+            .unwrap();
+        let checked = if mounted.status.success() {
+            let c = check(s.mnt);
+            umount(s.mnt);
+            c
+        } else {
+            Err(format!(
+                "the file system does not mount: {}",
+                String::from_utf8_lossy(&mounted.stderr).trim()
+            ))
+        };
+        if checked.is_ok() {
+            std::fs::remove_file(&path).unwrap();
+        } else {
+            eprintln!("kept the failing state as {}", path.display());
+        }
+        checked
+    }
+}
+
+#[cfg(windows)]
+mod stack {
+    use super::State;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpStream;
+    use std::os::windows::fs::{FileExt as _, OpenOptionsExt as _};
+    use std::path::Path;
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    pub fn read_at(f: &std::fs::File, to: &mut [u8], at: u64) {
+        let mut done = 0;
+        while done < to.len() {
+            let n = f.seek_read(&mut to[done..], at + done as u64).unwrap();
+            assert!(n > 0, "the file ends at {}", at + done as u64);
+            done += n;
+        }
+    }
+
+    pub fn write_at(f: &std::fs::File, data: &[u8], at: u64) {
+        let mut done = 0;
+        while done < data.len() {
+            done += f.seek_write(&data[done..], at + done as u64).unwrap();
+        }
+    }
+
+    /// Gives the disk's program, at `control`, an order; its answer.
+    fn order(control: &str, line: &str) -> String {
+        let mut to = TcpStream::connect(control).unwrap();
+        writeln!(to, "{line}").unwrap();
+        let mut said = String::new();
+        BufReader::new(to).read_line(&mut said).unwrap();
+        said.trim_end().to_owned()
+    }
+
+    pub fn mark(control: &str, mark: &str) {
+        assert_eq!(order(control, &format!("mark {mark}")), "marked");
+    }
+
+    pub fn sync_dir(dir: &Path) {
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)
+            .unwrap()
+            .sync_all()
+            .unwrap();
+    }
+
+    pub fn system() -> String {
+        "Windows".to_owned()
+    }
+
+    /// One PowerShell for every order: starting one takes longer than a
+    /// state does.
+    struct Shell {
+        _child: Child,
+        to: ChildStdin,
+        from: BufReader<ChildStdout>,
+    }
+
+    static SHELL: Mutex<Option<Shell>> = Mutex::new(None);
+
+    fn run(command: &str) -> Result<(), String> {
+        let mut shell = SHELL.lock().unwrap_or_else(PoisonError::into_inner);
+        let shell = shell.get_or_insert_with(|| {
+            let mut child = Command::new("powershell")
+                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            Shell {
+                to: child.stdin.take().unwrap(),
+                from: BufReader::new(child.stdout.take().unwrap()),
+                _child: child,
+            }
+        });
+        writeln!(
+            shell.to,
+            "try {{ {command} -ErrorAction Stop | Out-Null; 'did it' }} catch {{ \"failed: $_\" }}"
+        )
+        .unwrap();
+        shell.to.flush().unwrap();
+        loop {
+            let mut said = String::new();
+            assert!(
+                shell.from.read_line(&mut said).unwrap() > 0,
+                "PowerShell ended"
+            );
+            let said = said.trim();
+            if said.ends_with("did it") {
+                return Ok(());
+            }
+            if let Some(at) = said.find("failed: ") {
+                return Err(said[at..].to_owned());
+            }
+        }
+    }
+
+    /// Sets the disk on or off line, tried again while Windows has it busy.
+    fn offline(off: bool) {
+        let disk: u32 = std::env::var("STORE_IO_CRASH_DISK")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while let Err(why) = run(&format!("Set-Disk -Number {disk} -IsOffline ${off}")) {
+            assert!(Instant::now() < end, "disk {disk}, offline {off}: {why}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The disk becomes the state while it is offline, so that Windows
+    /// keeps nothing of the last one; back online, NTFS finds a disk whose
+    /// power was cut.
+    pub fn with_state(
+        s: &State<'_>,
+        check: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _unread = (s.log, s.fs, s.work, s.name);
+        let control = std::env::var("STORE_IO_CRASH_DM").unwrap();
+        offline(true);
+        let base = s.base.display();
+        assert_eq!(order(&control, &format!("show {base}")), "shown");
+        for e in s.extra {
+            let log = s.log_path.display();
+            let put = format!("put {} {} {} {log}", e.at, e.len, e.data);
+            assert_eq!(order(&control, &put), "put");
+        }
+        offline(false);
+        let end = Instant::now() + Duration::from_secs(20);
+        while let Err(e) = std::fs::read_dir(s.mnt) {
+            if Instant::now() > end {
+                return Err(format!("the file system does not mount: {e}"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let checked = check(s.mnt);
+        // Asked nothing: what was checked came from somewhere else.
+        let counts = order(&control, "counts");
+        assert!(
+            !counts.contains("reads: 0,"),
+            "the disk was not read: {counts}"
+        );
+        checked
+    }
 }
 
 // ----- the workload ------------------------------------------------------------
@@ -193,9 +475,10 @@ fn opts() -> StoreOptions {
 /// Logs acknowledgements, each followed by a mark naming it.
 struct Acks {
     file: std::fs::File,
-    /// The log-writes target to mark; `None` for a dry run off the CI job.
+    /// What keeps the log to mark; `None` for a dry run off the CI job.
     dm: Option<String>,
     n: u64,
+    began: std::time::Instant,
 }
 
 impl Acks {
@@ -206,15 +489,11 @@ impl Acks {
     fn note(&mut self, what: &str) {
         let mark = format!("a{}", self.n);
         self.n += 1;
-        writeln!(self.file, "{mark} {what}").unwrap();
+        let ms = self.began.elapsed().as_millis();
+        writeln!(self.file, "{mark} {what} @{ms}").unwrap();
         self.file.sync_all().unwrap();
         if let Some(dm) = &self.dm {
-            let ok = Command::new("sudo")
-                .args(["dmsetup", "message", dm, "0", "mark", &mark])
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "could not mark the log");
+            stack::mark(dm, &mark);
         }
     }
 }
@@ -235,6 +514,7 @@ fn workload(dir: &Path, acks_path: &Path, dm: Option<String>) {
         file: std::fs::File::create(acks_path).unwrap(),
         dm,
         n: 0,
+        began: std::time::Instant::now(),
     };
     let store = Store::create(dir, opts()).unwrap();
     let wal = store.provision_append_region("wal", 8 << 20).unwrap();
@@ -379,6 +659,71 @@ fn workload(dir: &Path, acks_path: &Path, dm: Option<String>) {
     store.release_unavailable(unavailable[0].id).unwrap();
     acks.note("region loose gone");
     drop(store);
+    eprintln!("{} acknowledgements and attempts marked", acks.n);
+}
+
+#[test]
+#[ignore = "run by the NTFS workflow"]
+fn crash_phase_full_write() {
+    full_workload(
+        &env_path("STORE_IO_CRASH_DIR"),
+        &env_path("STORE_IO_CRASH_ACKS"),
+        std::env::var("STORE_IO_CRASH_DM").ok(),
+    );
+}
+
+/// A store that has its full length, written and flushed, before the first
+/// record: nothing of it grows after that, while files are made and renamed
+/// beside it. What a file system's journal can lose of such a store.
+fn full_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
+    let mut acks = Acks {
+        file: std::fs::File::create(acks_path).unwrap(),
+        dm,
+        n: 0,
+        began: std::time::Instant::now(),
+    };
+    let beside = root.join("beside");
+    std::fs::create_dir(&beside).unwrap();
+    let store = Store::create(root.join("store"), opts()).unwrap();
+    let wal = store.provision_append_region("wal", 8 << 20).unwrap();
+    let pages = store.provision_page_region("pages", 4 << 20).unwrap();
+    let slot = store.provision_slot("manifest").unwrap();
+    let container = root.join("store").join(store_io::CONTAINER);
+    let len = || std::fs::metadata(&container).unwrap().len();
+    let full = len();
+    acks.note("created");
+    let mut made = 0;
+    let mut busy = || {
+        let new = beside.join("new");
+        let mut f = std::fs::File::create(&new).unwrap();
+        std::io::Write::write_all(&mut f, &[1; 5000]).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        std::fs::rename(&new, beside.join(format!("file-{made}"))).unwrap();
+        made += 1;
+    };
+    let mut i = 0;
+    // Longer than NTFS leaves between two checkpoints.
+    for round in 0..12u64 {
+        for _ in 0..4 {
+            busy();
+            let (pos, _r) = wal.append_durable(&record(i)).unwrap();
+            acks.note(&format!("append {i} {}", pos.offset()));
+            i += 1;
+        }
+        busy();
+        let (offset, seed) = (round * RECORD as u64, 10_000 + round);
+        pages
+            .write_durable(pages.pos(offset).unwrap(), &record(seed))
+            .unwrap();
+        acks.note(&format!("page {offset} {seed}"));
+        busy();
+        acks.note(&format!("slot-try {round}"));
+        slot.commit(&round.to_le_bytes()).unwrap();
+        acks.note(&format!("slot {round}"));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    assert_eq!(len(), full, "the container kept its length");
     eprintln!("{} acknowledgements and attempts marked", acks.n);
 }
 
@@ -607,6 +952,7 @@ fn files_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
         file: std::fs::File::create(acks_path).unwrap(),
         dm,
         n: 0,
+        began: std::time::Instant::now(),
     };
     let at = |name: &str| root.join(name);
     let source = make_source(&at("a"));
@@ -657,7 +1003,7 @@ fn files_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
 
     // The sink syncs its directory, not the name that directory has.
     std::fs::create_dir(at("exported")).unwrap();
-    sync_dir(root);
+    stack::sync_dir(root);
     acks.note("export-try exported");
     {
         let store = Store::open_readonly_with(at("a"), small_opts()).unwrap();
@@ -729,6 +1075,123 @@ fn files_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
     eprintln!("{} acknowledgements and attempts marked", acks.n);
 }
 
+/// The files of the second workload.
+const FILES: [&str; 4] = ["one", "two", "three", "four"];
+
+/// States found between the two steps of a rename over a file, as NTFS makes
+/// it, and finished by the library: of files, and of a swap.
+static FINISHED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// The bytes of each of [`FILES`]; none for no such file.
+type Found = BTreeMap<&'static str, Option<Vec<u8>>>;
+
+/// The files of the [`Directory`] in `dir` as a user finds them after the
+/// restart. The open gives a file cut between the steps of its rename its
+/// name back; a reader for whom it cannot finds the same.
+fn read_files(dir: &Path) -> Result<Found, String> {
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| format!("its directory: {e}"))?
+        .flatten()
+        .map(|n| n.file_name().to_string_lossy().into_owned())
+        .collect();
+    let has = |n: &str| names.iter().any(|x| x == n);
+    // The new version under its other name, and nothing under its own.
+    let cut: Vec<(&str, &String)> = FILES
+        .into_iter()
+        .filter(|n| !has(n))
+        .filter_map(|n| {
+            let ready = names.iter().find(|x| x.starts_with(&format!("{n}.new")));
+            Some((n, ready?))
+        })
+        .collect();
+    let read = || {
+        let trust = Trust::default().with_override_refusal(true);
+        let opened = Directory::open_with(dir, DirectoryOptions::default().with_trust(trust))
+            .map_err(|e| format!("its directory: {e}"))?;
+        let one = |name| match opened.read(name) {
+            Ok(b) => Ok((name, Some(b))),
+            Err(Error::NotFound { .. }) => Ok((name, None)),
+            Err(e) => Err(format!("file {name}: {e}")),
+        };
+        FILES
+            .into_iter()
+            .map(one)
+            .collect::<Result<Found, String>>()
+    };
+    let named = |name: &str| dir.join(name).exists();
+    let mut before = None;
+    if !cut.is_empty() {
+        let held: std::io::Result<Vec<std::fs::File>> =
+            cut.iter().map(|(_, r)| hold(&dir.join(r))).collect();
+        let held = held.map_err(|e| format!("a file under its other name: {e}"))?;
+        before = Some(read()?);
+        if let Some((name, _)) = cut.iter().find(|(n, _)| named(n)) {
+            return Err(format!("{NEVER}file {name} was held, and got its name"));
+        }
+        drop(held);
+    }
+    let after = read()?;
+    if before.is_some_and(|b| b != after) {
+        return Err("a file reads otherwise once it has its name back".to_owned());
+    }
+    let whole = cut.iter().filter(|(n, _)| after[n].is_some());
+    if let Some((name, _)) = whole.clone().find(|(n, _)| !named(n)) {
+        return Err(format!(
+            "file {name} is read, and has not got its name back"
+        ));
+    }
+    FINISHED[0].fetch_add(u64::from(whole.count() > 0), Ordering::Relaxed);
+    Ok(after)
+}
+
+/// `path` open so that nobody can rename it meanwhile.
+fn hold(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // FILE_SHARE_READ and FILE_SHARE_WRITE, not FILE_SHARE_DELETE.
+        o.share_mode(3);
+    }
+    o.read(true).open(path)
+}
+
+fn finished() -> String {
+    let [files, swaps] = FINISHED.each_ref().map(|n| n.load(Ordering::Relaxed));
+    format!(
+        "{files} states had a file between the two steps of its rename, and {swaps} a swap: each \
+         read or named so, then finished"
+    )
+}
+
+/// Runs a swap that a crash cut between the steps of its rename again, as
+/// `open` asks for. Only one `under_way` may be found so: one acknowledged
+/// has the store in its place.
+fn finish_swap(root: &Path, under_way: bool) -> Result<(), String> {
+    let (from, to) = (root.join("next"), root.join("a"));
+    let cut = matches!(
+        Store::open_readonly_with(&to, small_opts()),
+        Err(Error::NotWritten {
+            cause: store_io::NotWrittenCause::SwapUnfinished,
+            ..
+        })
+    );
+    if !cut {
+        return Ok(());
+    }
+    if !under_way {
+        return Err("the swap acknowledged is found half done".to_owned());
+    }
+    match swap_into(&from, &to, SwapOptions::default()) {
+        Ok(r) if r.resumed => {
+            FINISHED[1].fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        Ok(_) => Err(format!("{NEVER}the swap began anew")),
+        Err(e) => Err(format!("the swap run again: {e}")),
+    }
+}
+
 /// What `dir` holds: no store, or a whole one (every byte checked). A store
 /// that does not open or whose bytes are wrong is an error, whatever was
 /// attempted.
@@ -739,25 +1202,30 @@ fn place_of(dir: &Path) -> Result<Place, String> {
         Ok(_) => {}
     }
     let store = Store::open_readonly_with(dir, small_opts()).map_err(|e| format!("open: {e}"))?;
-    if store.frozen() || !store.unavailable_regions().is_empty() {
-        return Err("frozen, or a region unavailable".to_owned());
+    if store.frozen() {
+        return Err(format!("frozen: {:?}", store.report().metadata));
+    }
+    if !store.unavailable_regions().is_empty() {
+        return Err("a region unavailable".to_owned());
     }
     let mut names: Vec<String> = store.regions().into_iter().map(|r| r.name).collect();
     names.sort();
     if names != ["pages", "value", "wal"] {
-        return Err(format!("its regions are {names:?}"));
+        let known = |n: &String| ["pages", "value", "wal"].contains(&n.as_str());
+        let never = if names.iter().all(known) { "" } else { NEVER };
+        return Err(format!("{never}its regions are {names:?}"));
     }
     let want = store_bytes("pages");
     let mut back = vec![0u8; want.len()];
     let pages = store.page_region("pages").map_err(|e| e.to_string())?;
     if pages.size() != STORE_PAGES * RECORD as u64 {
-        return Err(format!("pages is {} bytes long", pages.size()));
+        return Err(format!("{NEVER}pages is {} bytes long", pages.size()));
     }
     pages
         .read(pages.pos(0).map_err(|e| e.to_string())?, &mut back)
         .map_err(|e| format!("pages: {e}"))?;
     if back != want {
-        return Err("pages altered".to_owned());
+        return Err(format!("pages {}", how(&back, &want)));
     }
     let want = store_bytes("wal");
     let mut back = vec![0u8; want.len()];
@@ -765,18 +1233,20 @@ fn place_of(dir: &Path) -> Result<Place, String> {
         .append_region("wal")
         .map_err(|e| format!("wal: {e}"))?;
     if wal.size() != WAL_LEN {
-        return Err(format!("wal is {} bytes long", wal.size()));
+        return Err(format!("{NEVER}wal is {} bytes long", wal.size()));
     }
     wal.read(0, &mut back).map_err(|e| format!("wal: {e}"))?;
     if back != want {
-        return Err("wal altered".to_owned());
+        return Err(format!("wal {}", how(&back, &want)));
     }
     let slot = store.slot("value").map_err(|e| format!("slot: {e}"))?;
     let value = slot
         .read()
         .map_err(|e| format!("slot: {e}"))?
-        .and_then(|b| b.as_slice().try_into().ok().map(u64::from_le_bytes))
-        .ok_or("the slot is empty or altered")?;
+        .ok_or("the slot is empty")?;
+    let value = <[u8; 8]>::try_from(value.as_slice())
+        .map(u64::from_le_bytes)
+        .map_err(|_| format!("{NEVER}the slot holds {} bytes", value.len()))?;
     Ok(Place::Whole(Some(store.volume().to_string()), value))
 }
 
@@ -819,11 +1289,15 @@ fn read_export(dir: &Path) -> Result<Result<(), String>, SinkError> {
     })
 }
 
-/// The pairs whose record is whole in the store in `dir`.
-fn records_in(dir: &Path, want: fn(u64) -> Vec<u8>) -> Result<Vec<bool>, String> {
+/// How each pair's record is found in the store in `dir`: "whole", or how it
+/// went wrong.
+fn records_in(dir: &Path, want: fn(u64) -> Vec<u8>) -> Result<Vec<&'static str>, String> {
     let store = Store::open_readonly_with(dir, small_opts()).map_err(|e| format!("open: {e}"))?;
-    if store.frozen() || !store.unavailable_regions().is_empty() {
-        return Err("frozen, or a region unavailable".to_owned());
+    if store.frozen() {
+        return Err(format!("frozen: {:?}", store.report().metadata));
+    }
+    if !store.unavailable_regions().is_empty() {
+        return Err("a region unavailable".to_owned());
     }
     let log = store
         .append_region("log")
@@ -832,48 +1306,70 @@ fn records_in(dir: &Path, want: fn(u64) -> Vec<u8>) -> Result<Vec<bool>, String>
     log.read(0, &mut back).map_err(|e| format!("log: {e}"))?;
     Ok((0..PAIRS)
         .zip(back.chunks(RECORD))
-        .map(|(i, got)| got == want(i))
+        .map(|(i, got)| {
+            let want = want(i);
+            if got == want {
+                "whole"
+            } else {
+                how(got, &want)
+            }
+        })
         .collect())
 }
 
 /// Checks the pairs over two stores, of which `pairs` were attempted: what
 /// was acknowledged is there, and an index record written after its value is
 /// never there without it.
-fn check_pairs(root: &Path, pairs: &BTreeMap<u64, Got>) -> Result<(), String> {
-    let values =
-        records_in(&root.join("values"), value_record).map_err(|e| format!("values: {e}"))?;
-    let index = records_in(&root.join("index"), index_record).map_err(|e| format!("index: {e}"))?;
+fn check_pairs(root: &Path, pairs: &BTreeMap<u64, Got>, why: &mut Vec<String>) {
+    let mut read = |name: &str, want| {
+        let found = records_in(&root.join(name), want);
+        found.unwrap_or_else(|e| {
+            why.push(format!("{name}: {e}"));
+            Vec::new()
+        })
+    };
+    let (values, index) = (read("values", value_record), read("index", index_record));
+    if values.is_empty() || index.is_empty() {
+        return;
+    }
     for (&i, &got) in pairs {
-        let (value, entry) = (values[i as usize], index[i as usize]);
+        let found = (values[i as usize], index[i as usize]);
+        let (value, entry) = (found.0 == "whole", found.1 == "whole");
         let lost = match got {
             Got::Nothing => false,
             Got::Value => !value,
             Got::Both => !(value && entry),
         };
         if lost {
-            return Err(format!(
-                "pair {i} acknowledged ({got:?}): value {value}, index {entry}"
+            why.push(format!(
+                "pair {i} acknowledged ({got:?}): value {}, index {}",
+                if got == Got::Nothing { "-" } else { found.0 },
+                if got == Got::Both { found.1 } else { "-" }
             ));
         }
         if dependent(i) && entry && !value {
-            return Err(format!(
-                "pair {i}: its index record names a value that is lost"
+            why.push(format!(
+                "pair {i}: its index record names a value that is {}",
+                found.0
             ));
         }
     }
-    Ok(())
 }
 
 /// Checks one crash state of the second workload: each file and store is as
 /// last acknowledged or as the change attempted after it makes it, whole
 /// either way; an export acknowledged reads back whole, and one that was
 /// not is refused or whole, never wrong; the pairs as [`check_pairs`] says.
+/// An error says all that is wrong, a line each.
 fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
     type Versions = (Option<u64>, Option<Option<u64>>);
     let mut files: BTreeMap<&str, Versions> = BTreeMap::new();
     let mut stores: BTreeMap<&str, (Place, Option<Place>)> = BTreeMap::new();
     let mut exports: BTreeMap<&str, bool> = BTreeMap::new();
     let mut pairs: BTreeMap<u64, Got> = BTreeMap::new();
+    let mut why: Vec<String> = Vec::new();
+    // Every value each store's slot was given, or was about to be; 0 in all.
+    let mut values = std::collections::BTreeSet::new();
     for m in passed {
         match m {
             Made::Ready => {}
@@ -890,6 +1386,9 @@ fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
                 };
             }
             Made::Store { name, is, acked } => {
+                if let Place::Whole(_, v) = is {
+                    values.insert((name.as_str(), *v));
+                }
                 let s = stores.entry(name).or_insert((Place::Gone, None));
                 if *acked {
                     *s = (is.clone(), None);
@@ -906,47 +1405,81 @@ fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
         }
     }
     if !pairs.is_empty() || passed.contains(&&Made::Ready) {
-        check_pairs(root, &pairs)?;
+        check_pairs(root, &pairs, &mut why);
     }
+    let mut found = read_files(&root.join("dir")).unwrap_or_else(|e| {
+        why.push(e);
+        files.clear();
+        Found::new()
+    });
     for (name, (was, tried)) in files {
-        let found = match std::fs::read(root.join("dir").join(name)) {
-            Ok(b) => Some(b),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("file {name}: {e}")),
-        };
+        let found = found.remove(name).flatten();
         let is = |v: Option<u64>| found == v.map(|v| file_bytes(name, v));
         if !is(was) && !tried.is_some_and(is) {
-            return Err(format!(
-                "file {name} ({:?} bytes) is neither acknowledged {was:?} nor attempted {tried:?}",
+            why.push(format!(
+                "file {name} ({:?} bytes): neither acknowledged {was:?} nor attempted {tried:?}",
                 found.map(|b| b.len())
             ));
         }
     }
+    if stores.contains_key("next") {
+        // From the attempt to put another volume there until it is
+        // acknowledged.
+        let volume = |p: &Place| match p {
+            Place::Whole(v, _) => v.clone(),
+            Place::Gone => None,
+        };
+        let under_way = stores
+            .get("a")
+            .is_some_and(|(was, tried)| tried.as_ref().is_some_and(|t| volume(t) != volume(was)));
+        why.extend(finish_swap(root, under_way).err());
+    }
     for (name, (was, tried)) in stores {
-        let found = place_of(&root.join(name)).map_err(|e| format!("store {name}: {e}"))?;
+        let found = match place_of(&root.join(name)) {
+            Ok(found) => found,
+            Err(e) => {
+                why.push(format!("store {name}: {e}"));
+                continue;
+            }
+        };
         // A copy comes into place with its source stamp, which a swap needs
         // and removes only once the copy has left.
         if matches!(name, "copied" | "next")
             && found != Place::Gone
             && !root.join(name).join(STAMP).exists()
         {
-            return Err(format!("store {name} has lost its source stamp"));
+            why.push(format!("store {name} has no source stamp"));
         }
         if !was.allows(&found) && !tried.as_ref().is_some_and(|t| t.allows(&found)) {
-            return Err(format!(
-                "store {name} is {found:?}: acknowledged {was:?}, attempted {tried:?}"
+            // A slot checks its bytes: whatever is lost, it holds a value
+            // committed once.
+            let never =
+                matches!(found, Place::Whole(_, v) if v != 0 && !values.contains(&(name, v)));
+            let never = if never { NEVER } else { "" };
+            why.push(format!(
+                "{never}store {name} is {found:?}: acknowledged {was:?}, attempted {tried:?}"
             ));
         }
     }
     for (name, acked) in exports {
         match read_export(&root.join(name)) {
             Ok(Ok(())) => {}
-            Ok(Err(why)) => return Err(format!("export {name}: {why}")),
+            // Each of its bytes is checked: damage is refused, never read.
+            Ok(Err(e)) => why.push(format!("{NEVER}export {name}: {e}")),
             Err(_) if !acked => {}
-            Err(e) => return Err(format!("export {name} acknowledged, not readable: {e}")),
+            Err(e) => why.push(format!("export {name} acknowledged, not readable: {e}")),
         }
     }
-    Ok(())
+    all_of(&why)
+}
+
+/// Nothing wrong, or all that is, a line each.
+fn all_of(why: &[String]) -> Result<(), String> {
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("\n"))
+    }
 }
 
 // ----- replay and check ---------------------------------------------------------
@@ -988,9 +1521,21 @@ enum Held {
     Served(u64, u64),
 }
 
+/// When each mark was made, in milliseconds of the workload.
+fn parse_times(text: &str) -> BTreeMap<&str, u64> {
+    let one = |line: &'_ str| {
+        let ms = line.rsplit_once(" @")?.1.parse().ok()?;
+        Some((line.split(' ').next()?.len(), ms))
+    };
+    text.lines()
+        .filter_map(|l| one(l).map(|(mark, ms)| (&l[..mark], ms)))
+        .collect()
+}
+
 fn parse_acks(text: &str) -> BTreeMap<String, Ack> {
     let mut out = BTreeMap::new();
     for line in text.lines() {
+        let line = line.rsplit_once(" @").map_or(line, |l| l.0);
         let w: Vec<&str> = line.split(' ').collect();
         let num = |k: usize| w[k].parse::<u64>().unwrap();
         let ack = match w[1] {
@@ -1026,35 +1571,12 @@ fn parse_acks(text: &str) -> BTreeMap<String, Ack> {
     out
 }
 
-/// Unmounts, retrying while the kernel is still letting go of the file
-/// system (io_uring releases registered files from a work queue).
-fn umount(mnt: &Path) {
-    for _ in 0..100 {
-        if Command::new("sudo")
-            .arg("umount")
-            .arg(mnt)
-            .status()
-            .unwrap()
-            .success()
-        {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    panic!("could not unmount {}", mnt.display());
-}
-
-fn sh(cmd: &mut Command) {
-    let out = cmd.output().unwrap();
-    assert!(
-        out.status.success(),
-        "{cmd:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+/// Begins what no lost write explains, whoever lost it.
+const NEVER: &str = "never written: ";
 
 /// Checks one crash state: the store opens read-only and every
-/// acknowledgement passed so far holds.
+/// acknowledgement passed so far holds. An error says all that is wrong, a
+/// line each.
 fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
     let made: Vec<&Made> = passed
         .iter()
@@ -1068,36 +1590,47 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
         return check_files(mnt, &made);
     }
     let store = Store::open_readonly(mnt.join("store")).map_err(|e| format!("open: {e}"))?;
-    let wal = store
-        .append_region("wal")
-        .map_err(|e| format!("wal: {e}"))?;
-    let pages = store
-        .page_region("pages")
-        .map_err(|e| format!("pages: {e}"))?;
+    let mut why: Vec<String> = Vec::new();
+    let mut region = |name: &str, e: Error| why.push(format!("{name}: {e}"));
+    let wal = store.append_region("wal").map_err(|e| region("wal", e));
+    let pages = store.page_region("pages").map_err(|e| region("pages", e));
     let mut last_slot = None;
     let mut tried = None;
     // Each changed region's acknowledged state, and the state a change
     // attempted after it makes (before any acknowledgement: absent).
     let mut acked: BTreeMap<&str, Held> = BTreeMap::new();
     let mut pending: BTreeMap<&str, Held> = BTreeMap::new();
+    // Every length each of them was given, or was about to be.
+    let mut sizes = std::collections::BTreeSet::new();
     for a in passed {
+        if let Ack::RegionTry(name, Held::Served(size, _))
+        | Ack::Region(name, Held::Served(size, _)) = a
+        {
+            sizes.insert((name.as_str(), *size));
+        }
+        let mut back = vec![0u8; RECORD];
         match a {
             Ack::Created => {}
             Ack::Append { i, offset } => {
-                let mut back = vec![0u8; RECORD];
-                wal.read(*offset, &mut back)
-                    .map_err(|e| format!("record {i}: {e}"))?;
-                if back != record(*i) {
-                    return Err(format!("record {i} at {offset} lost or altered"));
+                let Ok(wal) = &wal else { continue };
+                match wal.read(*offset, &mut back) {
+                    Err(e) => why.push(format!("record {i}: {e}")),
+                    Ok(_) if back == record(*i) => {}
+                    Ok(_) => why.push(format!(
+                        "record {i} at {offset} {}",
+                        how(&back, &record(*i))
+                    )),
                 }
             }
             Ack::Page { offset, seed } => {
-                let mut back = vec![0u8; RECORD];
-                pages
-                    .read(pages.pos(*offset).map_err(|e| e.to_string())?, &mut back)
-                    .map_err(|e| format!("page {offset}: {e}"))?;
-                if back != record(*seed) {
-                    return Err(format!("page at {offset} lost or altered"));
+                let Ok(pages) = &pages else { continue };
+                let read = pages
+                    .pos(*offset)
+                    .and_then(|pos| pages.read(pos, &mut back));
+                match read {
+                    Err(e) => why.push(format!("page {offset}: {e}")),
+                    Ok(_) if back == record(*seed) => {}
+                    Ok(_) => why.push(format!("page at {offset} {}", how(&back, &record(*seed)))),
                 }
             }
             Ack::SlotTry(v) => tried = Some(*v),
@@ -1110,11 +1643,11 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
                 acked.insert(name.as_str(), *state);
                 pending.remove(name.as_str());
             }
-            Ack::Made(m) => return Err(format!("{m:?} in the first workload's log")),
+            Ack::Made(_) => return Err(format!("{NEVER}{a:?} in the first workload's log")),
         }
     }
     if store.frozen() {
-        return Err(format!("frozen: {:?}", store.report().metadata));
+        why.push(format!("frozen: {:?}", store.report().metadata));
     }
     let unavailable = store.unavailable_regions();
     for (name, was) in &acked {
@@ -1124,43 +1657,57 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
             match store.page_region(name) {
                 Ok(r) => Held::Served(r.size(), r.generation().get()),
                 Err(Error::NotFound { .. }) => Held::Gone,
-                Err(e) => return Err(format!("region {name}: {e}")),
+                Err(e) => {
+                    why.push(format!("region {name}: {e}"));
+                    continue;
+                }
             }
         };
         if found != *was && pending.get(name) != Some(&found) {
-            return Err(format!(
-                "region {name} is {found:?}: acknowledged {was:?}, attempted {:?}",
+            let never = matches!(found, Held::Served(size, _) if !sizes.contains(&(*name, size)));
+            let never = if never { NEVER } else { "" };
+            why.push(format!(
+                "{never}region {name} is {found:?}: acknowledged {was:?}, attempted {:?}",
                 pending.get(name)
             ));
         }
     }
-    if let Some(u) = unavailable
-        .iter()
-        .find(|u| !acked.contains_key(u.name.as_str()))
-    {
-        return Err(format!("region unavailable: {u:?}"));
+    for u in &unavailable {
+        if !acked.contains_key(u.name.as_str()) {
+            why.push(format!("region unavailable: {u:?}"));
+        }
     }
-    let slot = store.slot("manifest").map_err(|e| format!("slot: {e}"))?;
-    let value = slot
-        .read()
-        .map_err(|e| format!("slot: {e}"))?
-        .map(|b| u64::from_le_bytes(b.as_slice().try_into().unwrap_or([0xFF; 8])));
+    let value = match store.slot("manifest").and_then(|slot| slot.read()) {
+        Ok(v) => v.map(|b| u64::from_le_bytes(b.as_slice().try_into().unwrap_or([0xFF; 8]))),
+        Err(e) => {
+            why.push(format!("slot: {e}"));
+            return all_of(&why);
+        }
+    };
     // The last acknowledged value, or the one of a commit attempted after
     // it; before any acknowledgement, empty is allowed too.
     let allowed =
         |v: Option<u64>| v == last_slot || (v.is_some() && v == tried && tried > last_slot);
     if !allowed(value) {
-        return Err(format!(
-            "slot holds {value:?}: last acknowledged {last_slot:?}, last attempted {tried:?}"
+        // The rounds are committed in turn. A slot checks its bytes, so even
+        // where the last commits are lost it holds one of them.
+        let never = if value > tried.max(last_slot) {
+            NEVER
+        } else {
+            ""
+        };
+        why.push(format!(
+            "{never}slot holds {value:?}: last acknowledged {last_slot:?}, last attempted {tried:?}"
         ));
     }
-    Ok(())
+    all_of(&why)
 }
 
 #[test]
 #[ignore = "run by the crash-replay CI job"]
 fn crash_phase_replay() {
-    let log = std::fs::File::open(env_path("STORE_IO_CRASH_LOG")).unwrap();
+    let log_path = env_path("STORE_IO_CRASH_LOG");
+    let log = std::fs::File::open(&log_path).unwrap();
     let size: u64 = std::env::var("STORE_IO_CRASH_SIZE")
         .unwrap()
         .parse()
@@ -1182,6 +1729,9 @@ fn crash_phase_replay() {
         })
         .expect("the log has no mark for the store's creation");
     let mut passed: Vec<&Ack> = Vec::new();
+    // On NTFS: what was still in the cache, here all lost.
+    let mut cache = Cache::default();
+    let own = entries.iter().any(|e| e.flags & HELD != 0);
     let (mut states, mut flushes, mut marks) = (0u64, 0u64, 0u64);
     for (n, e) in entries.iter().enumerate() {
         apply(&log, &base, e);
@@ -1191,36 +1741,35 @@ fn crash_phase_replay() {
             }
             marks += 1;
         }
-        if e.flags & (FLUSH | FUA) != 0 {
+        if e.flags & (FLUSH | FUA) != 0 && e.flags & HELD == 0 {
             flushes += 1;
         }
-        if n < created {
+        if own {
+            cache.pass(n, e);
+        }
+        // A write only held changes nothing yet.
+        if n < created || e.flags & HELD != 0 {
             continue;
         }
-        // The device as it stood after entry `n`, mounted as after a crash
-        // (a fresh file each time, so no loop device can hold a stale one).
-        base.sync_data().unwrap();
-        let state_path = work.join(format!("state-{n}.img"));
-        sh(Command::new("cp")
-            .args(["--sparse=always"])
-            .arg(&base_path)
-            .arg(&state_path));
-        let mut mount = Command::new("sudo");
-        mount.args(["mount", "-o"]);
-        mount.arg(if fs == "xfs" { "loop,nouuid" } else { "loop" });
-        mount.arg(&state_path).arg(&mnt);
-        sh(&mut mount);
-        let checked = check_state(&mnt, &passed);
-        umount(&mnt);
-        if checked.is_ok() {
-            std::fs::remove_file(&state_path).unwrap();
-        }
-        if let Err(why) = checked {
+        // The device as it stood after entry `n`, mounted as after a crash.
+        let state = State {
+            log: &log,
+            log_path: &log_path,
+            base: &base_path,
+            extra: &[],
+            fs: &fs,
+            mnt: &mnt,
+            work: &work,
+            name: &format!("state-{n}"),
+        };
+        if let Err(why) = stack::with_state(&state, |mnt| check_state(mnt, &passed)) {
             panic!(
-                "crash state after entry {n} of {} (flags {:#x}, mark {:?}): {why}",
+                "crash state after entry {n} of {} (flags {:#x}, mark {:?}, {} flushes before \
+                 it left a write in the cache): {why}",
                 entries.len(),
                 e.flags,
-                e.mark
+                e.mark,
+                cache.left
             );
         }
         states += 1;
@@ -1251,6 +1800,10 @@ fn crash_phase_replay() {
         entries.len(),
         acks.len()
     );
+    eprintln!("{}", finished());
+    if own {
+        eprintln!("{} flushes left a write in the cache", cache.left);
+    }
     assert!(states > 0);
 }
 
@@ -1260,7 +1813,16 @@ fn crash_phase_replay() {
 /// not FUA, not a flush, discard or mark. dm-log-writes logs such writes at
 /// the flush that makes them durable, as one run just before it.
 fn is_cached_write(e: &Entry) -> bool {
-    e.len > 0 && e.flags & (FLUSH | FUA | DISCARD | MARK) == 0
+    e.len > 0 && e.flags & (FLUSH | FUA | DISCARD | MARK | HELD) == 0
+}
+
+/// splitmix64: well mixed from any seed (an entry index is small).
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 /// Which members of a run of `k` cached writes a crash before their flush
@@ -1289,15 +1851,8 @@ fn subsets(k: usize, cap: usize, seed: u64) -> Vec<Vec<usize>> {
         add(vec![i], &mut out);
         add((0..k).filter(|j| *j != i).collect(), &mut out);
     }
-    // splitmix64: well mixed from any seed (an entry index is small).
     let mut state = seed;
-    let mut next = || {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    };
+    let mut next = || splitmix(&mut state);
     // Bounded: duplicates are skipped, never retried for ever.
     for _ in 0..cap.saturating_mul(8) {
         if out.len() == cap {
@@ -1309,54 +1864,363 @@ fn subsets(k: usize, cap: usize, seed: u64) -> Vec<Vec<usize>> {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-/// Copies `base`, applies `extra` writes, mounts the copy as after a crash
-/// and checks `passed`; the copy is removed.
-fn check_copy(
-    work: &Path,
-    base_path: &Path,
+/// What a write held: its place, and how each 4 KiB of it begins (a file
+/// system's own blocks say there what they are).
+fn describe(log: &std::fs::File, e: &Entry) -> String {
+    let mut buf = vec![0u8; e.len as usize];
+    stack::read_at(log, &mut buf, e.data);
+    let kinds: Vec<String> = buf
+        .chunks(4096)
+        .take(8)
+        .map(|b| b[..b.len().min(16)].escape_ascii().to_string())
+        .collect();
+    format!("{} bytes at {}: {}", e.len, e.at, kinds.join(" | "))
+}
+
+/// A write durable by itself, logged where the initiator had its answer.
+fn is_durable_write(e: &Entry) -> bool {
+    e.len > 0 && e.flags & FUA != 0 && e.flags & HELD == 0
+}
+
+/// Bytes of a page: NTFS's journal is made of them.
+const PAGE: u64 = 4096;
+
+/// What a volatile cache held, read from a log that says so (`HELD`). Each
+/// write with its place in the log, in order.
+#[derive(Debug, Default)]
+struct Cache {
+    held: Vec<(usize, Entry)>,
+    /// Durable by themselves (FUA) since the oldest write held was taken.
+    beside: Vec<(usize, Entry)>,
+    /// Flushes so far that left writes in the cache.
+    left: u64,
+    /// Something changed, or was acknowledged, since the states were last
+    /// checked.
+    fresh: bool,
+}
+
+impl Cache {
+    /// Goes past entry `n` of the log.
+    fn pass(&mut self, n: usize, e: &Entry) {
+        self.left += u64::from(e.flags & LEFT != 0);
+        if e.flags & HELD != 0 {
+            self.held.push((n, e.clone()));
+        } else if is_durable_write(e) {
+            // Answered now, and taken before: what it goes over and is older
+            // can never come back, as `logdisk/` has it.
+            let own =
+                |h: &(usize, Entry)| h.1.flags & FUA != 0 && (h.1.at, h.1.len) == (e.at, e.len);
+            let place = self.held.iter().position(own);
+            let place = place.unwrap_or_else(|| panic!("entry {n} was not held"));
+            let newer = self.held.split_off(place + 1);
+            let (taken, _) = self.held.remove(place);
+            let (from, to) = (e.at, e.at + e.len);
+            let mut kept = Vec::new();
+            for (n, h) in self.held.drain(..) {
+                let end = h.at + h.len;
+                if end <= from || to <= h.at {
+                    kept.push((n, h));
+                    continue;
+                }
+                if h.at < from {
+                    kept.push((n, piece(&h, 0, from - h.at)));
+                }
+                if to < end {
+                    kept.push((n, piece(&h, to - h.at, end - to)));
+                }
+            }
+            kept.extend(newer);
+            self.held = kept;
+            self.beside.push((taken, e.clone()));
+        } else if is_cached_write(e) {
+            // A flush covers the oldest: durable in the order they came.
+            let (_, h) = self.held.remove(0);
+            assert_eq!((h.at, h.len), (e.at, e.len), "entry {n} was not held");
+            return;
+        }
+        let oldest = self.held.first().map_or(usize::MAX, |h| h.0);
+        self.beside.retain(|b| b.0 > oldest);
+        self.fresh = true;
+    }
+}
+
+/// `len` bytes of a write, from its byte `from` on.
+fn piece(e: &Entry, from: u64, len: u64) -> Entry {
+    Entry {
+        at: e.at + from,
+        len,
+        data: e.data + from,
+        ..e.clone()
+    }
+}
+
+/// States that tear a write of `run`: a write of several pages of which only
+/// the first or only the last ones arrived, what came before it whole, and
+/// of what came after it some. At most `cap`, seeded.
+fn torn(run: &[(usize, Entry)], cap: usize, seed: u64) -> Vec<Vec<(usize, Entry)>> {
+    let long: Vec<usize> = (0..run.len()).filter(|i| run[*i].1.len > PAGE).collect();
+    let mut state = seed;
+    let mut next = || splitmix(&mut state);
+    let mut out = Vec::new();
+    for _ in 0..if long.is_empty() { 0 } else { cap } {
+        let w = long[next() as usize % long.len()];
+        let e = &run[w].1;
+        let pages = e.len.div_ceil(PAGE);
+        let cut = (1 + next() % (pages - 1)) * PAGE;
+        let part = if next() >> 63 == 0 {
+            piece(e, 0, cut)
+        } else {
+            piece(e, cut, e.len - cut)
+        };
+        let mut kept = run[..w].to_vec();
+        kept.push((w, part));
+        kept.extend(
+            (w + 1..run.len())
+                .filter(|_| next() >> 63 == 1)
+                .map(|i| (i, run[i].1.clone())),
+        );
+        for (i, k) in kept[..w].iter_mut().enumerate() {
+            k.0 = i;
+        }
+        out.push(kept);
+    }
+    out
+}
+
+/// The states that cut one write of `run` short after each of its pages, what
+/// came before it whole and nothing after it: for each write of the journal
+/// not in `done`, which it then is. A rename in two steps shows between them
+/// where a page of the journal ends there.
+fn cuts_short(
     log: &std::fs::File,
-    extra: &[&Entry],
-    fs: &str,
-    mnt: &Path,
-    passed: &[&Ack],
-    name: &str,
-) -> Result<(), String> {
-    let state_path = work.join(format!("{name}.img"));
-    sh(Command::new("cp")
-        .args(["--sparse=always"])
-        .arg(base_path)
-        .arg(&state_path));
-    let state = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&state_path)
-        .unwrap();
-    for e in extra {
-        apply(log, &state, e);
+    run: &[(usize, Entry)],
+    done: &mut std::collections::BTreeSet<usize>,
+) -> Vec<Vec<(usize, Entry)>> {
+    let whole = |i: usize| (i, run[i].1.clone());
+    let mut out = Vec::new();
+    for (i, (n, e)) in run.iter().enumerate() {
+        let mut first = [0; 4];
+        stack::read_at(log, &mut first, e.data);
+        if first != *b"RCRD" || !done.insert(*n) {
+            continue;
+        }
+        for len in (PAGE..e.len).step_by(PAGE as usize) {
+            out.push((0..i).map(whole).chain([(i, piece(e, 0, len))]).collect());
+        }
     }
-    drop(state);
-    let mut mount = Command::new("sudo");
-    mount.args(["mount", "-o"]);
-    mount.arg(if fs == "xfs" { "loop,nouuid" } else { "loop" });
-    mount.arg(&state_path).arg(mnt);
-    let mounted = mount.output().unwrap();
-    let checked = if mounted.status.success() {
-        let c = check_state(mnt, passed);
-        umount(mnt);
-        c
-    } else {
-        Err(format!(
-            "the file system does not mount: {}",
-            String::from_utf8_lossy(&mounted.stderr).trim()
-        ))
+    out
+}
+
+/// Whether a state holds a page of NTFS's journal and lost another one
+/// written before it: `run`, of which it keeps `kept` (each with its place
+/// in `run`), and the writes durable `beside` it.
+///
+/// Both pages were in the cache at once, so a drive may keep either without
+/// the other. The order of those writes is not store-io's to choose: a state
+/// that fails, and holds once the gap alone is closed
+/// ([`caused_by_the_gap`]), is counted, not asserted. A page written again
+/// later is not missing: the later one has what it had.
+fn journal_gap(
+    log: &std::fs::File,
+    run: &[(usize, Entry)],
+    kept: &[(usize, Entry)],
+    beside: &[(usize, Entry)],
+) -> bool {
+    first_gap(&journal_pages(log, run, kept, beside)).is_some()
+}
+
+/// Every page of NTFS's journal in the cache or durable `beside` it, in the
+/// order written: the write, the place, and whether the state has it.
+fn journal_pages(
+    log: &std::fs::File,
+    run: &[(usize, Entry)],
+    kept: &[(usize, Entry)],
+    beside: &[(usize, Entry)],
+) -> Vec<(usize, u64, bool)> {
+    let mut pages: Vec<(usize, u64, bool)> = Vec::new();
+    let mut add = |n: usize, e: &Entry, has: &dyn Fn(u64) -> bool| {
+        for from in (0..e.len).step_by(PAGE as usize) {
+            let mut first = [0; 4];
+            stack::read_at(log, &mut first, e.data + from);
+            if first == *b"RCRD" {
+                pages.push((n, e.at + from, has(e.at + from)));
+            }
+        }
     };
-    // A failing state is kept for the CI job to upload.
-    if checked.is_ok() {
-        std::fs::remove_file(&state_path).unwrap();
-    } else {
-        eprintln!("kept the failing state as {}", state_path.display());
+    for (i, (n, e)) in run.iter().enumerate() {
+        add(*n, e, &|at| {
+            kept.iter()
+                .any(|(k, p)| *k == i && p.at <= at && at < p.at + p.len)
+        });
     }
-    checked
+    for (n, e) in beside {
+        add(*n, e, &|_| true);
+    }
+    pages.sort_by_key(|p| p.0);
+    pages
+}
+
+/// The first of these pages that is missing before one that is there.
+fn first_gap(pages: &[(usize, u64, bool)]) -> Option<usize> {
+    (0..pages.len()).find(|l| {
+        let after = || pages[l + 1..].iter().filter(|p| p.2);
+        !pages[*l].2 && after().all(|p| p.1 != pages[*l].1) && after().next().is_some()
+    })
+}
+
+/// A state whose journal has a gap, with the gap closed and all else as it
+/// was: once with every write of the journal up to the last one kept, whole,
+/// and once without what was kept after the first one missing, unless that is durable
+/// by itself.
+fn closed(
+    log: &std::fs::File,
+    run: &[(usize, Entry)],
+    kept: &[(usize, Entry)],
+    beside: &[(usize, Entry)],
+) -> Vec<Vec<(usize, Entry)>> {
+    let pages = journal_pages(log, run, kept, beside);
+    let journal = |n: usize| pages.iter().any(|p| p.0 == n);
+    let last = pages.iter().filter(|p| p.2).map(|p| p.0).next_back();
+    let mut more = Vec::new();
+    for (i, (n, e)) in run.iter().enumerate() {
+        if journal(*n) && Some(*n) <= last {
+            more.push((i, e.clone()));
+        } else {
+            more.extend(kept.iter().filter(|k| k.0 == i).cloned());
+        }
+    }
+    let mut out = vec![more];
+    let mut fewer = kept.to_vec();
+    loop {
+        let pages = journal_pages(log, run, &fewer, beside);
+        let Some(gap) = first_gap(&pages) else {
+            out.push(fewer);
+            break;
+        };
+        let (missing, at, _) = pages[gap];
+        let had = fewer.len();
+        fewer.retain(|(i, e)| {
+            let n = run[*i].0;
+            !journal(n) || n < missing || (n == missing && e.at < at)
+        });
+        if fewer.len() == had {
+            break;
+        }
+    }
+    assert!(out.iter().all(|k| !journal_gap(log, run, k, beside)));
+    out
+}
+
+/// Whether the gap in NTFS's journal alone made a state fail as `why` says:
+/// the state fails again, and holds everything once only the gap is closed,
+/// either way. If not, what was found instead.
+fn caused_by_the_gap(
+    state: &State<'_>,
+    passed: &[&Ack],
+    run: &[(usize, Entry)],
+    kept: &[(usize, Entry)],
+    beside: &[(usize, Entry)],
+    why: &str,
+) -> Result<(), String> {
+    if why.contains(NEVER) {
+        return Err("no lost write explains it".to_owned());
+    }
+    // What is looked at once more is not counted once more.
+    let counted = FINISHED.each_ref().map(|n| n.load(Ordering::Relaxed));
+    let caused = holds_without_the_gap(state, passed, run, kept, beside);
+    for (now, was) in FINISHED.iter().zip(counted) {
+        now.store(was, Ordering::Relaxed);
+    }
+    caused
+}
+
+fn holds_without_the_gap(
+    state: &State<'_>,
+    passed: &[&Ack],
+    run: &[(usize, Entry)],
+    kept: &[(usize, Entry)],
+    beside: &[(usize, Entry)],
+) -> Result<(), String> {
+    match stack::with_state(state, |mnt| check_state(mnt, passed)) {
+        Ok(()) => return Err("mounted again, the same state holds".to_owned()),
+        Err(why) if why.contains(NEVER) => return Err(format!("mounted again: {why}")),
+        Err(_) => {}
+    }
+    for kept in closed(state.log, run, kept, beside) {
+        let extra: Vec<&Entry> = kept.iter().map(|k| &k.1).collect();
+        let state = State {
+            extra: &extra,
+            ..*state
+        };
+        let places: Vec<usize> = kept.iter().map(|k| k.0).collect();
+        stack::with_state(&state, |mnt| check_state(mnt, passed)).map_err(|e| {
+            format!("without the gap, keeping writes {places:?}, it fails too: {e}")
+        })?;
+    }
+    Ok(())
+}
+
+/// Each state once: a torn write may be drawn twice.
+fn each_once(sets: &mut Vec<Vec<(usize, Entry)>>) {
+    let mut seen = std::collections::BTreeSet::new();
+    sets.retain(|s| {
+        let key: Vec<_> = s.iter().map(|(i, e)| (*i, e.at, e.len)).collect();
+        seen.insert(key)
+    });
+}
+
+/// What a check found without the numbers in it, each kind of failure once, to
+/// count the same ones.
+fn kind(why: &str) -> String {
+    let lines: std::collections::BTreeSet<String> = why.lines().map(without_numbers).collect();
+    lines.into_iter().collect::<Vec<_>>().join("; ")
+}
+
+fn without_numbers(line: &str) -> String {
+    line.split_inclusive(|c: char| !c.is_ascii_alphanumeric())
+        .map(|w| {
+            let end = w.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+            if end.contains(|c: char| c.is_ascii_digit()) {
+                format!("#{}", &w[end.len()..])
+            } else {
+                w.to_owned()
+            }
+        })
+        .collect()
+}
+
+/// How `found`, which should be `want`, went wrong: "lost" if it is `want`
+/// up to a place and nothing but zeros after it, as a file is whose valid
+/// length went back; else "altered".
+fn how(found: &[u8], want: &[u8]) -> &'static str {
+    let same = found.iter().zip(want).take_while(|(a, b)| a == b).count();
+    if found[same..].iter().all(|b| *b == 0) {
+        "lost"
+    } else {
+        "altered"
+    }
+}
+
+/// What is under `dir`, two levels of it.
+fn listing(dir: &Path, deep: usize) -> String {
+    let names = match std::fs::read_dir(dir) {
+        Err(e) => return format!("[{e}]"),
+        Ok(names) => names,
+    };
+    let each = names.map(|n| match n {
+        Err(e) => format!("[{e}]"),
+        Ok(n) => {
+            let is_dir = n.file_type().is_ok_and(|t| t.is_dir());
+            let len = n.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+            let name = n.file_name().to_string_lossy().into_owned();
+            if is_dir && deep > 0 {
+                format!("{name}/ {{ {} }}", listing(&n.path(), deep - 1))
+            } else {
+                format!("{name} ({len})")
+            }
+        }
+    });
+    each.collect::<Vec<_>>().join(", ")
 }
 
 /// Subset states (SIM-05): for every run of cached writes from the store's
@@ -1364,10 +2228,17 @@ fn check_copy(
 /// keeping only some of them: the store opens and every acknowledgement
 /// passed before the run holds. `STORE_IO_CRASH_SUBSETS` caps the subsets
 /// per run (default 16).
+///
+/// A log of `dm-log-writes` has the runs as they became durable. One of
+/// `logdisk/` has what the cache held: there the states are those just
+/// before each write or flush that made something durable, those that lose a
+/// write durable by itself and keep a cached one from before it among them,
+/// and some that tear a write.
 #[test]
 #[ignore = "run by the crash-replay CI job"]
 fn crash_phase_subsets() {
-    let log = std::fs::File::open(env_path("STORE_IO_CRASH_LOG")).unwrap();
+    let log_path = env_path("STORE_IO_CRASH_LOG");
+    let log = std::fs::File::open(&log_path).unwrap();
     let size: u64 = std::env::var("STORE_IO_CRASH_SIZE")
         .unwrap()
         .parse()
@@ -1376,57 +2247,180 @@ fn crash_phase_subsets() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(16);
-    let acks = parse_acks(&std::fs::read_to_string(env_path("STORE_IO_CRASH_ACKS")).unwrap());
+    let acks = std::fs::read_to_string(env_path("STORE_IO_CRASH_ACKS")).unwrap();
+    let (times, acks) = (parse_times(&acks), parse_acks(&acks));
+    // Of the last mark passed, and of the first state checked.
+    let (mut now, mut from) = (0, 0);
     let mnt = env_path("STORE_IO_CRASH_MNT");
     let work = env_path("STORE_IO_CRASH_WORK");
     let fs = std::env::var("STORE_IO_CRASH_FS").unwrap_or_default();
+    // Of the states chosen: another number, others.
+    let seed = std::env::var("STORE_IO_CRASH_SEED").map_or(0, |v| v.parse::<u64>().unwrap());
+    let seed = |n: usize| n as u64 ^ (seed << 32);
     let entries = read_log(&log);
     let base_path = work.join("subset-base.img");
     let base = std::fs::File::create(&base_path).unwrap();
     base.set_len(size).unwrap();
     let mut passed: Vec<&Ack> = Vec::new();
     let mut created = false;
-    let (mut runs, mut states, mut largest) = (0u64, 0u64, 0usize);
+    let (mut runs, mut states, mut tears, mut largest) = (0u64, 0u64, 0u64, 0usize);
+    // Each kind of loss, and whether NTFS's journal explains it: where in the
+    // log, and how long after the first state checked. And when a page of the
+    // journal was missing, lost or not.
+    let mut kinds: BTreeMap<(bool, String), Vec<(usize, u64)>> = BTreeMap::new();
+    let mut gaps_at: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut done = std::collections::BTreeSet::new();
+    // Out of order in NTFS's journal: such states, and those that lost
+    // something.
+    let mut gaps = (0u64, 0u64);
+    let own = entries.iter().any(|e| e.flags & HELD != 0);
+    assert_eq!(own, cfg!(windows), "a log of the other kind");
+    let mut cache = Cache::default();
     let mut n = 0;
-    while n < entries.len() {
-        let e = &entries[n];
-        if created && is_cached_write(e) {
-            let end = n + entries[n..]
-                .iter()
-                .take_while(|e| is_cached_write(e))
-                .count();
-            let run: Vec<&Entry> = entries[n..end].iter().collect();
-            base.sync_data().unwrap();
-            for s in subsets(run.len(), cap, n as u64) {
-                let kept: Vec<&Entry> = s.iter().map(|i| run[*i]).collect();
-                if let Err(why) =
-                    check_copy(&work, &base_path, &log, &kept, &fs, &mnt, &passed, "subset")
-                {
-                    panic!(
-                        "crash keeping writes {s:?} of the {} cached before entry {end}: {why}",
-                        run.len()
-                    );
+    // One past the last entry: what the cache held at the end.
+    while n <= entries.len() {
+        let e = entries.get(n);
+        let durable = e.is_none_or(|e| is_cached_write(e) || is_durable_write(e));
+        let run: Vec<(usize, Entry)> = if own {
+            if created && durable && std::mem::take(&mut cache.fresh) {
+                cache.held.clone()
+            } else {
+                Vec::new()
+            }
+        } else {
+            let run = entries[n..].iter().take_while(|e| is_cached_write(e));
+            run.enumerate().map(|(i, e)| (n + i, e.clone())).collect()
+        };
+        if created && !run.is_empty() {
+            let mut sets: Vec<Vec<(usize, Entry)>> = subsets(run.len(), cap, seed(n))
+                .into_iter()
+                .map(|s| s.into_iter().map(|i| (i, run[i].1.clone())).collect())
+                .collect();
+            if own {
+                // Whole too, for what comes next may be durable by itself.
+                sets.push(
+                    run.iter()
+                        .cloned()
+                        .enumerate()
+                        .map(|(i, r)| (i, r.1))
+                        .collect(),
+                );
+                let whole = sets.len();
+                sets.extend(torn(&run, cap / 8, seed(n)));
+                sets.extend(cuts_short(&log, &run, &mut done));
+                each_once(&mut sets);
+                tears += (sets.len() - whole) as u64;
+            }
+            for (k, kept) in sets.iter().enumerate() {
+                let extra: Vec<&Entry> = kept.iter().map(|k| &k.1).collect();
+                let state = State {
+                    log: &log,
+                    log_path: &log_path,
+                    base: &base_path,
+                    extra: &extra,
+                    fs: &fs,
+                    mnt: &mnt,
+                    work: &work,
+                    name: &format!("subset-{n}-{k}"),
+                };
+                let gap = own && journal_gap(&log, &run, kept, &cache.beside);
+                let mut there = String::new();
+                let checked = stack::with_state(&state, |mnt| {
+                    check_state(mnt, &passed).inspect_err(|_| there = listing(mnt, 2))
+                });
+                gaps.0 += u64::from(gap);
+                if gap {
+                    *gaps_at.entry(now - from).or_default() += 1;
                 }
                 states += 1;
+                let Err(why) = checked else {
+                    continue;
+                };
+                let caused = if gap {
+                    caused_by_the_gap(&state, &passed, &run, kept, &cache.beside, &why)
+                } else {
+                    Err("no gap in NTFS's journal".to_owned())
+                };
+                let excused = caused.is_ok();
+                gaps.1 += u64::from(gap);
+                let same = kinds.entry((excused, kind(&why))).or_default();
+                same.push((n, now - from));
+                // The first of a kind in full, the others counted.
+                if same.len() > 1 {
+                    continue;
+                }
+                let which: Vec<String> = kept
+                    .iter()
+                    .map(|(i, e)| {
+                        let of = &run[*i].1;
+                        if e.len == of.len {
+                            i.to_string()
+                        } else {
+                            format!("{i} (bytes {}+{})", e.at - of.at, e.len)
+                        }
+                    })
+                    .collect();
+                let held: Vec<String> = run.iter().map(|e| describe(&log, &e.1)).collect();
+                eprintln!(
+                    "crash before entry {n} keeping writes {which:?} of the {} cached: {why}\n    \
+                     there: {there}\n    writes: {}\n    the last acknowledged: {:?}\n    \
+                     flushes before it that left a write in the cache: {}\n    {}",
+                    run.len(),
+                    held.join("\n            "),
+                    passed.last(),
+                    cache.left,
+                    match caused {
+                        Ok(()) =>
+                            "NTFS's journal, a later page of it kept and an earlier one lost: \
+                             without that, all holds"
+                                .to_owned(),
+                        Err(e) => format!("NOT EXPLAINED: {e}"),
+                    }
+                );
             }
             runs += 1;
             largest = largest.max(run.len());
-            for w in &run {
-                apply(&log, &base, w);
-            }
-            n = end;
+        }
+        if !own && !run.is_empty() {
+            run.iter().for_each(|w| apply(&log, &base, &w.1));
+            n += run.len();
             continue;
         }
-        apply(&log, &base, e);
-        if let Some(a) = e.mark.as_deref().and_then(|m| acks.get(m)) {
-            created |= starts_checking(a);
-            passed.push(a);
+        if let Some(e) = e {
+            apply(&log, &base, e);
+            cache.pass(n, e);
+            if let Some((m, a)) = e.mark.as_deref().and_then(|m| acks.get_key_value(m)) {
+                now = times[m.as_str()];
+                if !created && starts_checking(a) {
+                    (created, from) = (true, now);
+                }
+                passed.push(a);
+            }
         }
         n += 1;
     }
     std::fs::remove_file(&base_path).unwrap();
+    if gaps.0 > 0 {
+        eprintln!(
+            "{} of these states keep a page of NTFS's journal and lose an earlier one: {} lost something",
+            gaps.0, gaps.1
+        );
+        eprintln!("such states by when (ms at the last mark before it): {gaps_at:?}");
+    }
+    eprintln!("{}", finished());
     eprintln!(
-        "{states} subset states checked over {runs} runs of cached writes (largest {largest}, at most {cap} subsets each)"
+        "{states} subset states checked over {runs} runs of cached writes (largest {largest}, at most {cap} subsets each), {tears} of them with a torn write"
+    );
+    for ((excused, kind), at) in &kinds {
+        let why = if *excused { "" } else { "NOT EXPLAINED, " };
+        eprintln!(
+            "  {why}{} states, before entries (ms at the last mark before it) {at:?}: {kind}",
+            at.len()
+        );
+    }
+    assert!(
+        kinds.keys().all(|(excused, _)| *excused),
+        "states that lost something"
     );
     assert!(created, "the log has no mark for the store's creation");
     assert_eq!(
@@ -1435,6 +2429,131 @@ fn crash_phase_subsets() {
         "acknowledgements missing from the log"
     );
     assert!(states > 0, "no run of cached writes was enumerated");
+}
+
+/// The cache read back from a log, what a flush leaves in it and what a
+/// durable write goes over; a write torn; and when NTFS's journal has a gap.
+#[test]
+fn test_the_cache_the_tears_and_the_journals_gap() {
+    let path = std::env::temp_dir().join(format!("sio-crash-cache-{}", std::process::id()));
+    // Pages of data: two of the journal, one other, one of the journal.
+    let mut data = Vec::new();
+    for first in [*b"RCRD", *b"RCRD", *b"FILE", *b"RCRD"] {
+        data.extend(first);
+        data.resize(data.len().next_multiple_of(PAGE as usize), 0);
+    }
+    std::fs::write(&path, &data).unwrap();
+    let log = std::fs::File::open(&path).unwrap();
+    let e = |flags, at: u64, pages: u64, from: u64| Entry {
+        flags,
+        at: at * PAGE,
+        len: pages * PAGE,
+        data: from * PAGE,
+        mark: None,
+    };
+    let mut c = Cache::default();
+    c.pass(0, &e(HELD, 10, 3, 0));
+    c.pass(1, &e(HELD, 20, 1, 3));
+    // Over the middle page of the first; and one more, older than its answer.
+    c.pass(2, &e(HELD | FUA, 11, 1, 1));
+    c.pass(3, &e(HELD, 11, 1, 2));
+    c.pass(4, &e(FUA, 11, 1, 1));
+    let held = |c: &Cache| -> Vec<(usize, u64, u64, u64)> {
+        let of = |(n, e): &(usize, Entry)| (*n, e.at / PAGE, e.len / PAGE, e.data / PAGE);
+        c.held.iter().map(of).collect()
+    };
+    let of_all = [(0, 10, 1, 0), (0, 12, 1, 2), (1, 20, 1, 3), (3, 11, 1, 2)];
+    assert_eq!(held(&c), of_all);
+    assert_eq!((c.beside.len(), c.beside[0].0), (1, 2));
+    // The durable page came after page 10, which is missing in "none".
+    assert!(journal_gap(&log, &c.held, &[], &c.beside));
+    // Closed with all three written before it kept too; it cannot be lost.
+    let keeps = |kept: &[(usize, Entry)]| -> Vec<(usize, u64)> {
+        kept.iter().map(|(i, e)| (*i, e.at / PAGE)).collect()
+    };
+    let shut = closed(&log, &c.held, &[], &c.beside);
+    assert_eq!(
+        (shut.len(), keeps(&shut[0])),
+        (1, vec![(0, 10), (1, 12), (2, 20)])
+    );
+    let all: Vec<_> = c
+        .held
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (i, h.1.clone()))
+        .collect();
+    assert!(!journal_gap(&log, &c.held, &all, &c.beside));
+    // Page 20 kept, page 10 not; and the other way round, the end missing.
+    assert!(journal_gap(&log, &c.held, &all[2..3], &[]));
+    assert!(!journal_gap(&log, &c.held, &all[..2], &[]));
+    // Written again later: nothing is missing.
+    let again = [(0, e(HELD, 10, 1, 0)), (1, e(HELD, 10, 1, 3))];
+    assert!(!journal_gap(&log, &again, &[(1, again[1].1.clone())], &[]));
+    // A flush that covers the first two.
+    c.pass(5, &e(0, 10, 1, 0));
+    c.pass(6, &e(0, 12, 1, 2));
+    assert!(std::mem::take(&mut c.fresh), "since the last check");
+    c.pass(7, &e(FLUSH | LEFT, 0, 0, 0));
+    assert!(c.fresh && c.beside.len() == 1 && c.left == 1);
+    assert_eq!(held(&c), of_all[2..]);
+
+    let run = [
+        (7, e(HELD, 10, 1, 0)),
+        (8, e(HELD, 30, 3, 0)),
+        (9, e(HELD, 40, 1, 3)),
+    ];
+    let torn = torn(&run, 32, 5);
+    assert_eq!(torn.len(), 32);
+    let mut cuts = std::collections::BTreeSet::new();
+    for t in &torn {
+        assert_eq!((t[0].0, &t[0].1), (0, &run[0].1), "whole before it");
+        let (i, part) = &t[1];
+        assert!(*i == 1 && part.len < run[1].1.len && part.at - part.data == 30 * PAGE);
+        assert!(t.len() == 2 || t[2] == (2, run[2].1.clone()));
+        cuts.insert((part.at / PAGE, part.len / PAGE, t.len()));
+    }
+    assert_eq!(
+        cuts.len(),
+        8,
+        "first or last pages, with and without the rest"
+    );
+    // The journal's write of three pages, cut after its first and its second,
+    // once: no page of it is kept past one that is lost.
+    let mut done = std::collections::BTreeSet::new();
+    let short = cuts_short(&log, &run, &mut done);
+    let lens: Vec<u64> = short.iter().map(|c| c[1].1.len / PAGE).collect();
+    assert_eq!(lens, [1, 2]);
+    for c in &short {
+        assert!(c.len() == 2 && c[0].1 == run[0].1 && !journal_gap(&log, &run, c, &[]));
+    }
+    assert!(cuts_short(&log, &run, &mut done).is_empty());
+    // A piece from the middle of the journal's pages: page 31 is missing.
+    let last = [
+        (0, run[0].1.clone()),
+        (1, piece(&run[1].1, 2 * PAGE, PAGE)),
+        (2, run[2].1.clone()),
+    ];
+    assert!(journal_gap(&log, &run, &last, &[]));
+    // Closed with that write whole, and with what came after page 10 lost.
+    let shut = closed(&log, &run, &last, &[]);
+    let whole: Vec<_> = (0..3).map(|i| (i, run[i].1.clone())).collect();
+    assert_eq!(shut, [whole.clone(), whole[..1].to_vec()]);
+    // Of 32 drawn, and one more of them, eight are left.
+    let mut sets = torn.clone();
+    sets.push(torn[0].clone());
+    each_once(&mut sets);
+    assert_eq!(sets.len(), 8);
+
+    assert_eq!(
+        (how(b"ab\0\0", b"abcd"), how(b"abx\0", b"abcd")),
+        ("lost", "altered")
+    );
+    assert_eq!(
+        (how(b"", b"abcd"), how(b"abcd", b"ab")),
+        ("lost", "altered")
+    );
+    drop(log);
+    std::fs::remove_file(&path).unwrap();
 }
 
 #[test]
@@ -1517,6 +2636,17 @@ fn test_the_files_workload_passes_and_its_checker_sees_losses() {
     std::fs::remove_file(&one).unwrap();
     fails("a file gone", "file one");
     std::fs::write(&one, file_bytes("one", 3)).unwrap();
+    let mut bytes = file_bytes("one", 3);
+    let half = bytes.len() / 2;
+    bytes[half..].fill(0);
+    std::fs::write(&one, &bytes).unwrap();
+    fails("a file that ends in zeros", "file one");
+    std::fs::write(&one, &bytes[..half]).unwrap();
+    fails("a file cut short", "file one");
+    bytes[half - 1] ^= 1;
+    std::fs::write(&one, &bytes).unwrap();
+    fails("a file altered", "file one");
+    std::fs::write(&one, file_bytes("one", 3)).unwrap();
     std::fs::write(root.join("dir/four"), file_bytes("four", 3)).unwrap();
     fails("a removed file back", "file four");
     std::fs::remove_file(root.join("dir/four")).unwrap();
@@ -1526,7 +2656,7 @@ fn test_the_files_workload_passes_and_its_checker_sees_losses() {
     let aside = base.join("aside");
     let stamp = root.join("copied").join(STAMP);
     std::fs::rename(&stamp, &aside).unwrap();
-    fails("a stamp gone", "store copied has lost");
+    fails("a stamp gone", "store copied has no");
     std::fs::rename(&aside, &stamp).unwrap();
     std::fs::rename(container("copied"), &aside).unwrap();
     fails("a copy gone", "store copied");
@@ -1540,21 +2670,69 @@ fn test_the_files_workload_passes_and_its_checker_sees_losses() {
     std::fs::remove_file(container("a")).unwrap();
     std::fs::rename(&aside, container("a")).unwrap();
     check_state(&root, &passed).unwrap();
-    // An export's record gone, then its data changed.
+    // Cut between the steps of a rename, as NTFS makes it: nothing is lost.
+    #[cfg(windows)]
+    {
+        let other = |name: &str| root.join("dir").join(name);
+        std::fs::rename(&one, other("one.newa03d")).unwrap();
+        fails("somebody's file with a like name", "file one");
+        std::fs::rename(other("one.newa03d"), other("one.newa03c")).unwrap();
+        let before = FINISHED[0].load(Ordering::Relaxed);
+        check_state(&root, &passed).unwrap();
+        assert!(one.exists() && FINISHED[0].load(Ordering::Relaxed) > before);
+    }
+    // A container cut short, its beginning zeros, its pages' first byte
+    // changed and then gone.
+    let whole = std::fs::read(container("a")).unwrap();
+    let page = store_bytes("pages");
+    let page = whole.windows(64).position(|w| w == &page[..64]).unwrap();
+    std::fs::write(container("a"), &whole[..page]).unwrap();
+    fails("a container cut short", "store a");
+    std::fs::write(container("a"), vec![0; whole.len()]).unwrap();
+    fails("a container of zeros", "store a");
+    let mut bytes = whole.clone();
+    bytes[page] ^= 1;
+    std::fs::write(container("a"), &bytes).unwrap();
+    fails("a container altered", "store a");
+    std::fs::write(container("a"), &whole).unwrap();
+    check_state(&root, &passed).unwrap();
+    // A slot's value never committed is no loss.
+    let store = Store::open_with(root.join("a"), small_opts()).unwrap();
+    store
+        .slot("value")
+        .unwrap()
+        .commit(&7u64.to_le_bytes())
+        .unwrap();
+    drop(store);
+    fails("a value nobody wrote", "never written: store a is");
+    std::fs::write(container("a"), &whole).unwrap();
+    check_state(&root, &passed).unwrap();
+    // All that is wrong is said, not the first of it.
+    std::fs::write(container("a"), &bytes).unwrap();
+    let four = root.join("dir/four");
+    std::fs::write(&four, b"four").unwrap();
+    let why = check_state(&root, &passed).unwrap_err();
+    assert_eq!(why.lines().count(), 2, "{why}");
+    let kinds = "file four (Some(#) bytes): neither acknowledged None nor attempted None; \
+                 store a: pages altered";
+    assert_eq!(kind(&why), kinds);
+    std::fs::remove_file(&four).unwrap();
+    std::fs::write(container("a"), &whole).unwrap();
+    // An export's record gone, its data cut short, then changed.
     let info = root.join("exported").join(store_io::REGIONS_INFO);
     std::fs::rename(&info, &aside).unwrap();
     fails("an export's record gone", "export exported");
     std::fs::rename(&aside, &info).unwrap();
     let data = root.join("exported/region-00000.data");
     let mut bytes = std::fs::read(&data).unwrap();
+    std::fs::write(&data, &bytes[..5000]).unwrap();
+    fails("an export cut short", "export exported");
     bytes[100] ^= 1;
     std::fs::write(&data, bytes).unwrap();
     fails("an export altered", "export exported");
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-/// While a change is under way, what was there and what it makes are both
-/// right, and nothing else is.
 #[test]
 fn test_a_change_under_way_leaves_the_old_or_the_new() {
     let root = std::env::temp_dir().join(format!("store-io-crash-try-{}", std::process::id()));
@@ -1613,6 +2791,20 @@ fn test_a_change_under_way_leaves_the_old_or_the_new() {
     assert!(check_files(&root, &marks.iter().collect::<Vec<_>>()).is_err());
     marks.push(store(&volumes[1], true));
     assert!(!holds(&marks, "old") && holds(&marks, "new"));
+    // Half done: run again while under way, a loss once acknowledged.
+    let half = root.join("a").join("store.sio.swapping");
+    let next = Made::Store {
+        name: "next".to_owned(),
+        is: Place::Gone,
+        acked: true,
+    };
+    marks.push(next);
+    std::fs::write(&half, b"").unwrap();
+    let said = |marks: &[Made]| check_files(&root, &marks.iter().collect::<Vec<_>>()).unwrap_err();
+    assert!(said(&marks).contains("acknowledged is found half done"));
+    marks.remove(2);
+    assert!(said(&marks).contains("the swap run again"));
+    std::fs::remove_file(&half).unwrap();
 
     // A pair over two stores: its index record never without its value.
     // What the check says of stores holding the first records only.
@@ -1741,17 +2933,14 @@ impl Probe {
 
 fn mark_log(dm: Option<&str>, mark: &str) {
     if let Some(dm) = dm {
-        let ok = Command::new("sudo")
-            .args(["dmsetup", "message", dm, "0", "mark", mark])
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "could not mark the log");
+        stack::mark(dm, mark);
     }
 }
 
-fn sync_dir(dir: &Path) {
-    std::fs::File::open(dir).unwrap().sync_all().unwrap();
+/// Syncs a file through a handle of its own.
+fn sync_file(path: &Path) {
+    let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    f.sync_all().unwrap();
 }
 
 /// Writes `len` bytes of `byte` at `at`, with no sync.
@@ -1761,16 +2950,16 @@ fn write_unsynced(path: &Path, byte: u8, at: u64, len: usize, create: bool) {
         .create_new(create)
         .open(path)
         .unwrap();
-    f.write_all_at(&vec![byte; len], at).unwrap();
+    stack::write_at(&f, &vec![byte; len], at);
 }
 
 /// A barrier through F, as one of [`ROUNDS`] makes it.
 fn barrier(f: &std::fs::File, extend: bool, end: &mut u64, n: u8) {
     if extend {
-        f.write_all_at(&[n; PROBE_BLOCK], *end).unwrap();
+        stack::write_at(f, &[n; PROBE_BLOCK], *end);
         *end += PROBE_BLOCK as u64;
     } else {
-        f.write_all_at(&[n; PROBE_BLOCK], 0).unwrap();
+        stack::write_at(f, &[n; PROBE_BLOCK], 0);
     }
     f.sync_data().unwrap();
 }
@@ -1787,7 +2976,7 @@ fn probe_write(dir: &Path, dm: Option<&str>) {
         .create_new(true)
         .open(&f_path)
         .unwrap();
-    f.write_all_at(&vec![OLD; PROBE_LEN], 0).unwrap();
+    stack::write_at(&f, &vec![OLD; PROBE_LEN], 0);
     f.sync_all().unwrap();
     let mut end = PROBE_LEN as u64;
     let mut n = 0u8;
@@ -1795,9 +2984,9 @@ fn probe_write(dir: &Path, dm: Option<&str>) {
         for p in [Probe::InPlace, Probe::Extended] {
             let path = dir.join(p.file(round));
             write_unsynced(&path, OLD, 0, PROBE_LEN, true);
-            std::fs::File::open(&path).unwrap().sync_all().unwrap();
+            sync_file(&path);
         }
-        sync_dir(dir);
+        stack::sync_dir(dir);
         mark_log(dm, &format!("pf-{round}-setup"));
         write_unsynced(
             &dir.join(Probe::InPlace.file(round)),
@@ -1829,13 +3018,10 @@ fn probe_write(dir: &Path, dm: Option<&str>) {
     }
     for (round, _, _) in ROUNDS {
         for p in Probe::ALL {
-            std::fs::File::open(dir.join(p.file(round)))
-                .unwrap()
-                .sync_all()
-                .unwrap();
+            sync_file(&dir.join(p.file(round)));
         }
     }
-    sync_dir(dir);
+    stack::sync_dir(dir);
     mark_log(dm, "pf-end");
 }
 
@@ -1936,7 +3122,8 @@ fn flush_probe_write() {
 #[test]
 #[ignore = "run by the crash-replay CI job"]
 fn flush_probe_replay() {
-    let log = std::fs::File::open(env_path("STORE_IO_FLUSH_LOG")).unwrap();
+    let log_path = env_path("STORE_IO_FLUSH_LOG");
+    let log = std::fs::File::open(&log_path).unwrap();
     let size: u64 = std::env::var("STORE_IO_FLUSH_SIZE")
         .unwrap()
         .parse()
@@ -1944,8 +3131,7 @@ fn flush_probe_replay() {
     let mnt = env_path("STORE_IO_FLUSH_MNT");
     let work = env_path("STORE_IO_FLUSH_WORK");
     let fs = std::env::var("STORE_IO_FLUSH_FS").unwrap_or_default();
-    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease")
-        .map_or_else(|_| "unknown".to_owned(), |k| k.trim().to_owned());
+    let system = stack::system();
     let entries = read_log(&log);
     let base_path = work.join("probe-base.img");
     let base = std::fs::File::create(&base_path).unwrap();
@@ -1958,28 +3144,29 @@ fn flush_probe_replay() {
             continue;
         };
         // The device as it stood at the mark, mounted as after a crash.
-        base.sync_data().unwrap();
-        let state_path = work.join("probe-state.img");
-        sh(Command::new("cp")
-            .args(["--sparse=always"])
-            .arg(&base_path)
-            .arg(&state_path));
-        let mut mount = Command::new("sudo");
-        mount.args(["mount", "-o"]);
-        mount.arg(if fs == "xfs" { "loop,nouuid" } else { "loop" });
-        mount.arg(&state_path).arg(&mnt);
-        sh(&mut mount);
         let mut held: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
-        held.insert("f".to_owned(), read_probe(&mnt.join("f")));
-        for (round, _, _) in ROUNDS {
-            for p in Probe::ALL {
-                let name = p.file(round);
-                let data = read_probe(&mnt.join(&name));
-                held.insert(name, data);
+        let state = State {
+            log: &log,
+            log_path: &log_path,
+            base: &base_path,
+            extra: &[],
+            fs: &fs,
+            mnt: &mnt,
+            work: &work,
+            name: "probe-state",
+        };
+        stack::with_state(&state, |mnt| {
+            held.insert("f".to_owned(), read_probe(&mnt.join("f")));
+            for (round, _, _) in ROUNDS {
+                for p in Probe::ALL {
+                    let name = p.file(round);
+                    let data = read_probe(&mnt.join(&name));
+                    held.insert(name, data);
+                }
             }
-        }
-        umount(&mnt);
-        std::fs::remove_file(&state_path).unwrap();
+            Ok(())
+        })
+        .unwrap();
         for (r, (round, _, _)) in ROUNDS.iter().enumerate() {
             for stage in [1u8, 2] {
                 if mark == format!("pf-{round}-{stage}") {
@@ -2031,7 +3218,7 @@ fn flush_probe_replay() {
     expected.push("pf-end".to_owned());
     assert_eq!(seen, expected, "the probe's marks, in order");
     // The table (stable: one row per barrier and probe, in this order).
-    eprintln!("### Flush sharing on {fs}, Linux {kernel}");
+    eprintln!("### Flush sharing on {fs}, {system}");
     eprintln!("| F's barrier | Probe (G without a sync of its own) | G at the barrier's mark |");
     eprintln!("|---|---|---|");
     for (r, (_, barrier, _)) in ROUNDS.iter().enumerate() {
@@ -2184,4 +3371,362 @@ fn test_the_log_reader_reads_writes_discards_and_marks() {
             .all(|&b| b == 0xAB)
     );
     let _cleanup = std::fs::remove_dir_all(&dir);
+}
+
+// ----- what a rename over a file leaves on NTFS ----------------------------
+
+/// Whether a file renamed over is always its old or its new version after a
+/// power cut: several ways to rename, while another thread has NTFS write its
+/// journal all the time, so that the cut can fall between any two steps the
+/// journal holds. Recorded, not asserted.
+#[cfg(windows)]
+mod renames {
+    use super::{Cache, Entry, HELD, State, apply, env_path, read_log, stack};
+    use std::collections::BTreeMap;
+    use std::io::Write as _;
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const WRITE_THROUGH: u32 = 0x8000_0000;
+    const DELETE: u32 = 0x0001_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const LEN: usize = 9000;
+
+    #[allow(non_snake_case)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetFileInformationByHandle(
+            h: *mut core::ffi::c_void,
+            class: i32,
+            info: *const core::ffi::c_void,
+            len: u32,
+        ) -> i32;
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        fn ReplaceFileW(
+            to: *const u16,
+            from: *const u16,
+            backup: *const u16,
+            flags: u32,
+            a: *const core::ffi::c_void,
+            b: *const core::ffi::c_void,
+        ) -> i32;
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Way {
+        /// By handle: the class, its flags, write-through or not.
+        Handle(i32, u32, bool),
+        Move,
+        Replace,
+        /// Through a write-through handle to `f.new`, a free name, and
+        /// then over `f`: what `Directory::replace` does, with the journal
+        /// written after each step.
+        TwoNames,
+        /// `Directory::replace` itself.
+        StoreIo,
+    }
+
+    const WAYS: [(&str, Way, bool, usize); 9] = [
+        (
+            "posix, nothing else running",
+            Way::Handle(22, 3, false),
+            false,
+            12,
+        ),
+        ("posix (as store-io)", Way::Handle(22, 3, false), true, 40),
+        ("posix, write-through", Way::Handle(22, 3, true), false, 12),
+        ("legacy", Way::Handle(3, 1, false), true, 40),
+        ("legacy, write-through", Way::Handle(3, 1, true), false, 12),
+        ("MoveFileEx, write-through", Way::Move, false, 12),
+        ("ReplaceFile", Way::Replace, true, 40),
+        ("two names, write-through", Way::TwoNames, false, 12),
+        ("Directory::replace", Way::StoreIo, true, 40),
+    ];
+
+    fn by_handle(f: &std::fs::File, class: i32, flags: u32, to: &Path) -> i32 {
+        let name = wide(to);
+        let bytes = (name.len() - 1) * 2;
+        let mut rec = vec![0u8; 20 + bytes + 2];
+        rec[..4].copy_from_slice(&flags.to_le_bytes());
+        rec[16..20].copy_from_slice(&(bytes as u32).to_le_bytes());
+        for (i, c) in name.iter().enumerate() {
+            rec[20 + i * 2..22 + i * 2].copy_from_slice(&c.to_le_bytes());
+        }
+        // SAFETY: a live handle; the record is laid out as FILE_RENAME_INFO
+        // and its length is given.
+        unsafe {
+            SetFileInformationByHandle(
+                f.as_raw_handle(),
+                class,
+                rec.as_ptr().cast(),
+                rec.len() as u32,
+            )
+        }
+    }
+
+    fn open_dir(p: &Path) -> store_io::Directory {
+        let trust = store_io::Trust::default().with_override_refusal(true);
+        store_io::Directory::open_with(p, store_io::DirectoryOptions::default().with_trust(trust))
+            .unwrap()
+    }
+
+    fn wide(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    fn write(path: &Path, byte: u8, flags: u32) -> std::fs::File {
+        let mut f = std::fs::OpenOptions::new()
+            .access_mode(GENERIC_WRITE | DELETE)
+            .share_mode(7)
+            .custom_flags(flags)
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        f.write_all(&[byte; LEN]).unwrap();
+        f.sync_all().unwrap();
+        f
+    }
+
+    fn rename(way: Way, temp: &Path, to: &Path, byte: u8) {
+        let done = match way {
+            Way::Handle(class, flags, through) => {
+                let f = write(temp, byte, if through { WRITE_THROUGH } else { 0 });
+                by_handle(&f, class, flags, to)
+            }
+            Way::TwoNames => {
+                let f = write(temp, byte, WRITE_THROUGH);
+                let ready = to.with_extension("new");
+                assert!(by_handle(&f, 22, 2, &ready) != 0, "the free name");
+                by_handle(&f, 22, 3, to)
+            }
+            Way::StoreIo => {
+                let d = open_dir(to.parent().unwrap());
+                d.replace("f", &[byte; LEN]).unwrap();
+                1
+            }
+            Way::Move => {
+                drop(write(temp, byte, 0));
+                // SAFETY: both paths end in a zero.
+                unsafe { MoveFileExW(wide(temp).as_ptr(), wide(to).as_ptr(), 1 | 8) }
+            }
+            Way::Replace => {
+                drop(write(temp, byte, 0));
+                // SAFETY: both paths end in a zero; the rest may be null.
+                unsafe {
+                    ReplaceFileW(
+                        wide(to).as_ptr(),
+                        wide(temp).as_ptr(),
+                        core::ptr::null(),
+                        0,
+                        core::ptr::null(),
+                        core::ptr::null(),
+                    )
+                }
+            }
+        };
+        assert!(done != 0, "{way:?}: {}", std::io::Error::last_os_error());
+    }
+
+    #[test]
+    #[ignore = "run by the NTFS replay job"]
+    fn rename_probe_write() {
+        let dir = env_path("STORE_IO_FLUSH_DIR");
+        let dm = std::env::var("STORE_IO_FLUSH_DM").unwrap();
+        for (w, (_, way, busy, rounds)) in WAYS.into_iter().enumerate() {
+            let sub = dir.join(format!("w{w}"));
+            let noise = dir.join(format!("n{w}"));
+            std::fs::create_dir(&sub).unwrap();
+            std::fs::create_dir(&noise).unwrap();
+            drop(write(&sub.join("f"), 1, 0));
+            stack::sync_dir(&sub);
+            stack::sync_dir(&dir);
+            let over = AtomicBool::new(false);
+            std::thread::scope(|s| {
+                if busy {
+                    s.spawn(|| {
+                        // A name made through a write-through handle: the
+                        // journal is written at once.
+                        for i in 0.. {
+                            if over.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let _made = std::fs::OpenOptions::new()
+                                .write(true)
+                                .create(true)
+                                .custom_flags(WRITE_THROUGH)
+                                .open(noise.join(format!("{}", i % 50)));
+                            let _gone =
+                                std::fs::remove_file(noise.join(format!("{}", (i + 25) % 50)));
+                        }
+                    });
+                }
+                for i in 1..=rounds {
+                    stack::mark(&dm, &format!("rn-{w}-{i}-try"));
+                    rename(way, &sub.join("f.tmp"), &sub.join("f"), i as u8 + 1);
+                    stack::sync_dir(&sub);
+                    stack::mark(&dm, &format!("rn-{w}-{i}-ok"));
+                }
+                over.store(true, Ordering::Relaxed);
+            });
+        }
+        stack::mark(&dm, "rn-end");
+    }
+
+    /// A file as it is found: `None` for no such name.
+    fn version(p: &Path) -> Option<String> {
+        let d = match std::fs::read(p) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => return Some(format!("error {e}")),
+        };
+        whole(&d)
+    }
+
+    fn whole(d: &[u8]) -> Option<String> {
+        Some(if d.len() == LEN && d.iter().all(|b| *b == d[0]) {
+            d[0].to_string()
+        } else {
+            format!("torn, {} bytes", d.len())
+        })
+    }
+
+    /// Checks every other way, the even ones or the odd ones as
+    /// `STORE_IO_FLUSH_HALF` says: all of them take longer than a job has.
+    #[test]
+    #[ignore = "run by the NTFS replay job"]
+    fn rename_probe_replay() {
+        let half: usize = std::env::var("STORE_IO_FLUSH_HALF")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(half < 2, "half {half} of two");
+        let mine = |w: usize| w % 2 == half;
+        let log_path = env_path("STORE_IO_FLUSH_LOG");
+        let log = std::fs::File::open(&log_path).unwrap();
+        let size: u64 = std::env::var("STORE_IO_FLUSH_SIZE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let (mnt, work) = (
+            env_path("STORE_IO_FLUSH_MNT"),
+            env_path("STORE_IO_FLUSH_WORK"),
+        );
+        let entries = read_log(&log);
+        let base_path = work.join("rename-base.img");
+        let base = std::fs::File::create(&base_path).unwrap();
+        base.set_len(size).unwrap();
+        // The way, the round, and whether it is under way.
+        let mut now: Option<(usize, u8, bool)> = None;
+        let mut cache = Cache::default();
+        let mut rows: BTreeMap<(usize, String), u32> = BTreeMap::new();
+        let mut marks: Vec<String> = Vec::new();
+        for (n, e) in entries.iter().enumerate() {
+            apply(&log, &base, e);
+            cache.pass(n, e);
+            if let Some(m) = e.mark.as_deref() {
+                marks.push(m.to_owned());
+                if m == "rn-end" {
+                    break;
+                }
+                let p: Vec<&str> = m.split('-').collect();
+                if p[0] == "rn" {
+                    now = Some((p[1].parse().unwrap(), p[2].parse().unwrap(), p[3] == "try"));
+                }
+                continue;
+            }
+            let Some((w, round, true)) = now else {
+                continue;
+            };
+            if !mine(w) {
+                continue;
+            }
+            if e.flags & HELD != 0 || !journal(&log, e) {
+                continue;
+            }
+            let state = State {
+                log: &log,
+                log_path: &log_path,
+                base: &base_path,
+                extra: &[],
+                fs: "ntfs",
+                mnt: &mnt,
+                work: &work,
+                name: "rename-state",
+            };
+            let mut found = (None, None);
+            stack::with_state(&state, |mnt| {
+                let sub = mnt.join(format!("w{w}"));
+                found = match WAYS[w].1 {
+                    Way::TwoNames => (version(&sub.join("f")), version(&sub.join("f.new"))),
+                    Way::StoreIo => {
+                        let there = version(&sub.join("f")).map(|_| "there".to_owned());
+                        let read = open_dir(&sub).read("f");
+                        // The open gave it its name, if it had another.
+                        let read = read.ok().filter(|_| sub.join("f").exists());
+                        (read.and_then(|b| whole(&b)), there)
+                    }
+                    _ => (version(&sub.join("f")), version(&sub.join("f.tmp"))),
+                };
+                Ok(())
+            })
+            .unwrap();
+            let (old, new) = (round.to_string(), (round + 1).to_string());
+            let name = |v: &Option<String>| match v {
+                None => "gone".to_owned(),
+                Some(v) if *v == old => "old".to_owned(),
+                Some(v) if *v == new => "new".to_owned(),
+                Some(v) => v.clone(),
+            };
+            let other = match WAYS[w].1 {
+                Way::StoreIo => "before the open its name",
+                _ => "temporary",
+            };
+            let row = format!("file {}, {other} {}", name(&found.0), name(&found.1));
+            // The ways that keep the file, whichever name it has.
+            let held = |v: &Option<String>| ["old", "new"].contains(&name(v).as_str());
+            match WAYS[w].1 {
+                Way::TwoNames => assert!(
+                    held(&found.0) || (found.0.is_none() && name(&found.1) == "new"),
+                    "entry {n}, round {round}: {row}"
+                ),
+                Way::StoreIo => assert!(held(&found.0), "entry {n}, round {round}: {row}"),
+                _ => {}
+            }
+            if found.0.is_none() {
+                eprintln!("entry {n}, {}, round {round}: {row}", WAYS[w].0);
+            }
+            *rows.entry((w, row)).or_default() += 1;
+        }
+        // What was not looked at is not proved.
+        let mut expected: Vec<String> = Vec::new();
+        for (w, (_, _, _, rounds)) in WAYS.iter().enumerate() {
+            for i in 1..=*rounds {
+                expected.extend([format!("rn-{w}-{i}-try"), format!("rn-{w}-{i}-ok")]);
+            }
+            assert!(
+                rows.keys().any(|(of, _)| *of == w) == mine(w),
+                "states of: {}",
+                WAYS[w].0
+            );
+        }
+        expected.push("rn-end".to_owned());
+        assert_eq!(marks, expected, "the probe's marks, in order");
+        eprintln!("### A file renamed over on NTFS, after each write of the journal");
+        for ((w, row), n) in &rows {
+            eprintln!("| {} | {row} | {n} |", WAYS[*w].0);
+        }
+    }
+
+    fn journal(log: &std::fs::File, e: &Entry) -> bool {
+        let mut first = [0; 4];
+        e.len > 0 && {
+            stack::read_at(log, &mut first, e.data);
+            first == *b"RCRD"
+        }
+    }
 }

@@ -430,6 +430,28 @@ mod stack {
         }
         offline(false);
         let end = Instant::now() + Duration::from_secs(20);
+        // A disk recorded on another machine: this one knows no letter for
+        // its volume yet, and remembers the one it is given.
+        static LETTER: std::sync::Once = std::sync::Once::new();
+        if let Ok(letter) = std::env::var("STORE_IO_CRASH_LETTER") {
+            LETTER.call_once(|| {
+                let disk = std::env::var("STORE_IO_CRASH_DISK").unwrap();
+                let give = format!(
+                    "Get-Partition -DiskNumber {disk} | Where-Object Type -eq 'Basic' | \
+                     Set-Partition -NewDriveLetter {letter}"
+                );
+                // Without a partition to be seen yet it does nothing, and
+                // says so to nobody: until the volume is there.
+                loop {
+                    let given = run(&give);
+                    if given.is_ok() && std::fs::read_dir(s.mnt).is_ok() {
+                        break;
+                    }
+                    assert!(Instant::now() < end, "no letter for the volume: {given:?}");
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            });
+        }
         while let Err(e) = std::fs::read_dir(s.mnt) {
             if Instant::now() > end {
                 return Err(format!("the file system does not mount: {e}"));
@@ -1166,6 +1188,27 @@ fn finished() -> String {
     )
 }
 
+/// The stores asked whether a log or page region of theirs is in doubt
+/// about its generation.
+static ASKED: AtomicU64 = AtomicU64::new(0);
+const IN_DOUBT: &str = "may be an older generation";
+
+/// The logs and page regions of `store` in doubt about their generation. No
+/// cut leaves one: a header lies in one sector, and a refused log is a
+/// stopped caller.
+fn in_doubt(store: &Store) -> Vec<String> {
+    ASKED.fetch_add(1, Ordering::Relaxed);
+    let doubt = |r: &store_io::RegionKind, name: &str| match r {
+        store_io::RegionKind::Append => store.append_region(name).map(|r| r.may_be_older()),
+        store_io::RegionKind::Page => store.page_region(name).map(|r| r.may_be_older()),
+        _ => Ok(false),
+    };
+    let all = store.regions().into_iter();
+    all.filter(|r| doubt(&r.kind, &r.name).is_ok_and(|d| d))
+        .map(|r| format!("{}: {IN_DOUBT}", r.name))
+        .collect()
+}
+
 /// Runs a swap that a crash cut between the steps of its rename again, as
 /// `open` asks for. Only one `under_way` may be found so: one acknowledged
 /// has the store in its place.
@@ -1209,6 +1252,9 @@ fn place_of(dir: &Path) -> Result<Place, String> {
     }
     if !store.unavailable_regions().is_empty() {
         return Err("a region unavailable".to_owned());
+    }
+    if let Some(doubt) = in_doubt(&store).pop() {
+        return Err(doubt);
     }
     let mut names: Vec<String> = store.regions().into_iter().map(|r| r.name).collect();
     names.sort();
@@ -1300,6 +1346,9 @@ fn records_in(dir: &Path, want: fn(u64) -> Vec<u8>) -> Result<Vec<&'static str>,
     }
     if !store.unavailable_regions().is_empty() {
         return Err("a region unavailable".to_owned());
+    }
+    if let Some(doubt) = in_doubt(&store).pop() {
+        return Err(doubt);
     }
     let log = store
         .append_region("log")
@@ -1597,18 +1646,7 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
     let mut region = |name: &str, e: Error| why.push(format!("{name}: {e}"));
     let wal = store.append_region("wal").map_err(|e| region("wal", e));
     let pages = store.page_region("pages").map_err(|e| region("pages", e));
-    // No cut leaves a log or a page region in doubt about its generation:
-    // its header lies in one sector, and a refused log is a stopped caller.
-    for r in store.regions() {
-        let doubt = match r.kind {
-            store_io::RegionKind::Append => store.append_region(&r.name).map(|r| r.may_be_older()),
-            store_io::RegionKind::Page => store.page_region(&r.name).map(|r| r.may_be_older()),
-            _ => continue,
-        };
-        if doubt.is_ok_and(|d| d) {
-            why.push(format!("{}: may be an older generation", r.name));
-        }
-    }
+    why.extend(in_doubt(&store));
     let mut last_slot = None;
     let mut tried = None;
     // Each changed region's acknowledged state, and the state a change
@@ -1816,6 +1854,8 @@ fn crash_phase_replay() {
         acks.len()
     );
     eprintln!("{}", finished());
+    let asked = ASKED.load(Ordering::Relaxed);
+    eprintln!("no region in doubt in any of {asked} stores asked");
     if own {
         eprintln!("{} flushes left a write in the cache", cache.left);
     }
@@ -2128,7 +2168,7 @@ fn closed(
 
 /// Whether the gap in NTFS's journal alone made a state fail as `why` says:
 /// the state fails again, and holds everything once only the gap is closed,
-/// either way. If not, what was found instead.
+/// either way: what closed it each time. If not, what was found instead.
 fn caused_by_the_gap(
     state: &State<'_>,
     passed: &[&Ack],
@@ -2136,14 +2176,15 @@ fn caused_by_the_gap(
     kept: &[(usize, Entry)],
     beside: &[(usize, Entry)],
     why: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     if why.contains(NEVER) {
         return Err("no lost write explains it".to_owned());
     }
     // What is looked at once more is not counted once more.
-    let counted = FINISHED.each_ref().map(|n| n.load(Ordering::Relaxed));
+    let all = || FINISHED.iter().chain([&ASKED]);
+    let counted: Vec<u64> = all().map(|n| n.load(Ordering::Relaxed)).collect();
     let caused = holds_without_the_gap(state, passed, run, kept, beside);
-    for (now, was) in FINISHED.iter().zip(counted) {
+    for (now, was) in all().zip(counted) {
         now.store(was, Ordering::Relaxed);
     }
     caused
@@ -2155,12 +2196,15 @@ fn holds_without_the_gap(
     run: &[(usize, Entry)],
     kept: &[(usize, Entry)],
     beside: &[(usize, Entry)],
-) -> Result<(), String> {
-    match stack::with_state(state, |mnt| check_state(mnt, passed)) {
+) -> Result<String, String> {
+    // The control: rebuilt with nothing put back, it fails again.
+    let again = match stack::with_state(state, |mnt| check_state(mnt, passed)) {
         Ok(()) => return Err("mounted again, the same state holds".to_owned()),
         Err(why) if why.contains(NEVER) => return Err(format!("mounted again: {why}")),
-        Err(_) => {}
-    }
+        Err(why) => why.replace('\n', "; "),
+    };
+    let was = kept;
+    let mut held = vec![format!("rebuilt as it was, it fails again: {again}")];
     for kept in closed(state.log, run, kept, beside) {
         let extra: Vec<&Entry> = kept.iter().map(|k| &k.1).collect();
         let state = State {
@@ -2171,8 +2215,31 @@ fn holds_without_the_gap(
         stack::with_state(&state, |mnt| check_state(mnt, passed)).map_err(|e| {
             format!("without the gap, keeping writes {places:?}, it fails too: {e}")
         })?;
+        let (back, away) = (apart(&kept, was), apart(was, &kept));
+        held.push(format!(
+            "all holds with {back:?} put back and {away:?} taken away"
+        ));
     }
-    Ok(())
+    Ok(held.join("\n    "))
+}
+
+/// The bytes that `one` has and `other` has not: from where on the disk, how
+/// many.
+fn apart(one: &[(usize, Entry)], other: &[(usize, Entry)]) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for (i, e) in one {
+        let has = |at: u64| {
+            let same = |(k, p): &(usize, Entry)| k == i && p.at <= at && at < p.at + p.len;
+            other.iter().any(same)
+        };
+        for at in (e.at..e.at + e.len).step_by(512).filter(|at| !has(*at)) {
+            match out.last_mut() {
+                Some((from, len)) if *from + *len == at => *len += 512,
+                _ => out.push((at, 512)),
+            }
+        }
+    }
+    out
 }
 
 /// Each state once: a torn write may be drawn twice.
@@ -2272,6 +2339,8 @@ fn crash_phase_subsets() {
     // Of the states chosen: another number, others.
     let seed = std::env::var("STORE_IO_CRASH_SEED").map_or(0, |v| v.parse::<u64>().unwrap());
     let seed = |n: usize| n as u64 ^ (seed << 32);
+    // Of a recording looked at once more: only the states before this entry.
+    let only = std::env::var("STORE_IO_CRASH_ONLY").map(|v| v.parse::<usize>().unwrap());
     let entries = read_log(&log);
     let base_path = work.join("subset-base.img");
     let base = std::fs::File::create(&base_path).unwrap();
@@ -2288,6 +2357,9 @@ fn crash_phase_subsets() {
     // Out of order in NTFS's journal: such states, and those that lost
     // something.
     let mut gaps = (0u64, 0u64);
+    // Asked whether a region is in doubt, and none is; asked, and set aside
+    // for the gap; set aside, and no store there to ask; in doubt.
+    let mut rule = [0u64; 4];
     let own = entries.iter().any(|e| e.flags & HELD != 0);
     assert_eq!(own, cfg!(windows), "a log of the other kind");
     let mut cache = Cache::default();
@@ -2326,7 +2398,11 @@ fn crash_phase_subsets() {
                 each_once(&mut sets);
                 tears += (sets.len() - whole) as u64;
             }
+            if only.as_ref().is_ok_and(|o| *o != n) {
+                sets.clear();
+            }
             for (k, kept) in sets.iter().enumerate() {
+                let asked = ASKED.load(Ordering::Relaxed);
                 let extra: Vec<&Entry> = kept.iter().map(|k| &k.1).collect();
                 let state = State {
                     log: &log,
@@ -2348,20 +2424,25 @@ fn crash_phase_subsets() {
                     *gaps_at.entry(now - from).or_default() += 1;
                 }
                 states += 1;
+                let asked = ASKED.load(Ordering::Relaxed) > asked;
                 let Err(why) = checked else {
+                    rule[0] += u64::from(asked);
                     continue;
                 };
+                rule[3] += u64::from(why.contains(IN_DOUBT));
                 let caused = if gap {
                     caused_by_the_gap(&state, &passed, &run, kept, &cache.beside, &why)
                 } else {
                     Err("no gap in NTFS's journal".to_owned())
                 };
                 let excused = caused.is_ok();
+                rule[if asked { 1 } else { 2 }] += u64::from(excused);
                 gaps.1 += u64::from(gap);
                 let same = kinds.entry((excused, kind(&why))).or_default();
                 same.push((n, now - from));
-                // The first of a kind in full, the others counted.
-                if same.len() > 1 {
+                // The first of a kind in full, the others counted; of one
+                // place in a recording, each.
+                if same.len() > 1 && only.is_err() {
                     continue;
                 }
                 let which: Vec<String> = kept
@@ -2385,10 +2466,10 @@ fn crash_phase_subsets() {
                     passed.last(),
                     cache.left,
                     match caused {
-                        Ok(()) =>
+                        Ok(held) => format!(
                             "NTFS's journal, a later page of it kept and an earlier one lost: \
-                             without that, all holds"
-                                .to_owned(),
+                             without that, all holds.\n    {held}"
+                        ),
                         Err(e) => format!("NOT EXPLAINED: {e}"),
                     }
                 );
@@ -2428,6 +2509,15 @@ fn crash_phase_subsets() {
     eprintln!(
         "{states} subset states checked over {runs} runs of cached writes (largest {largest}, at most {cap} subsets each), {tears} of them with a torn write"
     );
+    let [none, aside, unasked, doubt] = rule;
+    eprintln!(
+        "no region in doubt in {none} states; {} set aside for the gap, a store asked in {aside} of them and \
+         none in {unasked}; {doubt} in doubt",
+        aside + unasked
+    );
+    if only.is_ok() {
+        assert!(!kinds.is_empty(), "the state looked for is not there");
+    }
     for ((excused, kind), at) in &kinds {
         let why = if *excused { "" } else { "NOT EXPLAINED, " };
         eprintln!(
@@ -2555,6 +2645,11 @@ fn test_the_cache_the_tears_and_the_journals_gap() {
     let shut = closed(&log, &run, &last, &[]);
     let whole: Vec<_> = (0..3).map(|i| (i, run[i].1.clone())).collect();
     assert_eq!(shut, [whole.clone(), whole[..1].to_vec()]);
+    // Put back: the two pages before the one kept, and nothing else.
+    assert_eq!(apart(&whole, &last), [(30 * PAGE, 2 * PAGE)]);
+    assert!(apart(&last, &whole).is_empty() && apart(&last, &last).is_empty());
+    let gone = [(32 * PAGE, PAGE), (40 * PAGE, PAGE)];
+    assert_eq!(apart(&last, &whole[..1]), gone);
     // Of 32 drawn, and one more of them, eight are left.
     let mut sets = torn.clone();
     sets.push(torn[0].clone());

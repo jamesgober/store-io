@@ -129,14 +129,29 @@ fn io(op: Op, raw: OsError) -> Error {
 /// The cause a rename or a remove in `dir` was refused for before it changed
 /// anything, else `None`: whether it changed something is unknown.
 pub(crate) fn unchanged<P: Platform>(p: &P, dir: &P::Dir, raw: OsError) -> Option<NotWrittenCause> {
-    let cause = if store_io_core::errno::is_name_busy(raw) {
-        NotWrittenCause::NameBusy
-    } else if store_io_core::errno::is_access_denied(raw) {
-        NotWrittenCause::AccessDenied
-    } else {
-        return None;
-    };
+    let cause = refusal(raw)?;
     p.refused_unchanged(dir, raw).then_some(cause)
+}
+
+/// The cause of a refusal by the system that a caller can wait out or lift.
+fn refusal(raw: OsError) -> Option<NotWrittenCause> {
+    if store_io_core::errno::is_name_busy(raw) {
+        Some(NotWrittenCause::NameBusy)
+    } else if store_io_core::errno::is_access_denied(raw) {
+        Some(NotWrittenCause::AccessDenied)
+    } else {
+        None
+    }
+}
+
+/// What a crash left of a replace, `ready`, could not be finished: the error
+/// names it, for the caller asked for another file.
+fn leftover(ready: &FileName, op: Op, raw: OsError, cause: Option<NotWrittenCause>) -> Error {
+    let ctx = ErrorContext::default().with_file(ready.as_str());
+    match cause {
+        Some(cause) => not_written(cause, ctx),
+        None => Error::Io { op, raw, ctx },
+    }
 }
 
 /// The names a change of one file uses.
@@ -572,16 +587,18 @@ impl<P: Platform> Directory<P> {
         let file = match p.open_file(&self.dir, ready, FileMode::ReadWrite) {
             Ok(f) => f,
             Err(raw) if store_io_core::errno::is_not_found(raw) => return Ok(()),
-            Err(raw) => return Err(io(Op::Open, raw)),
+            // Nothing changed yet, on any file system.
+            Err(raw) => return Err(leftover(ready, Op::Open, raw, refusal(raw))),
         };
+        let kept = |op, raw| leftover(ready, op, raw, unchanged(p, &self.dir, raw));
         match p.rename_noreplace(&self.dir, ready, target, &file) {
             Ok(()) => Ok(()),
             Err(raw) if store_io_core::errno::is_already_exists(raw) => {
                 drop(file);
                 p.unlink(&self.dir, ready)
-                    .map_err(|raw| io(Op::Unlink, raw))
+                    .map_err(|raw| kept(Op::Unlink, raw))
             }
-            Err(raw) => Err(io(Op::Rename, raw)),
+            Err(raw) => Err(kept(Op::Rename, raw)),
         }
     }
 
@@ -783,7 +800,8 @@ impl<P: Platform> Directory<P> {
     /// is `DurabilityUnknown`: one that replaces in steps may have changed
     /// something first. `NotWritten(AccessDenied)`, on the same volumes and
     /// as harmless, when the system refuses the rename, as over a read-only
-    /// file.
+    /// file. Both can be about the `<name>.sio????` a crash left, which a
+    /// replace finishes first: the error then names it.
     /// `DurabilityUnknown` if a write, the length update or the flush of the
     /// new bytes failed (the target is untouched) or anything else from the
     /// rename on failed (the directory may name either version); the handle
@@ -1282,8 +1300,9 @@ impl<P: Platform> Directory<P> {
     /// `NotWritten(InvalidName)` as for [`Self::replace`]. A remove takes no
     /// lock, but for one case: with a `<name>.sio????` there, left by a
     /// replace that a crash cut short (Windows), it finishes that first
-    /// (`Locked` while another handle or process is changing the directory,
-    /// `Io` if it cannot be finished; nothing removed). A replace and a remove of one name racing each other end in
+    /// (`Locked` while another handle or process is changing the directory;
+    /// `NotWritten(NameBusy | AccessDenied)` or `Io` if it cannot be
+    /// finished, the error naming it; nothing removed). A replace and a remove of one name racing each other end in
     /// either order on Linux and macOS (a rename over a name just removed
     /// makes it again). On Windows the name of a removed file stays until
     /// the remover's handle closes, so the replace may instead fail

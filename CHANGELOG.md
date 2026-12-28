@@ -41,7 +41,7 @@
   | `Slot::read() -> Option<Vec<u8>>` gave `None` for a header that does not decode | `Result<Option<Vec<u8>>>`; and `may_be_older()`. **Not found by the compiler:** `slot.read().map_or(false, \|_\| true)` and the like now say yes for an empty slot; write `slot.read()?.is_some()` |
   | `AppendBatch::append`, `append_with` returned a `u64` that read like a region offset | `BatchOffset`; `pos.record(at)` gives the region offset |
   | `Store::reserve(bytes, tag)`, the other way round from `set_cap(tag, cap)` | `reserve_for(tag, bytes)`: **swap the arguments** |
-  | `StoreSet::barrier_each`, `ditto`, `ditto_pages` returned a `Vec` of results | `Each`: indexed and iterated as before, counts (`succeeded()`) and warns when unused. `len()` still counts failures too (**not found by the compiler**) |
+  | `StoreSet::barrier_each`, `ditto`, `ditto_pages` returned a `Vec` of results | `Each`: indexed and iterated as before, counts (`succeeded()`) and warns when unused. No `len()` or `is_empty()`, which counted the failed ones too: `total()` says it does |
   | `StoreSet::distinct(i, j) -> bool`, a panic for a store not in the set | `Option<bool>` |
   | `StoreSet::iter()` returned a slice's iterator | `StoreSetIter` |
   | `Directory::replace`, `replace_batch`, `remove`, `sync` returned `()` | `DirectoryReceipt`: the durability class and label |
@@ -81,25 +81,43 @@
   a record starts at a place and how long it is. It passes over a record
   that a crash left half written in the middle of a block, behind which the
   next run's records lie, and reports bytes the device cannot read as an
-  error, never as the end. The guide, section 7, shows it and says what a
+  error, never as the end. A log that may be an older generation is
+  refused (below). The guide, section 7, shows it and says what a
   log's records must carry: a checksum taken over the one before it, too.
 - `Slot::may_be_older()`: whether a newer version than the one read may have
   been committed and lost. After a crash, and always in format 1, a slot
   whose newest copy had a damaged header served the version before it and
   nothing said so.
-- `CopyReport::maybe_older` and `ExportReport::maybe_older`: the slots, by
-  name, for which the source said so (the copy's own slot holds a new
-  commit). `store-io copy` lists them and exits with 3.
+- `AppendRegion::may_be_older()` and `accept_older()`, on page regions
+  too. See "Fixed".
+- `CopyReport::maybe_older` and `ExportReport::maybe_older`: the slots,
+  logs and page regions, by name, for which the source said so (the copy's
+  own are written new). `store-io copy` lists them and exits with 3.
+- An error about a file of a `Directory` other than the one named in the
+  call names it (`ErrorContext::file()`).
 - `Reason::CertificateDiffers`: the drive's model has a certificate, but
   none covers this firmware, capacity, block format, file system and
   stack. The class and label stay what the evidence gives.
 - `StoreReport` (`store-io info`) prints the drive's firmware, capacity
   and block size beside its model.
 - `DeviceFacts::capacity`: the disk's or namespace's size in bytes (Linux,
-  Windows; 0 when unknown).
+  Windows), if known.
 
 ### Fixed
 
+- **A recycled log whose newest header copy was damaged later could be
+  taken for an empty one, and written over.** Only the region's header says
+  that a recycle started the log again. With its newest copy damaged, the
+  open used the one before it, and after a crash nothing said so: the
+  records, whole and acknowledged, were not found, and the next append went
+  over them. Now `may_be_older()` and the open's report
+  (`lost_header_writes`) say it after any close, and `recover`,
+  `resume_at` and `grow` are refused `NotWritten(MayBeOlder)` until the
+  caller recycles the region or accepts the older generation
+  (`accept_older`). A recycle in that state leaves the lost generation's
+  number out. The simulator cut the power at every step of a recycle and of
+  a growth, whole writes lost and single sectors torn: none looked like
+  such damage up to 20 extents (19 growths into new space).
 - **Windows: a power cut in the middle of a replace could leave neither the
   old file nor the new one under the name.** NTFS renames over a file in
   two steps. The window is very small, and the new file was whole under
@@ -113,7 +131,8 @@
   again with the same copy finishes it. A file whose name ends in `.sio`
   and exactly the four characters that belong to the name before them is
   refused by a `Directory` from now on, and taken for such a leftover on
-  Windows.
+  Windows. A copy is no longer called one to remove where another store was
+  made in the place of a cut swap: the answer is `SwapUnfinished`.
 - A commit, recycle, release, growth or provisioning waiting for the flush
   of a header or table it had written, when another call's failure poisoned
   the store, returns `DurabilityUnknown`, with that failure's operation and

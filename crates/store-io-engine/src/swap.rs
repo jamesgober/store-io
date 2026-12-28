@@ -256,7 +256,15 @@ pub fn swap_into<P: Platform>(
         file: stamp.source_file_id,
     };
     if identity_at(p, &sdir, &container)? != Some(sid) || sid != stamped {
-        return Err(refused(NotWrittenCause::SourceChanged));
+        // Another store made there after a swap of this copy was cut short
+        // (by a version that does not know the mark): the copy is what
+        // holds the data, not that one.
+        let cut_before = read_stamp(p, &sdir, &name(SWAPPING)?).is_ok_and(|mark| mark == stamp);
+        return Err(refused(if cut_before {
+            NotWrittenCause::SwapUnfinished
+        } else {
+            NotWrittenCause::SourceChanged
+        }));
     }
     let as_read = View {
         volume: stamp.source_volume,
@@ -358,11 +366,19 @@ pub(crate) fn no_store_in<P: Platform>(p: &P, dir: &P::Dir) -> Error {
 /// Removes the mark of a swap from beside the store in `dir`, which a
 /// writable open holds: a swap cut before its rename left it, and it would
 /// speak once that store is moved away. The open's directory flush makes it
-/// durable; a mark that stays is looked at again by the next open.
-pub(crate) fn forget_swap<P: Platform>(p: &P, dir: &P::Dir) {
+/// durable; a mark that stays is looked at again by the next open. Kept where
+/// the store, in `file`, is neither of the swap's two: one made there after
+/// the cut, and the mark all that says where the data is.
+pub(crate) fn forget_swap<P: Platform>(p: &P, dir: &P::Dir, file: &P::File) {
     if p.replaces_in_steps() {
         if let Ok(mark) = name(SWAPPING) {
-            let _none = p.unlink(dir, &mark);
+            let elsewhere = read_stamp(p, dir, &mark).is_ok_and(|s| {
+                !read_volume(p, dir, file)
+                    .is_ok_and(|v| [s.source_volume, s.copy_volume].contains(&v.volume))
+            });
+            if !elsewhere {
+                let _none = p.unlink(dir, &mark);
+            }
         }
     }
 }

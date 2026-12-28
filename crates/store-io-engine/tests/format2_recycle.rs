@@ -72,10 +72,10 @@ fn test_recycle_moves_the_region_generation_on() {
     audit(&p);
 }
 
-/// What a recycle cut short left in a log's header is no slot's older
-/// object: a copy does not list it.
+/// A log whose newest header copy is damaged is listed by a copy of it: the
+/// copy's own header is new and cannot say so.
 #[test]
-fn test_a_torn_recycle_is_no_older_slot_in_a_copy() {
+fn test_a_log_with_a_damaged_header_copy_is_listed_in_a_copy() {
     let p = fresh(1090);
     let s = open(&p);
     let log = s.provision_append_region("log", CAP).unwrap();
@@ -89,7 +89,7 @@ fn test_a_torn_recycle_is_no_older_slot_in_a_copy() {
     let o = store_io_engine::CopyOptions::default().with_store(opts());
     let r = store_io_engine::copy_store(p, std::path::Path::new(DIR), to, o).unwrap();
     assert_eq!(r.regions, 1);
-    assert!(r.maybe_older.is_empty(), "{:?}", r.maybe_older);
+    assert_eq!(r.maybe_older, ["log"]);
 }
 
 /// Recycle writes exactly the entry's extents (an extra one, left by a
@@ -301,17 +301,20 @@ fn test_recycle_counts_the_region_generation_and_keeps_the_fill() {
     let s = open(&p);
     let pages = s.page_region("pages").unwrap();
     assert_eq!(pages.generation().get(), 5);
+    // Its other header copy is blank though the pair is at its ninth: a
+    // newer generation may be lost, whose number is left out.
+    assert!(pages.may_be_older());
     let next = pages.recycle().unwrap();
-    assert_eq!(next.generation().get(), 6);
+    assert_eq!(next.generation().get(), 7);
     drop((pages, next));
     drop(s);
     let h = header_of(&p, 0, [BASE, BASE + B]).unwrap();
-    assert_eq!((h.header.region_generation, h.slot_generation), (6, 10));
+    assert_eq!((h.header.region_generation, h.slot_generation), (7, 10));
     assert_eq!(
         (h.header.fill, h.header.fill_key),
         (FillPattern::KeyedV1, [3; 16])
     );
-    assert_eq!(open(&p).page_region("pages").unwrap().generation().get(), 6);
+    assert_eq!(open(&p).page_region("pages").unwrap().generation().get(), 7);
 }
 
 /// A recycle whose header write is refused before submission changes

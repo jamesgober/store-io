@@ -749,6 +749,39 @@ fn test_an_unfinished_swap_takes_no_other_copy() {
     assert!(swap(&p, None, false).unwrap().resumed);
 }
 
+/// A store made in the gap by a version that does not know the mark: the
+/// copy still holds the data, so nobody is told to remove it, an open of
+/// the new store leaves the mark, and with the new store moved away the swap
+/// finishes.
+#[test]
+fn test_a_store_made_in_an_unfinished_swap_does_not_cost_the_copy() {
+    let p = between_steps(8271);
+    let dir = Path::new(DIR);
+    let mark = stamp_in(&p).encode().unwrap();
+    let d = p.open_dir(dir, false).unwrap();
+    p.unlink(&d, &FileName::new(SWAPPING).unwrap()).unwrap();
+    drop(Store::create(p.clone(), dir, opts()).unwrap());
+    write_file(&p, DIR, SWAPPING, &mark, true);
+    drop(Store::open(p.clone(), dir, opts()).unwrap());
+    assert!(has(&p, DIR, SWAPPING), "the open took the mark");
+    let e = swap(&p, None, false).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            Error::NotWritten {
+                cause: NotWrittenCause::SwapUnfinished,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert!(has(&p, TO, CONTAINER) && has(&p, DIR, CONTAINER));
+    p.unlink(&d, &FileName::new(CONTAINER).unwrap()).unwrap();
+    assert!(swap(&p, None, false).unwrap().resumed);
+    assert!(!has(&p, DIR, SWAPPING));
+    drop(Store::open(p.clone(), dir, opts()).unwrap());
+}
+
 /// A mark of an earlier swap, of another copy or not whole, is not in the
 /// way of the next one while its store is there.
 #[test]

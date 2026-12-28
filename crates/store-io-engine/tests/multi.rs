@@ -678,17 +678,14 @@ fn test_a_set_barrier_matches_each_ticket_to_its_store() {
     old.append(&[9u8; B]).unwrap();
     let each = set.barrier_each(&[&ta, &tg, &to]).unwrap();
     assert!(each[0].as_ref().unwrap().covers(&ta));
-    assert_eq!(
-        (each.len(), each.succeeded(), each.is_empty()),
-        (3, 1, false)
-    );
+    assert_eq!((each.total(), each.succeeded()), (3, 1));
     assert!(each.iter().eq(&each) && each.iter().count() == 3);
     assert_eq!(cause(each.clone().all()), NotWrittenCause::NotReady);
     assert_eq!(
         each.clone().into_iter().collect::<Vec<_>>(),
         each.clone().into_vec()
     );
-    assert!(set.barrier_each(&[]).unwrap().is_empty());
+    assert_eq!(set.barrier_each(&[]).unwrap().total(), 0);
     assert_eq!(cause(each[1].clone()), NotWrittenCause::NotReady);
     assert_eq!(cause(each[2].clone()), NotWrittenCause::StaleGeneration);
     assert_eq!(
@@ -1812,7 +1809,7 @@ fn test_a_middle_ditto_copy_failing_leaves_the_first_and_last() {
     assert!(b.poisoned().is_some());
     assert!(a.poisoned().is_none() && c.poisoned().is_none());
     let each = set.barrier_each(&[ta, tc]).unwrap();
-    assert_eq!(each.len(), 2);
+    assert_eq!(each.total(), 2);
     assert!(each[0].as_ref().unwrap().covers(ta));
     assert!(each[1].as_ref().unwrap().covers(tc));
     let mut out = vec![0u8; B];

@@ -148,6 +148,9 @@ impl RegionPos {
     /// its batch starts ([`AppendBatch::commit`](crate::AppendBatch::commit),
     /// [`write`](crate::AppendBatch::write)). Seldom on a block boundary:
     /// a read starts at the block that holds it.
+    ///
+    /// **Only an offset of that same batch.** One of another batch gives a
+    /// wrong place and no error: neither of the two says which batch it was.
     #[must_use]
     pub const fn record(&self, at: BatchOffset) -> u64 {
         self.offset + at.0

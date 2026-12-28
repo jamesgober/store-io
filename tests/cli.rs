@@ -94,7 +94,7 @@ fn test_copy_names_a_slot_that_may_be_older() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(3), "{out:?}");
-    assert!(stdout.contains("possibly older: slot manifest"), "{stdout}");
+    assert!(stdout.contains("possibly older: manifest"), "{stdout}");
     let s = Store::open_readonly(&new).unwrap();
     let read = s.slot("manifest").unwrap().read().unwrap();
     assert_eq!(read.as_deref(), Some(&b"version one"[..]));

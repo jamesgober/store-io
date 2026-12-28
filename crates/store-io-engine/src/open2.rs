@@ -478,12 +478,15 @@ pub(crate) fn check_regions<Q: Queue>(
             {
                 // Every written copy that does not verify may have held the
                 // newest version. A crash explains a damaged one as a torn
-                // write no caller has a receipt for, so the report names it
-                // only after a clean close; a slot's handle says it either
-                // way.
+                // write no caller has a receipt for: a slot's commit is
+                // often enough under way for that, so the report names a
+                // slot's only after a clean close, and its handle says it
+                // either way. A log's or a page region's header is written
+                // by a recycle or a growth alone.
                 let doubt = c.header.doubt();
                 c.maybe_older = doubt.any();
-                if doubt.newer || (doubt.damaged && report.clean_close) || doubt.erased {
+                let told = report.clean_close || entry.kind != RegionKind::Slot;
+                if doubt.newer || (doubt.damaged && told) || doubt.erased {
                     pushed(
                         &mut report.lost_header_writes,
                         RegionId::from_raw(id),

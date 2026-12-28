@@ -234,7 +234,7 @@ fn test_the_sets_own_calls() {
     let _receipts = set.barrier(&[&ticket]).unwrap();
     let each = set.barrier_each(&[&ticket]).unwrap();
     assert_eq!(
-        (each.len(), each.succeeded()),
+        (each.total(), each.succeeded()),
         (1, 1),
         "one result per ticket"
     );
@@ -1348,6 +1348,50 @@ fn test_a_replace_cut_between_its_steps_is_finished() {
     d.replace("a.new42z5", b"changed").unwrap();
     d.remove("a.new42z5").unwrap();
     assert!(!there("a.new42z5") && there("c.newr62j"));
+}
+
+/// What a cut replace left, held by another program or read-only: a replace
+/// and a remove say which, name that file, change nothing, and work once it
+/// is let go.
+#[cfg(windows)]
+#[test]
+fn test_a_leftover_that_cannot_be_finished_is_named() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use store_io_core::error::NotWrittenCause::{AccessDenied, NameBusy};
+    let t = TempDir::new("dirleft");
+    let (opts, _) = options_for(t.path());
+    let d = Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
+    d.replace("a", b"old").unwrap();
+    let left = t.path().join("a.sio42z5");
+    std::fs::write(&left, b"new").unwrap();
+    let told = |want| {
+        for r in [d.replace("a", b"newer"), d.remove("a")] {
+            let Err(Error::NotWritten { cause, ctx, .. }) = r else {
+                panic!("{r:?}")
+            };
+            assert_eq!((cause, ctx.file()), (want, Some("a.sio42z5")));
+        }
+        assert_eq!(d.read("a").unwrap(), b"old");
+    };
+    let holder = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&left)
+        .unwrap();
+    told(NameBusy);
+    drop(holder);
+    let read_only = |on: bool| {
+        let mut p = std::fs::metadata(&left).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(on);
+        std::fs::set_permissions(&left, p).unwrap();
+    };
+    read_only(true);
+    told(AccessDenied);
+    read_only(false);
+    d.replace("a", b"newer").unwrap();
+    assert_eq!(d.read("a").unwrap(), b"newer");
+    assert!(!left.exists());
 }
 
 /// Names differ in case only by what a caller types: every spelling that

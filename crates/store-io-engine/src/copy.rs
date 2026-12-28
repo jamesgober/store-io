@@ -183,9 +183,12 @@ pub struct CopyReport {
     /// commit handed its space to a region it created). The source held
     /// each read-only; the copy's is writable.
     pub superseded: Vec<String>,
-    /// The slots, by name, whose object may be older than the last one
-    /// committed in the source ([`Slot::may_be_older`](crate::Slot::may_be_older)).
-    /// The copy's slot does not say so again: its object is a new commit.
+    /// The regions, by name, that may be older than the last version of them
+    /// in the source: a slot's object
+    /// ([`Slot::may_be_older`](crate::Slot::may_be_older)), a log's or a
+    /// page region's generation
+    /// ([`AppendRegion::may_be_older`](crate::AppendRegion::may_be_older)).
+    /// The copy's do not say so again: they are written new.
     pub maybe_older: Vec<String>,
     /// The source stamp written beside the copy: which copy this reports,
     /// for [`swap_into`](crate::swap_into)'s `expect`.
@@ -1016,11 +1019,9 @@ where
             .header
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Under the header lock: what is said of this object. (Another
-        // region's header holds none: what a recycle or growth cut short
-        // left there is the open's to report.)
-        let maybe_older =
-            r.kind == RegionKind::Slot && r.maybe_older.load(std::sync::atomic::Ordering::Acquire);
+        // Under the header lock: what is said of this object, or of the
+        // generation served (the copy's header will not show it).
+        let maybe_older = r.maybe_older.load(std::sync::atomic::Ordering::Acquire);
         let header = header.clone();
         if r.gate.live().is_err() {
             return Err(refused(NotWrittenCause::StaleGeneration, Some(r.id)));

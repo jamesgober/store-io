@@ -290,7 +290,9 @@ where
     /// region, rewrites the region header with the next generation, makes it
     /// durable, and returns a handle to the new generation with its append
     /// position at 0. No other I/O: the old bytes stay on disk, so records
-    /// must carry their generation. Every handle, ticket and position of the
+    /// must carry their generation. Where a newer generation may have been
+    /// lost ([`Self::may_be_older`]) its number is left out: the new one is
+    /// two on. Every handle, ticket and position of the
     /// old generation is refused from then on (`StaleGeneration`).
     ///
     /// Must not be called from inside this region's own scan visitor, nor by
@@ -596,8 +598,10 @@ where
     /// # Errors
     ///
     /// `NotWritten(ReadOnly | TooManyInFlight | OutOfBounds)`,
-    /// `NotWritten(InvalidOptions)` while the region is claimed for write
-    /// combining ([`Self::combining`]), `Poisoned`.
+    /// `NotWritten(MayBeOlder)` while a newer generation may have been lost
+    /// ([`Self::may_be_older`]), `NotWritten(InvalidOptions)` while the
+    /// region is claimed for write combining ([`Self::combining`]),
+    /// `Poisoned`.
     pub fn resume_at(&self, offset: u64) -> Result<u64, Error> {
         self.may_resume()?;
         let _pass = self.pass()?;
@@ -622,8 +626,48 @@ where
         Ok(at)
     }
 
-    /// Whether the append position may be set at all: refused read-only and
-    /// on a poisoned store, as [`Self::resume_at`] says.
+    /// Whether a newer generation of this region than the one in use, with
+    /// records you were told are durable, may have been lost to sight: the
+    /// other copy of its header is damaged, cannot be read or is blank, and
+    /// nothing shows that it was the older one. The region's bytes are not
+    /// in doubt, only which of them count. While it says so,
+    /// [`Self::recover`], [`Self::resume_at`] and [`Self::grow`] are refused
+    /// `NotWritten(MayBeOlder)`; [`Self::recover`] says what to do.
+    ///
+    /// An ordinary power cut in a recycle or a growth does not look so: the
+    /// header of a region of up to 20 extents (its first, and one for each
+    /// growth into new space) lies in one 512-byte sector. Past that it can,
+    /// where the drive wrote the block in part. False again once a
+    /// [`Self::recycle`] or [`Self::accept_older`] wrote that copy.
+    ///
+    /// Two losses it cannot see: a header write that never reached the
+    /// medium though the drive said so, the copies before it still whole;
+    /// and a region's very first recycle whose block reads back as zeros,
+    /// the same as a region never recycled.
+    #[must_use]
+    pub fn may_be_older(&self) -> bool {
+        self.state.maybe_older.load(Ordering::Acquire)
+    }
+
+    /// Goes on with this generation though a newer one may have been lost
+    /// ([`Self::may_be_older`]): writes the header in use over the copy in
+    /// doubt, durably. What that copy could have shown is gone then, so look
+    /// for the newer generation's records first ([`Self::recover`] says
+    /// how). Nothing is written where nothing is in doubt.
+    ///
+    /// # Errors
+    ///
+    /// `NotWritten(ReadOnly)`; `NotWritten(StaleGeneration | NotReady)` for
+    /// a region recycled or released; `Poisoned`; `Io` if the store's queue
+    /// could not be prepared (nothing was written); `DurabilityUnknown`.
+    pub fn accept_older(&self) -> Result<(), Error> {
+        let _pass = self.pass()?;
+        self.store.accept_older(&self.state)
+    }
+
+    /// Whether the append position may be set at all: refused read-only, on
+    /// a poisoned store and for an older generation, as [`Self::resume_at`]
+    /// says.
     pub(crate) fn may_resume(&self) -> Result<(), Error> {
         if self.store.inner.read_only || self.state.is_read_only() {
             return Err(Error::NotWritten {
@@ -636,6 +680,13 @@ where
         // leaves the durable point below it (not raised).
         if let Some(first) = self.store.inner.domain.poisoned() {
             return Err(Error::Poisoned { first });
+        }
+        // The next append would go over what a newer generation holds.
+        if self.may_be_older() {
+            return Err(Error::NotWritten {
+                cause: NotWrittenCause::MayBeOlder,
+                ctx: ctx(&self.state),
+            });
         }
         Ok(())
     }
@@ -773,7 +824,8 @@ where
     /// `Unsupported` in container format 1; `NotWritten` (`TooLarge` past
     /// 2^32 blocks; `ReadOnly`; `Frozen` while a table page is stale or
     /// lost; `NotReady` if the filled range does not verify;
-    /// `StaleGeneration` for a recycled region; `QueueFull`); `NoSpace`
+    /// `StaleGeneration` for a recycled region; `MayBeOlder` while
+    /// [`Self::may_be_older`] says so; `QueueFull`); `NoSpace`
     /// (`RegionLimit` for a capped region, `Extents` when its header lists
     /// as many extents as it can hold, `Caller` past the tag's cap,
     /// `Growth` when the device runs out); `Io` if the range could not be
@@ -883,6 +935,25 @@ where
     #[must_use]
     pub fn generation(&self) -> Generation {
         self.state.generation
+    }
+
+    /// Whether a newer generation of this region than the one in use may
+    /// have been lost to sight, as [`AppendRegion::may_be_older`] says of a
+    /// log. Reads and writes go on; [`Self::grow`] is refused
+    /// `NotWritten(MayBeOlder)`.
+    #[must_use]
+    pub fn may_be_older(&self) -> bool {
+        self.state.maybe_older.load(Ordering::Acquire)
+    }
+
+    /// Goes on with this generation (see [`AppendRegion::accept_older`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`AppendRegion::accept_older`].
+    pub fn accept_older(&self) -> Result<(), Error> {
+        let _pass = self.pass()?;
+        self.store.accept_older(&self.state)
     }
 
     /// Starts a new generation (see [`AppendRegion::recycle`]); positions and
@@ -1167,7 +1238,8 @@ where
     /// `Unsupported` in container format 1; `NotWritten` (`TooLarge` past
     /// 2^32 blocks; `ReadOnly`; `Frozen` while a table page is stale or
     /// lost; `NotReady` if the filled range does not verify;
-    /// `StaleGeneration` for a recycled region; `QueueFull`); `NoSpace`
+    /// `StaleGeneration` for a recycled region; `MayBeOlder` while
+    /// [`Self::may_be_older`] says so; `QueueFull`); `NoSpace`
     /// (`RegionLimit` for a capped region, `Extents` when its header lists
     /// as many extents as it can hold, `Caller` past the tag's cap,
     /// `Growth` when the device runs out); `Io` if the range could not be

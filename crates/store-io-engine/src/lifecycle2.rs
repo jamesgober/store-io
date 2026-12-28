@@ -5,6 +5,7 @@
 //! `next_seq` never reused), then its header says Released, its data
 //! extents are deallocated, and free space is the complement again.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use store_io_core::error::{Error, NotWrittenCause, Op};
@@ -207,21 +208,40 @@ where
     /// Returns the new region generation.
     pub(crate) fn recycle_header2(&self, r: &LiveRegion) -> Result<Generation, Error> {
         let mut header = r.header.lock().unwrap_or_else(PoisonError::into_inner);
-        // The entry's extent count, read under the metadata lock (taken
-        // after the region lock, D-113).
-        let committed = {
-            let meta = lock_meta(&self.inner.meta);
-            let id = r.id.get();
-            let p = usize::try_from(id >> 32).map_err(|_| corrupt())?;
-            let seq = (id & 0xFFFF_FFFF) as u32;
-            meta.v2
-                .as_deref()
-                .and_then(|v| v.pages.get(p))
-                .and_then(|page| page.entries.iter().find(|e| e.seq == seq))
-                .map(|e| usize::from(e.extent_count))
-                .ok_or_else(corrupt)?
-        };
-        self.rewrite_header2(r, &mut header, RegionState::Ready, 1, committed, None)
+        let committed = self.committed_count(r)?;
+        // A generation that may have been lost keeps its number: its records
+        // still lie there, and must not pass for the new one's.
+        let step = 1 + u64::from(r.maybe_older.load(Ordering::Acquire));
+        self.rewrite_header2(r, &mut header, RegionState::Ready, step, committed, None)
+    }
+
+    /// The header in use written over the copy that may have held a newer
+    /// one, which settles the doubt for every later open.
+    pub(crate) fn accept_older(&self, r: &LiveRegion) -> Result<(), Error> {
+        self.ready_for(r)?;
+        let mut header = r.header.lock().unwrap_or_else(PoisonError::into_inner);
+        if !r.maybe_older.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let committed = self.committed_count(r)?;
+        let _same = self.rewrite_header2(r, &mut header, RegionState::Ready, 0, committed, None)?;
+        r.maybe_older.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    /// The extent count of `r`'s entry, read under the metadata lock (taken
+    /// after the region lock, D-113).
+    fn committed_count(&self, r: &LiveRegion) -> Result<usize, Error> {
+        let meta = lock_meta(&self.inner.meta);
+        let id = r.id.get();
+        let p = usize::try_from(id >> 32).map_err(|_| corrupt())?;
+        let seq = (id & 0xFFFF_FFFF) as u32;
+        meta.v2
+            .as_deref()
+            .and_then(|v| v.pages.get(p))
+            .and_then(|page| page.entries.iter().find(|e| e.seq == seq))
+            .map(|e| usize::from(e.extent_count))
+            .ok_or_else(corrupt)
     }
 
     /// Writes the region's header again with `state` and its region

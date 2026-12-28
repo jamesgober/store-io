@@ -422,7 +422,7 @@ where
             e.fs.kind,
             d.model.as_deref().unwrap_or("-"),
             d.firmware.as_deref().unwrap_or("-"),
-            d.capacity,
+            d.capacity.unwrap_or(0),
             d.logical_block,
             r.decision.class,
             r.decision.label,

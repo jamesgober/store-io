@@ -82,8 +82,8 @@ pub struct DeviceFacts {
     pub model: Option<String>,
     /// Firmware revision.
     pub firmware: Option<String>,
-    /// Capacity in bytes, of the whole disk or namespace (0 = unknown).
-    pub capacity: u64,
+    /// Capacity in bytes, of the whole disk or namespace.
+    pub capacity: Option<u64>,
     /// Interconnect.
     pub bus: Bus,
     /// The device is built into the machine: not an external or removable

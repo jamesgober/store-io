@@ -56,11 +56,11 @@ impl core::fmt::Display for StoreReport {
         if let Some(fw) = &self.evidence.device.firmware {
             writeln!(f, "firmware         {fw}")?;
         }
-        if self.evidence.device.capacity != 0 {
+        if let Some(capacity) = self.evidence.device.capacity {
             writeln!(
                 f,
-                "capacity         {} bytes, blocks of {}",
-                self.evidence.device.capacity, self.evidence.device.logical_block
+                "capacity         {capacity} bytes, blocks of {}",
+                self.evidence.device.logical_block
             )?;
         }
         for u in &self.unavailable {

@@ -204,7 +204,7 @@ fn join(a: Member, b: Member) -> Member {
     d.backup_failed = any(d.backup_failed, o.backup_failed);
     d.fua_supported = all(d.fua_supported, o.fua_supported);
     if d.capacity != o.capacity {
-        d.capacity = 0;
+        d.capacity = None;
     }
     d.logical_block = d.logical_block.max(o.logical_block);
     d.physical_block = d.physical_block.max(o.physical_block);
@@ -452,14 +452,14 @@ mod tests {
         // Two of one model are that model; two firmwares are none.
         let mut twin = a.clone();
         twin.device.firmware = Some("1".to_owned());
-        twin.device.capacity = 1 << 40;
+        twin.device.capacity = Some(1 << 40);
         let j = weakest([a.clone(), twin.clone()]).unwrap();
-        assert_eq!(j.device.capacity, 0, "two sizes are none");
+        assert_eq!(j.device.capacity, None, "two sizes are none");
         assert_eq!(j.device.model.as_deref(), Some("a"));
         assert_eq!(j.device.firmware, None);
         let j = weakest([twin.clone(), twin]).unwrap();
         assert_eq!(j.device.firmware.as_deref(), Some("1"));
-        assert_eq!(j.device.capacity, 1 << 40);
+        assert_eq!(j.device.capacity, Some(1 << 40));
         // One disk is reported as it is.
         let alone = weakest([a.clone()]).unwrap();
         assert_eq!(alone.device, a.device);

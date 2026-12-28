@@ -1596,6 +1596,18 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
     let mut region = |name: &str, e: Error| why.push(format!("{name}: {e}"));
     let wal = store.append_region("wal").map_err(|e| region("wal", e));
     let pages = store.page_region("pages").map_err(|e| region("pages", e));
+    // No cut leaves a log or a page region in doubt about its generation:
+    // its header lies in one sector, and a refused log is a stopped caller.
+    for r in store.regions() {
+        let doubt = match r.kind {
+            store_io::RegionKind::Append => store.append_region(&r.name).map(|r| r.may_be_older()),
+            store_io::RegionKind::Page => store.page_region(&r.name).map(|r| r.may_be_older()),
+            _ => continue,
+        };
+        if doubt.is_ok_and(|d| d) {
+            why.push(format!("{}: may be an older generation", r.name));
+        }
+    }
     let mut last_slot = None;
     let mut tried = None;
     // Each changed region's acknowledged state, and the state a change

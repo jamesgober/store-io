@@ -107,9 +107,10 @@ pub struct MetadataReport {
     pub stale_page_agreement: Vec<crate::report::StalePage>,
     /// Regions whose header pair shows a newer, unreadable version than the
     /// one the open uses (spec §8): a recycle, slot commit or growth's
-    /// header possibly lost to a crash. The older version is served. After
-    /// a clean close also a pair whose other copy was written and no longer
-    /// verifies, unless it is provably the served version's predecessor
+    /// header possibly lost to a crash. The older version is served. For an
+    /// append or a page region, and after a clean close for a slot (whose
+    /// handle says it after any), also a pair whose other copy was written
+    /// and no longer verifies, unless it is provably the served version's predecessor
     /// (D-162): damage since, or a torn write an earlier crash left that no
     /// later write of the pair replaced (listed until the region's next
     /// header write). Either way the served version may not be the newest

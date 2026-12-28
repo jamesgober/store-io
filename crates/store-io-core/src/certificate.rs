@@ -79,7 +79,7 @@ fn covers(ev: &Evidence, c: &Certificate) -> bool {
         !ev.missing.contains(Missing::Stack) && ev.stack.iter().all(|l| *l == StackLayer::Linear);
     d.bus == Bus::Nvme
         && d.firmware.as_deref() == Some(c.firmware)
-        && d.capacity == c.capacity
+        && d.capacity == Some(c.capacity)
         && d.logical_block == c.logical_block
         && c.on.contains(&(ev.platform, ev.fs.kind))
         && one_drive
@@ -116,7 +116,7 @@ pub(crate) mod tests {
         d.bus = Bus::Nvme;
         d.model = Some(c.model.to_owned());
         d.firmware = Some(c.firmware.to_owned());
-        d.capacity = c.capacity;
+        d.capacity = Some(c.capacity);
         d.logical_block = c.logical_block;
         d.identity = DeviceIdentity::new(vec![drive(0)], true);
     }
@@ -211,8 +211,8 @@ pub(crate) mod tests {
                 e.device.firmware = Some("1.1".to_owned());
             }),
             ("firmware unread", |e| e.device.firmware = None),
-            ("capacity", |e| e.device.capacity *= 2),
-            ("capacity unread", |e| e.device.capacity = 0),
+            ("capacity", |e| e.device.capacity = Some(1)),
+            ("capacity unread", |e| e.device.capacity = None),
             ("block format", |e| e.device.logical_block = 512),
             ("format unread", |e| e.device.logical_block = 0),
             ("bus", |e| e.device.bus = Bus::Usb),

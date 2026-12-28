@@ -410,7 +410,7 @@ pub(crate) struct LeafFacts {
     /// `queue/fua`.
     pub fua: Tri,
     /// `size` (512-byte sectors, whatever the block size) in bytes.
-    pub capacity: u64,
+    pub capacity: Option<u64>,
     /// `queue/logical_block_size`.
     pub logical: u32,
     /// `queue/physical_block_size`.
@@ -463,8 +463,7 @@ pub(crate) fn leaf_facts(leaf: &Path) -> LeafFacts {
             .map_or(Tri::Unknown, parse_flag01),
         capacity: read_sysfs(&leaf.join("size"))
             .as_deref()
-            .and_then(parse_sectors)
-            .unwrap_or(0),
+            .and_then(parse_sectors),
         logical: read_sysfs(&q.join("logical_block_size"))
             .as_deref()
             .and_then(parse_u32)
@@ -1163,12 +1162,12 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(modes, [OsCacheMode::WriteThrough, OsCacheMode::WriteBack]);
         // `size` counts 512-byte sectors; a disk without one is unknown.
-        let sizes: Vec<u64> = w
+        let sizes: Vec<Option<u64>> = w
             .leaves
             .iter()
             .map(|l| leaf_facts(&l.node).capacity)
             .collect();
-        assert_eq!(sizes, [960_197_124_096, 0]);
+        assert_eq!(sizes, [Some(960_197_124_096), None]);
         let _gone = fs::remove_dir_all(&root);
     }
 

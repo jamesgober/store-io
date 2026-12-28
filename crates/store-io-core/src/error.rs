@@ -20,7 +20,9 @@ use core::fmt;
 use crate::class::{MissingSet, ReasonSet};
 use crate::id::RegionId;
 
-/// Raw operating-system error code, kept exactly as the OS reported it.
+/// Raw operating-system error code, kept exactly as the OS reported it. A
+/// number and its numbering, and never more: what else is known of a failure
+/// is in the error that holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OsError {
     /// The code: a Linux/macOS `errno`, a Win32 error, or an NTSTATUS.
@@ -114,7 +116,8 @@ impl fmt::Display for Op {
     }
 }
 
-/// Byte range `[start, end)` within a region or file.
+/// Byte range `[start, end)` within a region or file: two ends, and never
+/// more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ByteRange {
     /// First byte.
@@ -131,13 +134,33 @@ pub struct ErrorContext {
     pub region: Option<RegionId>,
     /// The byte range.
     pub range: Option<ByteRange>,
+    /// [`Self::file`]. Behind one pointer: an error stays small.
+    file: Option<Box<Box<str>>>,
 }
 
 impl ErrorContext {
     /// The region and byte range, as far as each is known.
     #[must_use]
     pub const fn new(region: Option<RegionId>, range: Option<ByteRange>) -> Self {
-        Self { region, range }
+        Self {
+            region,
+            range,
+            file: None,
+        }
+    }
+
+    /// The file of a `Directory`, where it is another than the one the call
+    /// named: what an unfinished replace left under its other name.
+    #[must_use]
+    pub fn file(&self) -> Option<&str> {
+        self.file.as_deref().map(|name| &**name)
+    }
+
+    /// This context with [`Self::file`] set.
+    #[must_use]
+    pub fn with_file(mut self, name: &str) -> Self {
+        self.file = Some(Box::new(name.into()));
+        self
     }
 }
 
@@ -148,6 +171,9 @@ impl fmt::Display for ErrorContext {
         }
         if let Some(b) = self.range {
             write!(f, " bytes {}..{}", b.start, b.end)?;
+        }
+        if let Some(file) = self.file() {
+            write!(f, " file {file}")?;
         }
         Ok(())
     }
@@ -236,7 +262,10 @@ pub enum NotWrittenCause {
     /// new store is whole, in the copy's directory: run the swap again
     /// (`swap_into(copy, store)`), which finishes it. `swap_into` answers it
     /// for another copy, or another copy's report, than the one that swap
-    /// was of. Nothing was opened, created or moved. The copy is the only store there is now: do not remove it.
+    /// was of, and where another store was made in this place since (a
+    /// version before 0.9 does not know the state): move that one's `store.sio`
+    /// away, then run the swap again. Nothing was opened, created or moved.
+    /// The copy is the only one that holds the data: do not remove it.
     /// To leave it where it is and give this place up, delete the file
     /// `store.sio.swapping` here.
     SwapUnfinished,
@@ -244,8 +273,9 @@ pub enum NotWrittenCause {
     /// it, another file is under its name; or its other volume slot is
     /// damaged, which could hide a writer), or its copy since it was
     /// closed, or the given report is not the copy's: swapping would lose
-    /// what changed. Nothing was moved. Remove the copy and its stamp
-    /// (`store.sio`, `store.sio.source`), and copy again.
+    /// what changed. Nothing was moved. Copy again, to another directory;
+    /// remove this copy only once you know that the store in place is the
+    /// one with your data.
     SourceChanged,
     /// A swap's copy directory holds no source stamp: not a copy
     /// `copy_store` made, or one whose swap finished. Nothing was moved.
@@ -280,6 +310,14 @@ pub enum NotWrittenCause {
     /// `DurabilityUnknown`: a network file system may give it after it
     /// changed something.
     AccessDenied,
+    /// An append region whose header may be older than the last one written
+    /// (`AppendRegion::may_be_older`): a newer generation, with
+    /// acknowledged records, may lie where the next append would go. The
+    /// append position was not set, or the region not grown; nothing was
+    /// written. Look for that generation's records, then recycle the
+    /// region, or go on with this generation (`accept_older`). See
+    /// `AppendRegion::recover`.
+    MayBeOlder,
 }
 
 impl fmt::Display for NotWrittenCause {
@@ -314,10 +352,10 @@ impl fmt::Display for NotWrittenCause {
                 "the two stores are the wrong way round: the first is a copy made from the second (give the store it was made from first, then the copy)"
             }
             Self::SwapUnfinished => {
-                "a crash cut a swap into this place short: run the swap again with the same copy to finish it (that copy is the only store now: keep it)"
+                "a crash cut a swap into this place short: run the swap again with the same copy to finish it (that copy holds the data: keep it; a store made here since goes elsewhere first)"
             }
             Self::SourceChanged => {
-                "the source or its copy changed since the copy was made: remove the copy and its stamp, and copy again"
+                "the source or its copy changed since the copy was made: copy again, and remove this copy only once you know that the store in place is the one with your data"
             }
             Self::NoStamp => "no source stamp beside the copy: not a copy made by copy_store, or its swap finished",
             Self::LossyCopy => "the copy could not carry everything across: accept its losses to swap it in",
@@ -329,6 +367,9 @@ impl fmt::Display for NotWrittenCause {
             }
             Self::AccessDenied => {
                 "the system refused access to the name (a read-only file, or its permissions): the target was not changed"
+            }
+            Self::MayBeOlder => {
+                "the region's newest header is damaged or gone, and an older one is in use: a newer generation's records may lie where the next append would go (look for them, then recycle the region, or accept_older)"
             }
             Self::SwapPending => {
                 "the directory holds a copy's source stamp and no store: finish the swap out of it, or remove store.sio.source"

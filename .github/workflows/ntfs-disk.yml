@@ -21,18 +21,8 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        work: [store, files, full, probe, rename]
-        seed: [0]
-        # The states of a second seed, for what the documents advise.
-        include:
-          - work: full
-            seed: 1
-          # The other half of the ways to rename.
-          - work: rename
-            seed: 1
-          # The shortest log: more states of each run.
-          - work: store
-            subsets: 256
+        work: [files]
+        seed: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable

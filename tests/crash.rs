@@ -1370,7 +1370,8 @@ fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
     let mut exports: BTreeMap<&str, bool> = BTreeMap::new();
     let mut pairs: BTreeMap<u64, Got> = BTreeMap::new();
     let mut why: Vec<String> = Vec::new();
-    // Every value each store's slot was given, or was about to be; 0 in all.
+    // Every value the slot of each volume was given, or was about to be (0 in
+    // all): a volume keeps it under whichever name a rename leaves it.
     let mut values = std::collections::BTreeSet::new();
     for m in passed {
         match m {
@@ -1388,8 +1389,8 @@ fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
                 };
             }
             Made::Store { name, is, acked } => {
-                if let Place::Whole(_, v) = is {
-                    values.insert((name.as_str(), *v));
+                if let Place::Whole(volume, v) = is {
+                    values.insert((volume.clone(), *v));
                 }
                 let s = stores.entry(name).or_insert((Place::Gone, None));
                 if *acked {
@@ -1455,8 +1456,8 @@ fn check_files(root: &Path, passed: &[&Made]) -> Result<(), String> {
         if !was.allows(&found) && !tried.as_ref().is_some_and(|t| t.allows(&found)) {
             // A slot checks its bytes: whatever is lost, it holds a value
             // committed once.
-            let never =
-                matches!(found, Place::Whole(_, v) if v != 0 && !values.contains(&(name, v)));
+            let never = matches!(&found, Place::Whole(volume, v)
+                if *v != 0 && !values.contains(&(volume.clone(), *v)));
             let never = if never { NEVER } else { "" };
             why.push(format!(
                 "{never}store {name} is {found:?}: acknowledged {was:?}, attempted {tried:?}"
@@ -2722,6 +2723,17 @@ fn test_the_files_workload_passes_and_its_checker_sees_losses() {
     drop(store);
     fails("a value nobody wrote", "never written: store a is");
     std::fs::write(container("a"), &whole).unwrap();
+    check_state(&root, &passed).unwrap();
+    // A swap undone after its store was written to: that store is back under
+    // the copy's name with its later value. Lost, but one that was written.
+    std::fs::rename(container("a"), container("next")).unwrap();
+    let why = check_state(&root, &passed).unwrap_err();
+    assert!(
+        why.contains("store next is") && why.contains("store a is Gone"),
+        "{why}"
+    );
+    assert!(!why.contains(NEVER), "{why}");
+    std::fs::rename(container("next"), container("a")).unwrap();
     check_state(&root, &passed).unwrap();
     // All that is wrong is said, not the first of it.
     std::fs::write(container("a"), &bytes).unwrap();

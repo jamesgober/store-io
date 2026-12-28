@@ -65,15 +65,16 @@ const TEMP_SUFFIX: &str = ".sio-tmp";
 /// What stands in every name a file has between its last write and the
 /// rename over the name it is to have, where the file system makes that
 /// rename in steps ([`Platform::replaces_in_steps`]): the name, this, and
-/// [`code`] of the name (`CURRENT.new9pvx`). It says: whole, and to become
+/// [`code`] of the name (`CURRENT.sio9pvx`). It says: whole, and to become
 /// that name. Where the name is gone, a crash fell between the steps, and
 /// this file is the one it names; beside the name it means nothing. No
 /// longer than [`TEMP_SUFFIX`] with the code ([`NAME_MAX`]).
 ///
-/// The code is there so that a file of somebody's own is not taken for one:
-/// one with a name like `notes.newest` has to fit by one chance in a
-/// million.
-const READY_MARK: &str = ".new";
+/// So that a file of somebody's own is not taken for one, the mark is one
+/// that people do not end their names with, and the code has to fit it: one
+/// chance in a million. The temporary name ([`TEMP_SUFFIX`]) never reads as
+/// one, for no code has a `-` in it.
+const READY_MARK: &str = ".sio";
 /// Characters of [`code`].
 const CODE_LEN: usize = 4;
 
@@ -738,7 +739,7 @@ impl<P: Platform> Directory<P> {
     /// any crash the file holds exactly the old or exactly the new bytes, and
     /// once this returns, exactly the new ones. (NTFS renames over a file in
     /// two steps, and a crash between them leaves the new file under the name
-    /// `<name>.new????` alone: [`Self::open`] gives it its name, and
+    /// `<name>.sio????` alone: [`Self::open`] gives it its name, and
     /// [`Self::read`] finds it before that.) One replace runs at a time in
     /// the directory: while another handle or process is replacing, this
     /// fails `Locked` with nothing written (the caller retries). Every
@@ -1279,7 +1280,7 @@ impl<P: Platform> Directory<P> {
     /// remove, as a read-only one; `DurabilityUnknown` if the unlink or the
     /// directory flush failed (the handle is poisoned); `Poisoned`;
     /// `NotWritten(InvalidName)` as for [`Self::replace`]. A remove takes no
-    /// lock, but for one case: with a `<name>.new????` there, left by a
+    /// lock, but for one case: with a `<name>.sio????` there, left by a
     /// replace that a crash cut short (Windows), it finishes that first
     /// (`Locked` while another handle or process is changing the directory,
     /// `Io` if it cannot be finished; nothing removed). A replace and a remove of one name racing each other end in

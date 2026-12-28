@@ -989,7 +989,7 @@ pub struct Directory(store_io_engine::Directory<NativePlatform>);
 impl Directory {
     /// Opens the existing directory `path` with the default options. On
     /// Windows it finishes a replace that a crash cut short, where it can
-    /// (a file left as `<name>.new????` gets its name).
+    /// (a file left as `<name>.sio????` gets its name).
     ///
     /// # Errors
     ///
@@ -1057,8 +1057,8 @@ impl Directory {
     /// case-insensitive file system compares names (case folded, ignorable
     /// code points dropped), empty, ending in `.` or a space, or the
     /// directory's own `.sio-lock`, a name ending in `.sio-tmp`, or one a
-    /// replaced file has for a moment on Windows (`CURRENT.new9pvx`: the
-    /// name, `.new` and four characters computed from the name).
+    /// replaced file has for a moment on Windows (`CURRENT.sio9pvx`: the
+    /// name, `.sio` and four characters computed from the name).
     /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
     /// cannot be flushed (found at open; nothing is written).
     /// `NotWritten(TooLarge)` for `data` longer than [`Self::max_object`].
@@ -1193,7 +1193,7 @@ impl Directory {
     /// `DurabilityUnknown` if the unlink or the directory flush failed (the
     /// handle is poisoned); `Poisoned`; `NotWritten(InvalidName)` as for
     /// [`Self::replace`]. A remove takes no lock, but for one case: on
-    /// Windows, with a `<name>.new????` there, left by a replace that a
+    /// Windows, with a `<name>.sio????` there, left by a replace that a
     /// crash cut short, it finishes that first (`Locked` while another
     /// handle or process is changing the directory, `Io` if it cannot be
     /// finished; nothing removed). A replace and a remove of one name racing each other end in

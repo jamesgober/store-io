@@ -1297,7 +1297,7 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
         let left: Vec<_> = std::fs::read_dir(t.path())
             .unwrap()
             .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|f| f.ends_with(".sio-tmp") || f.contains(".new"))
+            .filter(|f| f.contains(".sio") && f != ".sio-lock")
             .collect();
         assert!(left.is_empty(), "round {round}: {left:?}");
     }
@@ -1323,23 +1323,31 @@ fn test_a_replace_cut_between_its_steps_is_finished() {
     drop(open());
     let put = |n: &str, b: &[u8]| std::fs::write(t.path().join(n), b).unwrap();
     let there = |n: &str| t.path().join(n).exists();
-    put("a.new42z5", b"new a");
+    put("a.sio42z5", b"new a");
     put("b", b"old b");
-    put("b.new6fqa", b"new b");
-    // Listed first, and last.
-    put("0.newer", b"no name of ours");
-    put("c.newer", b"no name of ours");
+    put("b.sio6fqa", b"new b");
+    // Listed first, and last; and files of somebody's own, or half written.
+    put("0.sioer", b"no name of ours");
+    put("c.sioer", b"no name of ours");
+    put("a.new42z5", b"theirs");
+    put("c.newr62j", b"theirs");
+    put("f.sio-tmp", b"half");
     let d = open();
     assert_eq!(d.read("a").unwrap(), b"new a");
     assert_eq!(d.read("b").unwrap(), b"old b");
-    assert!(there("a") && !there("a.new42z5") && there("b.new6fqa"));
-    assert!(there("0.newer") && there("c.newer"));
+    assert!(there("a") && !there("a.sio42z5") && there("b.sio6fqa"));
+    assert!(there("0.sioer") && there("c.sioer"));
+    assert!(!there("c") && !there("f"), "a file made out of another's");
     d.remove("a").unwrap();
-    assert!(!there("a") && !there("a.new42z5"));
+    assert!(!there("a") && !there("a.sio42z5"));
     assert!(matches!(d.read("a"), Err(Error::NotFound { .. })));
     d.replace("b", b"newer b").unwrap();
     assert_eq!(d.read("b").unwrap(), b"newer b");
-    assert!(!there("b.new6fqa"));
+    assert!(!there("b.sio6fqa"));
+    assert_eq!(d.read("a.new42z5").unwrap(), b"theirs");
+    d.replace("a.new42z5", b"changed").unwrap();
+    d.remove("a.new42z5").unwrap();
+    assert!(!there("a.new42z5") && there("c.newr62j"));
 }
 
 /// Names differ in case only by what a caller types: every spelling that
@@ -1353,9 +1361,9 @@ fn test_a_cut_replace_is_found_by_every_spelling_of_the_name() {
     let open = || Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
     drop(open());
     for (made, asked, other) in [
-        ("CURRENT", "current", "CURRENT.new9pvx"),
-        ("Äx", "äx", "Äx.new9194"),
-        ("дом", "ДОМ", "дом.newanmm"),
+        ("CURRENT", "current", "CURRENT.sio9pvx"),
+        ("Äx", "äx", "Äx.sio9194"),
+        ("дом", "ДОМ", "дом.sioanmm"),
     ] {
         let d = open();
         d.replace(made, b"old").unwrap();
@@ -1386,7 +1394,7 @@ fn test_a_cut_replace_finished_by_several_at_once_is_always_there() {
     let (opts, _) = options_for(t.path());
     let open = || Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
     drop(open());
-    let (file, left) = (t.path().join("a"), t.path().join("a.new42z5"));
+    let (file, left) = (t.path().join("a"), t.path().join("a.sio42z5"));
     for round in 0..100u32 {
         let _none = std::fs::remove_file(&file);
         std::fs::write(&left, round.to_le_bytes()).unwrap();

@@ -1100,7 +1100,9 @@ fn read_files(dir: &Path) -> Result<Found, String> {
         .into_iter()
         .filter(|n| !has(n))
         .filter_map(|n| {
-            let ready = names.iter().find(|x| x.starts_with(&format!("{n}.new")));
+            let ready = names
+                .iter()
+                .find(|x| x.starts_with(&format!("{n}.sio")) && !x.ends_with("-tmp"));
             Some((n, ready?))
         })
         .collect();
@@ -2676,9 +2678,9 @@ fn test_the_files_workload_passes_and_its_checker_sees_losses() {
     #[cfg(windows)]
     {
         let other = |name: &str| root.join("dir").join(name);
-        std::fs::rename(&one, other("one.newa03d")).unwrap();
+        std::fs::rename(&one, other("one.sioa03d")).unwrap();
         fails("somebody's file with a like name", "file one");
-        std::fs::rename(other("one.newa03d"), other("one.newa03c")).unwrap();
+        std::fs::rename(other("one.sioa03d"), other("one.sioa03c")).unwrap();
         let before = FINISHED[0].load(Ordering::Relaxed);
         check_state(&root, &passed).unwrap();
         assert!(one.exists() && FINISHED[0].load(Ordering::Relaxed) > before);

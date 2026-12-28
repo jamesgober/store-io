@@ -19,7 +19,7 @@ use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 const DIR: &str = "/conf";
 /// The name a new `x` has before its rename over the old one. On disk after
 /// a crash: it must stay what it is.
-const READY_X: &str = "x.new9194";
+const READY_X: &str = "x.sio9194";
 
 fn ready(name: &str) -> String {
     let code = match name {
@@ -29,7 +29,7 @@ fn ready(name: &str) -> String {
         "c" => "r62j",
         n => panic!("no code known for {n}"),
     };
-    format!("{name}.new{code}")
+    format!("{name}.sio{code}")
 }
 
 fn open(p: &SimPlatform) -> Directory<SimPlatform> {
@@ -232,7 +232,7 @@ fn test_every_cut_of_a_batch_leaves_each_file_old_or_new() {
     assert!(between > 0, "no cut between the two changes of a rename");
 }
 
-/// A world cut in a replace of `x`, with `x.new9194` there: `gap`, and `x`
+/// A world cut in a replace of `x`, with `x.sio9194` there: `gap`, and `x`
 /// gone; else beside it.
 fn cut_replace(seed: u64, gap: bool, old: &[u8], new: &[u8]) -> SimPlatform {
     let base = world(seed, &[("x", old)]);
@@ -384,7 +384,7 @@ fn test_a_refused_rename_leaves_nothing_that_comes_back() {
 fn test_only_the_name_itself_is_taken() {
     let p = world(9608, &[("x", b"old")]);
     let d = open(&p);
-    for n in [READY_X, "X.NEW9194", "CURRENT.new9pvx", "current.new9pvx"] {
+    for n in [READY_X, "X.SIO9194", "CURRENT.sio9pvx", "current.sio9pvx"] {
         let e = d.replace(n, b"1").unwrap_err();
         assert!(
             matches!(
@@ -399,10 +399,12 @@ fn test_only_the_name_itself_is_taken() {
     }
     let theirs = [
         "x.new",
-        "x.new9190",
-        "y.new9194",
-        "z.newest",
-        "x.new9194.txt",
+        "x.new9194",
+        "x.sio",
+        "x.sio9190",
+        "y.sio9194",
+        "z.sioest",
+        "x.sio9194.txt",
     ];
     for n in theirs {
         d.replace(n, n.as_bytes()).unwrap();
@@ -417,6 +419,10 @@ fn test_only_the_name_itself_is_taken() {
     }
     for n in theirs {
         assert_eq!(held(&d, n).as_deref(), Some(n.as_bytes()), "{n}");
+        d.replace(n, b"again").unwrap();
+        assert_eq!(held(&d, n).as_deref(), Some(&b"again"[..]), "{n}");
+        d.remove(n).unwrap();
+        assert!(!there(&p, n), "{n} removed");
     }
 }
 

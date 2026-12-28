@@ -95,6 +95,16 @@ A position belongs to one region and one generation of it: passing it to another
 
 ---
 
+**Which kind checks its bytes?** On every system and every drive:
+
+| Kind | store-io checks what it reads back | An old, foreign or damaged page there |
+|---|---|---|
+| Append region, page region, a file of a `Directory` | no | is returned as it is: finding it is up to you |
+| Slot ([section 6](#6-small-objects-slots-and-directory-files)) | yes | is never returned if damaged or foreign; the version before the last is, where the last one is lost, and `may_be_older()` says so where the damage shows |
+| Shadow region ([section 18](#18-shadow-paging-transactions-on-pages)) | yes, each page against the checksum its parent holds | is an error, also when the page is right in itself but older or from another place; after a reopen the version before may be served instead, and `rollback()` says so |
+
+So for pages, choose a shadow region if you want them checked. In the kinds of the first row, give each record or page a checksum of your own that also covers what makes it the current one: its place, and a number that grows with each write. A checksum of the bytes alone passes an old page. Such a page need not come from a mistake of yours: in some states a power cut may leave on NTFS, another file was written over a container ([platforms](./PLATFORMS.md#3-windows), limitations), and a page region could have returned that file's bytes as yours.
+
 ## 4. Durable now, or batched
 
 There are three ways to make writes durable. Each costs exactly what it says:
@@ -159,7 +169,7 @@ manifest.commit(&encoded)?;                           // one block write, one fl
 let current: Option<Vec<u8>> = manifest.read()?;
 ```
 
-After a crash or damage the slot may hold an older version than the last one you committed, and `manifest.may_be_older()` says when that is possible: its other copy does not read, and nothing shows that it was the older one. A power cut during a commit that never returned looks the same as damage to one that did. So keep a version number of your own in the object, and compare it with what your own records say was committed. One loss no byte shows: a slot's very first commit whose block reads back as zeros is the same as a slot never committed.
+After a crash or damage the slot may hold an older version than the last one you committed, and `manifest.may_be_older()` says when that is possible: its other copy does not read, and nothing shows that it was the older one. A power cut during a commit that never returned looks the same as damage to one that did. So keep a version number of your own in the object, and compare it with what your own records say was committed. Two losses no byte shows: a commit whose block never reached the medium, the two versions before it still whole; and a slot's very first commit whose block reads back as zeros, the same as a slot never committed.
 
 A **directory** holds small objects as ordinary files, for formats other tools must read (a `CURRENT` pointer, a configuration):
 

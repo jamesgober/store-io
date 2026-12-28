@@ -64,6 +64,13 @@
   `StoreSet` on that device: a dependent record must never be there
   without the one it depends on. Only the simulator had crashed these
   before.
+- CI: the crash replay runs on NTFS too, in a workflow of its own, over a
+  small disk of the project's that logs its writes (`logdisk/`). Every
+  state that keeps the writes in order must hold every acknowledgement.
+  States in which a later page of the file system's journal is kept and an
+  earlier one lost can lose acknowledged data on a drive with a volatile
+  write cache: PLATFORMS.md, section 3, says what was seen and what to do
+  after a power cut.
 
 ### Added
 

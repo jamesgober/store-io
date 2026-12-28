@@ -61,14 +61,14 @@ fn same_contents(a: &Store, b: &Store) -> Result<bool, Error> {
             RegionKind::Append => {
                 let (x, y) = (a.append_region(&name)?, b.append_region(&name)?);
                 x.generation() == y.generation()
-                    && x.len() == y.len()
-                    && same_bytes(x.len(), |at, p, q| Ok(x.read(at, p)? == y.read(at, q)?))?
+                    && x.size() == y.size()
+                    && same_bytes(x.size(), |at, p, q| Ok(x.read(at, p)? == y.read(at, q)?))?
             }
             RegionKind::Page => {
                 let (x, y) = (a.page_region(&name)?, b.page_region(&name)?);
                 x.generation() == y.generation()
-                    && x.len() == y.len()
-                    && same_bytes(x.len(), |at, p, q| {
+                    && x.size() == y.size()
+                    && same_bytes(x.size(), |at, p, q| {
                         Ok(x.read(x.pos(at)?, p)? == y.read(y.pos(at)?, q)?)
                     })?
             }

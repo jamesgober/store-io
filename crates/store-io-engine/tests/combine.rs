@@ -81,7 +81,7 @@ fn test_a_thousand_small_records_cost_one_write_and_one_flush() {
     let receipt = c.sync_through(&packed[999]).unwrap();
     let (w1, f1) = counts(&p);
     assert_eq!((w1 - w0, f1 - f0), (1, 1), "one write, one flush");
-    assert_eq!(wal.tail(), 16 * BLOCK, "sixteen blocks");
+    assert_eq!(wal.tail().unwrap(), 16 * BLOCK, "sixteen blocks");
     assert!(receipt.durable_through() >= packed[999].end());
     for (i, pk) in packed.iter().enumerate() {
         assert_eq!(pk.offset(), i as u64 * 64);
@@ -116,7 +116,7 @@ fn test_a_full_tail_is_written_and_the_next_starts_a_block_later() {
     let b = c.append(&record(2, 200)).unwrap();
     assert_eq!(counts(&p).0 - w0, 1, "the full tail written first");
     assert_eq!(b.offset(), CHUNK as u64, "the next block boundary");
-    assert_eq!(wal.tail(), CHUNK as u64);
+    assert_eq!(wal.tail().unwrap(), CHUNK as u64);
     // The first tail from the device, the second still in memory.
     let mut out = vec![0u8; CHUNK + 4096];
     assert_eq!(c.read(0, &mut out).unwrap(), CHUNK + 4096);
@@ -129,8 +129,11 @@ fn test_a_full_tail_is_written_and_the_next_starts_a_block_later() {
     assert_eq!(counts(&p).0, w1);
     assert_eq!(t.pos().offset(), 0);
     wal.sync_through(&t).unwrap();
-    assert!(wal.durable_through() >= CHUNK as u64);
-    assert!(wal.durable_through() < b.end(), "only the first tail");
+    assert!(wal.durable_through().unwrap() >= CHUNK as u64);
+    assert!(
+        wal.durable_through().unwrap() < b.end(),
+        "only the first tail"
+    );
     // The second tail, in the first's buffer (given back by its write): its
     // padding on the device is zeros, not the first tail's bytes.
     c.sync_through(&b).unwrap();
@@ -150,7 +153,7 @@ fn test_the_last_drop_writes_the_tail_and_a_crash_before_loses_it() {
     let (w0, _) = counts(&p);
     drop(c);
     assert_eq!(counts(&p).0 - w0, 1, "the drop wrote the tail");
-    assert_eq!(wal.tail(), BLOCK);
+    assert_eq!(wal.tail().unwrap(), BLOCK);
     assert_eq!(read(&wal, a.offset(), 16), b"kept by the drop");
     let t = wal.append(b"ordinary").unwrap();
     assert_eq!(t.pos().offset(), BLOCK);
@@ -201,11 +204,7 @@ fn test_a_process_crash_keeping_every_write_still_loses_the_tail() {
     assert_eq!(read(&wal, BLOCK, 8), b"ordinary");
     assert_eq!(read(&wal, 2 * BLOCK, 7), b"durable");
     assert_ne!(read(&wal, 3 * BLOCK, 13), b"never written");
-    assert!(
-        wal.tail() <= 3 * BLOCK,
-        "the tail's record kept: {}",
-        wal.tail()
-    );
+    assert_eq!(wal.tail(), None, "not known before a resume");
 }
 
 /// While claimed every other way to move the tail is refused, and a claim
@@ -247,7 +246,7 @@ fn test_the_claim_refuses_every_other_append_and_tail_move() {
     // Released: every refusal lifts.
     wal.append(b"x").unwrap();
     let next = wal.recycle().unwrap();
-    assert_eq!(next.tail(), 0);
+    assert_eq!(next.tail().unwrap(), 0);
     drop((sub, next, wal, s));
 }
 
@@ -343,7 +342,7 @@ fn test_a_records_ticket_is_durable_through_the_region() {
     let a = c.append(&record(9, 5000)).unwrap();
     let t = c.flush_through(&a).unwrap();
     assert_eq!(t.pos().offset(), 0);
-    assert!(wal.durable_through() < a.end());
+    assert!(wal.durable_through().unwrap() < a.end());
     let r = wal.sync_through(&t).unwrap();
     assert!(r.durable_through() >= a.end());
     drop((c, wal, s));

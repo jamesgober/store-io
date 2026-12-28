@@ -171,7 +171,7 @@ fn store_append(ctx: &Ctx) -> Point {
         let mut recs = Vec::with_capacity(1 << 15);
         let mut short_receipts = 0u64;
         let run = time_boxed(ctx, &|| Snap::store(store), |i| {
-            if wal.tail() + KIB4 as u64 > wal.len() {
+            if wal.tail().ok_or("no append position")? + KIB4 as u64 > wal.size() {
                 return Ok(Step::Full);
             }
             ctx.pool.fill(STREAM, i, &mut buf);
@@ -444,7 +444,7 @@ fn store_split(ctx: &Ctx) -> Point {
         let mut recs = Vec::with_capacity(1 << 15);
         let (mut wl, mut sl) = (Samples::default(), Samples::default());
         let run = time_boxed(ctx, &|| Snap::store(store), |i| {
-            if wal.tail() + KIB4 as u64 > wal.len() {
+            if wal.tail().ok_or("no append position")? + KIB4 as u64 > wal.size() {
                 return Ok(Step::Full);
             }
             ctx.pool.fill(STREAM + 1, i, &mut buf);

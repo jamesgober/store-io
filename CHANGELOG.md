@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-28
+
 ### Changed
 
 - **Breaking: a caller can no longer make a receipt say `Certified`.**
@@ -26,6 +28,32 @@
   `Certified`. To vouch for a stack store-io calls `Unverified`, use
   `Trust::attestation`: its receipts say `Attested`, and flushes are
   sent.
+- **Breaking: names and answers that could mislead**, changed now because
+  the 1.0 interface is frozen after this release. The compiler finds every
+  place but those marked:
+
+  | Before | Now |
+  |---|---|
+  | `check_copy(copy, source, CheckOptions)`, the other way round from `copy_store(from, to)` | `verify_copy(from, to, VerifyOptions)`: **swap the arguments**. The wrong way round is `NotWritten(WrongWayRound)` for a copy with its stamp (not for an import, or a copy made before 0.6.3) |
+  | `store-io check <copy> <source>` | `store-io verify <old> <new>`, the order `store-io copy` has. `check` still works in 0.9, with a hint, and goes in 1.0 |
+  | `AppendRegion::tail()`, `durable_through()` gave 0 when the position was not known (after a reopen, on a read-only open) | `Option<u64>`: `None` when not known |
+  | `len()`, `is_empty()` of append and page regions | `size()`: the bytes provisioned, never how much was written |
+  | `Slot::read() -> Option<Vec<u8>>` gave `None` for a header that does not decode | `Result<Option<Vec<u8>>>`; and `may_be_older()`. **Not found by the compiler:** `slot.read().map_or(false, \|_\| true)` and the like now say yes for an empty slot; write `slot.read()?.is_some()` |
+  | `AppendBatch::append`, `append_with` returned a `u64` that read like a region offset | `BatchOffset`; `pos.record(at)` gives the region offset |
+  | `Store::reserve(bytes, tag)`, the other way round from `set_cap(tag, cap)` | `reserve_for(tag, bytes)`: **swap the arguments** |
+  | `StoreSet::barrier_each`, `ditto`, `ditto_pages` returned a `Vec` of results | `Each`: indexed and iterated as before, counts (`succeeded()`) and warns when unused. `len()` still counts failures too (**not found by the compiler**) |
+  | `StoreSet::distinct(i, j) -> bool`, a panic for a store not in the set | `Option<bool>` |
+  | `StoreSet::iter()` returned a slice's iterator | `StoreSetIter` |
+  | `Directory::replace`, `replace_batch`, `remove`, `sync` returned `()` | `DirectoryReceipt`: the durability class and label |
+  | `NotFound { what: Slot }` for a missing file of a `Directory` (**not found by the compiler**) | `Named::File` |
+  | Tuples in `MetadataReport` (`invalid_entries`, `extra_extents`, `stale_page_agreement`), text in `read_only_reason` | `EntryAt`, `ExtraExtent`, `StalePage`, `ReadOnlyReason` |
+  | Reports and what they hold were `Copy` (`ClassDecision`, `SwapReport`, `UnshareReport`, `Unavailable`, `QosReport`, `DomainStats`, `SetStats`, `ScanSummary`, `TagSpace`, `DamagedSlot`, `CopyLosses`, `Outstanding`, `ShadowCommit`, `evidence::FsFacts`, `AtomicFields`, `Timings`), and so were an error's `ErrorContext` and `FirstCause` | `Clone`; a pattern that takes `ctx` out of an error used afterwards says `ref ctx` |
+
+- `Packed`, `Reservation`, `UnshareReport`, `Completion`, `ScanSummary` and
+  `ShadowTransaction` warn when they are not used.
+- The crates `store-io` is built from are asked for at exactly its own
+  version, so an update never mixes two.
+- `Error`'s size is no longer part of the documented interface.
 - A power-safe certificate counts only while the drive's health log is
   readable and shows its power-loss backup working.
 - CI: the crash replay on ext4 and XFS has a second workload, of whole
@@ -38,9 +66,30 @@
   `StoreSet` on that device: a dependent record must never be there
   without the one it depends on. Only the simulator had crashed these
   before.
+- CI: the crash replay runs on NTFS too, in a workflow of its own, over a
+  small disk of the project's that logs its writes (`logdisk/`). Every
+  state that keeps the writes in order must hold every acknowledgement.
+  States in which a later page of the file system's journal is kept and an
+  earlier one lost can lose acknowledged data on a drive with a volatile
+  write cache: PLATFORMS.md, section 3, says what was seen and what to do
+  after a power cut.
 
 ### Added
 
+- **`AppendRegion::recover(from, record_at)`**: finds the end of a log
+  after a reopen and carries on there, in one call. The caller says whether
+  a record starts at a place and how long it is. It passes over a record
+  that a crash left half written in the middle of a block, behind which the
+  next run's records lie, and reports bytes the device cannot read as an
+  error, never as the end. The guide, section 7, shows it and says what a
+  log's records must carry: a checksum taken over the one before it, too.
+- `Slot::may_be_older()`: whether a newer version than the one read may have
+  been committed and lost. After a crash, and always in format 1, a slot
+  whose newest copy had a damaged header served the version before it and
+  nothing said so.
+- `CopyReport::maybe_older` and `ExportReport::maybe_older`: the slots, by
+  name, for which the source said so (the copy's own slot holds a new
+  commit). `store-io copy` lists them and exits with 3.
 - `Reason::CertificateDiffers`: the drive's model has a certificate, but
   none covers this firmware, capacity, block format, file system and
   stack. The class and label stay what the evidence gives.
@@ -48,6 +97,31 @@
   and block size beside its model.
 - `DeviceFacts::capacity`: the disk's or namespace's size in bytes (Linux,
   Windows; 0 when unknown).
+
+### Fixed
+
+- **Windows: a power cut in the middle of a replace could leave neither the
+  old file nor the new one under the name.** NTFS renames over a file in
+  two steps. The window is very small, and the new file was whole under
+  its temporary name, but `Directory::replace` and `replace_batch` promised
+  the old or the new after any crash. Now the finished file first gets a
+  free name, `CURRENT.sio9pvx` for `CURRENT` (four characters computed
+  from the name); opening the directory, or a `replace` or a `remove` of
+  the name, finishes what a crash left, and a `read` finds it before that.
+  `swap_into` had the same gap: a store cut short there is now reported
+  (`NotWritten(SwapUnfinished)`) by `open` and `create`, and the swap run
+  again with the same copy finishes it. A file whose name ends in `.sio`
+  and exactly the four characters that belong to the name before them is
+  refused by a `Directory` from now on, and taken for such a leftover on
+  Windows.
+- A commit, recycle, release, growth or provisioning waiting for the flush
+  of a header or table it had written, when another call's failure poisoned
+  the store, returns `DurabilityUnknown`, with that failure's operation and
+  code. So does a release that the table already records. They returned
+  `Poisoned`, as a call refused before it wrote anything does.
+- Format 1: a read of the region table or of a region's header that fails
+  once is made again, as in format 2. One failed read could show the store
+  as an older table had it, a region made since missing.
 
 ## [0.8.1] - 2026-12-27
 
@@ -3835,7 +3909,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/jamesgober/store-io/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/jamesgober/store-io/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/jamesgober/store-io/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/jamesgober/store-io/compare/v0.7.0...v0.7.1

@@ -84,7 +84,8 @@ pub enum ScanItem<'a> {
 }
 
 /// How a scan ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[must_use = "a scan that stopped early says so only here"]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct ScanSummary {
     /// One past the last byte delivered, as data or as unreadable.
@@ -410,7 +411,8 @@ where
                             Some(ch) => Some(ch),
                             None => {
                                 free.push(buf);
-                                failure = Some(not_written(NotWrittenCause::Interrupted, c));
+                                failure =
+                                    Some(not_written(NotWrittenCause::Interrupted, c.clone()));
                                 break;
                             }
                         },
@@ -441,8 +443,10 @@ where
                         }
                         match rejected.raw {
                             None if in_flight > 0 => break,
-                            None => failure = Some(not_written(NotWrittenCause::QueueFull, c)),
-                            Some(raw) => failure = Some(read_error(raw, c)),
+                            None => {
+                                failure = Some(not_written(NotWrittenCause::QueueFull, c.clone()))
+                            }
+                            Some(raw) => failure = Some(read_error(raw, c.clone())),
                         }
                     }
                 }
@@ -512,7 +516,8 @@ where
                             // platform contract 1): the scan stops, never
                             // reporting the range as unreadable media.
                             None => {
-                                failure = Some(not_written(NotWrittenCause::Interrupted, c));
+                                failure =
+                                    Some(not_written(NotWrittenCause::Interrupted, c.clone()));
                             }
                         },
                         Err(raw) if is_media_error(raw) => {
@@ -529,9 +534,20 @@ where
                                 // store's own visitors), delivering as it goes.
                                 Some(b) if !deferred => {
                                     let bisected = match &mut lane {
-                                        Some(l) => self
-                                            .bisect(l, r, start, len as u64, b, &mut out, c, pace),
-                                        None => Err(not_written(NotWrittenCause::Interrupted, c)),
+                                        Some(l) => self.bisect(
+                                            l,
+                                            r,
+                                            start,
+                                            len as u64,
+                                            b,
+                                            &mut out,
+                                            c.clone(),
+                                            pace,
+                                        ),
+                                        None => Err(not_written(
+                                            NotWrittenCause::Interrupted,
+                                            c.clone(),
+                                        )),
                                     };
                                     match bisected {
                                         Ok(b) => buf = Some(b),
@@ -544,7 +560,14 @@ where
                                     Ok(mut l) => {
                                         out.hold();
                                         let bisected = self.bisect(
-                                            &mut l, r, start, len as u64, b, &mut out, c, pace,
+                                            &mut l,
+                                            r,
+                                            start,
+                                            len as u64,
+                                            b,
+                                            &mut out,
+                                            c.clone(),
+                                            pace,
                                         );
                                         drop(l);
                                         out.release();
@@ -563,11 +586,12 @@ where
                                 // backend that lost track of its kernel,
                                 // platform contract 1): stop, never drop the range.
                                 None => {
-                                    failure = Some(not_written(NotWrittenCause::Interrupted, c));
+                                    failure =
+                                        Some(not_written(NotWrittenCause::Interrupted, c.clone()));
                                 }
                             }
                         }
-                        Err(raw) => failure = Some(read_error(raw, c)),
+                        Err(raw) => failure = Some(read_error(raw, c.clone())),
                     }
                 }
                 if let Some(b) = buf {
@@ -672,7 +696,7 @@ where
                 let block = self.block();
                 let unit = if len > block { block } else { sector };
                 let half = (len / unit).div_ceil(2) * unit;
-                let buf = self.bisect(lane, r, start, half, buf, out, c, pace)?;
+                let buf = self.bisect(lane, r, start, half, buf, out, c.clone(), pace)?;
                 self.bisect(lane, r, start + half, len - half, buf, out, c, pace)
             }
             // Below the store block the device refused the smaller read

@@ -15,7 +15,7 @@ mod format2_util;
 use format2_util::craft::{Region, lose_page, region, tear_newer_copy_of, write_regions};
 use format2_util::*;
 use store_io_core::error::{Error, NotWrittenCause};
-use store_io_engine::{Store, Unavailable};
+use store_io_engine::{ReadOnlyReason, Store, Unavailable};
 use store_io_format::meta::{RegionKind, RegionState};
 use store_io_format::slot::SlotIndex;
 use store_io_sim::{SimConfig, SimPlatform};
@@ -53,7 +53,7 @@ fn reason(s: &Store<SimPlatform>, name: &str) -> Option<Unavailable> {
         .unavailable
         .iter()
         .find(|u| u.name == name)
-        .map(|u| u.reason)
+        .map(|u| u.reason.clone())
 }
 
 fn is_read_only(e: &Error) -> bool {
@@ -197,7 +197,7 @@ fn test_an_extra_extent_is_reported_and_the_region_usable() {
     assert!(s.append_region("grown").is_ok());
     let extra = &s.report().metadata.extra_extents;
     assert_eq!(extra.len(), 1);
-    assert_eq!(extra[0].1, (NEXT, 4 * B));
+    assert_eq!((extra[0].offset, extra[0].len), (NEXT, 4 * B));
 }
 
 /// A page whose newest copy is torn after a clean close is stale: its
@@ -212,7 +212,12 @@ fn test_regions_on_a_stale_page_are_read_only() {
     let m = &s.report().metadata;
     assert_eq!(m.stale_pages, vec![0]);
     assert!(m.frozen);
-    assert_eq!(m.stale_page_agreement, vec![(0, true)]);
+    let stale: Vec<_> = m
+        .stale_page_agreement
+        .iter()
+        .map(|s| (s.page, s.headers_agree))
+        .collect();
+    assert_eq!(stale, [(0, true)]);
     // Positioning an append region is a write: refused, as appends are.
     let log = s.append_region("log").unwrap();
     let e = log.resume_at(0).unwrap_err();
@@ -349,7 +354,8 @@ fn test_a_512_byte_append_region_opens_the_store_read_only_writing_nothing() {
         s.report()
             .metadata
             .read_only_reason
-            .is_some_and(|w| w.contains("512")),
+            .as_ref()
+            .is_some_and(|w| *w == ReadOnlyReason::SmallBlocks && w.to_string().contains("512")),
         "{:?}",
         s.report().metadata.read_only_reason
     );
@@ -367,7 +373,14 @@ fn test_a_stale_page_whose_headers_disagree_says_so() {
     write_regions(&p, 0, &[missing, append(1, "fine", NEXT)]);
     tear_newer_copy_of(&p, 0);
     let s = open(&p);
-    assert_eq!(s.report().metadata.stale_page_agreement, vec![(0, false)]);
+    let stale: Vec<_> = s
+        .report()
+        .metadata
+        .stale_page_agreement
+        .iter()
+        .map(|s| (s.page, s.headers_agree))
+        .collect();
+    assert_eq!(stale, [(0, false)]);
     assert_eq!(reason(&s, "missing"), Some(Unavailable::HeaderUnreadable));
     assert!(s.append_region("fine").is_ok());
 }
@@ -395,9 +408,9 @@ fn test_a_slot_object_is_read_from_the_format_2_header() {
     write_regions(&p, 0, &[committed, fresh_slot]);
     let s = open(&p);
     let c = s.slot("committed").unwrap();
-    assert_eq!(c.read().as_deref(), Some(&b"hello"[..]));
+    assert_eq!(c.read().unwrap().as_deref(), Some(&b"hello"[..]));
     assert_eq!(c.capacity(), B as usize - 192);
-    assert_eq!(s.slot("fresh").unwrap().read(), None);
+    assert_eq!(s.slot("fresh").unwrap().read().unwrap(), None);
 }
 
 /// The header pair's winner may be its slot B, at a later generation.
@@ -447,7 +460,14 @@ fn test_entries_the_entry_checks_refuse() {
     let s = open(&p);
     assert_eq!(reason(&s, "huge"), Some(Unavailable::EntryInvalid));
     assert_eq!(reason(&s, "future"), Some(Unavailable::EntryInvalid));
-    assert_eq!(s.report().metadata.invalid_entries, vec![(0, 2)]);
+    let at: Vec<_> = s
+        .report()
+        .metadata
+        .invalid_entries
+        .iter()
+        .map(|e| (e.page, e.seq))
+        .collect();
+    assert_eq!(at, [(0, 2)]);
     assert!(matches!(
         reason(&s, "short"),
         Some(Unavailable::ContainerShort { .. })
@@ -480,7 +500,14 @@ fn test_an_extra_extent_on_a_stale_page_disagrees() {
     write_regions(&p, 0, &[r]);
     tear_newer_copy_of(&p, 0);
     let s = open(&p);
-    assert_eq!(s.report().metadata.stale_page_agreement, vec![(0, false)]);
+    let stale: Vec<_> = s
+        .report()
+        .metadata
+        .stale_page_agreement
+        .iter()
+        .map(|s| (s.page, s.headers_agree))
+        .collect();
+    assert_eq!(stale, [(0, false)]);
 }
 
 /// An unavailable region's span over a usable region: reported, never a

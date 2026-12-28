@@ -758,6 +758,29 @@ pub trait Platform: Send + Sync + 'static {
         file: &Self::File,
     ) -> RawResult<()>;
 
+    /// Whether a crash may leave neither the old file nor the new under
+    /// `to` after [`Self::rename_replace`] or [`Self::rename_across`],
+    /// because the file system makes such a rename durable in steps (NTFS:
+    /// the old name goes, then the file gets it). The engine then says
+    /// beforehand, by a name, what the rename is to do, and finishes it
+    /// after a crash. A rename to a free name must be one step
+    /// ([`Self::rename_noreplace`]), and the changes of names on one file
+    /// system durable in the order made. False by default.
+    fn replaces_in_steps(&self) -> bool {
+        false
+    }
+
+    /// The names in `dir` that contain `part` (plain ASCII, no wildcard),
+    /// where [`Self::replaces_in_steps`] holds: what a crash may have left
+    /// to finish. None by default.
+    ///
+    /// # Errors
+    ///
+    /// The OS error of reading the directory.
+    fn names_containing(&self, _dir: &Self::Dir, _part: &str) -> RawResult<Vec<FileName>> {
+        Ok(Vec::new())
+    }
+
     /// Whether [`Self::rename_replace_closed`] works: a rename by name,
     /// with no handle open on `from` (POSIX `renameat`), so a caller may
     /// close a file before renaming it. False by default (Windows renames

@@ -80,7 +80,7 @@ fn copy(p: &SimPlatform) -> Result<u64, store_io_core::error::Error> {
 fn a_of(p: &SimPlatform, dir: &str) -> Vec<u8> {
     let s = Store::open_readonly(p.clone(), Path::new(dir), opts()).unwrap();
     let a = s.page_region("a").unwrap();
-    let mut x = vec![0u8; a.len() as usize];
+    let mut x = vec![0u8; a.size() as usize];
     a.read(a.pos(0).unwrap(), &mut x).unwrap();
     x
 }

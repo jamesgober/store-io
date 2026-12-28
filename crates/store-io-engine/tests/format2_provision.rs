@@ -74,7 +74,7 @@ fn test_each_kind_is_provisioned_audited_and_reopened() {
     let mut out = vec![0u8; B as usize];
     s.append_region("log").unwrap().read(0, &mut out).unwrap();
     assert_eq!(out, data);
-    assert!(s.slot("slot").unwrap().read().is_none());
+    assert!(s.slot("slot").unwrap().read().unwrap().is_none());
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn test_a_frozen_store_provisions_and_reserves_nothing() {
         )
     };
     assert!(frozen(s.provision_slot("x").map(|_| ()).unwrap_err()));
-    assert!(frozen(s.reserve(B, 0).map(|_| ()).unwrap_err()));
+    assert!(frozen(s.reserve_for(0, B).map(|_| ()).unwrap_err()));
     drop(s);
     // Only the open's and the close's volume-record writes changed the
     // media: every byte past its two slots is as it was.
@@ -212,7 +212,7 @@ fn test_growth_past_a_truncated_entry_is_refused() {
             }
         )
     };
-    assert!(truncated(s.reserve(CAP, 0).map(|_| ()).unwrap_err()));
+    assert!(truncated(s.reserve_for(0, CAP).map(|_| ()).unwrap_err()));
     assert!(truncated(
         s.provision_page_region("grows", 16 * CAP)
             .map(|_| ())
@@ -346,7 +346,7 @@ fn test_growth_past_a_truncated_entry_of_an_unknown_kind_is_refused() {
     let s = open(&p);
     assert!(s.report().unavailable.is_empty());
     assert!(matches!(
-        s.reserve(CAP, 0).map(|_| ()),
+        s.reserve_for(0, CAP).map(|_| ()),
         Err(Error::Corruption {
             kind: CorruptionKind::Truncated,
             ..
@@ -362,7 +362,7 @@ fn test_a_reservation_grows_past_everything_allocated() {
     write_regions(&p, 0, &[region(0, RegionKind::Append, "a", BASE, CAP)]);
     let s = open(&p);
     assert_eq!(s.space().container, BASE + ONE);
-    let r = s.reserve(4 * CAP, 0).unwrap();
+    let r = s.reserve_for(0, 4 * CAP).unwrap();
     assert!(s.space().container >= BASE + ONE + 4 * CAP);
     drop(r);
 }
@@ -423,7 +423,7 @@ fn test_reservations_and_caps_in_format_2() {
     let p = fresh(311);
     let s = open(&p);
     let free = s.space().released;
-    let mut r = s.reserve(4 * ONE, 7).unwrap();
+    let mut r = s.reserve_for(7, 4 * ONE).unwrap();
     // The container grew for the reservation; that space is promised, not
     // free.
     assert_eq!(s.space().released, free, "reserved bytes counted free");
@@ -431,9 +431,9 @@ fn test_reservations_and_caps_in_format_2() {
     assert!(r.remaining() < 4 * ONE);
     drop(r);
     s.set_cap(9, Some(ONE));
-    let mut capped = s.reserve(ONE, 9).unwrap();
+    let mut capped = s.reserve_for(9, ONE).unwrap();
     assert!(capped.provision_page_region("fits", CAP).is_ok());
-    assert!(matches!(s.reserve(B, 9), Err(Error::NoSpace { .. })));
+    assert!(matches!(s.reserve_for(9, B), Err(Error::NoSpace { .. })));
     drop(s);
     audit(&p);
 }

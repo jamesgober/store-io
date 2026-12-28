@@ -93,7 +93,7 @@ pub fn alternated(ctx: &Ctx) -> Point {
         let mut store_burst = |until: Instant, keep: bool| -> Result<Vec<Duration>, String> {
             let mut d = Vec::new();
             while Instant::now() < until {
-                if wal.tail() + KIB4 as u64 > wal.len() {
+                if wal.tail().ok_or("no append position")? + KIB4 as u64 > wal.size() {
                     wal = wal.recycle().map_err(|e| sioerr("recycle", &e))?;
                     recs.clear();
                 }

@@ -1,0 +1,169 @@
+# The two crash-replay jobs of ci.yml alone, for one try before dev.
+name: Crash replay alone
+
+on:
+  push:
+    branches: ["ntfs-replay"]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  # Run every JS action on Node.js 24 ahead of GitHub's forced migration,
+  # silencing "Node.js 20 actions are deprecated" runner warnings.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  crash-replay:
+    name: Crash replay (dm-log-writes, ${{ matrix.fs }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        fs: [ext4, xfs]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the test
+        run: cargo test --test crash --no-run
+      # Two workloads, a log each: the store's own changes, then files made,
+      # replaced and renamed (a directory's, copies, imports, exports, a
+      # swap) and pairs of records over two stores.
+      - name: Log the workloads
+        run: |
+          set -eux
+          if [ "${{ matrix.fs }}" = xfs ]; then
+            bash dev/tools/apt-install.sh --update xfsprogs
+          fi
+          sudo modprobe dm-log-writes || {
+            bash dev/tools/apt-install.sh --update "linux-modules-extra-$(uname -r)"
+            sudo modprobe dm-log-writes
+          }
+          sudo mkdir -p /mnt/crash
+          for WORK in store files; do
+            W="$RUNNER_TEMP/$WORK"
+            mkdir -p "$W"
+            # mkfs.xfs refuses file systems under 300 MB.
+            truncate -s 512M "$W/data.img"
+            truncate -s 2G "$W/log.img"
+            DATA=$(sudo losetup --show -f "$W/data.img")
+            LOG=$(sudo losetup --show -f "$W/log.img")
+            SECTORS=$(sudo blockdev --getsz "$DATA")
+            echo "0 $SECTORS log-writes $DATA $LOG" | sudo dmsetup create lw
+            # No discard of the whole device at mkfs (a huge first entry).
+            if [ "${{ matrix.fs }}" = xfs ]; then
+              sudo mkfs.xfs -q -K /dev/mapper/lw
+            else
+              sudo mkfs.ext4 -q -b 4096 -E nodiscard /dev/mapper/lw
+            fi
+            sudo mount /dev/mapper/lw /mnt/crash
+            sudo chown "$(id -u):$(id -g)" /mnt/crash
+            uname -r
+            findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/crash
+            PHASE=crash_phase_write
+            if [ "$WORK" = files ]; then PHASE=crash_phase_files_write; fi
+            STORE_IO_CRASH_DIR=/mnt/crash STORE_IO_CRASH_ACKS="$W/acks" STORE_IO_CRASH_DM=lw \
+              cargo test --test crash -- --ignored --exact "$PHASE" --nocapture
+            # The phase ran: a name that matches no test passes silently.
+            test -s "$W/acks"
+            for _ in $(seq 1 100); do sudo umount /mnt/crash && break; sleep 0.1; done
+            sudo dmsetup remove lw
+            sudo losetup -d "$DATA" "$LOG"
+          done
+      # Limits per step: a step that runs out fails and its evidence is kept;
+      # a job that runs out is cancelled and keeps none.
+      - name: Replay every crash state and check every acknowledgement
+        timeout-minutes: 20
+        run: |
+          set -eu
+          for WORK in store files; do
+            W="$RUNNER_TEMP/$WORK"
+            STORE_IO_CRASH_LOG="$W/log.img" \
+            STORE_IO_CRASH_SIZE="$(stat -c %s "$W/data.img")" \
+            STORE_IO_CRASH_ACKS="$W/acks" \
+            STORE_IO_CRASH_MNT=/mnt/crash \
+            STORE_IO_CRASH_WORK="$W" \
+            STORE_IO_CRASH_FS="${{ matrix.fs }}" \
+              cargo test --test crash -- --ignored --exact crash_phase_replay --nocapture
+          done
+      - name: Subsets of the writes cached before each flush (SIM-05)
+        timeout-minutes: 25
+        run: |
+          set -eu
+          for WORK in store files; do
+            W="$RUNNER_TEMP/$WORK"
+            # Each state of the files workload opens every store in it.
+            SUBSETS=64
+            if [ "$WORK" = files ]; then SUBSETS=16; fi
+            STORE_IO_CRASH_LOG="$W/log.img" \
+            STORE_IO_CRASH_SIZE="$(stat -c %s "$W/data.img")" \
+            STORE_IO_CRASH_ACKS="$W/acks" \
+            STORE_IO_CRASH_MNT=/mnt/crash \
+            STORE_IO_CRASH_WORK="$W" \
+            STORE_IO_CRASH_FS="${{ matrix.fs }}" \
+            STORE_IO_CRASH_SUBSETS="$SUBSETS" \
+              cargo test --test crash -- --ignored --exact crash_phase_subsets --nocapture
+          done
+      # Flush sharing per stack (R5.14, exit criterion 3): whether a barrier
+      # through one file makes another file's unsynced writes durable on
+      # this kernel and file system, on a log of its own. store-io shares
+      # no flush across files, so the outcomes are the stack's: printed as
+      # a table (here and in the job summary), never asserted. The step
+      # fails only if the probe cannot run (a mark missing, a state that
+      # does not mount, a write synced on its own file not found after its
+      # sync, F's barrier write not found at its mark). Runs even if a
+      # crash check above failed.
+      - name: Flush sharing per stack (recorded, not asserted)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euxo pipefail
+          W="$RUNNER_TEMP/flush"
+          mkdir -p "$W"
+          if [ "${{ matrix.fs }}" = xfs ] && ! command -v mkfs.xfs; then
+            bash dev/tools/apt-install.sh --update xfsprogs
+          fi
+          sudo modprobe dm-log-writes || {
+            bash dev/tools/apt-install.sh --update "linux-modules-extra-$(uname -r)"
+            sudo modprobe dm-log-writes
+          }
+          truncate -s 512M "$W/data.img"
+          truncate -s 1G "$W/log.img"
+          DATA=$(sudo losetup --show -f "$W/data.img")
+          LOG=$(sudo losetup --show -f "$W/log.img")
+          SECTORS=$(sudo blockdev --getsz "$DATA")
+          echo "0 $SECTORS log-writes $DATA $LOG" | sudo dmsetup create lwflush
+          if [ "${{ matrix.fs }}" = xfs ]; then
+            sudo mkfs.xfs -q -K /dev/mapper/lwflush
+          else
+            sudo mkfs.ext4 -q -b 4096 -E nodiscard /dev/mapper/lwflush
+          fi
+          sudo mkdir -p /mnt/flush
+          sudo mount /dev/mapper/lwflush /mnt/flush
+          sudo chown "$(id -u):$(id -g)" /mnt/flush
+          findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/flush
+          STORE_IO_FLUSH_DIR=/mnt/flush STORE_IO_FLUSH_DM=lwflush \
+            cargo test --test crash -- --ignored --exact flush_probe_write --nocapture
+          for _ in $(seq 1 100); do sudo umount /mnt/flush && break; sleep 0.1; done
+          sudo dmsetup remove lwflush
+          sudo losetup -d "$DATA" "$LOG"
+          STORE_IO_FLUSH_LOG="$W/log.img" \
+          STORE_IO_FLUSH_SIZE="$(stat -c %s "$W/data.img")" \
+          STORE_IO_FLUSH_MNT=/mnt/flush \
+          STORE_IO_FLUSH_WORK="$W" \
+          STORE_IO_FLUSH_FS="${{ matrix.fs }}" \
+            cargo test --test crash -- --ignored --exact flush_probe_replay --nocapture 2>&1 \
+            | tee "$W/probe.log"
+          grep -E '^(###|\|)' "$W/probe.log" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the evidence of a failed crash check
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crash-${{ matrix.fs }}
+          path: |
+            ${{ runner.temp }}/*/log.img
+            ${{ runner.temp }}/*/acks
+            ${{ runner.temp }}/*/state-*.img
+            ${{ runner.temp }}/*/subset-*.img
+            ${{ runner.temp }}/flush/probe.log
+          if-no-files-found: ignore

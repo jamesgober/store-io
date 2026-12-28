@@ -83,6 +83,12 @@ pub enum Step {
     /// is about to swap the region list's entry for the new generation (it
     /// holds no lock).
     RecycleRewritten,
+    /// A release's table names its region released, durably; about to write
+    /// the region's header (it holds the metadata lock).
+    ReleaseCommitted,
+    /// `AppendRegion::stream_range`, its gate checked, about to read how far
+    /// the region is durable.
+    StreamRange,
     /// A copy's or an export's plan has read every region's header, each
     /// lock taken alone, and is about to take the metadata lock.
     PlanHeaders,

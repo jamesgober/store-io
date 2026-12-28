@@ -134,7 +134,7 @@ fn test_a_growth_filling_blocks_no_one() {
             regions + SIZE + 2 * B + EXT,
             "the marked extent in use"
         );
-        let r = s2.reserve(4 * B, 0).unwrap();
+        let r = s2.reserve_for(0, 4 * B).unwrap();
         drop(r);
         s2.provision_page_region("other", SIZE).unwrap();
         s2.page_region("q").unwrap().grow(SIZE + B).unwrap();
@@ -158,8 +158,8 @@ fn test_a_growth_filling_blocks_no_one() {
     drop(s);
     let s = open(&p);
     assert!(s.report().unavailable.is_empty());
-    assert_eq!(s.page_region("p").unwrap().len(), SIZE + B);
-    assert_eq!(s.page_region("other").unwrap().len(), SIZE);
+    assert_eq!(s.page_region("p").unwrap().size(), SIZE + B);
+    assert_eq!(s.page_region("other").unwrap().size(), SIZE);
 }
 
 /// While a provisioning fills: its name is taken, its table slot held (the
@@ -261,7 +261,7 @@ fn test_a_refused_provisioning_gives_back_its_holds() {
         .retain(|t| (t.logical, t.physical, t.reserved) != (0, 0, 0) || t.cap.is_some());
     assert_eq!(now, space, "the space and the tags");
     // From a reservation: refused, the reservation keeps its bytes.
-    let mut r = s.reserve(SIZE + 2 * B, 0).unwrap();
+    let mut r = s.reserve_for(0, SIZE + 2 * B).unwrap();
     p.with_world(|w| w.faults_mut().cached_pages = true);
     assert!(r.provision_page_region("a", SIZE).is_err());
     p.with_world(|w| w.faults_mut().cached_pages = false);
@@ -350,9 +350,9 @@ fn test_a_failed_reserved_provisioning_keeps_reservations_whole() {
     let p = fresh(907);
     let s = open(&p);
     let ext = SIZE + 2 * B;
-    let mut x = s.reserve(ext, 0).unwrap();
+    let mut x = s.reserve_for(0, ext).unwrap();
     // Larger than the hole A's failure leaves: it can only go to the tail.
-    let mut y = s.reserve(2 * ext, 0).unwrap();
+    let mut y = s.reserve_for(0, 2 * ext).unwrap();
     let hold = Hold::install(&p);
     hold.arm();
     let a = std::thread::spawn(move || {
@@ -425,7 +425,7 @@ fn test_a_power_failure_beside_a_concurrent_provisioning() {
         assert!(s.report().unavailable.is_empty(), "k {k}");
         s.page_region("b").unwrap();
         if let Ok(a) = s.page_region("a") {
-            assert_eq!(a.len(), SIZE, "k {k}");
+            assert_eq!(a.size(), SIZE, "k {k}");
         }
         audit(&p);
         if finished {

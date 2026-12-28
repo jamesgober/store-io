@@ -695,7 +695,9 @@ fn read_before_the_last_step(
 
 #[test]
 fn test_a_read_racing_a_replace_never_stays_cached() {
-    let got = read_before_the_last_step(1117, |d| d.replace("m", b"new").unwrap());
+    let got = read_before_the_last_step(1117, |d| {
+        let _receipt = d.replace("m", b"new").unwrap();
+    });
     assert_eq!(got.unwrap(), b"new");
 }
 
@@ -711,7 +713,9 @@ fn test_a_read_racing_a_batch_never_stays_cached() {
 
 #[test]
 fn test_a_read_racing_a_remove_never_stays_cached() {
-    let got = read_before_the_last_step(1119, |d| d.remove("m").unwrap());
+    let got = read_before_the_last_step(1119, |d| {
+        let _receipt = d.remove("m").unwrap();
+    });
     assert!(matches!(got, Err(Error::NotFound { .. })), "{got:?}");
 }
 

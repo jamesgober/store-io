@@ -35,7 +35,7 @@
 //! crash state.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use store_io_core::error::{OsError, OsErrorSource};
 use store_io_core::evidence::Evidence;
@@ -140,6 +140,14 @@ pub struct SimConfig {
     /// holds), and `range_state` reports a range reaching past it not
     /// valid.
     pub valid_data_model: bool,
+    /// Keep names as NTFS does: every change of a name goes into one journal
+    /// for all of a device's directories, in order, any directory's sync
+    /// commits all of it, and **a rename over a name is two changes**: the
+    /// old name goes, then the file gets it. A crash may keep any number of
+    /// the changes made since the last sync, oldest first
+    /// ([`World::keep_names`]; none by default). Off: a directory's changes
+    /// are durable all together, at its own sync.
+    pub journaled_names: bool,
     /// The most writes the world completes in its life (default 500,000,
     /// far past any test's): a write that never stops (a bug, or a mutation
     /// of one) panics instead of exhausting memory, as does holding more
@@ -178,6 +186,7 @@ impl SimConfig {
             more_devices: Vec::new(),
             share_flushes: false,
             valid_data_model: false,
+            journaled_names: false,
             runaway_writes: 500_000,
             inline: inline_default(),
         }
@@ -466,6 +475,10 @@ impl core::fmt::Debug for StepProbe {
     }
 }
 
+/// One change of names in the journal, whole or not at all: each name of a
+/// directory it touches, and the file it then names, if any.
+type NameChange = Vec<(PathBuf, String, Option<FileId>)>;
+
 /// The whole simulated state.
 #[derive(Debug, Clone)]
 pub struct World {
@@ -536,6 +549,9 @@ pub struct World {
     dir_syncs: u64,
     reopens: u64,
     replace_renames: u64,
+    /// The changes of names not yet durable, oldest first
+    /// ([`SimConfig::journaled_names`]).
+    names: Vec<NameChange>,
     fail_rename: Option<(u64, OsError)>,
     /// [`World::set_refuse_name`].
     refuse_name: Option<(String, OsError)>,
@@ -626,6 +642,7 @@ impl World {
             dir_syncs: 0,
             reopens: 0,
             replace_renames: 0,
+            names: Vec::new(),
             fail_rename: None,
             refuse_name: None,
             releases: 0,
@@ -1056,8 +1073,8 @@ impl World {
         self.fail_rename = plan;
     }
 
-    /// Every remove of this name, and every rename across directories onto
-    /// it, fails with this error and changes nothing. `None` clears it.
+    /// Every remove of this name, and every rename onto it across
+    /// directories or as a free name (`rename_noreplace`), fails with this error and changes nothing. `None` clears it.
     pub fn set_refuse_name(&mut self, plan: Option<(&str, OsError)>) {
         self.refuse_name = plan.map(|(name, raw)| (name.to_owned(), raw));
     }
@@ -1202,6 +1219,7 @@ impl World {
         for d in self.dirs.values_mut() {
             d.durable = d.entries.clone();
         }
+        self.names.clear();
     }
 
     /// The event trace.
@@ -1216,6 +1234,33 @@ impl World {
     }
 
     // ----- directories ------------------------------------------------------
+
+    /// Puts one change of names in the journal, if names are journaled.
+    fn note_names(&mut self, change: NameChange) {
+        if self.cfg.journaled_names {
+            self.names.push(change);
+        }
+    }
+
+    /// How many changes of names a crash now may keep
+    /// ([`SimConfig::journaled_names`]).
+    #[must_use]
+    pub fn unsynced_names(&self) -> usize {
+        self.names.len()
+    }
+
+    /// Makes the first `n` of those changes durable, as a journal written as
+    /// far as that; a crash right after loses the others.
+    pub fn keep_names(&mut self, n: usize) {
+        for (dir, name, id) in self.names.drain(..n).flatten() {
+            if let Some(d) = self.dirs.get_mut(&dir) {
+                let _before = match id {
+                    Some(id) => d.durable.insert(name, id),
+                    None => d.durable.remove(&name),
+                };
+            }
+        }
+    }
 
     pub(crate) fn open_dir(&mut self, path: PathBuf, create: bool) -> Result<(), OsError> {
         if self.dirs.contains_key(&path) {
@@ -1257,6 +1302,7 @@ impl World {
                 ..FileState::default()
             },
         );
+        self.note_names(vec![(dir.clone(), name.to_owned(), Some(id))]);
         Ok(id)
     }
 
@@ -1293,6 +1339,11 @@ impl World {
         Ok(d.entries.is_empty() && !child)
     }
 
+    pub(crate) fn names_in(&self, dir: &PathBuf) -> Result<Vec<String>, OsError> {
+        let d = self.dirs.get(dir).ok_or(ENOENT)?;
+        Ok(d.entries.keys().cloned().collect())
+    }
+
     pub(crate) fn lookup(&self, dir: &PathBuf, name: &str) -> Result<FileId, OsError> {
         self.dirs
             .get(dir)
@@ -1307,8 +1358,27 @@ impl World {
         }
         let d = self.dirs.get_mut(dir).ok_or(ENOENT)?;
         let id = d.entries.remove(from).ok_or(ENOENT)?;
-        let _replaced = d.entries.insert(to.to_owned(), id);
+        let replaced = d.entries.insert(to.to_owned(), id);
+        self.note_rename(dir, from, dir, to, id, replaced.is_some());
         Ok(())
+    }
+
+    /// A rename in the journal: in two changes if it replaced a name.
+    fn note_rename(
+        &mut self,
+        from_dir: &Path,
+        from: &str,
+        to_dir: &Path,
+        to: &str,
+        id: FileId,
+        replaced: bool,
+    ) {
+        let to = |id| (to_dir.to_path_buf(), to.to_owned(), id);
+        if replaced {
+            self.note_names(vec![to(None)]);
+        }
+        let gone = (from_dir.to_path_buf(), from.to_owned(), None);
+        self.note_names(vec![gone, to(Some(id))]);
     }
 
     /// [`Self::rename`] for a rename over a name, counted, failing as the
@@ -1333,6 +1403,7 @@ impl World {
         from: &str,
         to: &str,
     ) -> Result<(), OsError> {
+        self.refused(to)?;
         if self.cfg.faults.read_only_media {
             return Err(EROFS);
         }
@@ -1342,6 +1413,7 @@ impl World {
         }
         let id = d.entries.remove(from).ok_or(ENOENT)?;
         let _none = d.entries.insert(to.to_owned(), id);
+        self.note_rename(dir, from, dir, to, id, false);
         Ok(())
     }
 
@@ -1377,7 +1449,8 @@ impl World {
             .entries
             .remove(from);
         let d = self.dirs.get_mut(to_dir).ok_or(ENOENT)?;
-        let _replaced = d.entries.insert(to.to_owned(), id);
+        let replaced = d.entries.insert(to.to_owned(), id);
+        self.note_rename(from_dir, from, to_dir, to, id, replaced.is_some());
         Ok(())
     }
 
@@ -1387,7 +1460,9 @@ impl World {
         }
         self.refused(name)?;
         let d = self.dirs.get_mut(dir).ok_or(ENOENT)?;
-        d.entries.remove(name).map(|_| ()).ok_or(ENOENT)
+        let _file = d.entries.remove(name).ok_or(ENOENT)?;
+        self.note_names(vec![(dir.clone(), name.to_owned(), None)]);
+        Ok(())
     }
 
     /// Counts a reopen of a writable file: false when the plan fails it.
@@ -1409,7 +1484,28 @@ impl World {
         }
         let d = self.dirs.get_mut(dir).ok_or(ENOENT)?;
         d.durable = d.entries.clone();
+        if self.cfg.journaled_names {
+            let device = d.device;
+            self.commit_names(device);
+        }
         Ok(())
+    }
+
+    /// Every directory of `device` durable as it is: its journal written.
+    fn commit_names(&mut self, device: usize) {
+        for d in self.dirs.values_mut().filter(|d| d.device == device) {
+            d.durable = d.entries.clone();
+        }
+        self.forget_names(device);
+    }
+
+    /// The journal's changes on `device` dropped: durable, or lost.
+    fn forget_names(&mut self, device: usize) {
+        let dirs = &self.dirs;
+        self.names.retain(|c| {
+            c.iter()
+                .all(|(d, ..)| dirs.get(d).is_none_or(|d| d.device != device))
+        });
     }
 
     // ----- locks -------------------------------------------------------------
@@ -2420,6 +2516,7 @@ impl World {
         for d in self.dirs.values_mut() {
             d.entries = d.durable.clone();
         }
+        self.names.clear();
         self.replay_shares(|_| true);
         self.locks.clear();
         self.powered_off = false;
@@ -2466,6 +2563,7 @@ impl World {
         for dir in self.dirs.values_mut().filter(|dir| dir.device == d) {
             dir.entries = dir.durable.clone();
         }
+        self.forget_names(d);
         self.lost_through[d] = self.opens;
         let on_d: Vec<FileId> = self
             .files

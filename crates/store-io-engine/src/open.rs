@@ -25,6 +25,8 @@ use crate::layout::Layout;
 use crate::slots::{PairRead, read_pair};
 use crate::space::Accounting;
 use crate::store::*;
+use crate::swap::{forget_swap, no_store_in};
+use crate::v2::read_retried;
 
 impl<P: Platform> Store<P>
 where
@@ -39,7 +41,8 @@ where
     /// # Errors
     ///
     /// [`Error::NotFound`], [`Error::Locked`] (another handle, in this or
-    /// another process, holds the store), refusal errors,
+    /// another process, holds the store), `NotWritten(SwapUnfinished)` where
+    /// a crash cut a [`swap_into`](crate::swap_into) short, refusal errors,
     /// [`Error::Corruption`] for unreadable or foreign metadata,
     /// [`Error::Unsupported`] (`FormatVersion`) for a newer format and for
     /// a format-1 store (read-only in 0.5: open it with
@@ -125,6 +128,7 @@ where
                     raw: Some(e),
                     ctx: ErrorContext::default(),
                 })?;
+            forget_swap(&platform, &dir);
             // The container's own name, before any write: a copy (and, from
             // v0.6, an import or a swap) that renamed it into place and
             // stopped before its directory flush leaves a name a power cut
@@ -233,7 +237,10 @@ where
         };
         let tat = pair_table(volume, &layout);
         let mut q = queues.get(0);
-        let table_pair = read_pair(&mut q, &file, &pool, &tat)?;
+        // A read that failed is made again: the copy it was of may be the
+        // newest, and nothing in this format says that an older one is served.
+        let mut retried_reads = 0;
+        let table_pair = read_retried(&mut q, &file, &pool, &tat, &mut retried_reads)?;
         let table_bytes = winner_payload(&table_pair)?;
         let table = decode_table(&table_bytes, layout.block()).map_err(|_| corrupt())?;
         let next_region_id = table.next_region_id;
@@ -264,7 +271,7 @@ where
                 continue;
             }
             let at = pair_region(volume, &layout, e);
-            let header = read_pair(&mut q, &file, &pool, &at)?;
+            let header = read_retried(&mut q, &file, &pool, &at, &mut retried_reads)?;
             let (Some(bytes), Some((_, info))) =
                 (header.payload.clone(), header.report.winner_info())
             else {
@@ -299,6 +306,7 @@ where
                     ),
                 )
             });
+            let maybe_older = header.doubt().any();
             regions.push(Arc::new(LiveRegion {
                 id: RegionId::from_raw(u64::from(e.region_id)),
                 name: e.name,
@@ -310,6 +318,7 @@ where
                 ),
                 header_at: [e.offset, e.offset + layout.block()],
                 header: Mutex::new(header),
+                maybe_older: std::sync::atomic::AtomicBool::new(maybe_older),
                 frontier,
                 positioned: std::sync::atomic::AtomicBool::new(false),
                 force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -349,7 +358,10 @@ where
             io: platform.io_path(),
             unavailable,
             format: store_io_format::slot::FORMAT_1,
-            metadata: MetadataReport::default(),
+            metadata: MetadataReport {
+                retried_reads,
+                ..MetadataReport::default()
+            },
             flushes_in_flight: 1,
             shared_bytes,
         };
@@ -520,9 +532,12 @@ pub(crate) fn locked_container<P: Platform>(
     read_only: bool,
 ) -> Result<(P::File, P::Lock), Error> {
     for _ in 0..2 {
-        let file = platform
-            .open_file(dir, name, mode)
-            .map_err(|e| not_found_or(Op::Open, e, Named::Store))?;
+        let file = platform.open_file(dir, name, mode).map_err(|e| {
+            match not_found_or(Op::Open, e, Named::Store) {
+                Error::NotFound { .. } => no_store_in(platform, dir),
+                e => e,
+            }
+        })?;
         let lock = if read_only {
             platform.lock_shared(&file)
         } else {

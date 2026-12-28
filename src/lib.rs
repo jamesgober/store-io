@@ -13,10 +13,11 @@
 //!   at open and classed as power-safe, flush-required, unverified or unsafe
 //!   from what the device and operating system report. Operating-system cache
 //!   toggles and vendor tables never promote a device.
-//! - **A durable write produces an unforgeable receipt.** Positions, write
-//!   tickets and receipts are distinct opaque types, so a sequence number can
-//!   never be passed where a byte position is expected, and a barrier can never
-//!   be a silent no-op.
+//! - **A durable write produces an unforgeable receipt.** The position of a page
+//!   write, write tickets and receipts are types of their own that only
+//!   store-io makes, so no other number stands in for one, and a barrier can
+//!   never be a silent no-op. An offset to read from is a plain number of bytes
+//!   from the start of the region.
 //! - **Failure is fail-stop.** The first failed write or flush poisons the
 //!   device's barrier domain. A flush is never retried and success is never
 //!   reported after a failed one.
@@ -60,8 +61,7 @@
 //!
 //! `docs/GUIDE.md` in the repository walks through every part: append and
 //! page regions, batches, many writers, small objects, recovery with
-//! [`AppendRegion::scan`] and `resume_at`, the device report, errors and
-//! space.
+//! [`AppendRegion::recover`], the device report, errors and space.
 //!
 //! ## Container format
 //!
@@ -135,16 +135,17 @@ pub mod evidence {
     pub use store_io_core::identity::{DeviceId, DeviceIdentity, DeviceNode};
 }
 /// Directory mode's options and a failed batch's report ([`Directory`]).
-pub use store_io_engine::{BatchError, DirectoryOptions};
+pub use store_io_engine::{BatchError, DirectoryOptions, DirectoryReceipt};
 pub use store_io_engine::{
-    CONTAINER, COPY_LOCK, COPY_UNPROVED, COPYING, CheckLimit, CheckOptions, CommitHold,
+    BatchOffset, CONTAINER, COPY_LOCK, COPY_UNPROVED, COPYING, CheckLimit, CommitHold,
     CopyAttribute, CopyCheck, CopyDoubt, CopyLosses, CopyOptions, CopyProblem, CopyReport,
-    CopySide, DamagedSlot, DomainStats, DurableReceipt, Healed, MAX_SET_STORES, MetadataReport,
-    Outstanding, Packed, QosReport, RegionEntry, RegionKind, RegionOptions, RegionPos, Repair,
-    SWAP_LOCK, ScanItem, ScanOptions, ScanSummary, SetStats, ShadowCause, ShadowCommit, ShadowLoss,
-    ShadowOptions, ShadowRollback, ShareBlocks, SlotDamage, SpaceReport, StoreOptions, StoreReport,
-    SwapOptions, SwapReport, TagSpace, Unavailable, UnavailableRegion, UnshareReport, VerifiedUpTo,
-    WriteTicket,
+    CopySide, DamagedSlot, DomainStats, DurableReceipt, Each, EntryAt, ExtraExtent, Healed,
+    MAX_SET_STORES, MetadataReport, Outstanding, Packed, QosReport, ReadOnlyReason, RegionEntry,
+    RegionKind, RegionOptions, RegionPos, Repair, SWAP_LOCK, SWAPPING, ScanItem, ScanOptions,
+    ScanSummary, SetStats, ShadowCause, ShadowCommit, ShadowLoss, ShadowOptions, ShadowRollback,
+    ShareBlocks, SlotDamage, SpaceReport, StalePage, StoreOptions, StoreReport, SwapOptions,
+    SwapReport, TagSpace, Unavailable, UnavailableRegion, UnshareReport, VerifiedUpTo,
+    VerifyOptions, WriteTicket,
 };
 /// A read stream's items and options ([`ReadStream`]).
 pub use store_io_engine::{Chunk, StreamOptions};
@@ -204,8 +205,8 @@ mod native;
 pub use native::{
     AppendBatch, AppendRegion, CombiningRegion, Directory, FileSink, FileSource, PageBatch,
     PageRegion, ReadStream, Reservation, ShadowRegion, ShadowSnapshot, ShadowTransaction, Slot,
-    Store, StoreSet, StoreSink, StreamRange, Submitter, check_copy, copy_store, file_sink,
-    file_source, import, probe, store_sink, swap_into,
+    Store, StoreSet, StoreSetIter, StoreSink, StreamRange, Submitter, copy_store, file_sink,
+    file_source, import, probe, store_sink, swap_into, verify_copy,
 };
 
 /// What [`probe`] found out about a directory's device.

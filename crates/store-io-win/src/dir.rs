@@ -2,6 +2,8 @@
 //! POSIX delete and directory flush.
 
 use core::mem::offset_of;
+use core::ops::ControlFlow;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -132,10 +134,39 @@ impl WinDir {
         Ok(avail)
     }
 
-    /// Whether the directory holds no entry (`.` and `..` aside), listed by
-    /// its path (`FindFirstFileW` on `path\*`).
+    /// Whether the directory holds no entry (`.` and `..` aside).
     pub(crate) fn is_empty(&self) -> RawResult<bool> {
-        let pattern = sys::wide(&self.path.join("*"));
+        let mut empty = true;
+        self.each_name(OsStr::new("*"), |_| {
+            empty = false;
+            ControlFlow::Break(())
+        })?;
+        Ok(empty)
+    }
+
+    /// The names that contain `part` (plain ASCII, no wildcard).
+    pub(crate) fn names_containing(&self, part: &str) -> RawResult<Vec<FileName>> {
+        let mut found = Vec::new();
+        self.each_name(OsStr::new(&format!("*{part}*")), |name| {
+            // The pattern matches short names (`X~1.SIO`) too.
+            if let Ok(name) = String::from_utf16(name) {
+                if name.contains(part) {
+                    found.extend(FileName::new(&name).ok());
+                }
+            }
+            ControlFlow::Continue(())
+        })?;
+        Ok(found)
+    }
+
+    /// Hands `each` the names that match `pattern`, `.` and `..` aside,
+    /// listed by the directory's path (`FindFirstFileW`).
+    fn each_name(
+        &self,
+        pattern: &OsStr,
+        mut each: impl FnMut(&[u16]) -> ControlFlow<()>,
+    ) -> RawResult<()> {
+        let pattern = sys::wide(&self.path.join(pattern));
         let mut data = core::mem::MaybeUninit::<WIN32_FIND_DATAW>::zeroed();
         // SAFETY: FindFirstFileW: `pattern` is NUL-terminated UTF-16 that
         // outlives the call; `data` is writable memory of the structure.
@@ -144,7 +175,7 @@ impl WinDir {
             let e = sys::last_error();
             // No match at all: not even `.` (a volume's root has none).
             return if e.code == ERROR_FILE_NOT_FOUND as i32 {
-                Ok(true)
+                Ok(())
             } else {
                 Err(e)
             };
@@ -159,15 +190,16 @@ impl WinDir {
                 .position(|&c| c == 0)
                 .unwrap_or(d.cFileName.len());
             let name = &d.cFileName[..len];
-            if name != [u16::from(b'.')] && name != [u16::from(b'.'), u16::from(b'.')] {
-                break Ok(false);
+            let own = name == [u16::from(b'.')] || name == [u16::from(b'.'), u16::from(b'.')];
+            if !own && each(name).is_break() {
+                break Ok(());
             }
             // SAFETY: FindNextFileW on the open search handle `find`, with
             // `data` writable.
             if unsafe { FindNextFileW(find, data.as_mut_ptr()) } == 0 {
                 let e = sys::last_error();
                 break if e.code == ERROR_NO_MORE_FILES as i32 {
-                    Ok(true)
+                    Ok(())
                 } else {
                     Err(e)
                 };

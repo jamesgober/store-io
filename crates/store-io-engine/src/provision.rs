@@ -240,6 +240,7 @@ where
             map: crate::regionmap::RegionMap::single(offset + 2 * block, data_size),
             header_at: [offset, offset + block],
             header: Mutex::new(header),
+            maybe_older: std::sync::atomic::AtomicBool::new(false),
             frontier: (kind == RegionKind::Append).then(|| {
                 AppendFrontier::new(
                     0,

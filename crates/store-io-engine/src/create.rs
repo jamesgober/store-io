@@ -18,6 +18,7 @@ use crate::layout::{Layout, choose_log2_block};
 use crate::pace::{Joined, Pace};
 use crate::slots::{PairRead, plan_next, write_slot};
 use crate::store::*;
+use crate::swap::{identity_at, no_store_in};
 
 /// Whose a new store's writes are, from its first metadata write to its
 /// clean close (PLANNING R5.4).
@@ -51,7 +52,8 @@ where
     /// (`Io(Lock)` on a file system that cannot lock);
     /// `NotWritten(InvalidOptions)` for pacing options out of range
     /// ([`StoreOptions::background_io`](crate::StoreOptions::background_io)
-    /// and the fields after it), before anything is created.
+    /// and the fields after it), before anything is created;
+    /// `NotWritten(SwapUnfinished)` where a crash cut a swap short.
     pub fn create(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {
         crate::store::check_pacing(&opts)?;
         Self::create_as(platform, path, opts, &container_name()?, Creator::Commit)
@@ -91,6 +93,15 @@ where
         let dir = platform
             .open_dir(path, true)
             .map_err(|e| io(Op::Create, e))?;
+        // No store here because a crash cut a swap short: a new one would
+        // take the place of the store that swap has ready.
+        let container = container_name()?;
+        if identity_at(&platform, &dir, &container)?.is_none() {
+            match no_store_in(&platform, &dir) {
+                Error::NotFound { .. } => {}
+                e => return Err(e),
+            }
+        }
         let name = name.clone();
         let (file, lock) = match platform.create_file(&dir, &name) {
             Ok(file) => {

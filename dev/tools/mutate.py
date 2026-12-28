@@ -133,6 +133,7 @@ COMBINE_LIB = ["-p", "store-io-engine", "--lib", "combine::"]
 SWAPT = ["-p", "store-io-engine", "--test", "swap"]
 CHECK_SRC = "crates/store-io-engine/src/check.rs"
 CHECKT = ["-p", "store-io-engine", "--test", "check"]
+RECOVERT = ["-p", "store-io-engine", "--test", "recover"]
 CHECK_LIB = ["-p", "store-io-engine", "--lib", "check::"]
 COPYT = ["-p", "store-io-engine", "--test", "copy"]
 STAMPT = ["-p", "store-io-engine", "--test", "copy_stamp"]
@@ -377,10 +378,10 @@ M = [
  ("crates/store-io-engine/src/space.rs", "            a.add(e, block);", "            let _ = (e, block, &mut a);"),
  ("crates/store-io-engine/src/space.rs", "        lock_acct(&self.store.inner.acct).unreserve(self.tag, self.bytes);", ""),
  ("crates/store-io-engine/src/space.rs", "        let mut meta = lock_meta(&inner.meta);\n        let mut acct = lock_acct(&inner.acct);\n        if !acct.fits(tag, bytes) {", "        let mut acct = lock_acct(&inner.acct);\n        let mut meta = lock_meta(&inner.meta);\n        if !acct.fits(tag, bytes) {"),
- ("crates/store-io-engine/src/directory.rs", "        self.platform\n            .sync_dir(&self.dir)\n            .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))\n    }\n\n    /// Replaces many files", "        let _ = self.platform.sync_dir(&self.dir);\n        Ok(())\n    }\n\n    /// Replaces many files"),
+ ("crates/store-io-engine/src/directory.rs", "        self.platform\n            .sync_dir(&self.dir)\n            .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))?;\n        Ok(self.receipt())\n    }\n\n    /// Replaces many files", "        let _ = self.platform.sync_dir(&self.dir);\n        Ok(self.receipt())\n    }\n\n    /// Replaces many files"),
  ("crates/store-io-engine/src/directory.rs", "            .set_len(file, len)", "            .set_len(file, len.div_ceil(4096) * 4096)"),
  ("crates/store-io-engine/src/directory.rs", "            .map_err(|raw| self.poison(Op::FlushAll, Some(raw)))", "            .or(Ok(()))"),
- ("crates/store-io-engine/src/directory.rs", "        let _absent_or_removed = self.platform.unlink(&self.dir, &temp);", ""),
+ ('crates/store-io-engine/src/directory.rs', '        // A leftover under the temporary name never is.\n        let _absent_or_removed = self.platform.unlink(&self.dir, temp);', ''),
  ("crates/store-io-engine/src/provision.rs", "            .any(|e| e.state == RegionState::Ready && e.name == rname)", "            .any(|e| e.state == RegionState::Ready && e.name == rname && false)"),
  ("crates/store-io-engine/src/provision.rs", "        if meta.entries.len() + usize::from(reuse.is_none()) > inner.layout.table_capacity() {", "        if false {"),
  ("crates/store-io-engine/src/provision.rs", "            let z = zeros.saturating_sub(at).min(len) as usize;", "            let z = if at < zeros { len as usize } else { 0 };"),
@@ -915,7 +916,7 @@ M = [
  ('crates/store-io-engine/src/open.rs', 'platform.queue(cfg).ok().map(|q| (q, cfg.depth as usize))', '(cfg.depth == 0).then(|| platform.queue(cfg).ok()).flatten().map(|q| (q, cfg.depth as usize))', F2O),
  # E2b/E3 C7 review: a header version newer than the winner's that does
  # not read is reported as a possibly lost recycle or slot commit
- ('crates/store-io-engine/src/open2.rs', '                if newer || damaged || erased {', '                if (newer && false) || damaged || erased {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if doubt.newer || (doubt.damaged && report.clean_close) || doubt.erased {', '                if (doubt.newer && false) || (doubt.damaged && report.clean_close) || doubt.erased {', SLOT_DAMAGE_T),
  # E2b/E3 C7: recycle in format 2 moves the region generation on and
  # writes the entry's extents only; a slot commit in format 2 carries
  # the object after the fixed part; neither takes format 1's path
@@ -927,7 +928,7 @@ M = [
  # capacity); a release whose header write is refused after the commit
  # still stands
  ('crates/store-io-engine/src/lifecycle2.rs', '        let extents = committed_extents(&header, inner.layout.log2_block, committed);', '        let extents: Vec<(u64, u64)> = r.map.extents().chain(committed_extents(&header, inner.layout.log2_block, 0)).collect();', F2X + ['--test', 'format2_grow_beyond']),
- ('crates/store-io-engine/src/lifecycle2.rs', '            Err(_) if inner.domain.poisoned().is_none() => return Ok(()),', '            Err(_) if inner.domain.poisoned().is_none() => return Err(corrupt()),', F2X),
+ ('crates/store-io-engine/src/lifecycle2.rs', '                    None => Ok(()),\n                    first => Err(crate', '                    None => Err(corrupt()),\n                    first => Err(crate', F2X),
  # E2b/E3 C6: release in format 2: refused while frozen; next_seq kept;
  # the footprint and usage leave memory; free space recomputed; the
  # header says Released; format 2 never takes format 1's path
@@ -1044,7 +1045,7 @@ M = [
  # is reserved once told to give up
  ('crates/store-io-engine/src/frontier.rs', '        let _moved = self\n            .durable\n            .compare_exchange(tail, new, Ordering::SeqCst, Ordering::SeqCst);', '        let _moved = self.durable.fetch_max(new, Ordering::SeqCst);'),
  ('crates/store-io-engine/src/frontier.rs', '        let _moved = self\n            .synced\n            .compare_exchange(tail, new, Ordering::SeqCst, Ordering::SeqCst);', '        let _moved = self.synced.fetch_max(new, Ordering::SeqCst);'),
- ('crates/store-io-engine/src/region.rs', '        if let Some(first) = self.store.inner.domain.poisoned() {\n            return Err(Error::Poisoned { first });\n        }\n        let _pass = self.pass()?;\n        let at = self', '        let _pass = self.pass()?;\n        let at = self'),
+ ('crates/store-io-engine/src/region.rs', '        if let Some(first) = self.store.inner.domain.poisoned() {\n            return Err(Error::Poisoned { first });\n        }\n        Ok(())', '        Ok(())'),
  ('crates/store-io-engine/src/frontier.rs', '            if give_up() {\n                return Err(NotWrittenCause::TooManyInFlight);\n            }\n            // The prefix', '            // The prefix'),
  ('crates/store-io-engine/src/frontier.rs', '                    if !self.wait_completed(p + 1, &give_up) {', '                    if !self.wait_completed(p.max(self.prefix.load(Ordering::SeqCst)) + 1, &give_up) {', LOOM_ENGINE, LOOM),
  ('crates/store-io-engine/src/frontier.rs', '        if self.waiters.fetch_or(0, Ordering::AcqRel) > 0 {', '        if self.waiters.load(Ordering::SeqCst) > 0 {', LOOM_ENGINE, LOOM),
@@ -1054,14 +1055,14 @@ M = [
  # takes no lock); no commit on a handle poisoned meanwhile; names that
  # could resolve to another file refused (too long, aliases, the
  # directory's own); at most 65,536 pool classes
- ('crates/store-io-engine/src/directory.rs', '        let _owner = self.change_lock()?;\n        // A leftover', '        let _owner = self.change_lock().ok();\n        // A leftover'),
+ ('crates/store-io-engine/src/directory.rs', '        let _owner = self.change_lock()?;\n        // One a crash', '        let _owner = self.change_lock().ok();\n        // One a crash'),
  ('crates/store-io-engine/src/directory.rs', '        if let Some(first) = self.poisoned.get() {\n            drop(file);', '        if let Some(first) = self.poisoned.get().filter(|_| false) {\n            drop(file);'),
  ('crates/store-io-engine/src/directory.rs', 'let too_long = name.len() > NAME_MAX;', 'let too_long = name.len() > NAME_MAX.max(255);'),
  ('crates/store-io-engine/src/directory.rs', 'let alias = short_name_shaped(name) || device_name(name);', 'let alias = (short_name_shaped(name) && false) || device_name(name);'),
  ('crates/store-io-engine/src/directory.rs', 'let alias = short_name_shaped(name) || device_name(name);', 'let alias = short_name_shaped(name) || (device_name(name) && false);'),
  ('crates/store-io-engine/src/dirmode.rs', "    let round: String = c.to_lowercase().flat_map(char::to_uppercase).collect();", "    let round: String = c.to_lowercase().collect();"),
- ('crates/store-io-engine/src/directory.rs', 'let own = folded.ends_with(TEMP_SUFFIX) || folded == LOCK_NAME;', 'let own = folded == LOCK_NAME;'),
- ('crates/store-io-engine/src/directory.rs', 'let own = folded.ends_with(TEMP_SUFFIX) || folded == LOCK_NAME;', 'let own = folded.ends_with(TEMP_SUFFIX);'),
+ ('crates/store-io-engine/src/directory.rs', 'folded.ends_with(TEMP_SUFFIX) || ready_for(&folded).is_some() || folded == LOCK_NAME;', 'ready_for(&folded).is_some() || folded == LOCK_NAME;'),
+ ('crates/store-io-engine/src/directory.rs', 'folded.ends_with(TEMP_SUFFIX) || ready_for(&folded).is_some() || folded == LOCK_NAME;', 'folded.ends_with(TEMP_SUFFIX) || ready_for(&folded).is_some();'),
  ('crates/store-io-buf/src/pool.rs', '        if cfg.classes.len() > usize::from(u16::MAX) + 1 {', '        if cfg.classes.len() > usize::from(u16::MAX) + 2 {', ['-p', 'store-io-buf']),
  # names a case-insensitive file system or Windows resolves to another:
  # short names split at the last `~`, each limit of the shape held;
@@ -1578,8 +1579,8 @@ M = [
  (SCAN_SRC, '                if lane.is_none() {\n                    match take() {', '                if false {\n                    match take() {', SCAN_TEST),
  ('crates/store-io-engine/src/io.rs', '                    drop(lane);\n                    if !f.wait_completed(seen + 1', '                    if !f.wait_completed(seen + 1', SUBMITTER_TEST),
  # A release whose commit is durable succeeds unless the store is poisoned.
- ("crates/store-io-engine/src/lifecycle2.rs", '            Err(_) if inner.domain.poisoned().is_none() => return Ok(()),', '            Err(Error::NotWritten { .. }) => return Ok(()),', ["-p", "store-io-engine", "--test", "abandoned"]),
- ("crates/store-io-engine/src/lifecycle.rs", '            Err(_) if inner.domain.poisoned().is_none() => return Ok(()),', '            Err(_) if false => return Ok(()),', ["-p", "store-io-engine", "--test", "abandoned"]),
+ ("crates/store-io-engine/src/lifecycle2.rs", '                    None => Ok(()),\n                    first => Err(crate', '                    None if matches!(e, Error::NotWritten { .. }) => Ok(()),\n                    first => Err(crate', ["-p", "store-io-engine", "--test", "abandoned"]),
+ ("crates/store-io-engine/src/lifecycle.rs", '                    None => Ok(()),\n                    first => Err(crate', '                    None => Err(e),\n                    first => Err(crate', ["-p", "store-io-engine", "--test", "abandoned"]),
  # A header pair with an unknown ro_compat bit: its region served read-only.
  ('crates/store-io-engine/src/open2.rs', '                    c.decoded = Some((view.header.region_generation, info.writable()));', '                    c.decoded = Some((view.header.region_generation, true));', ["-p", "store-io-engine", "--test", "format2_regions"]),
  # (No entry for plan_next's unknown-ro_compat refusal, slots.rs: every
@@ -1736,7 +1737,7 @@ M = [
  (SUB_SRC, "        on_reserved(passes);", "        let _keep = (passes, &on_reserved);", AFTER_RACE),
  (SUB_SRC, "        drop(passes);\n        self.issue(\n            req,", "        let _keep = passes;\n        self.issue(\n            req,", AFTER_RACE),
  # AFTER: a Submitter page write's hook before its buffer is cut to a run.
- (SUB_SRC, "        let passes = admit!(before_issue(), buf);\n        // A background write is admitted by pacing before it is issued.\n        let charge = admit!(self.admit_first(c), buf);\n        let (offset, split) = first_piece(state, pos.offset, &mut buf, self.piece_max);", "        let (offset, split) = first_piece(state, pos.offset, &mut buf, self.piece_max);\n        let passes = admit!(before_issue(), buf);\n        // A background write is admitted by pacing before it is issued.\n        let charge = admit!(self.admit_first(c), buf);", EXTENTS_T),
+ (SUB_SRC, "        let passes = admit!(before_issue(), buf);\n        // A background write is admitted by pacing before it is issued.\n        let charge = admit!(self.admit_first(c.clone()), buf);\n        let (offset, split) = first_piece(state, pos.offset, &mut buf, self.piece_max);", "        let (offset, split) = first_piece(state, pos.offset, &mut buf, self.piece_max);\n        let passes = admit!(before_issue(), buf);\n        // A background write is admitted by pacing before it is issued.\n        let charge = admit!(self.admit_first(c.clone()), buf);", EXTENTS_T),
  # MULTI (V2b): a set barrier matches each ticket to its store and region;
  # no flush where none is needed; receipts by each ticket's kind; a failed
  # store's tickets only what is published; set-wide dependent writes.
@@ -1750,7 +1751,7 @@ M = [
  (MULTI_SRC, '                        let need = if synced { part.need } else { u64::MAX };\n                        Ok(store.receipt_for(t, need))', '                        let need = if synced || true { part.need } else { u64::MAX };\n                        Ok(store.receipt_for(t, need))', MULTI_T),
  (MULTI_SRC, '                        Ok(sync_tail(store, &region, through, need, synced))', '                        Ok(sync_tail(store, &region, through, need, synced || true))', MULTI_T),
  (MULTI_SRC, '    if store.inner.domain.join_if_done(t.need) {', '    if false && store.inner.domain.join_if_done(t.need) {', MULTI_T),
- (MULTI_SRC, '        identity(&self.stores[i]).distinct(&identity(&self.stores[j]))', '        identity(&self.stores[i]).distinct(&identity(&self.stores[i.min(j)]))', MULTI_T),
+ (MULTI_SRC, '        Some(identity(a).distinct(&identity(b)))', '        Some(identity(a).distinct(&identity(if i < j { a } else { b })))', MULTI_T),
  (MULTI_SRC, '        self.member(region.store())?;\n        region.append_after_in(', '        region.append_after_in(', MULTI_T),
  (MULTI_SRC, '        self.member(region.store())?;\n        region.write_after_in(', '        region.write_after_in(', MULTI_T),
  (MULTI_SRC, '        region.append_after_in(deps, bytes, &self.stores)', '        region.append_after_in(deps, bytes, core::slice::from_ref(region.store()))', MULTI_T),
@@ -1778,7 +1779,7 @@ M = [
  (SIMP, '            } else if w.powered_off() || w.handle_lost(file, opened) {\n                Err(EIO)\n            } else if !aligned(w, offset, buf.as_slice()) {\n                w.count_misaligned_read();', '            } else if w.powered_off() || w.handle_lost(file, opened) && false {\n                Err(EIO)\n            } else if !aligned(w, offset, buf.as_slice()) {\n                w.count_misaligned_read();', MODEL),
  (SIMP, '            } else if w.powered_off() || w.handle_lost(file, opened) {\n                Err(EIO)\n            } else {\n                w.complete_flush(file, cover)', '            } else if w.powered_off() || w.handle_lost(file, opened) && false {\n                Err(EIO)\n            } else {\n                w.complete_flush(file, cover)', MODEL),
  (SIMP, '        if w.dir_lost(&self.path, self.opened) {', '        if w.dir_lost(&self.path, self.opened) && false {', MODEL),
- (SIMW, '        let device = d.device;', '        let device = d.device * 0;', MODEL),
+ ('crates/store-io-sim/src/world.rs', '        let device = d.device;\n        let _new_file', '        let device = d.device * 0;\n        let _new_file', MODEL),
  (SIMW, '        let device = self.device_of_dir(&path);', '        let device = self.device_of_dir(&path) * 0;', MODEL),
  (SIMW, '            let keep = kept(&mut self.rng, i, w, mode, lb);\n            if keep > 0 {\n                self.persist(w, keep);\n                reached.push((w.file, w.offset, w.offset + keep as u64));\n            }\n        }\n        for (id, f) in self.files.iter_mut().filter(', '            let keep = kept(&mut self.rng, i + 1, w, mode, lb);\n            if keep > 0 {\n                self.persist(w, keep);\n                reached.push((w.file, w.offset, w.offset + keep as u64));\n            }\n        }\n        for (id, f) in self.files.iter_mut().filter(', MODEL),
  (SIMW, '        for dir in self.dirs.values_mut().filter(|dir| dir.device == d) {', '        for dir in self.dirs.values_mut().filter(|dir| dir.device == d && false) {', MODEL),
@@ -1922,7 +1923,7 @@ M = [
  (SUB_SRC, '        let admitted = if self.issue && self.table.parked.is_empty() {', '        let admitted = if (self.issue || true) && self.table.parked.is_empty() {', QOS_STORE_T),
  (SUB_SRC, '                None if force && self.queue.in_flight() == 0 => {', '                None if force || true => {', QOS_STORE_T),
  (SUB_SRC, '                if let Some(first) = self.store.inner.domain.poisoned() {\n                    let _done = self', '                if let Some(first) = self.store.inner.domain.poisoned().filter(|_| false) {\n                    let _done = self', QOS_STORE_T),
- (SUB_SRC, '        let charge = admit!(self.admit_first(c), buf);\n        let (at, split)', '        let charge = admit!(Ok::<_, Error>(None), buf);\n        let (at, split)', QOS_STORE_T),
+ (SUB_SRC, '        let charge = admit!(self.admit_first(c.clone()), buf);\n        let (at, split)', '        let charge = admit!(Ok::<_, Error>(None), buf);\n        let (at, split)', QOS_STORE_T),
  (SUB_SRC, 'let (at, split) = first_piece(state, offset, &mut buf, self.piece_max);', 'let (at, split) = first_piece(state, offset, &mut buf, usize::MAX);', QOS_STORE_T),
  (SUB_SRC, '+ self.core.table.parked.len() +', '+ self.core.table.parked.len() * 0 +', QOS_STORE_T),
  (SUB_SRC, '        let issue = failed.is_none();', '        let issue = failed.is_none() || true;', QOS_STORE_T),
@@ -1976,7 +1977,7 @@ M = [
  (COPY_SRC, '        if Qos::same_group(&self.inner.qos, &src.inner.qos) {', '        if Qos::same_group(&self.inner.qos, &src.inner.qos) && false {', COPY_UNIT_T),
  (COPY_SRC, '            src.inner.domain.new_pace()\n', '            src.inner.domain.new_pace().filter(|_| false)\n', QOS_STORE_T),
  (COPY_SRC, '        let chunk = pace.map_or(self.chunk(), |p| p.piece().min(self.chunk()));', '        let chunk = pace.map_or(self.chunk(), |p| p.piece().max(self.chunk()));', COPY_UNIT_T),
- (COPY_SRC, '                Some(_) => self.take_capped(piece.len(), c)?,', '                Some(_) => self.take(piece.len(), c)?,', COPY_UNIT_T),
+ (COPY_SRC, '                Some(_) => self.take_capped(piece.len(), c.clone())?,', '                Some(_) => self.take(piece.len(), c.clone())?,', COPY_UNIT_T),
  (COPY_SRC, '            let admitted = pace.map(Pace::admit).transpose()?;', '            let admitted = pace.map(Pace::admit).transpose()?.filter(|_| false);', COPY_UNIT_T),
  (COPY_SRC, '                    src.read_raw(&f.source, at, file + done, &mut buf[..n], reading)?;', '                    src.read_raw(&f.source, at, file + done, &mut buf[..n], reading.filter(|_| false))?;', COPYS),
  (SCAN_SRC, '                        None if in_flight > 0 => {\n                            free.push(buf);', '                        None if in_flight > 0 => {\n                            drop(buf);', QOS_STORE_T),
@@ -2078,7 +2079,7 @@ M = [
  (STREAM_SRC, '                let place = (at - base) as usize;', '                let place = (at - base).min(0) as usize;', STREAM_T),
  (STREAM_SRC, '        while !self.copying() && self.submitted - self.delivered < window && self.more() {', '        while (!self.copying() || true) && self.submitted - self.delivered < window && self.more() {', STREAM_T),
  (STREAM_SRC, '                .min(self.parts[part].run_left(next)) as usize;', '                .min(self.parts[part].run_left(next).max(u64::MAX)) as usize;', STREAM_T),
- ('crates/store-io-engine/src/region.rs', '        let end = range.end.min(self.durable_through());', '        let end = range.end.max(range.end.min(self.durable_through()));', STREAM_T),
+ ('crates/store-io-engine/src/region.rs', '        let end = range.end.min(durable);', '        let end = range.end.max(durable);', STREAM_T),
  ('crates/store-io-engine/src/region.rs', '            .live()\n            .map_err(|why| retired_error(why, &self.state))?;\n        if !self.state.positioned.load(Ordering::Acquire) {', '            .live()\n            .map_err(|why| retired_error(why, &self.state))?;\n        if !self.state.positioned.load(Ordering::Acquire) && false {', STREAM_T),
  (STREAM_SRC, '                let bufs: Vec<IoBuf> = (0..n)\n                    .map_while(|_| pool.take_capped(req, class).ok())', '                let bufs: Vec<IoBuf> = (0..n)\n                    .map_while(|_| pool.take_within(req, class).ok())', STREAM_T),
  (STREAM_SRC, '        if self.closed {\n            Some(b)', '        if self.closed && false {\n            Some(b)', STREAM_T),
@@ -2095,17 +2096,18 @@ M = [
  (STREAM_SRC, '            offset: self.parts[part].locate(at, len),', '            offset: self.parts[self.cur].locate(at, len),', STREAM_T),
  (STREAM_SRC, '                    Item::Bad {\n                        part,\n                        start: s,\n                        end: e,\n                    }', '                    Item::Bad {\n                        part: self.cur,\n                        start: s,\n                        end: e,\n                    }', STREAM_T),
 # REVIEW (independent review of 0.5.0)
-# No entry: open2's predecessor test by generation (`n.generation < info.generation`): an older
-# copy whose header verifies stores the CRC the winner records as its predecessor, which the
-# CRC clause already accepts; the generation clause only covers a gapped or restored pair,
-# where it keeps a false report away (report-only, nothing decides on it).
+# No entry: `PairRead::doubt`'s predecessor test by generation (`n.generation < info.generation`):
+# an older copy whose header verifies stores the CRC the winner records as its predecessor, which
+# the CRC clause already accepts; the generation clause only covers a gapped or restored pair,
+# where it keeps a false doubt away. Nor `newer` in `Doubt::any`, left out of it: a copy with a
+# newer header that was not chosen is always `damaged` too.
  ('crates/store-io-engine/src/v2.rs', '    if vm.table_pages > max_table_pages(vm.base.log2_table_slot_size) {', '    if vm.table_pages > max_table_pages(vm.base.log2_table_slot_size) && false {', V2_LIB),
  ('crates/store-io-engine/src/directory.rs', '        if len > self.max_object {', '        if len > self.max_object && false {', DIR_T),
  ('crates/store-io-engine/src/directory.rs', '        if data.len() as u64 > self.max_object {', '        if data.len() as u64 > self.max_object && false {', DIR_T),
  ('crates/store-io-win/src/sys.rs', '        Err(e) if is_unsupported(e) => basic().map(|attrs| (attrs, 0)),', '        Err(e) if is_unsupported(e) && false => basic().map(|attrs| (attrs, 0)),', WIN_LIB),
- ('crates/store-io-engine/src/open2.rs', '                let damaged = report.clean_close && damaged_copy(status) && !predecessor;', '                let damaged = report.clean_close && damaged_copy(status) && !predecessor && false;', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                let damaged = report.clean_close && damaged_copy(status) && !predecessor;', '                let damaged = report.clean_close && damaged_copy(status) && !(predecessor && false);', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                let damaged = report.clean_close && damaged_copy(status) && !predecessor;', '                let damaged = (report.clean_close || true) && damaged_copy(status) && !predecessor;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '        let damaged = damaged_copy(status) && !predecessor;', '        let damaged = damaged_copy(status) && !predecessor && false;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '        let damaged = damaged_copy(status) && !predecessor;', '        let damaged = damaged_copy(status) && !(predecessor && false);', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if doubt.newer || (doubt.damaged && report.clean_close) || doubt.erased {', '                if doubt.newer || (doubt.damaged && (report.clean_close || true)) || doubt.erased {', SLOT_DAMAGE_T),
  ("crates/store-io-engine/src/pace.rs", '        let parts = parts_of(self.key());', '        let parts: Vec<Rc<dyn Collect>> = parts_of(self.key()).into_iter().filter(|_| false).collect();', PACE_T),
  ("crates/store-io-engine/src/pace.rs", '                        if self.issuer.would_admit((self.clock)(), self.leave) {', '                        if self.issuer.would_admit((self.clock)(), self.leave) && false {', PACE_T),
  ("crates/store-io-engine/src/pace.rs", '            if !self.issuer.pacing((self.clock)()).0 {', '            if false {', PACE_T),
@@ -2176,7 +2178,7 @@ M = [
  ("crates/store-io-posix/src/posix.rs", '        if name != c"." && name != c".." {', '        if name != c"." {', CONF_NATIVE_T),
  ("crates/store-io-posix/src/posix.rs", '            break if raw.code == 0 { Ok(true) } else { Err(raw) };', '            break if raw.code == 0 { Ok(false) } else { Err(raw) };', CONF_NATIVE_T),
  ("crates/store-io-posix/src/posix.rs", '    Ok(st.f_bavail.saturating_mul(st.f_frsize))', '    Ok(st.f_bavail.saturating_mul(st.f_frsize).min(0))', CONF_NATIVE_T),
- ("crates/store-io-win/src/dir.rs", "            if name != [u16::from(b'.')] && name != [u16::from(b'.'), u16::from(b'.')] {", "            if name != [u16::from(b'.')] {", CONF_NATIVE_T),
+ ('crates/store-io-win/src/dir.rs', "            let own = name == [u16::from(b'.')] || name == [u16::from(b'.'), u16::from(b'.')];", "            let own = name == [u16::from(b'.')];", CONF_NATIVE_T),
  ("crates/store-io-win/src/dir.rs", '        Ok(avail)\n    }', '        Ok(avail.min(0))\n    }', CONF_NATIVE_T),
  ("crates/store-io-sim/src/world.rs", '            .flat_map(|d| d.entries.values().chain(d.durable.values()))', '            .flat_map(|d| d.entries.values().chain(d.durable.values().filter(|_| false)))', SIM_MODEL_T),
  ("crates/store-io-sim/src/world.rs", '        let Some(cap) = self.cfg.faults.capacity else {\n            return u64::MAX;', '        let Some(cap) = self.cfg.faults.capacity else {\n            return 0;', SIM_MODEL_T),
@@ -2747,13 +2749,13 @@ M = [
  (V2, '            SlotIndex::A => &report.b,\n            SlotIndex::B => &report.a,\n        };\n        // The slot that won before', '            SlotIndex::A => &report.a,\n            SlotIndex::B => &report.b,\n        };\n        // The slot that won before', CLOSE_T),
  (TARGET_SRC, '            if !exists(&temp)? {', '            if false && !exists(&temp)? {', STAMPT),
  (TARGET_SRC, '        if exists(&stamp)? {', '        if false && exists(&stamp)? {', STAMPT),
- (TARGET_SRC, '            Ran::Done { result: Ok(n), .. } if n == block => {}', '            Ran::Done { result: Ok(n), .. } if n <= block => {}', STAMPT),
- (TARGET_SRC, '            .set_len(&file, bytes.len() as u64)', '            .set_len(&file, block as u64)', STAMPT),
- (TARGET_SRC, '        platform\n            .flush_all(&file)\n            .map_err(|raw| io(Op::FlushAll, raw))?;\n        platform\n            .sync_dir(&self.dir)', '        platform\n            .sync_dir(&self.dir)', STAMPT),
+ ('crates/store-io-engine/src/target.rs', '        Ran::Done { result: Ok(n), .. } if n == block => {}', '        Ran::Done { result: Ok(n), .. } if n <= block => {}', STAMPT),
+ ('crates/store-io-engine/src/target.rs', '        .set_len(&file, bytes.len() as u64)', '        .set_len(&file, block as u64)', STAMPT),
+ ('crates/store-io-engine/src/target.rs', '    platform\n        .flush_all(&file)\n        .map_err(|raw| io(Op::FlushAll, raw))?;\n    platform.sync_dir(dir)', '    platform.sync_dir(dir)', STAMPT),
  # Under the simulator the rename's directory sync saves the stamp's
  # entry too: this entry is killed by the sync count only (real file
  # systems need the sync).
- (TARGET_SRC, '        platform\n            .sync_dir(&self.dir)\n            .map_err(|raw| io(Op::SyncDir, raw))\n    }', '        Ok(())\n    }', COPYT),
+ ('crates/store-io-engine/src/target.rs', '    platform.sync_dir(dir).map_err(|raw| io(Op::SyncDir, raw))\n}\n\n/// Leaves', '    Ok(())\n}\n\n/// Leaves', COPYT),
  (TARGET_SRC, '                let stamp = platform.unlink(&self.dir, &self.stamp).is_ok();\n', '                let stamp = false;\n', COPYT),
  (TARGET_SRC, '            platform\n                .sync_dir(&dir)\n                .map_err(|raw| io(Op::SyncDir, raw))?;\n        }', '        }', STAMPT),
  # V8c1: Platform::rename_across (POSIX renameat across two directories,
@@ -2781,20 +2783,20 @@ M = [
  # stamp read whole; CopyReport::losses.
  (SWAP_SRC, '    let _swap_lock = lock_file(p, &sdir, &name(SWAP_LOCK)?)?;', '    let _swap_lock = name(SWAP_LOCK)?;', SWAPT),
  (SWAP_SRC, '    let _copy_lock = lock_file(p, &cdir, &name(COPY_LOCK)?)?;', '    let _copy_lock = name(COPY_LOCK)?;', SWAPT),
- (SWAP_SRC, '        if r.stamp != stamp {', '        if r.stamp.losses != stamp.losses {', SWAPT),
+ ('crates/store-io-engine/src/swap.rs', 'expect.is_some_and(|r| r.stamp != stamp)', 'expect.is_some_and(|r| r.stamp.losses != stamp.losses)', SWAPT),
  (SWAP_SRC, '    if !stamp.losses.is_empty() && !accept_losses {', '    if false && !stamp.losses.is_empty() && !accept_losses {', SWAPT),
  (SWAP_SRC, '    if !stamp.losses.is_empty() && !accept_losses {', '    if !stamp.losses.is_empty() && (!accept_losses || true) {', SWAPT),
  (SWAP_SRC, '            if read_volume(p, &sdir, &file)?.volume != stamp.copy_volume {', '            if false && read_volume(p, &sdir, &file)?.volume != stamp.copy_volume {', SWAPT),
  (SWAP_SRC, '            finish(p, &sdir, &cdir, &stamp_name)?;\n            return Ok(report(true));\n        }\n        (Some(c)', '            finish(p, &sdir, &cdir, &stamp_name)?;\n            return Ok(report(false));\n        }\n        (Some(c)', SWAPT),
  (SWAP_SRC, '            p.unlink(&cdir, &container)\n                .map_err(|raw| io(Op::Unlink, raw))?;\n', '            let _ = &container;\n', SWAPT),
  (SWAP_SRC, '        (Some(c), Some(s)) if c == s => {', '        (Some(c), Some(s)) if c == s && false => {', SWAPT),
- (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, &cdir, &container, FileMode::ReadWrite, true).map_err(held)?;', SWAPT),
- (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, &cdir, &container, FileMode::ReadOnly, false).map_err(held)?;', SWAPT),
+ ('crates/store-io-engine/src/swap.rs', 'locked_container(p, cdir, container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, cdir, container, FileMode::ReadWrite, true).map_err(held)?;', SWAPT),
+ ('crates/store-io-engine/src/swap.rs', 'locked_container(p, cdir, container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, cdir, container, FileMode::ReadOnly, false).map_err(held)?;', SWAPT),
  (SWAP_SRC, '        generation: stamp.copy_generation,', '        generation: stamp.copy_generation + 1,', SWAPT),
  (SWAP_SRC, '        owner_generation: stamp.copy_owner_generation,', '        owner_generation: stamp.copy_owner_generation + 1,', SWAPT),
  (SWAP_SRC, '        clean: true,', '        clean: false,', SWAPT),
  (SWAP_SRC, '            generation: stamp.copy_other_generation,', '            generation: stamp.copy_other_generation + 1,', SWAPT),
- (SWAP_SRC, '    if c != closed_view(&stamp, &c) {', '    if false && c != closed_view(&stamp, &c) {', SWAPT),
+ ('crates/store-io-engine/src/swap.rs', '    if c != closed_view(stamp, &c) {', '    if false && c != closed_view(stamp, &c) {', SWAPT),
  (SWAP_SRC, 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true).map_err(held)?;', 'locked_container(p, &sdir, &container, FileMode::ReadOnly, false).map_err(held)?;', SWAPT),
  (SWAP_SRC, '    if identity_at(p, &sdir, &container)? != Some(sid) || sid != stamped {', '    if sid != stamped {', SWAPT),
  (SWAP_SRC, '    if identity_at(p, &sdir, &container)? != Some(sid) || sid != stamped {', '    if identity_at(p, &sdir, &container)? != Some(sid) || (sid != stamped && false) {', SWAPT),
@@ -2807,7 +2809,7 @@ M = [
  (SWAP_SRC, '        clean: stamp.source_clean,', '        clean: !stamp.source_clean,', SWAPT),
  (SWAP_SRC, '    if read_volume(p, &sdir, &source)? != as_read || as_read.other == OtherSlot::Damaged {', '    if read_volume(p, &sdir, &source)? != as_read {', SWAPT),
  (SWAP_SRC, '    if read_volume(p, &sdir, &source)? != as_read || as_read.other == OtherSlot::Damaged {', '    if as_read.other == OtherSlot::Damaged {', SWAPT),
- (SWAP_SRC, '        Some(Err(raw)) if is_cross_device(raw) => {', '        Some(Err(raw)) if false && is_cross_device(raw) => {', SWAPT),
+ ('crates/store-io-engine/src/swap.rs', '        Some(Err(raw)) if is_cross_device(raw) => Err(', '        Some(Err(raw)) if false && is_cross_device(raw) => Err(', SWAPT),
  (SWAP_SRC, '    p.sync_dir(sdir).map_err(|raw| unknown(Op::SyncDir, raw))?;\n', '    let _ = sdir;\n', SWAPT),
  (SWAP_SRC, '    p.sync_dir(sdir).map_err(|raw| unknown(Op::SyncDir, raw))?;\n    p.sync_dir(cdir).map_err(|raw| unknown(Op::SyncDir, raw))?;\n', '    p.sync_dir(cdir).map_err(|raw| unknown(Op::SyncDir, raw))?;\n    p.sync_dir(sdir).map_err(|raw| unknown(Op::SyncDir, raw))?;\n', SWAPT),
  (SWAP_SRC, '    p.sync_dir(cdir).map_err(|raw| unknown(Op::SyncDir, raw))?;\n    // Why a marked', '    // Why a marked', SWAPT),
@@ -3009,7 +3011,7 @@ M = [
  ("crates/store-io-engine/src/lifecycle.rs", "        if r.kind == RegionKind::Slot || (r.kind == RegionKind::Shadow && how == Retire::Recycle) {", "        if r.kind == RegionKind::Slot || r.kind == RegionKind::Shadow {", F2SA),
  # The V10c2 review's M1: a failure after the root's write is issued.
  (STORE_SRC, "            .map_err(WriteFate::Unknown)?;", "            .map_err(WriteFate::Refused)?;", F2SC),
- (STORE_SRC, "            Self::Unknown(_) => Error::DurabilityUnknown {", "            Self::Unknown(e) => e,\n            #[allow(unreachable_patterns)]\n            Self::Unknown(_) => Error::DurabilityUnknown {", F2SC),
+ (STORE_SRC, "            Self::Unknown(e) => in_doubt(e, None),", "            Self::Unknown(e) => e,", F2SC),
  # The V10c2 review's L1: a refused data write gives its pages back.
  (SHADOW_TXN, "                    st.inner\n                        .lock()\n                        .unwrap_or_else(PoisonError::into_inner)\n                        .give_back(&got);", "                    let _ = &got;", F2SC),
  (SHADOW_TXN, "                    if new_map {\n                        let _gone = self.maps.remove(&m);\n                    }", "                    let _ = new_map;", F2SC),
@@ -3108,9 +3110,9 @@ M = [
  # written), flushes the directory once after the last rename, holds the
  # handle's change mutex and the directory's lock throughout, refuses a
  # name twice (compared folded), and reports the renames done
- Joint([(DIR_SRC, "        for (&(_, data), (_, temp)) in items.iter().zip(&names) {", "        for (&(_, data), (target, temp)) in items.iter().zip(&names) {"),
+ Joint([(DIR_SRC, '        for (&(_, data), Names { temp, .. }) in items.iter().zip(&names) {', '        for (&(_, data), Names { temp, target, .. }) in items.iter().zip(&names) {'),
         (DIR_SRC, "            files.push(if by_name { None } else { Some(file) });\n        }\n        // The commit point", "            let _early = self.platform.rename_replace(&self.dir, temp, target, &file);\n            files.push(if by_name { None } else { Some(file) });\n        }\n        // The commit point"),
-        (DIR_SRC, "                Some(f) => self.platform.rename_replace(&self.dir, temp, target, f),\n                None => match self.platform.rename_replace_closed(&self.dir, temp, target) {", "                Some(_f) => {\n                    let _ = target;\n                    Ok(())\n                }\n                None => match Some(Ok(())) {")], DIRB),
+        (DIR_SRC, '            match self.put_in_place(names, file) {', '            let _ = (names, &file);\n            match Ok::<(), PutError>(()) {')], DIRB),
  # Renaming by name: each new file closed once flushed (here kept open)
  (DIR_SRC, "            files.push(if by_name { None } else { Some(file) });", "            files.push(if by_name && false { None } else { Some(file) });", DIRB),
  Joint([(DIR_SRC, "                Ok(()) => renamed += 1,", "                Ok(()) => {\n                    renamed += 1;\n                    if renamed + 1 == items.len() {\n                        let _ = self.platform.sync_dir(&self.dir);\n                    }\n                }"),
@@ -3123,14 +3125,14 @@ M = [
  (DIR_SRC, "                .flat_map(|c| c.to_uppercase().flat_map(char::to_lowercase))", "                .flat_map(char::to_lowercase)", DIRB),
  (DIR_SRC, "        if let Some(first) = self.poisoned.get() {\n            cleanup(files);", "        if let Some(first) = self.poisoned.get().filter(|_| false) {\n            cleanup(files);", DIRB),
  (DIR_SRC, "                Ok(()) => renamed += 1,", "                Ok(()) => renamed += 2,", DIRB),
- (DIR_SRC, "            for (_, temp) in names.iter().take(made) {", "            for (_, temp) in names.iter().take(made.saturating_sub(1)) {", DIRB),
+ ('crates/store-io-engine/src/directory.rs', '            for n in names.iter().take(made) {', '            for n in names.iter().take(made.saturating_sub(1)) {', DIRB),
  (DIR_SRC, "            let too_large = data.len() as u64 > self.max_object;", "            let too_large = data.len() as u64 > self.max_object && false;", DIRB),
  (DIR_SRC, "        if opts.open_budget == 0 {", "        if opts.open_budget == usize::MAX {", DIRB),
  # The read cache: the handle dropped after each rename or unlink of its
  # name through this handle; a reader's handle kept only if its name's
  # epoch is unchanged since before its open, and offered only after its
  # read; at most the budget kept; invalidation by the folded name
- (DIR_SRC, "        drop(file);\n        self.forget(name);\n        match renamed {", "        drop(file);\n        match renamed {", DIRB),
+ ('crates/store-io-engine/src/directory.rs', '        let put = self.put_in_place(&names, Some(file));\n        self.forget(name);\n', '        let put = self.put_in_place(&names, Some(file));\n', DIRB),
  (DIR_SRC, "        let unlinked = self.platform.unlink(&self.dir, &target);\n        self.forget(name);\n", "        let unlinked = self.platform.unlink(&self.dir, &target);\n", DIRB),
  (DIR_SRC, "        self.cache.invalidate(&keys, fold);\n", "", DIRB),
  (DIRMODE, "                Some(e) if e.epoch != self.epoch || e.handle.is_some() => false,", "                Some(e) if (e.epoch != self.epoch && false) || e.handle.is_some() => false,", DIRB),
@@ -3263,9 +3265,8 @@ M = [
  ('crates/store-io-core/src/errno.rs', '        OsErrorSource::Win32 => raw.code == 303,', '        OsErrorSource::Win32 => raw.code == 5,', ERRNO_T),
  ('crates/store-io-core/src/errno.rs', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0056,', '        OsErrorSource::NtStatus => raw.code as u32 == 0xC000_0022,', ERRNO_T),
  ('crates/store-io-engine/src/directory.rs', '    let cause = if store_io_core::errno::is_name_busy(raw) {', '    let cause = if store_io_core::errno::is_name_busy(raw) && false {', DIRB),
- ('crates/store-io-engine/src/directory.rs', '                let _cleanup = self.platform.unlink(&self.dir, &temp);\n                return Err(not_written(cause', '                return Err(not_written(cause', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '        let removed = p.unlink(&self.dir, from);', '        let removed = Ok(());', DIRB),
  ('crates/store-io-engine/src/directory.rs', '    } else if store_io_core::errno::is_access_denied(raw) {', '    } else if store_io_core::errno::is_access_denied(raw) && false {', DIRB),
- ('crates/store-io-engine/src/directory.rs', '                            let _absent_or_removed = self.platform.unlink(&self.dir, temp);\n                            stopped', '                            stopped', DIRB),
  ('crates/store-io-engine/src/directory.rs', '            (Err(_), Some(cause)) if renamed > 0 => {', '            (Err(_), Some(cause)) if renamed > 0 && false => {', DIRB),
  ('crates/store-io-engine/src/directory.rs', 'partly_applied(renamed, cause)', 'partly_applied(renamed + 1, cause)', DIRB),
  # The second review (M2, L4): a reopen of a deleted file is gone (the
@@ -3307,12 +3308,12 @@ M = [
  (FILE_SINK_SRC, '                self.stage_cut = span_cut(self.at, self.limit);', '                self.stage_cut = span_cut(self.at, self.base);', FILE_SINK_LIB),
  (FILE_SINK_SRC, '        // What is staged first (whole blocks: no padding written).\n        self.drain_stage(false)?;', '        // What is staged first (whole blocks: no padding written).', FILE_SINK_LIB),
  # An erased header copy is reported, a never written one is not.
- ('crates/store-io-engine/src/open2.rs', '                if newer || damaged || erased {', '                if newer || damaged || (erased && false) {', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                if newer || damaged || erased {', '                if newer || damaged || (erased && report.clean_close) {', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && !(other == 1 && info.generation == 1 && false);', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && other != 1;', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                    && !(other == 1 && info.generation == 1);', '                    && info.generation == 1;', SLOT_DAMAGE_T),
- ('crates/store-io-engine/src/open2.rs', '                let erased = status == store_io_format::slot::SlotStatus::Blank', '                let erased = (status == store_io_format::slot::SlotStatus::Blank || true)', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if doubt.newer || (doubt.damaged && report.clean_close) || doubt.erased {', '                if doubt.newer || (doubt.damaged && report.clean_close) || (doubt.erased && false) {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open2.rs', '                if doubt.newer || (doubt.damaged && report.clean_close) || doubt.erased {', '                if doubt.newer || (doubt.damaged && report.clean_close) || (doubt.erased && report.clean_close) {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '&& !(other == 1 && info.generation == 1);', '&& !(other == 1 && info.generation == 1 && false);', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '&& !(other == 1 && info.generation == 1);', '&& other != 1;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '&& !(other == 1 && info.generation == 1);', '&& info.generation == 1;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '        let erased = status == SlotStatus::Blank', '        let erased = (status == SlotStatus::Blank || true)', SLOT_DAMAGE_T),
     # 0.7: the options that replaced arguments and handle builders.
     (DIR_SRC, "            create: false,\n", "            create: true,\n", OPTIONS_T),
     (DIR_SRC, "platform.open_dir(path, opts.create)", "platform.open_dir(path, true)", DIR_ENGINE_T),
@@ -3342,7 +3343,7 @@ M = [
     ("crates/store-io-core/src/decide.rs", "        matches!(self, Self::Allowed | Self::Overridden)", "        !matches!(self, Self::RefusedUnsafe)", CORE_LIB7),
     ("crates/store-io-engine/src/store.rs", "        o if o.proceeds() => Ok(()),", "        o if !o.proceeds() => Ok(()),", DIR_ENGINE_T),
     ("crates/store-io-core/src/observe.rs", "        &self.buckets\n", "        &self.buckets[1..]\n", OBSERVE),
- # 0.8: check_copy: the two stores and the names held, the mark of a name
+ # 0.8: verify_copy: the two stores and the names held, the mark of a name
  # never proved, each doubt, limit, attribute and byte, the bounded list,
  # the sync last; and the mark's life in a copy, an import and a swap.
  (CHECK_SRC, '    if src_id == dst_id {', '    if false && src_id == dst_id {', CHECKT),
@@ -3424,14 +3425,14 @@ M = [
  ('crates/store-io-win/src/queue.rs', '        self.held.is_none() && self.own.strong_count() == 0', '        self.held.is_none() && false', ["-p", "store-io-win", "--test", "ntfs"]),
  ('crates/store-io-win/src/file.rs', '                .position(|q| core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));', '                .position(|q| !core::ptr::eq(Arc::as_ptr(q), queue.as_ptr()));', WIN_LIB),
  ('crates/store-io-engine/src/directory.rs', '                return Err(match unchanged(&self.platform, &self.dir, raw) {\n                    Some(cause) => not_written(', '                return Err(match unchanged(&self.platform, &self.dir, raw).filter(|_| false) {\n                    Some(cause) => not_written(', ["-p", "store-io", "--features", "engine", "--test", "native", "test_a_file_held_without"]),
- ('crates/store-io-engine/src/swap.rs', '            return Err(unchanged(p, &sdir, raw).map_or_else(', '            return Err(unchanged(p, &sdir, raw).filter(|_| false).map_or_else(', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
+ ('crates/store-io-engine/src/swap.rs', '            Err(unchanged(p, sdir, raw).map_or_else(', '            Err(unchanged(p, sdir, raw).filter(|_| false).map_or_else(', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
  ('crates/store-io-engine/src/file_source.rs', '            InfoError::Version => Error::unsupported(Capability::FormatVersion),', '            InfoError::Version if false => Error::unsupported(Capability::FormatVersion),', ["-p", "store-io-engine", "--test", "import"]),
  ('crates/store-io-engine/src/swap.rs', '        } if is_name_busy(raw) => refused(NotWrittenCause::NameBusy),', '        } if is_name_busy(raw) && false => refused(NotWrittenCause::NameBusy),', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
- (SWAP_SRC, 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, &cdir, &container, FileMode::ReadWrite, false)?;', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
+ ('crates/store-io-engine/src/swap.rs', 'locked_container(p, cdir, container, FileMode::ReadWrite, false).map_err(held)?;', 'locked_container(p, cdir, container, FileMode::ReadWrite, false)?;', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
  (SWAP_SRC, 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true).map_err(held)?;', 'locked_container(p, &sdir, &container, FileMode::ReadOnly, true)?;', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_file_held_without"]),
  ('crates/store-io-core/src/errno.rs', '0xC000_0022 | 0xC000_0121),', '0xC000_0022),', ERRNO_T),
- ('crates/store-io-engine/src/directory.rs', '                            stopped = Some(cause);', '                            stopped = Some(cause).map(|_| NotWrittenCause::NameBusy);', ["-p", "store-io-engine", "--test", "directory_batch"]),
- ('crates/store-io-engine/src/swap.rs', 'return Err(unchanged(p, &sdir, raw).map_or_else(', 'return Err(unchanged(p, &sdir, raw).filter(|c| *c == NotWrittenCause::NameBusy).map_or_else(', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_read_only"]),
+ ('crates/store-io-engine/src/directory.rs', '                        stopped = Some(*cause);', '                        stopped = Some(*cause).map(|_| NotWrittenCause::NameBusy);', ["-p", "store-io-engine", "--test", "directory_batch"]),
+ ('crates/store-io-engine/src/swap.rs', 'Err(unchanged(p, sdir, raw).map_or_else(', 'Err(unchanged(p, sdir, raw).filter(|c| *c == NotWrittenCause::NameBusy).map_or_else(', ["-p", "store-io", "--features", "engine", "--test", "swap", "test_a_read_only"]),
  ('crates/store-io-engine/src/directory.rs', '    p.refused_unchanged(dir, raw).then_some(cause)', '    let _ = p.refused_unchanged(dir, raw);\n    Some(cause)', ["-p", "store-io-engine", "--test", "directory_batch"]),
  ('crates/store-io-engine/src/directory.rs', '    p.refused_unchanged(dir, raw).then_some(cause)', '    (p.refused_unchanged(dir, raw) || store_io_core::errno::is_access_denied(raw)).then_some(cause)', ["-p", "store-io-engine", "--test", "directory_batch"]),
  ('crates/store-io-engine/src/directory.rs', '                    None => self.poison(Op::Unlink, Some(raw)),', '                    None if store_io_core::errno::is_name_busy(raw) => not_written(NotWrittenCause::NameBusy, ErrorContext::default()),\n                    None => self.poison(Op::Unlink, Some(raw)),', ["-p", "store-io-engine", "--test", "directory_batch"]),
@@ -3441,6 +3442,100 @@ M = [
  ('crates/store-io-win/src/probe/volume.rs', '    matches!(kind, FsKind::Ntfs | FsKind::Refs)\n        && own\n', '    (matches!(kind, FsKind::Ntfs | FsKind::Refs) || true)\n        && own\n', ["-p", "store-io-win", "--lib"]),
  ('crates/store-io-win/src/probe/volume.rs', '        && own\n        && matches!(drive', '        && (own || true)\n        && matches!(drive', ["-p", "store-io-win", "--lib"]),
  ('crates/store-io-win/src/probe/volume.rs', '        && matches!(drive, Some(DRIVE_FIXED | DRIVE_REMOVABLE))', '        && !matches!(drive, Some(DRIVE_REMOTE))', ["-p", "store-io-win", "--lib"]),
+]
+
+# What the calls of 0.9 say (docs/API.md): a position not known is not 0, a
+# slot says when it may be older, a header that does not decode is an error.
+RESUME_T = ['-p', 'store-io-engine', '--test', 'resume']
+SLOT_LIB_T = ['-p', 'store-io-engine', '--lib', 'slot_handle::']
+STEPS_T = ['-p', 'store-io-engine', '--test', 'steps']
+STORE_SRC9 = 'crates/store-io-engine/src/store.rs'
+M += [
+ ('crates/store-io-engine/src/region.rs', '        self.state.frontier.as_ref().filter(|_| known)', '        self.state.frontier.as_ref().filter(|_| known || true)', RESUME_T),
+ ('crates/store-io-engine/src/slots.rs', '        self.damaged || self.erased', '        self.damaged', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '        self.damaged || self.erased', '        self.erased', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slots.rs', '        let predecessor = info.generation > 1\n            && self', '        let predecessor = info.generation > 0\n            && self', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/copy.rs', '            r.kind == RegionKind::Slot && r.maybe_older', '            r.maybe_older', ['-p', 'store-io-engine', '--test', 'format2_recycle']),
+ (STORE_SRC9, '        Error::Poisoned { first } => Some(first),', '        Error::Poisoned { .. } => first,', SLOT_LIB_T),
+ (STORE_SRC9, '            Self::Unknown(e) => in_doubt(e, None),', '            Self::Unknown(e) => e,', SLOT_LIB_T),
+ ('crates/store-io-engine/src/lifecycle.rs', 'Err(crate::store::in_doubt(e, first)),', '{ let _ = first; Err(e) }', STEPS_T),
+ ('crates/store-io-engine/src/lifecycle2.rs', 'Err(crate::store::in_doubt(e, first)),', '{ let _ = first; Err(e) }', STEPS_T),
+ ('crates/store-io-engine/src/region.rs', '        let durable = self\n            .state\n            .frontier\n            .as_ref()\n            .map_or(0, crate::frontier::AppendFrontier::durable);\n        let end', '        let durable = self.durable_through().unwrap_or(0);\n        let end', STEPS_T),
+ ('crates/store-io-engine/src/export.rs', 'ended.iter().any(|f| f.name == *n)', '{ let _ = ended; !n.is_empty() }', ['-p', 'store-io-engine', '--test', 'export']),
+ ('src/bin/store-io.rs', '        && r.maybe_older.is_empty()))', '        && (r.maybe_older.is_empty() || true)))', ['-p', 'store-io', '--features', 'cli', '--test', 'cli', 'test_copy_names']),
+ ('crates/store-io-engine/src/open2.rs', '                c.maybe_older = doubt.any();', '                c.maybe_older = doubt.any() && report.clean_close;', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/open.rs', '            let maybe_older = header.doubt().any();', '            let maybe_older = false;', ['-p', 'store-io-engine', '--test', 'format1']),
+ ('crates/store-io-engine/src/open.rs', 'read_retried(&mut q, &file, &pool, &tat, &mut retried_reads)?;', 'read_pair(&mut q, &file, &pool, &tat)?;', ['-p', 'store-io-engine', '--test', 'format1']),
+ ('crates/store-io-engine/src/open.rs', 'read_retried(&mut q, &file, &pool, &at, &mut retried_reads)?;', 'read_pair(&mut q, &file, &pool, &at)?;', ['-p', 'store-io-engine', '--test', 'format1']),
+ ('crates/store-io-engine/src/slot_handle.rs', 'if matches!(e, Error::DurabilityUnknown { .. }) {', 'if matches!(e, Error::DurabilityUnknown { .. }) && false {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/copy.rs', '            if h.maybe_older {', '            if h.maybe_older && false {', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/export.rs', '        if maybe_older {', '        if maybe_older && false {', ['-p', 'store-io-engine', '--test', 'export']),
+ ('crates/store-io-engine/src/region.rs', '&& self.state.gate.check().is_ok();', '&& (self.state.gate.check().is_ok() || true);', ['-p', 'store-io-engine', '--test', 'format2_recycle']),
+ ('crates/store-io-engine/src/slot_handle.rs', '            .store(false, std::sync::atomic::Ordering::Release);', '            .store(true, std::sync::atomic::Ordering::Release);', SLOT_DAMAGE_T),
+ ('crates/store-io-engine/src/slot_handle.rs', '    let payload = h.payload.as_deref().ok_or_else(|| metadata(c.clone()))?;', '    let Some(payload) = h.payload.as_deref() else { return Ok(None) };', SLOT_LIB_T),
+ ('crates/store-io-engine/src/slot_handle.rs', '    let object = payload.get(REGION_META_LEN..).ok_or_else(|| metadata(c))?;', '    let Some(object) = payload.get(REGION_META_LEN..) else { return Ok(None) };', SLOT_LIB_T),
+ ('crates/store-io-engine/src/receipt.rs', '        self.offset + at.0', '        self.offset + at.0 / 2', ['-p', 'store-io-engine', '--test', 'batch']),
+ ('crates/store-io-engine/src/directory.rs', '            label: known.map(|d| d.label),', '            label: None,', DIR_T),
+ ('crates/store-io-engine/src/directory.rs', '            class: known.map(|d| d.class),', '            class: known.map_or(Some(DurabilityClass::PowerSafe), |d| Some(d.class)),', DIR_T),
+ (MULTI_SRC, '        self.0.iter().filter(|r| r.is_ok()).count()', '        self.0.len()', MULTI_T),
+ # 0.9: recover: a cut record passed over, the end only where a block
+ # begins, a length no record has, unread bytes never the end.
+ ('crates/store-io-engine/src/recover.rs', '                    let next = self.at.next_multiple_of(self.block);\n', '                    let next = self.at.next_multiple_of(self.block).min(self.at);\n', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '            if left == 0 {\n                return Ok(true);\n            }\n', '', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', 'have.len() < self.need && (have.len() as u64) < left;', 'have.len() < self.need;', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', 'have.len() < self.need && (have.len() as u64) < left;', 'false;', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                None if short => return Ok(false),\n', '                None if short && self.need > LOOK => return Ok(false),\n', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', 'if self.need > LOOK || have.is_empty() =>', 'if self.need > LOOK =>', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                Some(n) if (1..=have.len()).contains(&n) => {', '                Some(n) if n <= have.len() => {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                Some(n) if n > have.len() && n as u64 <= left => {', '                Some(n) if n > have.len() => {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                Some(n) if n > have.len() && n as u64 <= left => {', '                Some(n) if n > have.len() && (n as u64) < left => {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                    if let Some(range) = unread {\n                        return media(range);\n                    }\n                    self.need = n;', '                    if unread.is_some() {\n                        return Ok(true);\n                    }\n                    self.need = n;', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', 'unread.filter(|_| short) {', 'unread.filter(|_| false) {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                        if next == self.at || next > self.at + have.len() as u64 {', '                        if next == self.at {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                        if next == self.at || next > self.at + have.len() as u64 {', '                        if next > self.at + have.len() as u64 {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                        if next == self.at || next > self.at + have.len() as u64 {', '                        if true {', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '        self.may_resume()?;\n        let mut walk', '        let mut walk', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '        self.resume_at(walk.at)\n', '        Ok(walk.at)\n', RECOVERT),
+ ('crates/store-io-engine/src/recover.rs', '                c.range = Some(range);\n', '                c.range = Some(range).filter(|_| false);\n', RECOVERT),
+ (CHECK_SRC, '        return Err(refused(NotWrittenCause::WrongWayRound));', '        return Err(refused(NotWrittenCause::InvalidOptions));', CHECKT),
+ ('src/bin/store-io.rs', '            match verify(source, copy) {', '            match verify(copy, source) {', ["-p", "store-io", "--features", "cli", "--test", "cli"]),
+ # 0.9: a rename over a file in two steps: the ready name, the swap's mark.
+ ('crates/store-io-engine/src/swap.rs', '    match p.unlink(sdir, &mark) {\n        Err(raw) if !is_not_found(raw) => return Err(io(Op::Unlink, raw)),\n        _ => {}\n    }\n', '', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/swap.rs', '        write_mark(p, &sdir, &source, &stamp)\n', '        let _ = (&source, write_mark::<P>);\n        Ok(())\n', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/directory.rs', '    [27, 22, 17, 12]', '    [26, 22, 17, 12]', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', 'format!("store-io {}", fold(name))', 'format!("store-io {name}")', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
+ ('crates/store-io-engine/src/directory.rs', '    ascii.retain(|c| c.is_ascii());\n', '    ascii.retain(|_| true);\n', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
+ ('crates/store-io-engine/src/directory.rs', '    (!name.is_empty() && code(name) == found).then_some(name)', '    (!name.is_empty() && found.len() == CODE_LEN).then_some(name)', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '                Ok(_owner) => return self.finish_replace(target, ready),', '                Ok(_owner) if target != ready => return Ok(()),\n                Ok(_owner) => return self.finish_replace(target, ready),', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/swap.rs', '        (Some(_), None) if cut.is_some() => {', '        (Some(_), None) if cut.is_some() && false => {', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/swap.rs', '    if cut.as_ref().is_some_and(|mark| other || *mark != stamp) {', '    if cut.as_ref().is_some_and(|_| other) {', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/swap.rs', '    if cut.as_ref().is_some_and(|mark| other || *mark != stamp) {', '    if cut.as_ref().is_some_and(|mark| *mark != stamp) {', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/directory.rs', '        let ready = open(&names.ready);\n        if !missing(&ready) {\n            return ready.map(|f| (f, false));\n        }\n', '', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '        if !missing(&target) || !self.platform.replaces_in_steps() {', '        if !missing(&target) {', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '        if !p.replaces_in_steps() {\n            return Ok(());\n        }\n', '', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '        if !self.platform.replaces_in_steps() {\n            return Ok(());\n        }\n        let mut tries', '        let mut tries', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/open.rs', '            forget_swap(&platform, &dir);\n', '            let _ = forget_swap::<P>;\n', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/directory.rs', 'folded.ends_with(TEMP_SUFFIX) || ready_for(&folded).is_some() || folded == LOCK_NAME;', 'folded.ends_with(TEMP_SUFFIX) || folded == LOCK_NAME;', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '        let steps = p.replaces_in_steps()\n', '        let steps = false && p.replaces_in_steps()\n', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '                first.and_then(|()| p.rename_replace(&self.dir, from, &names.target, f))', '                let _ = first;\n                p.rename_replace(&self.dir, from, &names.target, f)', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', "        // One a crash left between a rename's steps is the live version.\n        self.finish_replace(target, ready)?;\n", '        if false {\n            self.finish_replace(target, ready)?;\n        }\n', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '            self.finish_replace(&n.target, &n.ready)\n                .map_err(BatchError::before)?;\n', '            let _ = &n.ready;\n', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '        self.settle_ready(&target, &ready)?;\n', '        if false {\n            self.settle_ready(&target, &ready)?;\n        }\n', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '                Err(Error::Locked) if tries < READY_TRIES => tries += 1,\n                Err(e) => return Err(e),', '                Err(Error::Locked) if tries < READY_TRIES => tries += 1,\n                Err(_) => return Ok(()),', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '        opened.finish_replaces();\n', '        if false {\n            opened.finish_replaces();\n        }\n', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '        let Ok(_owner) = self.change_lock() else {\n            return;\n        };\n        for ready', '        let _owner = self.change_lock().ok();\n        for ready', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '                p.unlink(&self.dir, ready)\n                    .map_err(|raw| io(Op::Unlink, raw))', '                Ok(())', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '            p.sync_dir(&self.dir)\n                .map_err(|raw| unknown(Op::SyncDir, Some(raw)))?;\n', '', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/directory.rs', '                if first.is_ok() {\n                    from = &names.ready;\n                }\n', '                if first.is_ok() {\n                    from = &names.ready;\n                }\n                let from = &names.temp;\n', ["-p", "store-io-engine", "--test", "journaled_names"]),
+ ('crates/store-io-engine/src/swap.rs', '        let _none = p.unlink(sdir, &name(SWAPPING)?);\n    }\n    p.sync_dir', '    }\n    p.sync_dir', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/swap.rs', '            let _beside_a_store = p.unlink(&sdir, &name(SWAPPING)?);\n', '', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/swap.rs', '        Ok(Some(_)) => refused(NotWrittenCause::SwapUnfinished),', '        Ok(Some(_)) => Error::not_found(Named::Store),', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/open.rs', '                Error::NotFound { .. } => no_store_in(platform, dir),', '                Error::NotFound { .. } if !read_only => no_store_in(platform, dir),', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/create.rs', '        if identity_at(&platform, &dir, &container)?.is_none() {', '        if false && identity_at(&platform, &dir, &container)?.is_none() {', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/create.rs', '        if identity_at(&platform, &dir, &container)?.is_none() {', '        if true || identity_at(&platform, &dir, &container)?.is_none() {', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-win/src/platform.rs', '    fn replaces_in_steps(&self) -> bool {\n        true', '    fn replaces_in_steps(&self) -> bool {\n        false', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
+ ('crates/store-io-win/src/dir.rs', '                if name.contains(part) {', '                if !name.contains(part) {', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
+ ('crates/store-io-win/src/dir.rs', '            ControlFlow::Continue(())\n        })?;\n        Ok(found)', '            ControlFlow::Break(())\n        })?;\n        Ok(found)', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
 ]
 
 def kill_stuck_tests():

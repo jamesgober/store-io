@@ -83,7 +83,7 @@ fn source(p: &SimPlatform, format: u16) -> Store<SimPlatform> {
         .unwrap();
     let slot = s.provision_slot("manifest").unwrap();
     slot.commit(b"the manifest").unwrap();
-    let mut r = s.reserve(64 * B, 7).unwrap();
+    let mut r = s.reserve_for(7, 64 * B).unwrap();
     r.provision_page_region("tagged", 16 * B).unwrap();
     drop(r);
     let old = s.provision_page_region("old", 8 * B).unwrap();
@@ -113,9 +113,9 @@ fn same(p: &SimPlatform, src: &Store<SimPlatform>) -> Store<SimPlatform> {
                     src.append_region(name).unwrap(),
                     dst.append_region(name).unwrap(),
                 );
-                assert_eq!(a.len(), b.len(), "{name}");
+                assert_eq!(a.size(), b.size(), "{name}");
                 assert_eq!(a.generation(), b.generation(), "{name}");
-                let (mut x, mut y) = (vec![0u8; a.len() as usize], vec![1u8; b.len() as usize]);
+                let (mut x, mut y) = (vec![0u8; a.size() as usize], vec![1u8; b.size() as usize]);
                 a.read(0, &mut x).unwrap();
                 b.read(0, &mut y).unwrap();
                 assert!(x == y, "{name}: the data");
@@ -125,10 +125,11 @@ fn same(p: &SimPlatform, src: &Store<SimPlatform>) -> Store<SimPlatform> {
                     src.page_region(name).unwrap(),
                     dst.page_region(name).unwrap(),
                 );
-                assert_eq!(a.len(), b.len(), "{name}");
+                assert_eq!(a.size(), b.size(), "{name}");
                 assert_eq!(a.generation(), b.generation(), "{name}");
-                if !a.is_empty() {
-                    let (mut x, mut y) = (vec![0u8; a.len() as usize], vec![1u8; b.len() as usize]);
+                if a.size() > 0 {
+                    let (mut x, mut y) =
+                        (vec![0u8; a.size() as usize], vec![1u8; b.size() as usize]);
                     a.read(a.pos(0).unwrap(), &mut x).unwrap();
                     b.read(b.pos(0).unwrap(), &mut y).unwrap();
                     assert!(x == y, "{name}: the data");
@@ -183,12 +184,12 @@ fn test_a_format_1_store_is_copied_whole() {
     assert!(media_of() == before, "the source never written");
     let src = Store::open_readonly(p.clone(), Path::new(OTHER), src_opts(1)).unwrap();
     assert_eq!(src.page_region("old").unwrap().generation().get(), 2);
-    assert_eq!(src.page_region("empty pages").unwrap().len(), 0);
+    assert_eq!(src.page_region("empty pages").unwrap().size(), 0);
     let dst = same(&p, &src);
     assert!(guide::same(&src, &dst), "by the guide's comparison");
     assert!(dst.report().metadata.clean_close, "closed cleanly");
-    assert_eq!(dst.page_region("empty pages").unwrap().len(), 0);
-    assert_eq!(dst.append_region("empty log").unwrap().len(), 0);
+    assert_eq!(dst.page_region("empty pages").unwrap().size(), 0);
+    assert_eq!(dst.append_region("empty log").unwrap().size(), 0);
     drop(dst);
     assert_eq!(files(&p, DIR), [CONTAINER], "the temporary name gone");
     let mut keys = Vec::new();
@@ -244,7 +245,7 @@ fn test_a_format_2_store_is_copied_whole() {
     let dst = same(&p, &src);
     assert!(guide::same(&src, &dst), "by the guide's comparison");
     let c = dst.page_region("capped").unwrap();
-    assert_eq!((c.len(), c.capacity()), (16 * B, 64 * B), "the cap kept");
+    assert_eq!((c.size(), c.capacity()), (16 * B, 64 * B), "the cap kept");
     let e = c.grow(65 * B).unwrap_err();
     assert!(
         matches!(
@@ -284,7 +285,7 @@ fn test_refusals_create_nothing() {
     write_regions(&p, 0, &[r]);
     let e = copy(&p, DIR, OTHER).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::NotReady, ctx } if ctx.region.is_some()),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::NotReady, ref ctx } if ctx.region.is_some()),
         "{e:?}"
     );
     assert!(files(&p, OTHER).is_empty());
@@ -299,7 +300,7 @@ fn test_refusals_create_nothing() {
     write_regions(&p, 0, &[fine, newer]);
     let e = copy(&p, DIR, OTHER).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::NotReady, ctx } if ctx.region.is_some()),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::NotReady, ref ctx } if ctx.region.is_some()),
         "{e:?}"
     );
     assert!(files(&p, OTHER).is_empty());
@@ -331,7 +332,7 @@ fn test_refusals_create_nothing() {
     drop((slot, s));
     let e = copy(&p, DIR, OTHER).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::TooLarge, ctx } if ctx.region.is_some()),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::TooLarge, ref ctx } if ctx.region.is_some()),
         "{e:?}"
     );
     assert!(files(&p, OTHER).is_empty());
@@ -476,7 +477,7 @@ fn test_sizes_that_would_change_are_refused() {
     p.with_world(|w| w.set_evidence(Some(ev)));
     let e = copy(&p, OTHER, DIR).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::Misaligned, ctx } if ctx.region.is_none()),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::Misaligned, ref ctx } if ctx.region.is_none()),
         "{e:?}"
     );
     assert_eq!(files(&p, DIR), [COPYING], "left for the next copy");
@@ -495,14 +496,14 @@ fn test_sizes_that_would_change_are_refused() {
         .id;
     let s = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
     assert_eq!(
-        s.append_region("odd").unwrap().len(),
+        s.append_region("odd").unwrap().size(),
         1536,
         "the crafted size"
     );
     drop(s);
     let e = copy(&p, DIR, OTHER).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::Misaligned, ctx } if ctx.region.map(|r| r.get()) == Some(odd_id)),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::Misaligned, ref ctx } if ctx.region.map(|r| r.get()) == Some(odd_id)),
         "{e:?}"
     );
 }
@@ -633,7 +634,7 @@ fn test_a_writer_after_an_unflushed_rename_keeps_what_it_commits() {
     assert_eq!(files(&p, DIR), [CONTAINER], "the name kept");
     let s = open(&p);
     assert_eq!(
-        s.slot("manifest").unwrap().read().as_deref(),
+        s.slot("manifest").unwrap().read().unwrap().as_deref(),
         Some(&b"after the rename"[..]),
         "the commit kept"
     );
@@ -776,8 +777,8 @@ fn big_copied(p: &SimPlatform, what: &str) {
         src.append_region("big").unwrap(),
         open(p).append_region("big").unwrap(),
     );
-    assert_eq!(a.len(), b.len(), "{what}");
-    let (mut x, mut y) = (vec![0u8; a.len() as usize], vec![1u8; b.len() as usize]);
+    assert_eq!(a.size(), b.size(), "{what}");
+    let (mut x, mut y) = (vec![0u8; a.size() as usize], vec![1u8; b.size() as usize]);
     a.read(0, &mut x).unwrap();
     b.read(0, &mut y).unwrap();
     assert!(x == y, "{what}: the data");

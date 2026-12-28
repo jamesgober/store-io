@@ -39,7 +39,7 @@ fn test_a_reservation_grows_the_container_once_and_provisioning_takes_from_it() 
     let p = SimPlatform::new(SimConfig::volatile(51));
     let s = create(&p);
     let before = s.space();
-    let mut r = s.reserve(4 * MIB, 3).unwrap();
+    let mut r = s.reserve_for(3, 4 * MIB).unwrap();
     let grown = s.space();
     assert!(grown.container >= before.container + 4 * MIB);
     assert_eq!(grown.reserved, 4 * MIB);
@@ -79,7 +79,7 @@ fn test_a_reservation_survives_a_full_file_system() {
     };
     let p = SimPlatform::new(cfg);
     let s = create(&p);
-    let mut r = s.reserve(4 * MIB, 9).unwrap();
+    let mut r = s.reserve_for(9, 4 * MIB).unwrap();
     // Bounded: a broken capacity check must fail the test, not exhaust memory.
     let mut filled = 0;
     let err = loop {
@@ -116,20 +116,20 @@ fn test_caps_bound_each_tag_and_refuse_with_its_name() {
     let s = create(&p);
     s.set_cap(7, Some(3 * MIB));
     let before = s.space();
-    assert!(no_space_for(&s.reserve(4 * MIB, 7), 7));
+    assert!(no_space_for(&s.reserve_for(7, 4 * MIB), 7));
     assert_eq!(s.space(), before, "a refused reservation changes nothing");
-    let mut r = s.reserve(2 * MIB, 7).unwrap();
-    assert!(no_space_for(&s.reserve(2 * MIB, 7), 7));
+    let mut r = s.reserve_for(7, 2 * MIB).unwrap();
+    assert!(no_space_for(&s.reserve_for(7, 2 * MIB), 7));
     // Other tags are unaffected by tag 7's cap.
-    s.reserve(8 * MIB, 8).unwrap();
+    s.reserve_for(8, 8 * MIB).unwrap();
     // A reservation too small for the region refuses, naming its tag.
     assert!(no_space_for(&r.provision_append_region("big", 4 * MIB), 7));
     r.provision_append_region("fits", MIB).unwrap();
     // The cap counts provisioned bytes too.
     drop(r);
     let used = s.space().tags.iter().find(|t| t.tag == 7).unwrap().physical;
-    assert!(no_space_for(&s.reserve(3 * MIB - used + 1, 7), 7));
-    s.reserve(3 * MIB - used, 7).unwrap();
+    assert!(no_space_for(&s.reserve_for(7, 3 * MIB - used + 1), 7));
+    s.reserve_for(7, 3 * MIB - used).unwrap();
     // Tag 0's cap applies to provisioning without a reservation.
     s.set_cap(0, Some(MIB));
     assert!(no_space_for(&s.provision_page_region("p", 2 * MIB), 0));
@@ -150,7 +150,7 @@ fn test_concurrent_reservations_never_exceed_the_cap() {
                 loop {
                     // Bounded: a broken cap must fail, not exhaust memory.
                     assert!(held.len() <= 10, "the cap was exceeded");
-                    match s.reserve(MIB, 1) {
+                    match s.reserve_for(1, MIB) {
                         Ok(r) => held.push(r),
                         Err(Error::NoSpace {
                             tag: ReserveTag::Caller(1),
@@ -177,7 +177,7 @@ fn test_concurrent_reservations_never_exceed_the_cap() {
 fn test_release_returns_a_tag_s_usage() {
     let p = SimPlatform::new(SimConfig::volatile(55));
     let s = create(&p);
-    let mut r = s.reserve(4 * MIB, 4).unwrap();
+    let mut r = s.reserve_for(4, 4 * MIB).unwrap();
     let pages = r.provision_page_region("pages", MIB).unwrap();
     drop(r);
     let tag = |s: &Store<SimPlatform>| s.space().tags.into_iter().find(|t| t.tag == 4).unwrap();
@@ -196,7 +196,10 @@ fn test_read_only_stores_report_space_but_cannot_reserve() {
     drop(s);
     let ro = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
     assert!(ro.space().regions > 0);
-    assert!(matches!(ro.reserve(MIB, 0), Err(Error::NotWritten { .. })));
+    assert!(matches!(
+        ro.reserve_for(0, MIB),
+        Err(Error::NotWritten { .. })
+    ));
 }
 
 /// Reservations, space reports and provisioning take the metadata and
@@ -218,7 +221,7 @@ fn test_concurrent_reserve_space_and_provision_never_deadlock() {
             start.wait();
             for i in 0..300u32 {
                 match t % 3 {
-                    0 => drop(s.reserve(4096, t)),
+                    0 => drop(s.reserve_for(t, 4096)),
                     1 => drop(s.space()),
                     _ => {
                         if i % 30 == 0 {

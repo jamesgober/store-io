@@ -133,7 +133,7 @@ pub struct DeviceFacts {
 }
 
 /// NVMe atomic-write fields exactly as the specification defines them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AtomicFields {
     /// AWUPF, 0-based logical blocks (controller-wide).
@@ -237,7 +237,7 @@ impl SharedExtents {
 }
 
 /// Mount and file attributes that change durability.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FsFacts {
     /// Filesystem kind.
@@ -343,7 +343,7 @@ pub enum Privilege {
 
 /// Advisory timings measured at volume creation or on explicit reprobe.
 /// They never change the class.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Timings {
     /// Median flush time with nothing dirty, nanoseconds.

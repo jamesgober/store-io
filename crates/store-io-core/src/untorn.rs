@@ -83,7 +83,7 @@ fn raw_nvme(ev: &Evidence) -> Option<UntornUnit> {
     if d.bus != Bus::Nvme || d.logical_block == 0 {
         return None;
     }
-    let a = d.atomic;
+    let a = &d.atomic;
     let awupf = a.awupf?;
     let base = u32::from(awupf) + 1;
     let (mut unit, mut boundary, mut violation) = (base, None, false);

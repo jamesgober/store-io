@@ -1,4 +1,4 @@
-//! "Is this a complete copy of that?" ([`check_copy`]): two stores opened
+//! "Is this a complete copy of that?" ([`verify_copy`]): two stores opened
 //! read-only and compared, region by region and byte for byte, without
 //! changing a byte of either, so that the copy checked can still be swapped
 //! into its source's place ([`swap_into`](crate::swap_into)).
@@ -44,16 +44,16 @@ use crate::target::{lock_file, mark_unproved, unmark_proved};
 /// The problems a [`CopyCheck`] lists; the rest are counted.
 const MAX_PROBLEMS: usize = 256;
 
-/// How [`check_copy`] opens the two stores.
+/// How [`verify_copy`] opens the two stores.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
-pub struct CheckOptions {
+pub struct VerifyOptions {
     /// The options of the two read-only opens (buffers, queues, pacing;
     /// memory is never placed or told to a registrar).
     pub store: StoreOptions,
 }
 
-impl CheckOptions {
+impl VerifyOptions {
     /// Sets [`Self::store`].
     #[must_use]
     pub fn with_store(mut self, store: StoreOptions) -> Self {
@@ -277,9 +277,11 @@ impl core::fmt::Display for CopyProblem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CheckLimit {
-    /// The store is of format 1, which records neither a clean close nor
-    /// an older version served for a damaged newer one: check what matters
-    /// in it against your own records.
+    /// The store is of format 1, which records no clean close, and whose
+    /// report does not name an older version of its table or of a region's
+    /// header served for a damaged newer one (a slot's handle does:
+    /// [`Slot::may_be_older`](crate::Slot::may_be_older)): check what
+    /// matters in it against your own records.
     #[non_exhaustive]
     Format1 {
         /// Which store.
@@ -313,7 +315,7 @@ impl core::fmt::Display for CheckLimit {
         match self {
             Self::Format1 { side } => write!(
                 f,
-                "the {side} is of format 1, which does not say when it serves an older version for a damaged newer one"
+                "the {side} is of format 1, whose report does not say when it serves an older version for a damaged newer one"
             ),
             Self::SharedBlocks => write!(
                 f,
@@ -342,7 +344,7 @@ impl core::fmt::Display for CheckLimit {
     }
 }
 
-/// What [`check_copy`] found.
+/// What [`verify_copy`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "only `is_complete()` says that the copy is one"]
 #[non_exhaustive]
@@ -380,8 +382,9 @@ impl CopyCheck {
     }
 }
 
-/// Says whether the store in `copy` is a complete copy of the store in
-/// `source`, and if not, why: both opened read-only and compared, every
+/// Says whether the store in `to` is a complete copy of the store in
+/// `from`, and if not, why: the two paths as [`copy_store`](crate::copy_store)
+/// took them. Both are opened read-only and compared, every
 /// region's attributes and every byte. No byte of either store is changed,
 /// so a copy with its stamp can still be swapped in afterwards
 /// ([`swap_into`](crate::swap_into)). If nothing differs, the copy's
@@ -414,9 +417,9 @@ impl CopyCheck {
 ///
 /// `NotFound` if either directory holds no store; `Locked` while a writer
 /// holds either, or another copy, import, swap or check runs in the copy's
-/// directory; `NotWritten(InvalidOptions)` if the two are one container, or
-/// the source's stamp says that it is the copy and the other its source (the
-/// two were given the wrong way round); `NotWritten(PoolExhausted)` without
+/// directory; `NotWritten(InvalidOptions)` if the two are one container;
+/// `NotWritten(WrongWayRound)` if the stamp in `from` says that it is the
+/// copy, made from the store in `to`; `NotWritten(PoolExhausted)` without
 /// memory for a shadow region's page map;
 /// `Corruption` for a store that does not open, or bytes its device cannot
 /// read (`MediaError`); `NotWritten(SourceChanged)` if either container was
@@ -427,17 +430,17 @@ impl CopyCheck {
 /// [`CopyProblem::Unproved`]), so copy again into another directory. A check
 /// whose process is killed during that last sync leaves the copy `Unproved`
 /// too, and so may a power cut there.
-pub fn check_copy<P: Platform + Clone>(
+pub fn verify_copy<P: Platform + Clone>(
     platform: P,
-    copy: &Path,
-    source: &Path,
-    opts: CheckOptions,
+    from: &Path,
+    to: &Path,
+    opts: VerifyOptions,
 ) -> Result<CopyCheck, Error>
 where
     P::Queue: Send,
 {
-    let src = Store::open_readonly(platform.clone(), source, opts.store.unplaced())?;
-    let dst = Store::open_readonly(platform.clone(), copy, opts.store.unplaced())?;
+    let src = Store::open_readonly(platform.clone(), from, opts.store.unplaced())?;
+    let dst = Store::open_readonly(platform.clone(), to, opts.store.unplaced())?;
     let p = &platform;
     let file_id = |s: &Store<P>| {
         p.file_identity(&s.inner.file)
@@ -452,7 +455,7 @@ where
     if read_stamp(p, &src.inner.dir, &name(stamp::FILE_NAME)?).is_ok_and(|s| {
         s.copy_volume == *src.volume().as_bytes() && s.source_volume == *dst.volume().as_bytes()
     }) {
-        return Err(refused(NotWrittenCause::InvalidOptions));
+        return Err(refused(NotWrittenCause::WrongWayRound));
     }
     // After the container's own lock: a copy that renamed it into place
     // holds this one until its name is proved, so it is `Locked`, never
@@ -535,7 +538,9 @@ impl CopyCheck {
         let opened = match read_stamp(p, &inner.dir, &name(stamp::FILE_NAME)?) {
             Ok(s) if s.copy_volume == now.volume => {
                 if !s.losses.is_empty() {
-                    self.found(CopyProblem::Lossy { losses: s.losses });
+                    self.found(CopyProblem::Lossy {
+                        losses: s.losses.clone(),
+                    });
                 }
                 now != closed_view(&s, &now)
             }

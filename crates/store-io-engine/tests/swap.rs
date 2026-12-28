@@ -18,8 +18,8 @@ use store_io_core::error::{
     Capability, CorruptionKind, Error, Named, NotWrittenCause, Op, OsError, OsErrorSource,
 };
 use store_io_engine::{
-    CONTAINER, COPY_LOCK, CopyOptions, CopyReport, SWAP_LOCK, Store, SwapOptions, SwapReport,
-    copy_store, swap_into,
+    CONTAINER, COPY_LOCK, CopyOptions, CopyReport, SWAP_LOCK, SWAPPING, Store, SwapOptions,
+    SwapReport, copy_store, swap_into,
 };
 use store_io_format::slot::FORMAT_1;
 use store_io_format::stamp::{self, Losses, OtherSlot, SourceStamp};
@@ -156,7 +156,7 @@ fn assert_swapped(p: &SimPlatform, copy_volume: [u8; 16]) {
     let mut got = vec![0u8; B as usize];
     pages.read(pages.pos(B).unwrap(), &mut got).unwrap();
     assert!(got.iter().all(|&b| b == 0xAB), "the page");
-    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), b"m");
+    assert_eq!(s.slot("manifest").unwrap().read().unwrap().unwrap(), b"m");
 }
 
 /// Nothing moved: the source in `DIR` with its own volume id, the copy and
@@ -235,7 +235,7 @@ fn test_a_format_1_source_is_swapped() {
     swap(&p, None, false).unwrap();
     assert_eq!(volume_in(&p, DIR), st.copy_volume);
     let s = open(&p);
-    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), b"m");
+    assert_eq!(s.slot("manifest").unwrap().read().unwrap().unwrap(), b"m");
 }
 
 /// A source whose other volume slot was never written (a crash before its
@@ -594,6 +594,228 @@ fn test_a_power_cut_at_any_step_then_the_swap_again_finishes() {
         assert!(k < 100, "a swap never finished");
     }
     assert!(both && renamed, "both names {both}, renamed {renamed}");
+}
+
+/// The same where a rename over a file is two changes of a journal
+/// (`SimConfig::journaled_names`), with every number of the changes kept:
+/// between the two there is no store under the source's name, and an open
+/// and a create say why instead of `NotFound` and a new, empty store. The
+/// swap run again finishes.
+#[test]
+fn test_a_swap_cut_between_the_steps_of_its_rename_is_told_and_finished() {
+    let (mut k, mut done, mut between) = (1u64, false, 0);
+    while !done {
+        let mut kept = 0;
+        loop {
+            // Made anew: a fork has volumes of its own, which the stamp
+            // would not know.
+            let p = SimPlatform::new(SimConfig {
+                journaled_names: true,
+                ..SimConfig::volatile(8265)
+            });
+            drop(source(&p));
+            copy(&p);
+            let st = stamp_in(&p);
+            let steps = Arc::new(AtomicU64::new(0));
+            p.with_world(|w| {
+                w.set_step_probe(Some(Arc::new(move || {
+                    steps.fetch_add(1, Ordering::SeqCst) + 1 == k
+                })));
+            });
+            done = swap(&p, None, false).is_ok();
+            let all = p.with_world(|w| {
+                w.set_step_probe(None);
+                let all = w.unsynced_names();
+                w.keep_names(kept);
+                w.crash(&CrashMode::LoseAll);
+                all
+            });
+            let at = format!("step {k}, {kept} of {all} kept");
+            if file_id(&p, DIR).is_none() {
+                between += 1;
+                let unfinished = |r: Result<Store<SimPlatform>, Error>| {
+                    matches!(
+                        r,
+                        Err(Error::NotWritten {
+                            cause: NotWrittenCause::SwapUnfinished,
+                            ..
+                        })
+                    )
+                };
+                let dir = Path::new(DIR);
+                assert!(unfinished(Store::open(p.clone(), dir, opts())), "{at}");
+                assert!(
+                    unfinished(Store::open_readonly(p.clone(), dir, opts())),
+                    "{at}"
+                );
+                assert!(unfinished(Store::create(p.clone(), dir, opts())), "{at}");
+                assert!(file_id(&p, DIR).is_none(), "{at}: nothing made");
+            }
+            if !done || has(&p, TO, stamp::FILE_NAME) {
+                match swap(&p, None, false) {
+                    Ok(_) => {}
+                    Err(e) => assert!(
+                        matches!(
+                            e,
+                            Error::NotWritten {
+                                cause: NotWrittenCause::NoStamp,
+                                ..
+                            }
+                        ),
+                        "{at}: {e:?}"
+                    ),
+                }
+            }
+            assert_swapped(&p, st.copy_volume);
+            assert!(!has(&p, DIR, SWAPPING), "{at}");
+            if kept == all {
+                break;
+            }
+            kept += 1;
+        }
+        k += 1;
+        assert!(k < 200, "a swap never finished");
+    }
+    assert!(between > 0, "no cut between the two changes of the rename");
+}
+
+/// A world as a swap cut between the steps of its rename leaves it: no store
+/// in `DIR`, the mark there, the copy in `TO`.
+fn between_steps(seed: u64) -> SimPlatform {
+    let p = SimPlatform::new(SimConfig {
+        journaled_names: true,
+        ..SimConfig::volatile(seed)
+    });
+    drop(source(&p));
+    copy(&p);
+    write_file(&p, DIR, SWAPPING, &stamp_in(&p).encode().unwrap(), true);
+    let dir = p.open_dir(Path::new(DIR), false).unwrap();
+    p.unlink(&dir, &FileName::new(CONTAINER).unwrap()).unwrap();
+    p
+}
+
+/// Between the steps the copy is the only store there is. One that somebody
+/// wrote to since is swapped in as well, with what they wrote: nobody is
+/// told to remove it.
+#[test]
+fn test_an_unfinished_swap_takes_a_copy_written_to_since() {
+    let p = between_steps(8266);
+    let s = Store::open(p.clone(), Path::new(TO), opts()).unwrap();
+    let _receipt = s.slot("manifest").unwrap().commit(b"later").unwrap();
+    drop(s);
+    assert!(swap(&p, None, false).unwrap().resumed);
+    assert!(!has(&p, TO, CONTAINER) && !has(&p, DIR, SWAPPING));
+    let s = Store::open(p.clone(), Path::new(DIR), opts()).unwrap();
+    assert_eq!(
+        s.slot("manifest").unwrap().read().unwrap().unwrap(),
+        b"later"
+    );
+}
+
+/// Another copy does not take the place, nor one given with another copy's
+/// report: the store that swap was of would be told to go. Nothing moves,
+/// and the right one is swapped in after.
+#[test]
+fn test_an_unfinished_swap_takes_no_other_copy() {
+    const ELSEWHERE: &str = "/elsewhere";
+    let p = between_steps(8268);
+    let new = |dir: &str| drop(Store::create(p.clone(), Path::new(dir), opts()).unwrap());
+    new("/third");
+    let report = copy_store(
+        p.clone(),
+        Path::new("/third"),
+        Path::new(ELSEWHERE),
+        CopyOptions::default().with_store(opts()),
+    )
+    .unwrap();
+    let unfinished = |r: Result<SwapReport, Error>| {
+        matches!(
+            r,
+            Err(Error::NotWritten {
+                cause: NotWrittenCause::SwapUnfinished,
+                ..
+            })
+        )
+    };
+    let other = swap_into(
+        p.clone(),
+        Path::new(ELSEWHERE),
+        Path::new(DIR),
+        SwapOptions::default(),
+    );
+    assert!(unfinished(other));
+    assert!(unfinished(swap(&p, Some(&report), false)));
+    assert!(!has(&p, DIR, CONTAINER) && has(&p, ELSEWHERE, CONTAINER));
+    assert!(swap(&p, None, false).unwrap().resumed);
+}
+
+/// A mark of an earlier swap, of another copy or not whole, is not in the
+/// way of the next one while its store is there.
+#[test]
+fn test_a_swap_replaces_the_mark_of_an_earlier_one() {
+    let p = SimPlatform::new(SimConfig {
+        journaled_names: true,
+        ..SimConfig::volatile(8269)
+    });
+    drop(source(&p));
+    copy(&p);
+    let st = stamp_in(&p);
+    write_file(&p, DIR, SWAPPING, b"of no copy", true);
+    assert!(!swap(&p, None, false).unwrap().resumed);
+    // By the swap: `assert_swapped` opens the store, which removes one too.
+    assert!(!has(&p, DIR, SWAPPING));
+    assert_swapped(&p, st.copy_volume);
+}
+
+/// A rename refused leaves no mark, unless it is not known whether the copy
+/// was renamed: then the mark stays, for the store may be gone.
+#[test]
+fn test_a_refused_swap_leaves_no_mark() {
+    let raw = OsError {
+        code: 32,
+        source: OsErrorSource::Win32,
+    };
+    for known in [true, false] {
+        let p = SimPlatform::new(SimConfig {
+            journaled_names: true,
+            ..SimConfig::volatile(8270)
+        });
+        drop(source(&p));
+        copy(&p);
+        p.with_world(|w| {
+            w.set_refusals_known(known);
+            w.set_refuse_name(Some((CONTAINER, raw)));
+        });
+        let e = swap(&p, None, false).unwrap_err();
+        assert_eq!(matches!(e, Error::DurabilityUnknown { .. }), !known);
+        // The name now, durable or not: beside a store it means nothing.
+        let mark = p.with_world(|w| w.file_id(&PathBuf::from(DIR), SWAPPING).is_some());
+        assert_eq!(mark, !known, "{e:?}");
+        p.with_world(|w| w.set_refuse_name(None));
+        assert!(!swap(&p, None, false).unwrap().resumed);
+        assert!(!has(&p, DIR, SWAPPING));
+    }
+}
+
+/// The mark a swap cut before its rename left beside the store goes with the
+/// next writable open: that store moved away, a new one can be made there.
+/// A read-only open changes nothing.
+#[test]
+fn test_a_writable_open_removes_the_mark_beside_its_store() {
+    let p = SimPlatform::new(SimConfig {
+        journaled_names: true,
+        ..SimConfig::volatile(8267)
+    });
+    drop(source(&p));
+    write_file(&p, DIR, SWAPPING, &[], true);
+    // There is a store: no swap to finish is named.
+    let e = Store::create(p.clone(), Path::new(DIR), opts()).unwrap_err();
+    assert!(matches!(e, Error::AlreadyExists { .. }), "{e:?}");
+    drop(Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap());
+    assert!(has(&p, DIR, SWAPPING));
+    drop(Store::open(p.clone(), Path::new(DIR), opts()).unwrap());
+    p.with_world(|w| w.crash(&CrashMode::LoseAll));
+    assert!(!has(&p, DIR, SWAPPING));
 }
 
 /// What only one comparison sees, each refused with nothing moved: another

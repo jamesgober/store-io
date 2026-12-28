@@ -332,7 +332,7 @@ fn served(s: &Store<SimPlatform>, name: &str) -> Vec<String> {
     }
     if names.iter().any(|n| n == "s") {
         assert_eq!(
-            s.slot("s").unwrap().read().as_deref(),
+            s.slot("s").unwrap().read().unwrap().as_deref(),
             Some(&b"object"[..]),
             "{name}: the slot's object"
         );
@@ -1267,7 +1267,14 @@ fn test_space_keeps_what_unserved_entries_hold() {
     short.extend = false;
     write_regions(&p, 0, &[fine, odd, short]);
     let s = open(&p);
-    assert_eq!(s.report().metadata.invalid_entries, [(0, 1)]);
+    let at: Vec<_> = s
+        .report()
+        .metadata
+        .invalid_entries
+        .iter()
+        .map(|e| (e.page, e.seq))
+        .collect();
+    assert_eq!(at, [(0, 1)]);
     let unavailable = s.unavailable_regions();
     assert!(
         unavailable.len() == 1

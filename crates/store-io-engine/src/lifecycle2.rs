@@ -177,6 +177,7 @@ where
         //    place instead (that rollback would find the region whole); one
         //    that failed after submission has poisoned the store, and fails
         //    the call. Either way the release is committed.
+        crate::test_hook::step(crate::test_hook::Step::ReleaseCommitted);
         let rewritten = if let Some(w) = &shadow_write {
             // The root used's header, released with the root kept, to the
             // other slot (section 22).
@@ -187,8 +188,14 @@ where
         };
         match rewritten {
             Ok(()) => {}
-            Err(_) if inner.domain.poisoned().is_none() => return Ok(()),
-            Err(e) => return Err(e),
+            // Refused because another call's failure poisoned the store is
+            // no plain refusal: the release stands.
+            Err(e) => {
+                return match inner.domain.poisoned() {
+                    None => Ok(()),
+                    first => Err(crate::store::in_doubt(e, first)),
+                };
+            }
         }
         // 3. The data extents, as format 1 does: every one tried.
         self.release_extents(extents.iter().copied(), c)
@@ -237,7 +244,7 @@ where
         let c = ctx(r);
         let metadata = || Error::Corruption {
             kind: store_io_core::error::CorruptionKind::Metadata,
-            ctx: c,
+            ctx: c.clone(),
         };
         let bytes = header.payload.as_deref().ok_or_else(metadata)?;
         let view = decode_region_header(bytes, inner.layout.log2_block, u64::MAX)

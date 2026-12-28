@@ -197,7 +197,10 @@ fn check(path: &Path) {
             .unwrap_or_else(|| panic!("append record {i}"));
         from += at + r.len();
     }
-    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), b"manifest v2");
+    assert_eq!(
+        s.slot("manifest").unwrap().read().unwrap().unwrap(),
+        b"manifest v2"
+    );
     let capped = s.page_region("capped").unwrap();
     capped
         .read(capped.pos(40 * B as u64).unwrap(), &mut back)

@@ -83,7 +83,7 @@ where
     ///     .with_region_defaults(RegionOptions::default().with_size(1 << 20));
     /// let store = Store::create(SimPlatform::new(SimConfig::volatile(1)), Path::new("/db"), opts)?;
     /// let log = store.provision_append_region_default("log")?;
-    /// assert_eq!(log.len(), 1 << 20);
+    /// assert_eq!(log.size(), 1 << 20);
     /// # Ok::<(), store_io_core::error::Error>(())
     /// ```
     ///
@@ -170,7 +170,8 @@ where
     }
 
     /// Provisions a new small-object slot. Its capacity is the block size
-    /// minus 176 bytes of headers ([`Slot::capacity`]).
+    /// minus 192 bytes of headers (176 in container format 1), and at most
+    /// about 64 KiB whatever the block size ([`Slot::capacity`] says).
     ///
     /// # Errors
     ///
@@ -334,10 +335,11 @@ where
     /// entry would change another region's verdict at the next open;
     /// `NotWritten(InvalidOptions)` while the region is claimed for write
     /// combining ([`Self::combining`]);
-    /// `Poisoned`; `DurabilityUnknown`; or `Io` if the space could not be
-    /// deallocated (the region is released either way). Once the table
-    /// records the release, a release fails only on a poisoned store or
-    /// with that `Io`.
+    /// `Poisoned` (nothing released); `DurabilityUnknown`; or `Io` if the
+    /// space could not be deallocated (the region is released either way).
+    /// Once the table records the release, a release fails only with
+    /// `DurabilityUnknown`, on a store poisoned meanwhile, or with that
+    /// `Io`.
     pub fn release(self) -> Result<(), Error> {
         self.store.release_region(&self.state)
     }
@@ -394,7 +396,7 @@ where
         }
         // Everything that can fail without touching the device happens first:
         // the first piece is staged before any space is reserved.
-        let mut stream = s.stage(data, c)?;
+        let mut stream = s.stage(data, c.clone())?;
         let (mut lane, reserved, before) =
             s.lane_and_reservation_with(&self.state, f, data.len() as u64, c, before_reserve)?;
         on_reserved(before);
@@ -578,8 +580,9 @@ where
     }
 
     /// Moves the append position forward to `offset` (rounded up to a block),
-    /// typically after recovery found where valid data ends. Never moves
-    /// backwards, and only while no append is in flight.
+    /// typically after recovery found where valid data ends
+    /// ([`Self::recover`] does both). Never moves backwards, and only while
+    /// no append is in flight.
     ///
     /// The skipped range counts as durable: a writable open flushed the
     /// device before reading anything, so whatever recovery found is on
@@ -596,18 +599,7 @@ where
     /// `NotWritten(InvalidOptions)` while the region is claimed for write
     /// combining ([`Self::combining`]), `Poisoned`.
     pub fn resume_at(&self, offset: u64) -> Result<u64, Error> {
-        if self.store.inner.read_only || self.state.is_read_only() {
-            return Err(Error::NotWritten {
-                cause: NotWrittenCause::ReadOnly,
-                ctx: ctx(&self.state),
-            });
-        }
-        // A poison landing after this check is harmless: a failed append
-        // leaves the prefix below the tail (refused below), a failed flush
-        // leaves the durable point below it (not raised).
-        if let Some(first) = self.store.inner.domain.poisoned() {
-            return Err(Error::Poisoned { first });
-        }
+        self.may_resume()?;
         let _pass = self.pass()?;
         let at = self
             .frontier()?
@@ -630,13 +622,42 @@ where
         Ok(at)
     }
 
-    /// Where the next append will start.
+    /// Whether the append position may be set at all: refused read-only and
+    /// on a poisoned store, as [`Self::resume_at`] says.
+    pub(crate) fn may_resume(&self) -> Result<(), Error> {
+        if self.store.inner.read_only || self.state.is_read_only() {
+            return Err(Error::NotWritten {
+                cause: NotWrittenCause::ReadOnly,
+                ctx: ctx(&self.state),
+            });
+        }
+        // A poison landing after this check is harmless: a failed append
+        // leaves the prefix below the tail (refused below), a failed flush
+        // leaves the durable point below it (not raised).
+        if let Some(first) = self.store.inner.domain.poisoned() {
+            return Err(Error::Poisoned { first });
+        }
+        Ok(())
+    }
+
+    /// The append frontier, once the append position is known and while this
+    /// handle's region is the one on disk.
+    fn known_frontier(&self) -> Option<&crate::frontier::AppendFrontier> {
+        let known =
+            self.state.positioned.load(Ordering::Acquire) && self.state.gate.check().is_ok();
+        self.state.frontier.as_ref().filter(|_| known)
+    }
+
+    /// Where the next append will start. `None`: not known. A reopened
+    /// region does not know where its data ends until [`Self::resume_at`]
+    /// says so, and on a read-only open it never does: scan it to find the
+    /// end. An empty region whose position is known says `Some(0)`. Nor is
+    /// it known through a handle from before a recycle or a release (take a
+    /// new one), nor while either is under way, one then refused included.
     #[must_use]
-    pub fn tail(&self) -> u64 {
-        self.state
-            .frontier
-            .as_ref()
-            .map_or(0, crate::frontier::AppendFrontier::tail)
+    pub fn tail(&self) -> Option<u64> {
+        self.known_frontier()
+            .map(crate::frontier::AppendFrontier::tail)
     }
 
     /// The bytes of `range` (region offsets, any start and end) as a
@@ -647,7 +668,7 @@ where
     ///
     /// # Errors
     ///
-    /// `NotWritten`: `OutOfBounds` (`range` reversed or past [`Self::len`]),
+    /// `NotWritten`: `OutOfBounds` (`range` reversed or past [`Self::size`]),
     /// `NotPositioned` (after a reopen, before `resume_at`: so never on a
     /// read-only open, which refuses `resume_at`; scan it instead),
     /// `StaleGeneration` or `NotReady` (recycled or released),
@@ -699,8 +720,14 @@ where
                 crate::io::ctx_range(&self.state, range.start, range.end),
             ));
         }
+        crate::test_hook::step(crate::test_hook::Step::StreamRange);
         // The durable prefix as of the call (R5.5).
-        let end = range.end.min(self.durable_through());
+        let durable = self
+            .state
+            .frontier
+            .as_ref()
+            .map_or(0, crate::frontier::AppendFrontier::durable);
+        let end = range.end.min(durable);
         let start = range.start.min(end);
         Ok(crate::StreamRange::new(
             &self.store,
@@ -709,18 +736,18 @@ where
         ))
     }
 
-    /// Every byte before this offset is durable.
+    /// Every byte before this offset is durable. `None`: not known, as for
+    /// [`Self::tail`].
     #[must_use]
-    pub fn durable_through(&self) -> u64 {
-        self.state
-            .frontier
-            .as_ref()
-            .map_or(0, crate::frontier::AppendFrontier::durable)
+    pub fn durable_through(&self) -> Option<u64> {
+        self.known_frontier()
+            .map(crate::frontier::AppendFrontier::durable)
     }
 
-    /// Data-area size in bytes.
+    /// The size of the data area in bytes, as provisioned or grown: not how
+    /// much was written.
     #[must_use]
-    pub fn len(&self) -> u64 {
+    pub fn size(&self) -> u64 {
         self.state.map.len()
     }
 
@@ -756,12 +783,6 @@ where
     pub fn grow(&self, new_size: u64) -> Result<u64, Error> {
         let _pass = self.pass()?;
         self.store.grow_region2(&self.state, new_size)
-    }
-
-    /// Whether the data area is empty (never for a provisioned region).
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.state.map.len() == 0
     }
 
     /// Block size: appends are padded to it and reads must be aligned to it.
@@ -1065,7 +1086,7 @@ where
     ///
     /// # Errors
     ///
-    /// `NotWritten`: `OutOfBounds` (`range` reversed or past [`Self::len`]),
+    /// `NotWritten`: `OutOfBounds` (`range` reversed or past [`Self::size`]),
     /// `StaleGeneration` or `NotReady` (recycled or released),
     /// `PoolExhausted` (too few buffers free under the pool's background
     /// cap), `InvalidOptions`; `Io` if its queue could not be made.
@@ -1117,9 +1138,10 @@ where
         self.store.inner.layout.block()
     }
 
-    /// Data-area size in bytes.
+    /// The size of the data area in bytes, as provisioned or grown: not how
+    /// much was written.
     #[must_use]
-    pub fn len(&self) -> u64 {
+    pub fn size(&self) -> u64 {
         self.state.map.len()
     }
 
@@ -1155,12 +1177,6 @@ where
     pub fn grow(&self, new_size: u64) -> Result<u64, Error> {
         let _pass = self.pass()?;
         self.store.grow_region2(&self.state, new_size)
-    }
-
-    /// Whether the data area is empty (never for a provisioned region).
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.state.map.len() == 0
     }
 }
 

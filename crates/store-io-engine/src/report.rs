@@ -69,6 +69,8 @@ impl core::fmt::Display for StoreReport {
         writeln!(f, "format           {}", self.format)?;
         if self.format == store_io_format::slot::FORMAT_2 {
             write!(f, "{}", self.metadata)?;
+        } else if self.metadata.retried_reads > 0 {
+            writeln!(f, "retried reads    {}", self.metadata.retried_reads)?;
         }
         write!(
             f,
@@ -86,7 +88,7 @@ impl core::fmt::Display for StoreReport {
 ///
 /// Such a region is never used as ready and its name stays reserved; a lookup
 /// returns [`Error::Corruption`](store_io_core::error::Error::Corruption) naming the region, never `NotFound`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Unavailable {
     /// The container is shorter than the region's extent.
@@ -298,6 +300,73 @@ pub struct RegionEntry {
     pub name: String,
     /// What it is for, and so which lookup opens it.
     pub kind: RegionKind,
+}
+
+/// Where an entry of the region table is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EntryAt {
+    /// The table page.
+    pub page: u32,
+    /// The entry's number on it, from 0.
+    pub seq: u32,
+}
+
+impl EntryAt {
+    pub(crate) const fn new(page: u32, seq: u32) -> Self {
+        Self { page, seq }
+    }
+}
+
+/// An extent a region's header lists that is not part of the region.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExtraExtent {
+    /// The region.
+    pub region: RegionId,
+    /// Its first byte in the container.
+    pub offset: u64,
+    /// Its bytes.
+    pub len: u64,
+}
+
+/// A table page whose newest copy is damaged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StalePage {
+    /// The page.
+    pub page: u32,
+    /// Every region header on it agrees with its entry.
+    pub headers_agree: bool,
+}
+
+/// Why a store opened for writing takes no writes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ReadOnlyReason {
+    /// The volume record is damaged and a table page holds a damaged copy.
+    DamagedMetadata,
+    /// The metadata carries a feature this version may read but not write.
+    NewerFeature,
+    /// An append region uses 512-byte blocks, which this version reads but
+    /// does not write.
+    SmallBlocks,
+}
+
+impl core::fmt::Display for ReadOnlyReason {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::DamagedMetadata => {
+                "the volume record is damaged and a table page holds a damaged copy"
+            }
+            Self::NewerFeature => {
+                "the metadata carries a feature this version may read but not write"
+            }
+            Self::SmallBlocks => {
+                "an append region uses 512-byte blocks, which this version reads but does not write"
+            }
+        })
+    }
 }
 
 /// A region the region table names that could not be opened (D-090).

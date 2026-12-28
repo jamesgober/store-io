@@ -218,6 +218,8 @@ Exit criteria:
 
 Everything in [`dev/TODO.md`](./TODO.md) that needs hardware: power-cut rig (the test machine, a relay cutting the drive's own power, a second machine as controller; at least 500 cycles per device class, 3,000 per certified model and firmware), power-safe reference measurements, bare-metal Linux kernel matrix, macOS measurements per model.
 
+**0.9.0 released 2026-12-28** (`docs/release/v0.9.0.md`): the last breaking changes planned before 1.0, only store-io's own list makes a receipt `Certified` (empty until a drive has passed), `AppendRegion::recover`, a replace cut short on Windows finished, and the crash replay on NTFS. No drive's power has been cut yet: that, and the criteria below, remain.
+
 Exit criteria:
 - [ ] Rig logs published with the release.
 - [ ] The power-safe gates measured on a power-loss-protected drive.

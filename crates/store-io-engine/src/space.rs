@@ -28,7 +28,7 @@ use crate::region::{AppendRegion, PageRegion, Slot};
 use crate::store::{Meta, Store, lock_meta};
 
 /// Usage of one tag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct TagSpace {
     /// The tag.
@@ -201,6 +201,7 @@ pub(crate) fn no_space(tag: u32) -> Error {
 /// Space set aside for provisioning under one tag. Regions provisioned from
 /// it can never fail for lack of space; whatever is left when it is dropped
 /// returns to the free pool.
+#[must_use = "dropping it gives the space back"]
 pub struct Reservation<P: Platform>
 where
     P::Queue: Send,
@@ -400,7 +401,7 @@ where
     /// `NoSpace { tag }` if the cap or the file system is exceeded (nothing
     /// changes and nothing is poisoned); `NotWritten(ReadOnly)`; `Poisoned`;
     /// `Io` for other allocation failures.
-    pub fn reserve(&self, bytes: u64, tag: u32) -> Result<Reservation<P>, Error> {
+    pub fn reserve_for(&self, tag: u32, bytes: u64) -> Result<Reservation<P>, Error> {
         self.ready()?;
         let inner = &self.inner;
         if inner.frozen.load(std::sync::atomic::Ordering::Acquire) {
@@ -536,7 +537,7 @@ mod tests {
         let acct = lock_acct(&s.inner.acct);
         let worker = {
             let s = s.clone();
-            std::thread::spawn(move || drop(s.reserve(4096, 1)))
+            std::thread::spawn(move || drop(s.reserve_for(1, 4096)))
         };
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut meta_taken = false;

@@ -116,7 +116,7 @@ fn test_growth_after_the_last_extent_is_one_run() {
     let pages = s.page_region("p").unwrap();
     let allocations = p.with_world(|w| w.range_allocations());
     assert_eq!(pages.grow(NEW).unwrap(), NEW);
-    assert_eq!((pages.len(), pages.capacity()), (NEW, CAP + EXT));
+    assert_eq!((pages.size(), pages.capacity()), (NEW, CAP + EXT));
     assert_eq!(p.with_world(|w| w.range_allocations()), allocations + 1);
     let f = found(&p, "p");
     let d = f.data_offset;
@@ -134,7 +134,7 @@ fn test_growth_after_the_last_extent_is_one_run() {
     drop((pages, s));
     let s = store(&p);
     let pages = s.page_region("p").unwrap();
-    assert_eq!((pages.len(), pages.capacity()), (NEW, CAP + EXT));
+    assert_eq!((pages.size(), pages.capacity()), (NEW, CAP + EXT));
     assert!(s.report().metadata.extra_extents.is_empty());
     pages.read(pages.pos(CAP - B).unwrap(), &mut out).unwrap();
     assert_eq!(out, [2u8; 2 * B as usize]);
@@ -239,7 +239,7 @@ fn test_growth_into_a_hole_before_the_region() {
     audit(&p);
     drop((pages, s));
     let s = store(&p);
-    assert_eq!(s.page_region("p").unwrap().len(), NEW);
+    assert_eq!(s.page_region("p").unwrap().size(), NEW);
 }
 
 /// Appends run on past the old capacity, across the new run.
@@ -301,7 +301,7 @@ fn test_a_power_failure_at_any_point_of_a_growth() {
             let pages = s.page_region("p").unwrap();
             let f = found(&p, "p");
             let extra = s.report().metadata.extra_extents.clone();
-            match pages.len() {
+            match pages.size() {
                 CAP => {
                     assert_eq!((f.capacity, f.extents.len()), (CAP, 1), "{step}");
                     assert_eq!(s.space().regions, regions, "{step}: space");
@@ -310,8 +310,8 @@ fn test_a_power_failure_at_any_point_of_a_growth() {
                         seen[0] = true;
                     } else {
                         assert_eq!(extra.len(), 1, "{step}");
-                        assert_eq!(extra[0].0.get(), f.id, "{step}");
-                        assert_eq!(Some(extra[0].1), f.extra, "{step}");
+                        assert_eq!(extra[0].region.get(), f.id, "{step}");
+                        assert_eq!(Some((extra[0].offset, extra[0].len)), f.extra, "{step}");
                         seen[1] = true;
                     }
                     // A growth again works and commits.
@@ -354,7 +354,7 @@ fn ahead(seed: u64) -> (SimPlatform, Store<SimPlatform>) {
         p.with_world(|w| w.faults_mut().fail_submit = None);
         let f = found(&p, "p");
         let listed = header_of(&p, f.id, f.header_at).unwrap().extents.len();
-        if failed && listed == 2 && pages.len() == CAP && s.poisoned().is_none() {
+        if failed && listed == 2 && pages.size() == CAP && s.poisoned().is_none() {
             drop(pages);
             return (p, s);
         }
@@ -375,14 +375,16 @@ fn test_an_extra_extent_on_a_stale_page_stays_allocated() {
     let f = found(&p, "p");
     let extra = header_of(&p, f.id, f.header_at).unwrap().extents[1];
     assert_eq!(s.report().metadata.extra_extents.len(), 1);
-    assert_eq!(s.report().metadata.extra_extents[0].1, extra);
+    let e = &s.report().metadata.extra_extents[0];
+    assert_eq!((e.offset, e.len), extra);
     let free = s.space().released;
     drop(s);
     format2_util::craft::tear_newer_copy_of(&p, 0);
     format2_util::craft::tear_newer_copy_of(&p, 1);
     let s = store(&p);
     assert!(s.report().metadata.frozen);
-    assert_eq!(s.report().metadata.extra_extents[0].1, extra);
+    let e = &s.report().metadata.extra_extents[0];
+    assert_eq!((e.offset, e.len), extra);
     assert_eq!(s.space().released, free - extra.1, "the extent allocated");
     let pages = s.page_region("p").unwrap();
     let e = pages.grow(NEW).unwrap_err();
@@ -480,7 +482,7 @@ fn test_each_write_and_flush_failing_in_turn() {
                     "flush {flush} k {k}: {e:?}"
                 );
                 assert!(s.poisoned().is_some());
-                assert_eq!((pages.len(), pages.capacity()), (CAP, CAP));
+                assert_eq!((pages.size(), pages.capacity()), (CAP, CAP));
             }
             drop((pages, s));
             p.with_world(|w| {
@@ -488,7 +490,7 @@ fn test_each_write_and_flush_failing_in_turn() {
                 w.crash(&CrashMode::LoseAll);
             });
             let s = store(&p);
-            let len = s.page_region("p").unwrap().len();
+            let len = s.page_region("p").unwrap().size();
             assert!(len == CAP || len == NEW, "flush {flush} k {k}: {len}");
             audit_allowing_extra(&p);
             if done {
@@ -568,7 +570,7 @@ fn test_a_refused_growth_changes_nothing() {
         let e = pages.grow(NEW).unwrap_err();
         assert!(want(&e), "{what}: {e:?}");
         assert!(s.poisoned().is_none(), "{what}");
-        assert_eq!((pages.len(), pages.capacity()), (CAP, CAP), "{what}");
+        assert_eq!((pages.size(), pages.capacity()), (CAP, CAP), "{what}");
         let mut now = s.space();
         // The container may have grown: all of that is free; nothing in it
         // changed hands.
@@ -632,14 +634,14 @@ fn test_capped_full_and_frozen_regions_refuse_before_any_write() {
     ] {
         let s = store(&p);
         let pages = s.page_region("p").unwrap();
-        let len = pages.len();
+        let len = pages.size();
         let writes = p.with_world(|w| w.writes());
         match want {
             Some(tag) => {
                 let e = pages.grow(len + B).unwrap_err();
                 assert!(is_no_space(&e, tag), "{what}: {e:?}");
                 assert_eq!(p.with_world(|w| w.writes()), writes, "{what}");
-                assert_eq!(pages.len(), len, "{what}");
+                assert_eq!(pages.size(), len, "{what}");
             }
             None => {
                 assert_eq!(pages.grow(len + B).unwrap(), len + B, "{what}");
@@ -726,11 +728,11 @@ fn test_recycle_after_a_growth() {
     let h = header_of(&p, f.id, f.header_at).unwrap();
     assert_eq!((h.header.region_generation, h.slot_generation), (2, 3));
     assert_eq!(h.extents, f.extents);
-    assert_eq!((pages.len(), pages.capacity()), (NEW, CAP + EXT));
+    assert_eq!((pages.size(), pages.capacity()), (NEW, CAP + EXT));
     drop((pages, s));
     let s = store(&p);
     let pages = s.page_region("p").unwrap();
-    assert_eq!((pages.len(), pages.generation().get()), (NEW, 2));
+    assert_eq!((pages.size(), pages.generation().get()), (NEW, 2));
     audit(&p);
 }
 
@@ -787,6 +789,6 @@ fn test_growth_to_four_billion_blocks_is_refused() {
         ),
         "{r:?}"
     );
-    assert_eq!(pages.len(), CAP);
+    assert_eq!(pages.size(), CAP);
     assert_eq!(p.with_world(|w| w.writes()), writes, "a write was made");
 }

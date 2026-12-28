@@ -69,6 +69,7 @@ mod provision2;
 mod qos;
 pub(crate) mod queue_core;
 pub mod receipt;
+mod recover;
 mod region;
 mod regionmap;
 mod repair;
@@ -107,15 +108,15 @@ mod v2;
 
 pub use batch::{AppendBatch, PageBatch};
 pub use check::{
-    CheckLimit, CheckOptions, CopyAttribute, CopyCheck, CopyDoubt, CopyProblem, CopySide,
-    check_copy,
+    CheckLimit, CopyAttribute, CopyCheck, CopyDoubt, CopyProblem, CopySide, VerifyOptions,
+    verify_copy,
 };
 pub use combine::{CombiningRegion, Packed};
 pub use completion::{SubmitterConfig, WriteMode};
 pub use copy::{
     COPY_LOCK, COPY_UNPROVED, COPYING, CopyOptions, CopyReport, ShareBlocks, copy_store,
 };
-pub use directory::{BatchError, Directory, DirectoryOptions};
+pub use directory::{BatchError, Directory, DirectoryOptions, DirectoryReceipt};
 pub use domain::DomainStats;
 pub use export::{
     ExportError, ExportHeader, ExportOptions, ExportReport, ExportSink, ImportSource, RegionInfo,
@@ -125,13 +126,13 @@ pub use file_sink::{FileSink, FileSinkOptions, REGIONS_INFO, file_sink};
 pub use file_source::{FileSource, FileSourceOptions, file_source};
 pub use flusher::SubmitterWaker;
 pub use import::{ImportError, ImportOptions, ImportReport, import};
-pub use multi::{MAX_SET_STORES, SetStats, StoreSet};
+pub use multi::{Each, MAX_SET_STORES, SetStats, StoreSet};
 pub use numa::{NodePlacement, NumaPolicy, NumaReport};
 pub use options::{RegionOptions, ShadowOptions};
 pub use qos::{CommitHold, QosReport};
-pub use receipt::{DurableReceipt, RegionPos, WriteTicket};
+pub use receipt::{BatchOffset, DurableReceipt, RegionPos, WriteTicket};
 pub use region::{AppendRegion, PageRegion, Slot};
-pub use report::{RegionEntry, VerifiedUpTo};
+pub use report::{EntryAt, ExtraExtent, ReadOnlyReason, RegionEntry, StalePage, VerifiedUpTo};
 pub use scan::{ScanItem, ScanOptions, ScanSummary};
 pub use shadow_region::{ShadowRegion, ShadowSnapshot};
 pub use shadow_txn::{ShadowCommit, ShadowTransaction};
@@ -147,5 +148,5 @@ pub use store_io_format::stamp::Losses as CopyLosses;
 pub use store_sink::{StoreSink, StoreSinkOptions, store_sink};
 pub use stream::{Chunk, ReadStream, StreamOptions, StreamRange};
 pub use submitter::{MAX_DEPTH, Submitter};
-pub use swap::{SWAP_LOCK, SwapOptions, SwapReport, swap_into};
+pub use swap::{SWAP_LOCK, SWAPPING, SwapOptions, SwapReport, swap_into};
 pub use unshare::UnshareReport;

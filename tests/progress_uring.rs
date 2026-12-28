@@ -166,7 +166,7 @@ fn fill(s: &Store) {
 /// `s` holds what [`fill`] wrote.
 fn check(s: &Store) {
     let log = s.append_region("log").unwrap();
-    assert_eq!(log.len(), LOG);
+    assert_eq!(log.size(), LOG);
     let mut back = vec![0u8; MIB as usize];
     for at in (0..LOG).step_by(MIB as usize) {
         assert_eq!(log.read(at, &mut back).unwrap(), MIB as usize);

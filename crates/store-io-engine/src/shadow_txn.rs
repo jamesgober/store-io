@@ -57,7 +57,7 @@ use crate::store::{LiveRegion, durable_write_fated};
 
 /// What a commit made durable: the version it committed and its receipt
 /// (a dependent write may name it).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ShadowCommit {
     /// The version committed: the region's root used from now on.
@@ -109,6 +109,7 @@ where
 /// One transaction on a shadow region: logical pages written copy-on-write,
 /// committed together as one new version ([`Self::commit`]), or given up
 /// when dropped uncommitted.
+#[must_use = "dropping it gives up its writes"]
 pub struct ShadowTransaction<P: Platform>
 where
     P::Queue: Send,
@@ -309,7 +310,7 @@ where
         let got = match r.gate.enter() {
             Ok(_pass) => self
                 .base
-                .read_physical(e.physical, out, span)
+                .read_physical(e.physical, out, span.clone())
                 .and_then(|()| {
                     if crc32c(out) == e.crc32c {
                         Ok(())
@@ -521,7 +522,7 @@ where
                 .ok_or_else(|| corrupt(r))?;
             let span = self.base.span(u64::from(m) * u64::from(e), u64::from(e));
             let old = if named.written() {
-                self.base.tree_entries(Level::Map, m, named, span)?
+                self.base.tree_entries(Level::Map, m, named, span.clone())?
             } else {
                 unwritten(count)
             };

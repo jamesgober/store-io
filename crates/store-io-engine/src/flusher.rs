@@ -475,7 +475,7 @@ where
         let first = FirstCause::new(Some(Op::FlushData), None);
         if let Some(inner) = self.store.upgrade() {
             let store = Store { inner };
-            store.inner.domain.poison(first);
+            store.inner.domain.poison(first.clone());
             store.wake_frontiers();
         }
         let late = {
@@ -484,7 +484,12 @@ where
             std::mem::take(&mut st.requests)
         };
         for r in self.batch.drain(..).chain(late) {
-            r.answer.post(r.tag, Err(Error::Poisoned { first }));
+            r.answer.post(
+                r.tag,
+                Err(Error::Poisoned {
+                    first: first.clone(),
+                }),
+            );
             r.answer.signal();
         }
         for r in self.sent.drain(..) {

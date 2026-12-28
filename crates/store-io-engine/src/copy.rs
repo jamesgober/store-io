@@ -183,6 +183,10 @@ pub struct CopyReport {
     /// commit handed its space to a region it created). The source held
     /// each read-only; the copy's is writable.
     pub superseded: Vec<String>,
+    /// The slots, by name, whose object may be older than the last one
+    /// committed in the source ([`Slot::may_be_older`](crate::Slot::may_be_older)).
+    /// The copy's slot does not say so again: its object is a new commit.
+    pub maybe_older: Vec<String>,
     /// The source stamp written beside the copy: which copy this reports,
     /// for [`swap_into`](crate::swap_into)'s `expect`.
     pub(crate) stamp: SourceStamp,
@@ -193,7 +197,7 @@ impl CopyReport {
     /// it (each count saturated at `u32::MAX`): all zero for a whole copy.
     #[must_use]
     pub fn losses(&self) -> Losses {
-        self.stamp.losses
+        self.stamp.losses.clone()
     }
 }
 
@@ -274,6 +278,8 @@ pub(crate) struct HeaderFacts {
     pub(crate) fill_key: [u8; 16],
     pub(crate) capped: bool,
     pub(crate) object: Option<Vec<u8>>,
+    /// The slot's object may be older than the last one committed.
+    pub(crate) maybe_older: bool,
     pub(crate) shadow: Option<ShadowFacts>,
 }
 
@@ -297,6 +303,7 @@ pub(crate) struct CopyPlan {
     pub(crate) stale_pages: Vec<u32>,
     pub(crate) verified_up_to: Vec<crate::report::VerifiedUpTo>,
     pub(crate) superseded: Vec<String>,
+    pub(crate) maybe_older: Vec<String>,
     pub(crate) block: u64,
     pub(crate) source_format: u16,
 }
@@ -656,7 +663,7 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// `AlreadyExists` never says a copy is in place: a container file of any
 /// kind gives it, another store's or one another process is deleting
 /// (Windows) included. Do not delete that file; copy into another, empty
-/// directory. After an `Ok`, ask [`check_copy`](crate::check_copy), and
+/// directory. After an `Ok`, ask [`verify_copy`](crate::verify_copy), and
 /// only then remove the source: `docs/GUIDE.md`, section 14. (To swap the
 /// copy into the source's place instead, never open it for writing: such a
 /// copy is refused.)
@@ -683,6 +690,7 @@ where
         stale_pages,
         verified_up_to,
         superseded,
+        maybe_older,
         block,
         source_format,
     } = plan;
@@ -777,6 +785,7 @@ where
         stale_pages,
         verified_up_to,
         superseded,
+        maybe_older,
         stamp,
     })
 }
@@ -924,8 +933,8 @@ where
         for piece in out.chunks_mut(chunk) {
             let c = crate::io::ctx_range(r, at, at + piece.len() as u64);
             let buf = match pace {
-                Some(_) => self.take_capped(piece.len(), c)?,
-                None => self.take(piece.len(), c)?,
+                Some(_) => self.take_capped(piece.len(), c.clone())?,
+                None => self.take(piece.len(), c.clone())?,
             };
             let op = IoOp::Read {
                 file: &self.inner.file,
@@ -1006,8 +1015,13 @@ where
         let header = r
             .header
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Under the header lock: what is said of this object. (Another
+        // region's header holds none: what a recycle or growth cut short
+        // left there is the open's to report.)
+        let maybe_older =
+            r.kind == RegionKind::Slot && r.maybe_older.load(std::sync::atomic::Ordering::Acquire);
+        let header = header.clone();
         if r.gate.live().is_err() {
             return Err(refused(NotWrittenCause::StaleGeneration, Some(r.id)));
         }
@@ -1030,7 +1044,7 @@ where
             (m.fill, m.fill_key, false)
         };
         let object = if r.kind == RegionKind::Slot {
-            committed_object(&header, &inner.layout)
+            committed_object(&header, &inner.layout, crate::io::ctx(r))?
         } else {
             None
         };
@@ -1039,6 +1053,7 @@ where
             fill_key,
             capped,
             object,
+            maybe_older,
             shadow: None,
         })
     }
@@ -1075,6 +1090,7 @@ where
             fill_key: st.fill_key,
             capped: false,
             object: None,
+            maybe_older: false,
             shadow: Some(ShadowFacts {
                 geometry: st.geometry,
                 root: now.root_used().to_vec(),
@@ -1290,7 +1306,7 @@ where
                 .metadata
                 .invalid_entries
                 .iter()
-                .map(|&(p, s)| (u64::from(p) << 32) | u64::from(s))
+                .map(|e| (u64::from(e.page) << 32) | u64::from(e.seq))
                 .find(|&id| still(id))
             {
                 return Err(refused(
@@ -1304,12 +1320,16 @@ where
         }
         let mut facts = Vec::with_capacity(held.len());
         let (mut verified_up_to, mut superseded) = (Vec::new(), Vec::new());
+        let mut maybe_older = Vec::new();
         for (r, h) in held.iter().zip(headers) {
             if h.object
                 .as_ref()
                 .is_some_and(|o| o.len() > max_object(log2))
             {
                 return Err(refused(NotWrittenCause::TooLarge, Some(r.id)));
+            }
+            if h.maybe_older {
+                maybe_older.push(r.name.as_str().to_owned());
             }
             let f = self.facts_for_copy(&meta, r, &all, h)?;
             if let Some((_, recorded)) = &f.full {
@@ -1331,6 +1351,7 @@ where
             stale_pages,
             verified_up_to,
             superseded,
+            maybe_older,
             block,
             source_format: report.format,
         })
@@ -1664,6 +1685,7 @@ mod tests {
             stale_pages: Vec::new(),
             verified_up_to: Vec::new(),
             superseded: Vec::new(),
+            maybe_older: Vec::new(),
             block: 4096,
             source_format: store_io_format::slot::FORMAT_2,
         };

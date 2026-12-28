@@ -76,11 +76,11 @@ where
             .payload
             .as_ref()
             .and_then(|p| p.get(..REGION_META_LEN))
-            .ok_or_else(|| metadata(c))?;
-        let mut rm = RegionMeta::decode(meta_bytes).map_err(|_| metadata(c))?;
+            .ok_or_else(|| metadata(c.clone()))?;
+        let mut rm = RegionMeta::decode(meta_bytes).map_err(|_| metadata(c.clone()))?;
         rm.state = state;
         let mut payload = [0u8; REGION_META_LEN];
-        let _len = rm.encode(&mut payload).map_err(|_| metadata(c))?;
+        let _len = rm.encode(&mut payload).map_err(|_| metadata(c.clone()))?;
         let next = plan_next(&header, &payload, inner.owner_generation)?;
         // Converted before the write, so nothing can fail after it.
         let generation = Generation::from_raw(next.generation).ok_or_else(|| metadata(c))?;
@@ -190,6 +190,7 @@ where
             map: r.map.clone(),
             header_at: r.header_at,
             header: std::sync::Mutex::new(header),
+            maybe_older: std::sync::atomic::AtomicBool::new(false),
             frontier: (r.kind == RegionKind::Append).then(|| {
                 AppendFrontier::new(
                     0,
@@ -272,10 +273,17 @@ where
         //    on the device (the store not poisoned) leaves the data in
         //    place, as format 2 does; one that failed after submission has
         //    poisoned the store, and fails the call.
+        crate::test_hook::step(crate::test_hook::Step::ReleaseCommitted);
         match self.rewrite_header(r, RegionState::Released) {
             Ok(_) => {}
-            Err(_) if inner.domain.poisoned().is_none() => return Ok(()),
-            Err(e) => return Err(e),
+            // Refused because another call's failure poisoned the store is
+            // no plain refusal: the release stands.
+            Err(e) => {
+                return match inner.domain.poisoned() {
+                    None => Ok(()),
+                    first => Err(crate::store::in_doubt(e, first)),
+                };
+            }
         }
         // 3. The data area. The metadata lock is released on return.
         self.release_extents(r.map.extents(), c)
@@ -429,7 +437,7 @@ mod tests {
         let ctx = store_io_core::error::ErrorContext::default();
         let before = p.with_world(|w| w.releases());
         p.with_world(|w| w.faults_mut().fail_release = Some((before + 1, 5)));
-        let r = s.release_extents(extents, ctx);
+        let r = s.release_extents(extents, ctx.clone());
         assert!(
             matches!(r, Err(Error::Io { op: Op::Release, raw, .. }) if raw.code == 5),
             "{r:?}"

@@ -124,7 +124,7 @@ pub struct ByteRange {
 }
 
 /// Where an error happened. The volume is the store the call was made on.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ErrorContext {
     /// The region.
@@ -195,7 +195,8 @@ pub enum NotWrittenCause {
     /// written.
     Interrupted,
     /// The append region was reopened and its append position is not known
-    /// yet: call `resume_at` with the end of your valid data first.
+    /// yet: call `recover`, or `resume_at` with the end of your valid data,
+    /// first.
     NotPositioned,
     /// Two writes in one batch overlap.
     Overlap,
@@ -225,6 +226,20 @@ pub enum NotWrittenCause {
     /// renamed away), or a copy was moved away without its stamp. Nothing
     /// was written. Finish the swap, or remove the stamp.
     SwapPending,
+    /// The two stores of a check were given the wrong way round: the first
+    /// carries the stamp of a copy, and it was made from the second. Give
+    /// where the copy was made from first and the copy second, the order
+    /// `copy_store` had. Nothing was compared.
+    WrongWayRound,
+    /// There is no store here because a crash cut a swap into this place
+    /// short, between the two steps in which NTFS renames over a file. The
+    /// new store is whole, in the copy's directory: run the swap again
+    /// (`swap_into(copy, store)`), which finishes it. `swap_into` answers it
+    /// for another copy, or another copy's report, than the one that swap
+    /// was of. Nothing was opened, created or moved. The copy is the only store there is now: do not remove it.
+    /// To leave it where it is and give this place up, delete the file
+    /// `store.sio.swapping` here.
+    SwapUnfinished,
     /// A swap's source changed since its copy was made (a writer opened
     /// it, another file is under its name; or its other volume slot is
     /// damaged, which could hide a writer), or its copy since it was
@@ -287,7 +302,7 @@ impl fmt::Display for NotWrittenCause {
             Self::Interrupted => {
                 "interrupted before any I/O was issued, or a read's bytes never came back"
             }
-            Self::NotPositioned => "append position unknown after reopen; call resume_at first",
+            Self::NotPositioned => "append position unknown after reopen; call recover or resume_at first",
             Self::Overlap => "two writes in one batch overlap",
             Self::ForeignBuffer => "the buffer is not from this store's pool",
             Self::Frozen => "allocation is frozen: a table page is stale or lost",
@@ -295,6 +310,12 @@ impl fmt::Display for NotWrittenCause {
             Self::NotPrefix => "a dependency on an append region is not a durable prefix",
             Self::SameDevice => "two copies are not on devices known to be distinct",
             Self::Paced => "background work paced while commits are active: reap and retry",
+            Self::WrongWayRound => {
+                "the two stores are the wrong way round: the first is a copy made from the second (give the store it was made from first, then the copy)"
+            }
+            Self::SwapUnfinished => {
+                "a crash cut a swap into this place short: run the swap again with the same copy to finish it (that copy is the only store now: keep it)"
+            }
             Self::SourceChanged => {
                 "the source or its copy changed since the copy was made: remove the copy and its stamp, and copy again"
             }
@@ -317,7 +338,7 @@ impl fmt::Display for NotWrittenCause {
 }
 
 /// What the domain was poisoned by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FirstCause {
     /// The failed operation (or the caller's explicit poison).
@@ -385,6 +406,8 @@ pub enum Named {
     Region,
     /// A small-object slot with the given name.
     Slot,
+    /// A file of a `Directory` with the given name.
+    File,
 }
 
 /// What ran out: a space-accounting tag (tenant, class), store-io's own
@@ -431,7 +454,9 @@ pub enum Error {
     /// Submitted and failed; the bytes may or may not be durable. The barrier
     /// domain is now poisoned. Reopen and run recovery.
     DurabilityUnknown {
-        /// The failed operation.
+        /// The failed operation: another call's, where its failure overtook
+        /// this one (`FlushData` where that has none, as after
+        /// `Store::poison`).
         op: Op,
         /// The raw error, if the OS returned one (a short transfer has none).
         raw: Option<OsError>,
@@ -439,7 +464,8 @@ pub enum Error {
         ctx: ErrorContext,
     },
     /// The barrier domain failed earlier; no write or barrier will succeed on
-    /// it. Reads still work. Reopen and run recovery.
+    /// it. What a durable append or a barrier had written before stays in
+    /// doubt. Reads still work. Reopen and run recovery.
     Poisoned {
         /// The failure that poisoned the domain.
         first: FirstCause,

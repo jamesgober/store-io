@@ -5,11 +5,15 @@
 # Starts the iSCSI service, adds a disk and formats it: for a CI machine, never
 # for one somebody uses. Refuses to run outside GitHub Actions.
 param(
-    # The workload: store, files, or probe (flush sharing).
-    [Parameter(Mandatory)][ValidateSet('store', 'files', 'probe')][string]$Work,
+    # The workload: store, files, full (a store that never grows, its
+    # neighbours busy), probe (flush sharing), or rename (what a rename over a
+    # file leaves).
+    [Parameter(Mandatory)][ValidateSet('store', 'files', 'full', 'probe', 'rename')][string]$Work,
     # At most this many states of each run of cached writes.
     [int]$Subsets = 16,
-    [int]$Mib = 512
+    [int]$Mib = 512,
+    # Another number, other states; for rename, the half of the ways checked (0 or 1).
+    [int]$Seed = 0
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -70,14 +74,14 @@ try {
 
     $env:STORE_IO_CRASH_DM = $control
     $env:STORE_IO_CRASH_DISK = "$n"
-    if ($Work -eq 'probe') {
+    if ($Work -in 'probe', 'rename') {
         $env:STORE_IO_FLUSH_DM = $control
         $env:STORE_IO_FLUSH_DIR = 'S:\'
-        Phase flush_probe_write
+        Phase $(if ($Work -eq 'probe') { 'flush_probe_write' } else { 'renames::rename_probe_write' })
     } else {
         $env:STORE_IO_CRASH_DIR = 'S:\'
         $env:STORE_IO_CRASH_ACKS = "$w\acks"
-        Phase $(if ($Work -eq 'files') { 'crash_phase_files_write' } else { 'crash_phase_write' })
+        Phase @{ store = 'crash_phase_write'; files = 'crash_phase_files_write'; full = 'crash_phase_full_write' }[$Work]
         if ((Get-Item "$w\acks").Length -eq 0) { throw 'nothing was acknowledged' }
     }
     "workload over after $($clock.Elapsed.TotalSeconds) s; $(Order 'counts')"
@@ -87,18 +91,22 @@ try {
     # A write the initiator split or a flag it dropped would show here.
     Get-Content "$w\trace.txt" | Where-Object { $_ -match '^scsi (..)(..)' } |
         ForEach-Object {
+            $op = $Matches[1]
             $fua = if ($Matches[1] -in '2a', '8a' -and ([Convert]::ToInt32($Matches[2], 16) -band 8)) { ' durable' } else { '' }
-            "$($Matches[1])$fua$(if ($_ -match 'REFUSED .*') { ' ' + $Matches[0] })"
+            # A flush sent while a write had no answer yet does not cover it.
+            $early = if ($Matches[1] -in '35', '91' -and $_ -match 'beside others$') { ' beside others' } else { '' }
+            "$op$fua$early$(if ($_ -match 'REFUSED .*') { ' ' + $Matches[0] })"
         } | Group-Object | Sort-Object Count -Descending |
         Format-Table Count, Name -AutoSize | Out-Host
 
-    if ($Work -eq 'probe') {
+    if ($Work -in 'probe', 'rename') {
         $env:STORE_IO_FLUSH_LOG = "$w\log.img"
         $env:STORE_IO_FLUSH_SIZE = "$($Mib * 1MB)"
         $env:STORE_IO_FLUSH_MNT = 'S:\'
         $env:STORE_IO_FLUSH_WORK = $w
         $env:STORE_IO_FLUSH_FS = 'ntfs'
-        Phase flush_probe_replay
+        $env:STORE_IO_FLUSH_HALF = "$Seed"
+        Phase $(if ($Work -eq 'probe') { 'flush_probe_replay' } else { 'renames::rename_probe_replay' })
     } else {
         $env:STORE_IO_CRASH_LOG = "$w\log.img"
         $env:STORE_IO_CRASH_SIZE = "$($Mib * 1MB)"
@@ -106,6 +114,7 @@ try {
         $env:STORE_IO_CRASH_WORK = $w
         $env:STORE_IO_CRASH_FS = 'ntfs'
         $env:STORE_IO_CRASH_SUBSETS = "$Subsets"
+        $env:STORE_IO_CRASH_SEED = "$Seed"
         Phase crash_phase_replay
         "every state after $($clock.Elapsed.TotalSeconds) s"
         Phase crash_phase_subsets

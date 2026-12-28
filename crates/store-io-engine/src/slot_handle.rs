@@ -73,18 +73,46 @@ where
         }
     }
 
-    /// The current committed object, or `None` if never committed.
+    /// The current committed object, or `None` if none was ever committed.
     ///
-    /// Generation 1 of the slot pair is the provisioning header; commits start
-    /// at generation 2.
-    #[must_use]
-    pub fn read(&self) -> Option<Vec<u8>> {
+    /// **After a crash or damage it may be an older one, or `None` where the
+    /// first commit was lost, and this call does not say so:
+    /// [`Self::may_be_older`] does.** Ask it before you read, where another
+    /// handle may commit meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// `Corruption(Metadata)` if the slot's header does not decode.
+    pub fn read(&self) -> Result<Option<Vec<u8>>, Error> {
+        // Generation 1 of the slot pair is the provisioning header; commits
+        // start at generation 2.
         let h = self
             .state
             .header
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        committed_object(&h, &self.store.inner.layout)
+        committed_object(&h, &self.store.inner.layout, ctx(&self.state))
+    }
+
+    /// Whether a newer object than [`Self::read`] gives may have been
+    /// committed and lost: the slot's other copy is damaged or blank, and
+    /// nothing shows that it was the older one; or a commit through this
+    /// open ended `DurabilityUnknown`. A crash during a commit that gave no
+    /// receipt looks the same as damage to an object that had one, so this
+    /// does not say that anything was lost. To find out, keep a version
+    /// number of your own in the object and compare it with your records (a
+    /// receipt's generation is used again after a lost commit).
+    ///
+    /// False again once a commit replaced the copy, whichever handle made
+    /// it: ask before you read. Two losses it cannot see: a commit whose
+    /// block never reached the medium, the two versions before it still
+    /// whole; and a slot's very first commit whose block reads back as
+    /// zeros, the same as a slot never committed.
+    #[must_use]
+    pub fn may_be_older(&self) -> bool {
+        self.state
+            .maybe_older
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Commits a new version of the object.
@@ -144,8 +172,20 @@ where
             &policy,
             &s.inner.domain,
         )
-        .inspect_err(|_| s.wake_frontiers())?;
+        .inspect_err(|e| {
+            if matches!(e, Error::DurabilityUnknown { .. }) {
+                // The new object may be the one the next open finds.
+                self.state
+                    .maybe_older
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            s.wake_frontiers();
+        })?;
         *header = written;
+        // The commit took the place of the copy in doubt.
+        self.state
+            .maybe_older
+            .store(false, std::sync::atomic::Ordering::Release);
         // A slot has no tickets: its receipt covers the commit alone.
         let mut receipt = s.receipt(&self.state, 0, data.len() as u64, 0, false, flushed);
         if let Some(g) = store_io_core::id::Generation::from_raw(generation) {
@@ -174,8 +214,8 @@ fn format1_payload(header: &PairRead, data: &[u8], c: ErrorContext) -> Result<Ve
         .payload
         .as_ref()
         .and_then(|p| p.get(..REGION_META_LEN))
-        .ok_or_else(|| metadata(c))?;
-    let rm = RegionMeta::decode(meta_bytes).map_err(|_| metadata(c))?;
+        .ok_or_else(|| metadata(c.clone()))?;
+    let rm = RegionMeta::decode(meta_bytes).map_err(|_| metadata(c.clone()))?;
     if rm.state != Lifecycle::Ready {
         return Err(Error::NotWritten {
             cause: NotWrittenCause::NotReady,
@@ -197,9 +237,12 @@ fn format2_payload(
     data: &[u8],
     c: ErrorContext,
 ) -> Result<Vec<u8>, Error> {
-    let bytes = header.payload.as_deref().ok_or_else(|| metadata(c))?;
+    let bytes = header
+        .payload
+        .as_deref()
+        .ok_or_else(|| metadata(c.clone()))?;
     let view = store_io_format::meta2::decode_region_header(bytes, log2_block, u64::MAX)
-        .map_err(|_| metadata(c))?;
+        .map_err(|_| metadata(c.clone()))?;
     if view.header.state != Lifecycle::Ready {
         return Err(Error::NotWritten {
             cause: NotWrittenCause::NotReady,
@@ -207,7 +250,7 @@ fn format2_payload(
         });
     }
     let mut h = view.header;
-    h.object_len = u32::try_from(data.len()).map_err(|_| metadata(c))?;
+    h.object_len = u32::try_from(data.len()).map_err(|_| metadata(c.clone()))?;
     let mut out = vec![0u8; store_io_format::meta2::REGION_HEADER2_LEN + data.len()];
     let n = store_io_format::meta2::encode_region_header(&mut out, &h, &[], data)
         .map_err(|_| metadata(c))?;
@@ -220,22 +263,104 @@ fn format2_payload(
 /// the header's lock, or from a clone of the header (a copy's plan), never
 /// with the metadata lock taken under the header's: release takes them the
 /// other way round.
-pub(crate) fn committed_object(h: &PairRead, l: &crate::layout::Layout) -> Option<Vec<u8>> {
-    let (_, info) = h.report.winner_info()?;
+///
+/// # Errors
+///
+/// `Corruption(Metadata)`, with context `c`, for a header that does not
+/// decode: never taken for a slot without an object.
+pub(crate) fn committed_object(
+    h: &PairRead,
+    l: &crate::layout::Layout,
+    c: ErrorContext,
+) -> Result<Option<Vec<u8>>, Error> {
+    let (_, info) = h.report.winner_info().ok_or_else(|| metadata(c.clone()))?;
     if info.generation <= 1 {
-        return None;
+        return Ok(None);
     }
+    let payload = h.payload.as_deref().ok_or_else(|| metadata(c.clone()))?;
     if l.format == store_io_format::slot::FORMAT_2 {
         // The object follows the header's fixed part, `object_len` long.
         // A slot region lists no extents, so the file length bounds
         // nothing here.
-        let payload = h.payload.as_deref()?;
-        let view =
-            store_io_format::meta2::decode_region_header(payload, l.log2_block, u64::MAX).ok()?;
-        return Some(view.object().to_vec());
+        let view = store_io_format::meta2::decode_region_header(payload, l.log2_block, u64::MAX)
+            .map_err(|_| metadata(c))?;
+        return Ok(Some(view.object().to_vec()));
     }
-    h.payload
-        .as_ref()
-        .and_then(|p| p.get(REGION_META_LEN..))
-        .map(<[u8]>::to_vec)
+    let object = payload.get(REGION_META_LEN..).ok_or_else(|| metadata(c))?;
+    Ok(Some(object.to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::StoreOptions;
+    use std::path::Path;
+    use store_io_format::slot::{FORMAT_1, FORMAT_2};
+    use store_io_sim::{SimConfig, SimPlatform};
+
+    /// A header that does not decode is an error in either format, never a
+    /// slot without an object; a slot never committed is no error.
+    #[test]
+    fn test_a_header_that_does_not_decode_is_an_error() {
+        for format in [FORMAT_1, FORMAT_2] {
+            let p = SimPlatform::new(SimConfig::volatile(9100 + u64::from(format)));
+            let o = StoreOptions::default().with_container_format(format);
+            let s = Store::create(p, Path::new("/s"), o).unwrap();
+            let slot = s.provision_slot("m").unwrap();
+            let l = &s.inner.layout;
+            let read = |h: &PairRead| committed_object(h, l, ctx(&slot.state));
+            let header = || slot.state.header.lock().unwrap().clone();
+            assert_eq!(read(&header()), Ok(None));
+            let _r = slot.commit(b"one").unwrap();
+            assert_eq!(read(&header()), Ok(Some(b"one".to_vec())));
+            let bad = |r| matches!(r, Err(Error::Corruption { ctx, .. }) if ctx.region.is_some());
+            let mut h = header();
+            h.payload = None;
+            assert!(bad(read(&h)), "format {format}: no payload");
+            h.payload = Some(vec![0; 3]);
+            assert!(bad(read(&h)), "format {format}: a payload cut short");
+        }
+    }
+
+    /// The store poisoned by another call while a commit's block is on its
+    /// way: the block may be there, so the commit's fate is unknown and the
+    /// slot may be older. A commit refused after that wrote nothing.
+    #[test]
+    fn test_a_commit_overtaken_by_a_failure_is_in_doubt() {
+        use store_io_core::error::{FirstCause, Op};
+        let p = SimPlatform::new(SimConfig::volatile(9110));
+        let s = Store::create(p.clone(), Path::new("/s"), StoreOptions::default()).unwrap();
+        let (slot, other) = (
+            s.provision_slot("m").unwrap(),
+            s.provision_slot("o").unwrap(),
+        );
+        let _r = slot.commit(b"one").unwrap();
+        let _r = other.commit(b"one").unwrap();
+        let inner = std::sync::Arc::downgrade(&s.inner);
+        let code = store_io_core::error::OsError {
+            code: 5,
+            source: store_io_core::error::OsErrorSource::Errno,
+        };
+        p.with_world(|w| {
+            w.set_submit_probe(Some(std::sync::Arc::new(move || {
+                if let Some(s) = inner.upgrade() {
+                    s.domain
+                        .poison(FirstCause::new(Some(Op::Write), Some(code)));
+                }
+            })));
+        });
+        // The failure's own operation and code.
+        let e = slot.commit(b"two").unwrap_err();
+        assert!(
+            matches!(e, Error::DurabilityUnknown { op: Op::Write, raw, .. } if raw == Some(code)),
+            "{e:?}"
+        );
+        p.with_world(|w| w.set_submit_probe(None));
+        assert_eq!(slot.read(), Ok(Some(b"one".to_vec())));
+        assert!(slot.may_be_older());
+        let e = other.commit(b"two").unwrap_err();
+        assert!(matches!(e, Error::Poisoned { .. }), "{e:?}");
+        assert!(!other.may_be_older());
+    }
 }

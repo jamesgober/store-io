@@ -151,7 +151,7 @@ fn test_metadata_writes_beside_overlapping_flushes() {
     let s = Store::open(p.clone(), Path::new(DIR), opts(4)).unwrap();
     for i in 0..12 {
         let slot = s.slot(&format!("m{i}")).unwrap();
-        assert_eq!(slot.read(), Some(format!("v{i}").into_bytes()));
+        assert_eq!(slot.read().unwrap(), Some(format!("v{i}").into_bytes()));
     }
 }
 

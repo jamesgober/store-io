@@ -16,7 +16,7 @@ use store_io_platform::{IoBuf, Platform};
 
 use crate::io::{Chunks, Placed, ctx, ctx_range, not_written, zero_tail};
 use crate::mapped::Mapped;
-use crate::receipt::{DurableReceipt, RegionPos, WriteTicket};
+use crate::receipt::{BatchOffset, DurableReceipt, RegionPos, WriteTicket};
 use crate::region::{AppendRegion, PageRegion};
 use crate::settle::{Wrote, settle_pumped};
 use crate::store::Store;
@@ -25,8 +25,9 @@ use crate::store::Store;
 ///
 /// Records are packed back to back: record `i` starts where record `i - 1`
 /// ended, and only the end of the whole batch is padded to a block. Each
-/// `append` returns the record's offset within the batch; after a commit,
-/// the record's region offset is the commit position's offset plus that.
+/// `append` returns where the record lies in the batch; after a commit,
+/// [`RegionPos::record`] of the commit's position gives where it lies in
+/// the region.
 ///
 /// A batch reuses its buffer list across commits, so a long-lived batch
 /// makes no allocation after its first commit. Staged bytes live in the
@@ -47,9 +48,10 @@ use crate::store::Store;
 /// let (pos, receipt) = batch.commit()?; // one write, one barrier
 ///
 /// let mut out = [0u8; 16];
-/// wal.read(pos.offset(), &mut out)?;
-/// assert_eq!(&out[a as usize..b as usize], b"first record");
-/// assert_eq!(&out[b as usize..], b"next");
+/// wal.read(pos.offset(), &mut out)?; // a read starts at a block
+/// assert_eq!(&out[a.get() as usize..b.get() as usize], b"first record");
+/// assert_eq!(pos.record(b), pos.offset() + 12);
+/// assert_eq!(&out[12..], b"next");
 /// assert!(receipt.durable_through() >= pos.offset() + 16);
 /// # Ok::<(), store_io_core::error::Error>(())
 /// ```
@@ -119,7 +121,7 @@ where
     ///
     /// `NotWritten(Empty)`, or `NotWritten(PoolExhausted)` (the batch is left
     /// exactly as it was).
-    pub fn append(&mut self, data: &[u8]) -> Result<u64, Error> {
+    pub fn append(&mut self, data: &[u8]) -> Result<BatchOffset, Error> {
         if data.is_empty() {
             return Err(not_written(
                 NotWrittenCause::Empty,
@@ -148,7 +150,7 @@ where
         }
         self.bytes += data.len() as u64;
         self.records += 1;
-        Ok(at)
+        Ok(BatchOffset(at))
     }
 
     /// Adds a record of `len` bytes encoded in place by `fill`, with no copy,
@@ -160,7 +162,11 @@ where
     ///
     /// `NotWritten(Empty)`, `NotWritten(TooLarge)` beyond
     /// [`Self::max_in_place`], or `NotWritten(PoolExhausted)`.
-    pub fn append_with(&mut self, len: usize, fill: impl FnOnce(&mut [u8])) -> Result<u64, Error> {
+    pub fn append_with(
+        &mut self,
+        len: usize,
+        fill: impl FnOnce(&mut [u8]),
+    ) -> Result<BatchOffset, Error> {
         let c = ctx(self.region.state());
         if len == 0 {
             return Err(not_written(NotWrittenCause::Empty, c));
@@ -200,7 +206,7 @@ where
         let at = self.bytes;
         self.bytes += len as u64;
         self.records += 1;
-        Ok(at)
+        Ok(BatchOffset(at))
     }
 
     /// The largest record [`Self::append_with`] accepts: the largest pooled
@@ -348,7 +354,7 @@ where
         let chunk = s.chunk();
         let before = self.writes.len();
         for (i, piece) in data.chunks(chunk).enumerate() {
-            match s.take(piece.len(), c) {
+            match s.take(piece.len(), c.clone()) {
                 Ok(mut buf) => {
                     buf.as_mut_slice().copy_from_slice(piece);
                     self.writes.push((pos.offset + (i * chunk) as u64, buf));

@@ -445,7 +445,7 @@ jobs:
             ${{ runner.temp }}/*/log.img
             ${{ runner.temp }}/*/acks
             ${{ runner.temp }}/*/state-*.img
-            ${{ runner.temp }}/*/subset.img
+            ${{ runner.temp }}/*/subset-*.img
             ${{ runner.temp }}/flush/probe.log
           if-no-files-found: ignore
 

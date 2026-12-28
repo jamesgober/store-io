@@ -87,10 +87,10 @@ fn test_the_native_backend_swaps_a_copy_under_a_reader() {
     let report = copy(&src, &dst, &opts);
     let reader = Store::open_readonly_with(&src, opts.clone()).unwrap();
     // Checked first: a yes that leaves the copy one the swap takes.
-    let c = store_io::check_copy(
-        &dst,
+    let c = store_io::verify_copy(
         &src,
-        store_io::CheckOptions::default().with_store(opts.clone()),
+        &dst,
+        store_io::VerifyOptions::default().with_store(opts.clone()),
     )
     .unwrap();
     assert!(c.is_complete(), "{:?}", c.problems);
@@ -108,7 +108,7 @@ fn test_the_native_backend_swaps_a_copy_under_a_reader() {
     assert_eq!(page(&reader), 0x11, "the reader's old store");
     let s = Store::open_with(&src, opts.clone()).unwrap();
     assert_eq!(page(&s), 0x11);
-    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), [0x11]);
+    assert_eq!(s.slot("manifest").unwrap().read().unwrap().unwrap(), [0x11]);
     let _receipt = s
         .page_region("pages")
         .unwrap()

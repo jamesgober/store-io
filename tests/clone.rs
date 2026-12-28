@@ -116,12 +116,12 @@ fn data(dir: &Path, opts: &StoreOptions, name: &str, kind: RegionKind) -> Vec<u8
     match kind {
         RegionKind::Page => {
             let r = s.page_region(name).unwrap();
-            b = vec![0u8; r.len() as usize];
+            b = vec![0u8; r.size() as usize];
             r.read(r.pos(0).unwrap(), &mut b).unwrap();
         }
         _ => {
             let r = s.append_region(name).unwrap();
-            b = vec![0u8; r.len() as usize];
+            b = vec![0u8; r.size() as usize];
             r.read(0, &mut b).unwrap();
         }
     }
@@ -137,7 +137,10 @@ fn same(from: &Path, to: &Path, opts: &StoreOptions) {
         );
     }
     let s = Store::open_readonly_with(to, opts.clone()).unwrap();
-    assert_eq!(s.slot("manifest").unwrap().read().unwrap(), OBJECT.to_vec());
+    assert_eq!(
+        s.slot("manifest").unwrap().read().unwrap().unwrap(),
+        OBJECT.to_vec()
+    );
 }
 
 fn copy(

@@ -9,13 +9,13 @@ use store_io_platform::{FileName, LinuxTier, Platform};
 use crate::observe::Snapshot;
 use crate::submit::{IoBuf, Rejected, SubmitterConfig, WriteMode};
 use crate::{
-    BatchError, CheckOptions, ClassDecision, CommitHold, CopyCheck, CopyOptions, CopyReport,
-    DomainStats, DurabilityClass, DurableReceipt, ExportError, ExportOptions, ExportReport,
+    BatchError, ClassDecision, CommitHold, CopyCheck, CopyOptions, CopyReport, DirectoryReceipt,
+    DomainStats, DurabilityClass, DurableReceipt, Each, ExportError, ExportOptions, ExportReport,
     ExportSink, FileSinkOptions, FileSourceOptions, FirstCause, ImportError, ImportOptions,
     ImportReport, ImportSource, IoPath, NativePlatform, Outstanding, Probe, QosReport, RegionEntry,
     RegionId, RegionOptions, RegionPos, Repair, SetStats, ShadowOptions, SpaceReport, StoreOptions,
     StoreReport, StoreSinkOptions, StreamOptions, SwapOptions, SwapReport, UnavailableRegion,
-    UnshareReport, VolumeId, WriteTicket,
+    UnshareReport, VerifyOptions, VolumeId, WriteTicket,
 };
 
 /// The native platform on the kernel interface `tier` asks for (only
@@ -101,7 +101,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// `AlreadyExists`, `UnsafeDevice`, `Unverified`, `NoSpace`, `Io`.
+    /// `AlreadyExists`, `UnsafeDevice`, `Unverified`, `NoSpace`, `Io`;
+    /// `NotWritten(SwapUnfinished)` where a crash cut a [`swap_into`] short.
     pub fn create(path: impl AsRef<Path>, opts: StoreOptions) -> Result<Self, Error> {
         store_io_engine::Store::create(platform(opts.linux_tier)?, path_of(&path), opts).map(Self)
     }
@@ -113,8 +114,9 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// `NotFound`, `Locked`, `UnsafeDevice`, `Unverified`, `Corruption`,
-    /// `DurabilityUnknown` (a dead owner's writes could not be made
+    /// `NotFound`, `Locked`, `NotWritten(SwapUnfinished)` where a crash cut a
+    /// [`swap_into`] short (Windows: run it again), `UnsafeDevice`,
+    /// `Unverified`, `Corruption`, `DurabilityUnknown` (a dead owner's writes could not be made
     /// durable), `Io`; `Unsupported(FormatVersion)` for a newer format and for a
     /// store of container format 1 (before 0.5), which opens read-only
     /// ([`Self::open_readonly`]) and moves to format 2 by [`copy_store`]
@@ -253,7 +255,7 @@ impl Store {
     ///     .with_region_defaults(RegionOptions::default().with_size(1 << 20));
     /// let store = Store::create("data/orders", opts)?;
     /// let log = store.provision_append_region_default("log")?;
-    /// assert_eq!(log.len(), 1 << 20);
+    /// assert_eq!(log.size(), 1 << 20);
     /// # Ok::<(), store_io::Error>(())
     /// ```
     ///
@@ -318,7 +320,8 @@ impl Store {
     }
 
     /// Provisions a new small-object slot. Its capacity is the block size
-    /// minus 176 bytes of headers ([`Slot::capacity`]).
+    /// minus 192 bytes of headers (176 in container format 1), and at most
+    /// about 64 KiB whatever the block size ([`Slot::capacity`] says).
     ///
     /// # Errors
     ///
@@ -481,8 +484,8 @@ impl Store {
     /// `NoSpace { tag }` if the cap or the file system is exceeded (nothing
     /// changes and nothing is poisoned); `NotWritten(ReadOnly)`; `Poisoned`;
     /// `Io` for other allocation failures.
-    pub fn reserve(&self, bytes: u64, tag: u32) -> Result<Reservation, Error> {
-        self.0.reserve(bytes, tag)
+    pub fn reserve_for(&self, tag: u32, bytes: u64) -> Result<Reservation, Error> {
+        self.0.reserve_for(tag, bytes)
     }
 
     /// Where space goes: the container, regions, released extents,
@@ -735,8 +738,8 @@ impl StoreSet {
     }
 
     /// The stores, in set order.
-    pub fn iter(&self) -> core::slice::Iter<'_, Store> {
-        self.stores.iter()
+    pub fn iter(&self) -> StoreSetIter<'_> {
+        StoreSetIter(self.stores.iter())
     }
 
     /// The number of stores.
@@ -753,13 +756,10 @@ impl StoreSet {
 
     /// Whether stores `i` and `j` share no physical device, read afresh
     /// (a volume moved online changes it): false
-    /// when either identity is incomplete.
-    ///
-    /// # Panics
-    ///
-    /// If `i` or `j` is not a store of the set.
+    /// when either identity is incomplete. `None`: the set has no store `i`,
+    /// or none `j`.
     #[must_use]
-    pub fn distinct(&self, i: usize, j: usize) -> bool {
+    pub fn distinct(&self, i: usize, j: usize) -> Option<bool> {
         self.set.distinct(i, j)
     }
 
@@ -788,7 +788,7 @@ impl StoreSet {
         &self,
         regions: &[&AppendRegion],
         bytes: &[u8],
-    ) -> Result<Vec<Result<WriteTicket, Error>>, Error> {
+    ) -> Result<Each<WriteTicket>, Error> {
         self.set.ditto(regions, bytes)
     }
 
@@ -804,7 +804,7 @@ impl StoreSet {
         &self,
         writes: &[(&PageRegion, RegionPos)],
         bytes: &[u8],
-    ) -> Result<Vec<Result<WriteTicket, Error>>, Error> {
+    ) -> Result<Each<WriteTicket>, Error> {
         self.set.ditto_pages(writes, bytes)
     }
 
@@ -842,10 +842,7 @@ impl StoreSet {
     /// `DurabilityUnknown` if its store's flush failed (a flush handed to
     /// its store's flush thread may instead answer `Poisoned`, the failed
     /// flush as its first cause, when the call sees the poison first).
-    pub fn barrier_each(
-        &self,
-        tickets: &[&WriteTicket],
-    ) -> Result<Vec<Result<DurableReceipt, Error>>, Error> {
+    pub fn barrier_each(&self, tickets: &[&WriteTicket]) -> Result<Each<DurableReceipt>, Error> {
         self.set.barrier_each(tickets)
     }
 
@@ -941,12 +938,39 @@ impl core::ops::Index<usize> for StoreSet {
 
 impl<'a> IntoIterator for &'a StoreSet {
     type Item = &'a Store;
-    type IntoIter = core::slice::Iter<'a, Store>;
+    type IntoIter = StoreSetIter<'a>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.stores.iter()
+        self.iter()
     }
 }
+
+/// The stores of a [`StoreSet`], in set order ([`StoreSet::iter`]).
+#[derive(Debug, Clone)]
+#[must_use = "iterators do nothing unless consumed"]
+pub struct StoreSetIter<'a>(core::slice::Iter<'a, Store>);
+
+impl<'a> Iterator for StoreSetIter<'a> {
+    type Item = &'a Store;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for StoreSetIter<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back()
+    }
+}
+
+impl ExactSizeIterator for StoreSetIter<'_> {}
+
+impl core::iter::FusedIterator for StoreSetIter<'_> {}
 
 /// A directory of small files, each replaced atomically and durably.
 ///
@@ -963,7 +987,9 @@ impl<'a> IntoIterator for &'a StoreSet {
 pub struct Directory(store_io_engine::Directory<NativePlatform>);
 
 impl Directory {
-    /// Opens the existing directory `path` with the default options.
+    /// Opens the existing directory `path` with the default options. On
+    /// Windows it finishes a replace that a crash cut short, where it can
+    /// (a file left as `<name>.sio????` gets its name).
     ///
     /// # Errors
     ///
@@ -1030,7 +1056,9 @@ impl Directory {
     /// and digits) or a Windows device name; and, compared as a
     /// case-insensitive file system compares names (case folded, ignorable
     /// code points dropped), empty, ending in `.` or a space, or the
-    /// directory's own `.sio-lock` or a name ending in `.sio-tmp`.
+    /// directory's own `.sio-lock`, a name ending in `.sio-tmp`, or one a
+    /// replaced file has for a moment on Windows (`CURRENT.sio9pvx`: the
+    /// name, `.sio` and four characters computed from the name).
     /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
     /// cannot be flushed (found at open; nothing is written).
     /// `NotWritten(TooLarge)` for `data` longer than [`Self::max_object`].
@@ -1038,8 +1066,10 @@ impl Directory {
     /// anything reached the device (the target is untouched).
     /// `NotWritten(NameBusy)` (Windows, a local NTFS or ReFS volume) when
     /// another handle or process holds the name: the rename over it failed
-    /// and changed nothing, the new file is removed (best effort), and the
-    /// handle is not poisoned; replace again. It has the file open without
+    /// and changed nothing, the new file is removed, and the handle is not
+    /// poisoned; replace again. (Where the new file cannot be removed, held
+    /// open too, it is `DurabilityUnknown`: it would become the file once
+    /// the old one is gone.) The one that holds the name has the file open without
     /// sharing deletes, or it is removing it: a removed name stays until
     /// the remover's handle closes. On any other file system that failure
     /// is `DurabilityUnknown`: one that replaces in steps may have changed
@@ -1050,7 +1080,7 @@ impl Directory {
     /// new bytes failed (the target is untouched) or anything else from the
     /// rename on failed (the directory may name either version); the handle
     /// is then poisoned and later changes fail with `Poisoned`.
-    pub fn replace(&self, name: &str, data: &[u8]) -> Result<(), Error> {
+    pub fn replace(&self, name: &str, data: &[u8]) -> Result<DirectoryReceipt, Error> {
         self.0.replace(name, data)
     }
 
@@ -1092,7 +1122,9 @@ impl Directory {
     /// `Locked` or `Io(Lock)`; `Io(Open)` opening an existing `.sio-lock`;
     /// `Io(Create)` creating a new file; `UnsafeDevice`, `Unverified` or
     /// `Io(Probe)` from the device check; `NoSpace` or `Io(Allocate)`
-    /// allocating; `NotWritten(PoolExhausted)` or `NotWritten(QueueFull)`;
+    /// allocating; `Io(Open | Rename | Unlink)` for a leftover of a crash
+    /// that cannot be finished first (Windows);
+    /// `NotWritten(PoolExhausted)` or `NotWritten(QueueFull)`;
     /// `Io(Write)` when a write's submission is refused (nothing was
     /// written; the handle is not poisoned); `Poisoned` if the handle was
     /// poisoned meanwhile. A rename meeting a name held by another
@@ -1108,7 +1140,7 @@ impl Directory {
     /// length update or flush of a new file (`renamed` 0), or any other
     /// failure from the first rename on (`renamed` saying how far the
     /// renames got).
-    pub fn replace_batch(&self, items: &[(&str, &[u8])]) -> Result<(), BatchError> {
+    pub fn replace_batch(&self, items: &[(&str, &[u8])]) -> Result<DirectoryReceipt, BatchError> {
         self.0.replace_batch(items)
     }
 
@@ -1133,6 +1165,11 @@ impl Directory {
     /// other way is not seen until then: a cached read makes no lookup by
     /// name.
     ///
+    /// On Windows, after a crash between the two steps of a replace, it
+    /// reads the new file under its other name ([`Self::replace`]) and
+    /// changes nothing. While another handle removes the name and a third
+    /// replaces it, that can be a file whose replace is then refused.
+    ///
     /// # Errors
     ///
     /// `NotFound`; `Corruption(MediaError)` for an unreadable range;
@@ -1152,10 +1189,14 @@ impl Directory {
     /// `NotWritten(NameBusy)` when another program has the file open without
     /// sharing deletes (Windows, a local NTFS or ReFS volume; nothing
     /// changed, the handle not poisoned; remove again);
-    /// `NotWritten(AccessDenied)`, in the same way, for a read-only file; `DurabilityUnknown` if the unlink or the directory flush failed (the
+    /// `NotWritten(AccessDenied)`, in the same way, for a read-only file;
+    /// `DurabilityUnknown` if the unlink or the directory flush failed (the
     /// handle is poisoned); `Poisoned`; `NotWritten(InvalidName)` as for
-    /// [`Self::replace`]. A remove takes no lock: it touches no temporary
-    /// file. A replace and a remove of one name racing each other end in
+    /// [`Self::replace`]. A remove takes no lock, but for one case: on
+    /// Windows, with a `<name>.sio????` there, left by a replace that a
+    /// crash cut short, it finishes that first (`Locked` while another
+    /// handle or process is changing the directory, `Io` if it cannot be
+    /// finished; nothing removed). A replace and a remove of one name racing each other end in
     /// either order on Linux and macOS (a rename over a name just removed
     /// makes it again). On Windows the name of a removed file stays until
     /// the remover's handle closes, so the replace may instead fail
@@ -1167,7 +1208,7 @@ impl Directory {
     /// the other deleted it), and on macOS too (seen on APFS). So an `Ok`
     /// says the name is gone, not that this call alone removed it: do not
     /// use a remove to choose one of several callers.
-    pub fn remove(&self, name: &str) -> Result<(), Error> {
+    pub fn remove(&self, name: &str) -> Result<DirectoryReceipt, Error> {
         self.0.remove(name)
     }
 
@@ -1179,7 +1220,7 @@ impl Directory {
     /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
     /// cannot be flushed; `DurabilityUnknown` (the handle is poisoned);
     /// `Poisoned`.
-    pub fn sync(&self) -> Result<(), Error> {
+    pub fn sync(&self) -> Result<DirectoryReceipt, Error> {
         self.0.sync()
     }
 }
@@ -1249,7 +1290,7 @@ fn io(op: Op, raw: OsError) -> Error {
 /// `AlreadyExists` never means the copy is there: any file named
 /// `store.sio` in `to` gives it. Do not delete that file. After it, and
 /// after `DurabilityUnknown`, keep the source and copy again into another,
-/// empty directory. After an `Ok`, ask [`check_copy`], and only then remove
+/// empty directory. After an `Ok`, ask [`verify_copy`], and only then remove
 /// the source: the
 /// [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md#14-stores-made-before-05),
 /// section 14, says what its answer covers.
@@ -1266,16 +1307,17 @@ pub fn copy_store(
     )
 }
 
-/// Says whether the store in `copy` is a complete copy of the store in
-/// `source`, and if not, why: both opened read-only and compared, every
-/// region's attributes and every byte, then the copy's name made durable.
+/// Says whether the store in `to` is a complete copy of the store in
+/// `from`, and if not, why: the two paths as [`copy_store`] took them. Both
+/// are opened read-only and compared, every region's attributes and every
+/// byte, then the copy's name made durable.
 /// No byte of either is changed, so the copy can still be swapped in
 /// afterwards ([`swap_into`]).
 ///
 /// ```no_run
-/// use store_io::CheckOptions;
+/// use store_io::VerifyOptions;
 ///
-/// let c = store_io::check_copy("data/orders-2", "data/orders", CheckOptions::default())?;
+/// let c = store_io::verify_copy("data/orders", "data/orders-2", VerifyOptions::default())?;
 /// for p in &c.problems {
 ///     println!("not complete: {p}");
 /// }
@@ -1290,42 +1332,45 @@ pub fn copy_store(
 ///
 /// A yes does not say that the source itself is right, and holds only while
 /// no one writes the source: keep its writers stopped until it is gone. See
-/// [`store_io_engine::check_copy`] and the
+/// [`store_io_engine::verify_copy`] and the
 /// [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md#14-stores-made-before-05),
 /// section 14.
 ///
 /// # Errors
 ///
 /// An error is never "not a copy": the check did not finish, so keep the
-/// source. As [`store_io_engine::check_copy`]: `NotFound`; `Locked` while a
+/// source. As [`store_io_engine::verify_copy`]: `NotFound`; `Locked` while a
 /// writer holds either store, or a copy, import, swap or check runs in the
 /// copy's directory; `NotWritten(InvalidOptions)` for one store given
-/// twice, or a copy and its source the wrong way round; `Corruption` for a store that does not open or bytes its device
-/// cannot read; `NotWritten(SourceChanged)` if either was renamed away
+/// twice; `NotWritten(WrongWayRound)` for a copy given first and the store
+/// it was made from second; `Corruption` for a store that does not open or
+/// bytes its device cannot read; `NotWritten(SourceChanged)` if either was renamed away
 /// meanwhile; `Io`; `Unsupported { what: DirectoryFlush }`;
 /// `DurabilityUnknown` if the copy's directory could not be synced (copy
 /// again into another directory).
-pub fn check_copy(
-    copy: impl AsRef<Path>,
-    source: impl AsRef<Path>,
-    opts: CheckOptions,
+pub fn verify_copy(
+    from: impl AsRef<Path>,
+    to: impl AsRef<Path>,
+    opts: VerifyOptions,
 ) -> Result<CopyCheck, Error> {
-    store_io_engine::check_copy(
+    store_io_engine::verify_copy(
         platform(opts.store.linux_tier)?,
-        path_of(&copy),
-        path_of(&source),
+        path_of(&from),
+        path_of(&to),
         opts,
     )
 }
 
-/// Puts the copy in `copy_dir`, made by [`copy_store`] from the store in
-/// `source_dir`, in the source's place, in one rename, only if neither
+/// Puts the copy in `copy`, made by [`copy_store`] from the store in
+/// `store`, in that store's place, in one rename, only if neither
 /// store changed since the copy was made (copy-and-swap).
 /// The store under the source's name then has the copy's volume id.
 /// [`SwapOptions::expect`] (the copy's report, where the caller has it)
 /// must be this copy's; a copy with losses is swapped in only with
-/// [`SwapOptions::accept_losses`]. Run again after a crash or a failure, it finishes or
-/// refuses. See the [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md).
+/// [`SwapOptions::accept_losses`]. Run again after a crash or a failure, it
+/// finishes or refuses. On Windows a crash can leave no store in `store`,
+/// the copy whole in `copy` and the only one: open and create say
+/// `NotWritten(SwapUnfinished)` there until the swap is run again. See the [guide](https://github.com/jamesgober/store-io/blob/main/docs/GUIDE.md).
 ///
 /// # Errors
 ///
@@ -1343,14 +1388,14 @@ pub fn check_copy(
 /// access, then run it again); `DurabilityUnknown` if the rename or a directory sync
 /// after it failed (run it again).
 pub fn swap_into(
-    copy_dir: impl AsRef<Path>,
-    source_dir: impl AsRef<Path>,
+    copy: impl AsRef<Path>,
+    store: impl AsRef<Path>,
     opts: SwapOptions,
 ) -> Result<SwapReport, Error> {
     store_io_engine::swap_into(
         platform(StoreOptions::default().linux_tier)?,
-        path_of(&copy_dir),
-        path_of(&source_dir),
+        path_of(&copy),
+        path_of(&store),
         opts,
     )
 }

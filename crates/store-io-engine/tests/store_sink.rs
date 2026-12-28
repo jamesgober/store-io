@@ -220,9 +220,12 @@ fn restored_matches(p: &SimPlatform, want: &Keep) {
 /// empty, and the slot never committed reads back none.
 fn slots_restored(p: &SimPlatform) {
     let s = Store::open(p.clone(), Path::new(TO), opts()).unwrap();
-    assert_eq!(s.slot("blank").unwrap().read(), Some(Vec::new()));
-    assert_eq!(s.slot("empty").unwrap().read(), None);
-    assert_eq!(s.slot("slot").unwrap().read(), Some(b"the object".to_vec()));
+    assert_eq!(s.slot("blank").unwrap().read().unwrap(), Some(Vec::new()));
+    assert_eq!(s.slot("empty").unwrap().read().unwrap(), None);
+    assert_eq!(
+        s.slot("slot").unwrap().read().unwrap(),
+        Some(b"the object".to_vec())
+    );
 }
 
 /// Whether the temporary the sink builds under is in `TO`.
@@ -958,7 +961,7 @@ fn test_a_power_cut_at_any_step_leaves_no_store_or_the_whole_one() {
         let p = SimPlatform::new(SimConfig::volatile(5220));
         let s = small(&p);
         let want = kept(&s);
-        let durable = s.append_region("log").unwrap().durable_through();
+        let durable = s.append_region("log").unwrap().durable_through().unwrap();
         drop(s);
         (p, want, durable)
     };

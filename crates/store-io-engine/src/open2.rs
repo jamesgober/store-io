@@ -46,7 +46,7 @@ pub(crate) struct Regions2 {
     /// the entry checks.
     pub(crate) usage: Vec<(u32, u64, u64)>,
     /// Why the store must open read-only, if a region requires it.
-    pub(crate) read_only_reason: Option<&'static str>,
+    pub(crate) read_only_reason: Option<crate::report::ReadOnlyReason>,
     /// Names of entries listed only by place (`invalid_entries`): their
     /// kind is unknown, their name reserved.
     pub(crate) reserved_names: Vec<store_io_format::meta::RegionName>,
@@ -96,6 +96,8 @@ struct Checked {
     written: Option<Vec<Extent>>,
     /// An extent the header lists past the entry's count.
     extra: Option<Extent>,
+    /// The other copy may have held a newer version (`Slot::may_be_older`).
+    maybe_older: bool,
     /// The header's data blocks are 512 B (spec §13, not built).
     small: bool,
     /// The footprint (step 3 passed), or why not.
@@ -345,7 +347,7 @@ pub(crate) fn check_regions<Q: Queue>(
                             }),
                             None => pushed(
                                 &mut report.invalid_entries,
-                                (p as u32, raw.seq),
+                                crate::report::EntryAt::new(p as u32, raw.seq),
                                 &mut truncated,
                             ),
                         }
@@ -412,7 +414,7 @@ pub(crate) fn check_regions<Q: Queue>(
                         }
                         pushed(
                             &mut report.invalid_entries,
-                            (p as u32, raw.seq),
+                            crate::report::EntryAt::new(p as u32, raw.seq),
                             &mut truncated,
                         );
                     }
@@ -465,44 +467,23 @@ pub(crate) fn check_regions<Q: Queue>(
                 extents: Vec::new(),
                 written: None,
                 extra: None,
+                maybe_older: false,
                 small: false,
                 outcome: Err(Unavailable::HeaderUnreadable),
                 short,
                 shadow: None,
             };
-            if let (Some(bytes), Some((won, info))) =
+            if let (Some(bytes), Some((_, info))) =
                 (c.header.payload.as_deref(), c.header.report.winner_info())
             {
-                // The other slot's header verifies with a newer generation,
-                // its version unread (a torn write explains the survivor, so
-                // the winner is still Confirmed): a recycle or slot commit
-                // possibly lost (spec §8).
-                let other = usize::from(1 - won.as_u8());
-                let newer = c.header.facts[other]
-                    .and_then(|f| f.numbered)
-                    .is_some_and(|n| n.generation > info.generation);
-                // After a clean close a written copy that does not verify is
-                // damage, or a torn write an earlier crash left that no later
-                // write of the pair replaced; either way it may have held the
-                // newest version, unless it is provably the winner's
-                // predecessor (independent review F-2, D-162).
-                let status = if other == 0 {
-                    c.header.report.a
-                } else {
-                    c.header.report.b
-                };
-                let predecessor = c.header.facts[other].is_some_and(|f| {
-                    f.stored_header_crc32c == info.prev_header_crc32c
-                        || f.numbered.is_some_and(|n| n.generation < info.generation)
-                });
-                let damaged = report.clean_close && damaged_copy(status) && !predecessor;
-                // Every pair starts in slot A at generation 1 and alternates:
-                // no history leaves the other slot blank, but for slot B
-                // before its first write (as for the metadata pairs, spec
-                // §7). An erased copy may have held the newest version.
-                let erased = status == store_io_format::slot::SlotStatus::Blank
-                    && !(other == 1 && info.generation == 1);
-                if newer || damaged || erased {
+                // Every written copy that does not verify may have held the
+                // newest version. A crash explains a damaged one as a torn
+                // write no caller has a receipt for, so the report names it
+                // only after a clean close; a slot's handle says it either
+                // way.
+                let doubt = c.header.doubt();
+                c.maybe_older = doubt.any();
+                if doubt.newer || (doubt.damaged && report.clean_close) || doubt.erased {
                     pushed(
                         &mut report.lost_header_writes,
                         RegionId::from_raw(id),
@@ -552,7 +533,11 @@ pub(crate) fn check_regions<Q: Queue>(
             if let Some(extra) = c.extra {
                 pushed(
                     &mut report.extra_extents,
-                    (RegionId::from_raw(id), extra),
+                    crate::report::ExtraExtent {
+                        region: RegionId::from_raw(id),
+                        offset: extra.0,
+                        len: extra.1,
+                    },
                     &mut truncated,
                 );
             }
@@ -605,6 +590,7 @@ pub(crate) fn check_regions<Q: Queue>(
                 extents,
                 written: found.written,
                 extra: None,
+                maybe_older: false,
                 small: false,
                 outcome: found.outcome,
                 short,
@@ -706,7 +692,7 @@ pub(crate) fn check_regions<Q: Queue>(
             }
         }
         let reason = match (&c.outcome, verdict) {
-            (Err(r), _) => Some(*r),
+            (Err(r), _) => Some(r.clone()),
             (Ok(_), Some(s)) if s.overlapped => Some(Unavailable::Overlaps),
             (Ok(_), Some(s)) if s.renamed => Some(Unavailable::NameTaken),
             _ => None,
@@ -758,9 +744,7 @@ pub(crate) fn check_regions<Q: Queue>(
         if c.small {
             // §13 (512 B append blocks) is not built yet; only a region that
             // stays usable decides it.
-            read_only_reason = Some(
-                "an append region uses 512-byte blocks, which this version reads but does not write",
-            );
+            read_only_reason = Some(crate::report::ReadOnlyReason::SmallBlocks);
         }
         let ranges = c.outcome.unwrap_or_default();
         allocated.extend_from_slice(&ranges);
@@ -804,6 +788,7 @@ pub(crate) fn check_regions<Q: Queue>(
                 map: crate::regionmap::RegionMap::from_extents(&c.extents, e.capacity),
                 header_at: [e.header_a, e.header_b],
                 header: Mutex::new(c.header),
+                maybe_older: std::sync::atomic::AtomicBool::new(c.maybe_older),
                 frontier: None,
                 positioned: std::sync::atomic::AtomicBool::new(false),
                 force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -840,6 +825,7 @@ pub(crate) fn check_regions<Q: Queue>(
             map,
             header_at: [e.header_a, e.header_b],
             header: Mutex::new(c.header),
+            maybe_older: std::sync::atomic::AtomicBool::new(c.maybe_older),
             frontier,
             positioned: std::sync::atomic::AtomicBool::new(false),
             force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -877,7 +863,10 @@ pub(crate) fn check_regions<Q: Queue>(
         if page.standing == Standing::Unconfirmed {
             pushed(
                 &mut report.stale_page_agreement,
-                (p as u32, agrees[p]),
+                crate::report::StalePage {
+                    page: p as u32,
+                    headers_agree: agrees[p],
+                },
                 &mut truncated,
             );
         }
@@ -896,22 +885,4 @@ pub(crate) fn check_regions<Q: Queue>(
         holds,
         stale_extra,
     })
-}
-
-/// Whether a slot of a region header pair was written and no longer
-/// verifies: damage after a clean close (D-162). A blank slot is judged by
-/// the caller; a newer format's or a wrongly sized one is refused elsewhere.
-fn damaged_copy(status: store_io_format::slot::SlotStatus) -> bool {
-    use store_io_format::slot::SlotStatus as S;
-    matches!(
-        status,
-        S::ReadError
-            | S::BadMagic
-            | S::BadHeaderCrc
-            | S::Malformed
-            | S::Foreign
-            | S::WrongObject
-            | S::Misplaced
-            | S::BadPayloadCrc
-    )
 }

@@ -231,7 +231,7 @@ fn test_a_device_refusing_small_reads_never_aborts_the_bisection() {
             })
             .unwrap();
         assert_eq!(bad, vec![(5 * BLOCK, 6 * BLOCK)], "reported={reported}");
-        assert_eq!(summary.end, pages.len(), "the scan stopped early");
+        assert_eq!(summary.end, pages.size(), "the scan stopped early");
         // An odd number of blocks (3) with the bad sector in the last: the
         // halves must stay block-aligned, or the device refuses them.
         let mut three = vec![0u8; 3 * BLOCK as usize];

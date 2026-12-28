@@ -234,7 +234,7 @@ fn test_every_crash_of_each_kind_of_provisioning() {
                     s.provision_page_region_with("r", o);
                 }
                 _ => {
-                    if let Ok(mut res) = s.reserve(16 * B, 7) {
+                    if let Ok(mut res) = s.reserve_for(7, 16 * B) {
                         res.provision_page_region("r", 8 * B);
                     }
                 }
@@ -242,10 +242,10 @@ fn test_every_crash_of_each_kind_of_provisioning() {
             |p, case| {
                 let s = open(p);
                 let found = match kind {
-                    0 | 4 => s.page_region("r").map(|r| r.len() == 8 * B),
+                    0 | 4 => s.page_region("r").map(|r| r.size() == 8 * B),
                     1 => s.append_region("r").map(|r| r.capacity() >= 8 * B),
                     2 => s.slot("r").map(|_| true),
-                    _ => s.page_region("r").map(|r| r.len() == 4 * B),
+                    _ => s.page_region("r").map(|r| r.size() == 4 * B),
                 };
                 match found {
                     Ok(whole) => {
@@ -340,7 +340,7 @@ fn test_every_crash_of_two_commits_to_one_page() {
         },
         |p, case| {
             let s = open(p);
-            let a = s.page_region("a").map(|r| r.len());
+            let a = s.page_region("a").map(|r| r.size());
             let b = s.append_region("b").map(|r| r.capacity());
             match (&a, &b) {
                 (Err(ea), Err(eb)) => {
@@ -391,7 +391,7 @@ fn test_every_crash_of_a_growth_within_capacity() {
         |p, case| {
             let s = open(p);
             let r = s.page_region("p").unwrap();
-            match r.len() {
+            match r.size() {
                 n if n == CAP / 2 => seen.saw(case, "old"),
                 CAP => seen.saw(case, "new"),
                 n => panic!("{case:?}: {n}"),
@@ -428,7 +428,7 @@ fn test_every_crash_of_a_growth_beyond_capacity() {
             let s = open(p);
             assert!(s.unavailable_regions().is_empty(), "{case:?}");
             let r = s.page_region("p").unwrap();
-            match r.len() {
+            match r.size() {
                 CAP => seen.saw(case, "old"),
                 n if n == CAP + 2 * B => seen.saw(case, "new"),
                 n => panic!("{case:?}: {n}"),
@@ -485,12 +485,12 @@ fn test_every_crash_of_a_growth_from_a_header_one_extent_ahead() {
             let s = open(p);
             assert!(s.unavailable_regions().is_empty(), "{case:?}");
             let r = s.page_region("p").unwrap();
-            match r.len() {
+            match r.size() {
                 CAP => seen.saw(case, "old"),
                 n if n == CAP + 4 * B => seen.saw(case, "new"),
                 n => panic!("{case:?}: {n}"),
             }
-            assert_eq!(s.page_region("q").unwrap().len(), CAP, "{case:?}");
+            assert_eq!(s.page_region("q").unwrap().size(), CAP, "{case:?}");
             drop(r);
             audit_space(p, &s);
             drop(s);
@@ -521,7 +521,7 @@ fn test_every_crash_of_a_release() {
         |p, case| {
             let s = open(p);
             assert_eq!(
-                s.slot("keep").unwrap().read().as_deref(),
+                s.slot("keep").unwrap().read().unwrap().as_deref(),
                 Some(&b"kept"[..]),
                 "{case:?}"
             );
@@ -570,10 +570,10 @@ fn test_every_crash_of_a_release_of_two_extents() {
         },
         |p, case| {
             let s = open(p);
-            assert_eq!(s.page_region("q").unwrap().len(), CAP, "{case:?}");
+            assert_eq!(s.page_region("q").unwrap().size(), CAP, "{case:?}");
             match s.page_region("p") {
                 Ok(r) => {
-                    assert_eq!(r.len(), GROWN, "{case:?}");
+                    assert_eq!(r.size(), GROWN, "{case:?}");
                     seen.saw(case, "kept");
                 }
                 Err(e) => {
@@ -617,7 +617,7 @@ fn test_every_crash_of_a_recycle() {
                 2 => seen.saw(case, "new"),
                 g => panic!("{case:?}: generation {g}"),
             }
-            assert_eq!(r.len(), 8 * B, "{case:?}");
+            assert_eq!(r.size(), 8 * B, "{case:?}");
             drop(r);
             audit_space(p, &s);
             drop(s);
@@ -647,7 +647,7 @@ fn test_every_crash_of_a_slot_commit() {
         },
         |p, case| {
             let s = open(p);
-            match s.slot("s").unwrap().read().as_deref() {
+            match s.slot("s").unwrap().read().unwrap().as_deref() {
                 Some(b"old object") => seen.saw(case, "old"),
                 Some(b"the new object") => seen.saw(case, "new"),
                 got => panic!("{case:?}: {got:?}"),
@@ -822,7 +822,7 @@ fn test_every_crash_of_an_accept_with_an_extra_extent() {
         |p, case| {
             let s = open(p);
             let r = s.page_region("p").unwrap();
-            assert_eq!(r.len(), CAP, "{case:?}");
+            assert_eq!(r.size(), CAP, "{case:?}");
             if s.frozen() {
                 assert_eq!(s.report().metadata.stale_pages, [0], "{case:?}");
                 // The extent still counted allocated (it may be the newest
@@ -1032,7 +1032,7 @@ fn copy_crash(
                 let s = Store::open(p.clone(), Path::new("/copy"), opts())
                     .unwrap_or_else(|e| panic!("{case:?}: {e:?}"));
                 assert_eq!(
-                    s.slot("s").unwrap().read().as_deref(),
+                    s.slot("s").unwrap().read().unwrap().as_deref(),
                     Some(&b"slot"[..]),
                     "{case:?}"
                 );
@@ -1068,7 +1068,7 @@ fn copy_crash(
 fn test_space_is_the_complement_with_a_reservation_held() {
     let (p, s) = created(1740);
     s.provision_page_region("a", 4 * B).unwrap();
-    let mut res = s.reserve(16 * B, 7).unwrap();
+    let mut res = s.reserve_for(7, 16 * B).unwrap();
     audit_space(&p, &s);
     res.provision_page_region("r", 8 * B).unwrap();
     assert!(s.space().reserved > 0, "the reservation still holds bytes");

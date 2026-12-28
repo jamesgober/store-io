@@ -123,11 +123,34 @@ pub struct RegionPos {
     pub(crate) offset: u64,
 }
 
+/// Where a record lies in the batch it was added to
+/// ([`AppendBatch::append`](crate::AppendBatch::append)). Not a place in the
+/// region until the batch has one: [`RegionPos::record`] gives that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BatchOffset(pub(crate) u64);
+
+impl BatchOffset {
+    /// Bytes from the start of the batch.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
 impl RegionPos {
     /// Byte offset within the region's data area.
     #[must_use]
     pub fn offset(&self) -> u64 {
         self.offset
+    }
+
+    /// Where the record `at` lies in the region, in bytes, if this is where
+    /// its batch starts ([`AppendBatch::commit`](crate::AppendBatch::commit),
+    /// [`write`](crate::AppendBatch::write)). Seldom on a block boundary:
+    /// a read starts at the block that holds it.
+    #[must_use]
+    pub const fn record(&self, at: BatchOffset) -> u64 {
+        self.offset + at.0
     }
 
     /// The region.
@@ -245,7 +268,8 @@ impl DurableReceipt {
         self.region
     }
 
-    /// The region generation.
+    /// The region's generation, which a recycle moves on. For a slot, the
+    /// number of its commit: 2 for the first.
     #[must_use]
     pub fn generation(&self) -> Generation {
         self.generation

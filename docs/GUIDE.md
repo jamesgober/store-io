@@ -41,7 +41,7 @@ store-io's one promise is the **receipt**. A `DurableReceipt` exists only once t
 
 A receipt also carries a **label** saying why the class is trusted: `Evidence`, `Certified` (the exact drive passed store-io's power-cut test; none has yet), `Attested` or `Overridden`. An overridden receipt proves only that store-io issued the most conservative primitive it had; treat it accordingly.
 
-Receipts cannot be forged. Positions (`RegionPos`), write tickets (`WriteTicket`) and receipts have no public constructors, so a sequence number can never stand in for a position, and a barrier can never be skipped by accident. `receipt.covers(&ticket)` tells you exactly whether a receipt proves a given write durable.
+Receipts cannot be forged. Positions (`RegionPos`, where a page write goes), write tickets (`WriteTicket`) and receipts have no public constructors, so no other number can stand in for one, and a barrier can never be skipped by accident. An offset to read from is a plain number of bytes from the start of the region. `receipt.covers(&ticket)` tells you exactly whether a receipt proves a given write durable.
 
 ---
 
@@ -95,6 +95,16 @@ A position belongs to one region and one generation of it: passing it to another
 
 ---
 
+**Which kind checks its bytes?** On every system and every drive:
+
+| Kind | store-io checks what it reads back | An old, foreign or damaged page there |
+|---|---|---|
+| Append region, page region, a file of a `Directory` | no | is returned as it is: finding it is up to you |
+| Slot ([section 6](#6-small-objects-slots-and-directory-files)) | yes | is never returned if damaged or foreign; the version before the last is, where the last one is lost, and `may_be_older()` says so where the damage shows |
+| Shadow region ([section 18](#18-shadow-paging-transactions-on-pages)) | yes, each page against the checksum its parent holds | is an error, also when the page is right in itself but older or from another place; after a reopen the version before may be served instead, and `rollback()` says so |
+
+So for pages, choose a shadow region if you want them checked. In the kinds of the first row, give each record or page a checksum of your own that also covers what makes it the current one: its place, and a number that grows with each write. A checksum of the bytes alone passes an old page. Such a page need not come from a mistake of yours: in some states a power cut may leave on NTFS, another file was written over a container ([platforms](./PLATFORMS.md#3-windows), limitations), and a page region could have returned that file's bytes as yours.
+
 ## 4. Durable now, or batched
 
 There are three ways to make writes durable. Each costs exactly what it says:
@@ -111,10 +121,10 @@ let receipt = wal.sync_through(&t2)?;    // append regions are a prefix: covers 
 
 // A batch: records packed back to back, the fewest writes, one flush.
 let mut batch = wal.batch();
-let a_at = batch.append(&a)?;            // offset of `a` within the batch
+let a_at = batch.append(&a)?;            // where `a` lies in the batch
 let b_at = batch.append_with(64, |buf| encode_into(buf))?;  // encode in place, no copy
 let (start, receipt) = batch.commit()?;
-let a_pos = start.offset() + a_at;       // where `a` landed in the region
+let a_pos = start.record(a_at);          // where `a` landed in the region
 ```
 
 A batch is the cheapest way to write many small records: 100 records of 64 bytes are one 8 KiB write and one flush. `append_with` hands you a zeroed slice inside the very buffer the device will read, so encoding there costs no copy. A batch keeps its buffer list between commits and makes no allocation after the first.
@@ -156,8 +166,10 @@ A **slot** holds a small object (a manifest, a superblock) inside the store. Aft
 ```rust
 let manifest = store.provision_slot("manifest")?;   // payload up to manifest.capacity() bytes
 manifest.commit(&encoded)?;                           // one block write, one flush
-let current: Option<Vec<u8>> = manifest.read();
+let current: Option<Vec<u8>> = manifest.read()?;
 ```
+
+After a crash or damage the slot may hold an older version than the last one you committed, and `manifest.may_be_older()` says when that is possible: its other copy does not read, and nothing shows that it was the older one. A power cut during a commit that never returned looks the same as damage to one that did. So keep a version number of your own in the object, and compare it with what your own records say was committed. Two losses no byte shows: a commit whose block never reached the medium, the two versions before it still whole; and a slot's very first commit whose block reads back as zeros, the same as a slot never committed.
 
 A **directory** holds small objects as ordinary files, for formats other tools must read (a `CURRENT` pointer, a configuration):
 
@@ -170,7 +182,7 @@ meta.replace("CURRENT", b"MANIFEST-000042")?;
 let current = meta.read("CURRENT")?;
 ```
 
-`replace` writes a temporary file in the same directory, sets its exact length, flushes it, renames it over the target and flushes the directory. It reports success only after all of that. If anything fails from the rename on, the directory may name either version, so the call returns `DurabilityUnknown` and the handle refuses further changes. Two failures are known to change nothing, on a local NTFS or ReFS volume. A read-only file is refused with `NotWritten(AccessDenied)`, by `remove` too: calling again does not help until it is allowed. And another program can have the file open without sharing deletes (some backup and scanning tools), and a removed file's name stays until the remover's handle closes, and a `replace` there fails `NotWritten(NameBusy)`, the temporary file removed (as far as other programs let it be) and the handle still usable (call again); a `remove` answers the same for a file held open, and `NotFound` for one already being removed; on Linux and macOS a rename over a name just removed makes it again. `open` tries a directory flush first: if the directory cannot be flushed, every `replace` and `remove` is refused (`Unsupported(DirectoryFlush)`, or `Io` for another failure) before anything is written, since the change could never be made durable. A failed length update after the writes poisons the handle, as a failed write does. Objects are small: a handle writes and reads at most `max_object()` bytes, 16 MiB by default (`DirectoryOptions::with_max_object` changes it), and refuses a larger `replace` before writing and a longer file in `read` before allocating, since a damaged or sparse file's length is no reason to ask for memory. One replace runs at a time in a directory, across handles and processes (it locks the directory's `.sio-lock` file): another fails `Locked` with nothing written, and the caller retries. Object names that could resolve to another file on some platform are refused, in `replace`, `read` and `remove` alike: longer than 247 bytes, ending in `.` or a space, shaped like a Windows short name (`NAME~1`), a Windows device name (`NUL`, `COM1`), or the directory's own `.sio-lock` and `*.sio-tmp` (compared as a case-insensitive file system compares names: case folded, characters a file system may take for ASCII folded to it, such as `ı`, `ſ`, fullwidth `．` (U+FF01 to U+FF5E), the one dot leader U+2024, the small full stop U+FE52 and the small hyphen-minus U+FE63, ignorable code points dropped; other compatibility forms that only NFKC maps to ASCII are not caught).
+`replace` writes a temporary file in the same directory, sets its exact length, flushes it, renames it over the target and flushes the directory. It reports success only after all of that. (On Windows a crash can leave the new file under another name alone, such as `CURRENT.sio9pvx`, for NTFS renames over a file in two steps: opening the `Directory` gives it its name, and `read` finds it before that. So open the directory with store-io before you list its files after a crash.) If anything fails from the rename on, the directory may name either version, so the call returns `DurabilityUnknown` and the handle refuses further changes. Two failures are known to change nothing, on a local NTFS or ReFS volume. A read-only file is refused with `NotWritten(AccessDenied)`, by `remove` too: calling again does not help until it is allowed. And another program can have the file open without sharing deletes (some backup and scanning tools), and a removed file's name stays until the remover's handle closes, and a `replace` there fails `NotWritten(NameBusy)`, the temporary file removed (as far as other programs let it be) and the handle still usable (call again); a `remove` answers the same for a file held open, and `NotFound` for one already being removed; on Linux and macOS a rename over a name just removed makes it again. `open` tries a directory flush first: if the directory cannot be flushed, every `replace` and `remove` is refused (`Unsupported(DirectoryFlush)`, or `Io` for another failure) before anything is written, since the change could never be made durable. A failed length update after the writes poisons the handle, as a failed write does. Objects are small: a handle writes and reads at most `max_object()` bytes, 16 MiB by default (`DirectoryOptions::with_max_object` changes it), and refuses a larger `replace` before writing and a longer file in `read` before allocating, since a damaged or sparse file's length is no reason to ask for memory. One replace runs at a time in a directory, across handles and processes (it locks the directory's `.sio-lock` file): another fails `Locked` with nothing written, and the caller retries. Object names that could resolve to another file on some platform are refused, in `replace`, `read` and `remove` alike: longer than 247 bytes, ending in `.` or a space, shaped like a Windows short name (`NAME~1`), a Windows device name (`NUL`, `COM1`), or the directory's own: `.sio-lock`, `*.sio-tmp`, and the name a new file has before the rename on Windows (`CURRENT.sio9pvx`: [durability](./DURABILITY.md)) (compared as a case-insensitive file system compares names: case folded, characters a file system may take for ASCII folded to it, such as `ı`, `ſ`, fullwidth `．` (U+FF01 to U+FF5E), the one dot leader U+2024, the small full stop U+FE52 and the small hyphen-minus U+FE63, ignorable code points dropped; other compatibility forms that only NFKC maps to ASCII are not caught).
 
 **Many files at once.** A change that touches several files (a new table file and the manifest naming it, a set of configuration files) can use `replace_batch`, which pays one directory flush for the whole batch instead of one per file:
 
@@ -197,7 +209,47 @@ store-io never decides what you keep after a crash; it gives you the bytes and g
 let store = Store::open_readonly("data/orders")?;
 ```
 
-**Scan to find where your valid data ends.** A scan hands you every byte of a region in order, keeping several large direct reads in flight. It never stops at bad data: a range the device cannot read is narrowed down to the failing sectors (512 bytes on most drives, even inside a 4 KiB store block), reported as `Unreadable`, and skipped. Every other byte is still delivered. A plain `read` that hits a bad sector fails with `Corruption(MediaError)` naming the same exact range.
+**Carry on after your last record.** After a reopen an append region refuses appends until you say where your data ends (`NotPositioned`): store-io does not know your records and never guesses. `recover` walks them and carries on after the last one. You write one function: does a record start here, and how long is it?
+
+```rust
+let store = Store::open("data/orders")?;
+let wal = store.append_region("wal")?;
+let mut last = wal.generation().get() as u32; // the checksum before the first record
+let next = wal.recover(0, |_at, bytes| {
+    // This log's records: [checksum: 4][length: 4][payload], the length of it all,
+    // at most LONGEST, the checksum over all that follows it.
+    let length = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    if length > LONGEST {
+        return None; // past the end the bytes can be anything
+    }
+    let Some(record) = bytes.get(..length) else {
+        return Some(length); // longer than these bytes: asked again with all of it
+    };
+    let sum = u32::from_le_bytes(record.get(..4)?.try_into().ok()?);
+    if sum != checksum(last, record.get(4..)?) {
+        return None; // no record of this log starts here
+    }
+    last = sum;
+    replay(record.get(8..)?);
+    Some(length)
+})?;
+println!("the next append starts at {next}");
+```
+
+- **It passes over a half-written record.** Your records lie back to back within one append or batch, and a new append always starts a new block. A crash can leave a cut record in the middle of a block, with the records of the next run behind it. A walk of your own that stops at the cut one loses those.
+- **It can start later than 0**, at a checkpoint: where an append or a batch started, never at any other block, and with `last` the checksum of the record before it, which you kept with the offset. A first record that is not recognised makes the start itself the end, and the next append goes over what is there.
+- **It never takes unreadable bytes for the end.** If the device cannot read where a record may lie, the call is `Corruption(MediaError)` with the range, and the region stays unpositioned. Decide with a scan (below).
+- **Nothing is overwritten before your next append.** A record that was acknowledged and got damaged later looks like the end. If you keep a position you know to be durable elsewhere (a checkpoint in a slot), compare it with `next` before you append.
+
+**What your records must carry.** store-io does not frame your bytes:
+
+- **Their length, and a checksum** that a block of zeros does not pass. The rest of an append's last block is zeros; the unwritten part of a region reads as zeros, or as a keyed incompressible pattern if `StoreOptions::keyed_fill` is set.
+- **The checksum taken over the one before it too**, as above, starting from the region's generation. After a crash, records that were on their way can lie past the end, whole, even where one before them is missing. A checksum of the record alone lets them back in, out of order. The generation keeps out what a recycled region held before (section 11).
+- **Something new at the start of each run**: after a reopen, begin with a record that holds a random number or the time. Else, if you write again the same bytes that were lost, a record behind them that you were never told of fits the chain again and comes back.
+
+**When you may say that a record is safe.** Only when everything before it is durable too: the walk ends at the first record that is missing, and one behind it is lost. `append_durable`, `sync_through` and a batch's commit see to it. A `Submitter` can give one append's receipt while an earlier append is still on its way: the record is safe once a receipt whose `is_prefix()` is true has a `durable_through()` at or past the record's end. If none comes (a `Submitter::barrier` gives none), collect the completions and call `sync_through`.
+
+**Look at every byte yourself.** A scan hands you a region's bytes in order, keeping several large direct reads in flight. It works on a read-only store, and it never stops at bad data: a range the device cannot read is narrowed down to the failing sectors (512 bytes on most drives, even inside a 4 KiB store block), reported as `Unreadable`, and skipped. Every other byte is still delivered. A plain `read` that hits a bad sector fails with `Corruption(MediaError)` naming the same exact range.
 
 ```rust
 use std::ops::ControlFlow;
@@ -219,18 +271,13 @@ wal.scan(0, |item| match item {
 })?;
 ```
 
-**Resume appending after the valid data.** After a writable reopen, an append region refuses appends until you say where the valid data ends (`NotPositioned`); store-io never guesses:
+To append after what a scan found, on a store open for writing, say where it ends:
 
 ```rust
 let store = Store::open("data/orders")?;
 let wal = store.append_region("wal")?;
 wal.resume_at(end_of_valid)?;      // the next append starts at the next block boundary
 ```
-
-**What your records should carry.** store-io does not frame your bytes, so your records should carry their own length and checksum, and the region generation if you recycle regions (section 11). Two things to know when walking a log:
-
-- Each `append` ends with zero padding up to the next block boundary.
-- The unwritten part of a region reads as zeros, or as a keyed incompressible pattern if `StoreOptions::keyed_fill` is set.
 
 A writable open first flushes everything a previous, dead owner left in the device cache, so whatever you find afterwards is durable.
 
@@ -291,7 +338,7 @@ Every error carries the operation, the region and byte range where known, and th
 | `NotWritten { cause }` | Refused before any target changed: before reaching the device, or after writing only the library's own scratch files (a `Directory` change's temporary files), removed again. | Fix the cause (alignment, bounds, size, name, read-only, `NotPositioned`, a busy name, refused access) and retry: the retry is safe. |
 | `PartlyApplied { done, cause }` | A batch stopped partway: the first `done` changes made and durable, the next refused for `cause` before it changed anything, no later one tried; this call poisoned nothing. Today only `Directory::replace_batch` at a name another handle holds, or it refuses access to (Windows). | Free the name, or allow the access, then retry the items from `done` on. |
 | `DurabilityUnknown` | A write or flush failed after submission; the bytes may or may not be durable. The device's barrier domain is now poisoned. From `Store::open` (`op` `FlushAll`, `Probe` or `SyncDir`): a dead owner's writes, or the container's name, could not be made durable, and no store was opened. From a copy or an import: the new store may or may not be in place. | Stop writing. Drop the store, reopen, and recover with a scan. After a failed open: fix the device and open again; the store's own state is checked at the next open. After a copy or an import: keep the source and copy again into another, empty directory ([section 14](#14-stores-made-before-05)). |
-| `Poisoned` | An earlier failure poisoned the domain; nothing will be written. Reads still work. | Same as above. |
+| `Poisoned` | An earlier failure poisoned the domain; no later write or flush succeeds. What a durable append, a batch or a barrier had written when it returned this may or may not be durable: do not take it as never written. Reads still work. | Same as above. |
 | `NoSpace { tag }` | A reservation, provisioning, growth, copy, export, import or `unshare` ran out of space, quota or a cap. Nothing was poisoned. | Free space, raise the cap, or release regions. |
 | `Corruption` | store-io's own metadata or the media is damaged. A region lookup returns it, naming the region, when the region exists but open could not use it (`store.unavailable_regions()` says why). | Recover from a replica or backup; scan what remains. Never treat it as "no data yet". |
 | `UnsafeDevice`, `Unverified` | The device was refused at open. | Use another device, or attest or override (section 8). |
@@ -309,7 +356,7 @@ A failed flush is never retried, and success is never reported after one. This i
 Provisioning writes every block of a region up front, so writes into a ready region never allocate and never fail for lack of space. The one exception is a block shared with another file (a copy made with `CopyOptions::share`, or a container cloned by another tool; the report shows `shared blocks Yes`, section 8): a write there allocates a block of its own, so on a full device it fails with `DurabilityUnknown` (`ENOSPC`) and poisons the store. `store.unshare()` gives every shared block its own while there is room. To make provisioning itself safe from a filling disk, reserve first:
 
 ```rust
-let mut r = store.reserve(1 << 30, TENANT_42)?;    // checks the tag's cap; grows the container now
+let mut r = store.reserve_for(TENANT_42, 1 << 30)?; // checks the tag's cap; grows the container now
 let wal = r.provision_append_region("t42-wal", 256 << 20)?;  // cannot run out of space
 ```
 
@@ -462,12 +509,12 @@ println!("{} regions, {} bytes", report.regions, report.bytes);
 | `AlreadyExists` | Do not delete that file: it may be a store in use. Copy into another, empty directory. |
 | Any other error | There is no copy. Keep the source. |
 
-The check, with every writer of the source stopped until the source is gone: `store-io check data/orders-2 data/orders`, or from code:
+The check, with every writer of the source stopped until the source is gone: `store-io verify data/orders data/orders-2`, the same two paths in the same order as the copy, or from code:
 
 ```rust
-use store_io::{CheckLimit, CheckOptions};
+use store_io::{CheckLimit, VerifyOptions};
 
-let check = store_io::check_copy("data/orders-2", "data/orders", CheckOptions::default())?;
+let check = store_io::verify_copy("data/orders", "data/orders-2", VerifyOptions::default())?;
 for problem in &check.problems {
     println!("not complete: {problem}");
 }
@@ -495,7 +542,7 @@ if check.is_complete() && decided {
 - **What it holds.** No writer can open either store while it runs, and no other copy, import or swap can work in the copy's directory (`Locked`). The locks end with the call. The copy's directory must be writable: the lock file lies there.
 - **What it costs.** Every data byte is read once from each store, in the background class: commits on the same devices go first. A shadow region that differs, or holds a damaged page, is then read again page by page, unpaced; the pages of its tree are read once more in any case.
 - **An error is not an answer.** The check did not finish (a store in use, bytes a device cannot read). Keep the source. After `DurabilityUnknown` that copy is never proved: copy again into another directory. The same goes for a copy whose check was killed in its very last step: the next check says `Unproved`.
-- **`store-io check`** exits with 0 for a complete copy, 3 for one that is not (each reason on a line), and 1 if it could not finish. It lists the limits either way, **also with exit status 0**: read them before you remove anything, and never chain the removal to the command (`check ... && rm`).
+- **`store-io verify`** exits with 0 for a complete copy, 3 for one that is not (each reason on a line), and 1 if it could not finish. It lists the limits either way, **also with exit status 0**: read them before you remove anything, and never chain the removal to the command (`verify ... && rm`).
 
 The problems, and what to do:
 
@@ -514,11 +561,11 @@ The limits. None is a difference between the stores; each is something nobody ha
 
 | `CheckLimit` | What was not shown |
 |---|---|
-| `Format1` | A format-1 store does not say when it serves an older copy of its table, of a slot or of a region's header because the newer one is damaged. The copy then holds the older version too, and the two compare the same. Check what matters in it against your own records. |
+| `Format1` | The report of a format-1 store does not say when it serves an older copy of its table or of a region's header because the newer one is damaged (a slot's handle and the copy's report do: `may_be_older()`, `maybe_older`). The copy then holds the older version too, and the two compare the same. Check what matters in it against your own records. |
 | `SharedBlocks`, `SharingUnknown` | The copy shares blocks with another file, or whether it does could not be read: both stores may have read the same blocks, and a device that loses them loses them for both. |
 | `NoStamp`, `StampDamaged` | No source stamp that reads: an import, or a copy made before 0.6.3. What it left out is not known. |
 | `OpenedSince` | The copy was opened for writing since it was made: somebody used it. Without a stamp, also a plain file copy of a store that was reopened after its creation. |
-| `SourceUnproved` | The source carries the mark `store.sio.unproved`: it is itself a copy whose name was never proved, or the two were given the wrong way round. (With the copy's stamp there, the wrong way round is refused, `NotWritten(InvalidOptions)`.) |
+| `SourceUnproved` | The source carries the mark `store.sio.unproved`: it is itself a copy whose name was never proved, or the two were given the wrong way round. (With the copy's stamp there, the wrong way round is refused, `NotWritten(WrongWayRound)`.) |
 
 **What a yes cannot tell.** That the source itself is right: the check finds what differs, and what each store reports as damaged. Both can hold the same older or wrong bytes, and compare the same, when:
 
@@ -535,6 +582,7 @@ So check your own records in the copy, and that every region you expect is there
 
 **Swapping the copy in.** To put the copy where the old store was, in one rename, run `store-io swap data/orders-2 data/orders` (or `store_io::swap_into("data/orders-2", "data/orders", SwapOptions::default().with_expect(report))`):
 
+- **Cut short on Windows.** NTFS renames over a file in two steps, and a crash between them leaves no store in the old place and the copy, whole, still in its own. `open` and `create` there are refused with `NotWritten(SwapUnfinished)` instead of `NotFound` and a new, empty store. Run the swap again with the same copy: it finishes, also if you have written to that copy since. Until then the copy is the only store there is: do not remove it.
 - **Only if nothing changed.** The swap compares both stores with the copy's stamp: if the old store was opened for writing since the copy (a writer may have acknowledged writes the copy does not hold), another file is under its name, or the copy itself was opened for writing, it is refused with `NotWritten(SourceChanged)` and nothing moves. Remove the copy and its stamp (`store.sio` and `store.sio.source` in the copy's directory, and `store.sio.unproved` if it is there) and copy again. A source whose other volume slot is damaged is refused too, as the stamp cannot show a writer there ([FORMAT Part IV](FORMAT.md#part-iv-the-source-stamp-storesiosource)): open it for writing once, which heals the slot, then remove the copy and its stamp and copy again. The two directories must differ (`NotWritten(InvalidOptions)`).
 - **Who holds what.** A writer of the old store, any handle of the copy, another swap into the old store's directory, or a copy into the copy's directory makes it `Locked`. Readers of the old store are left alone: they keep reading the old store until they close. A writer that tries to open the old path while the swap runs gets `Locked`; one that opened it just before the swap and took its lock after the swap returned ends up on the new store (its open checks the file it locked).
 - **The new store is a different store.** It has the copy's volume id: receipts and tickets of the old store cover nothing in it.
@@ -613,6 +661,7 @@ Every usable region is copied by its data size. A region of a stale page is copi
 - `stale_pages`: each one's newest commit is given up in the copy too.
 - `lost_pages`: their regions are unknown, none copied.
 - `omitted`: the entries left out (the source's report says why).
+- `maybe_older` (any copy): the slots whose object may be older than the last one committed, because its other copy in the source does not read (damage, or a commit cut short that never returned). The copy's slot holds a new commit and does not say so again.
 - `superseded`: the regions that may hold another region's bytes. The source served them read-only; in the copy they are writable, so check them against your own records.
 
 Which way: a damaged header with nothing stale is (1); a page torn by a crash, where you accept losing its last commit, is (2), then (1) for what it leaves unavailable; anything with a lost page, or that (1) and (2) refuse, is (3). Keep the old store until you have checked the result.
@@ -668,7 +717,7 @@ let receipts = set.barrier_each(&written)?;
 
 Reading each device's identity is on a ditto's path: about 0.2 ms per store on Windows (a few storage queries) and 0.3 ms on Linux (a walk of sysfs), measured in D-145, about what an append costs; beside a flush it is small, and the barrier after a ditto flushes the stores in parallel.
 
-`distinct(i, j)` tells whether two stores share no physical device, read afresh at each call (a volume moved online changes it); it is false whenever either device's identity is incomplete, as it is on most virtual and cloud disks. Like `sync_through`, a ticket behind the calling thread's own unreaped `Submitter` appends waits for completions only that thread can reap.
+`distinct(i, j)` tells whether two stores share no physical device, read afresh at each call (a volume moved online changes it); it is `Some(false)` whenever either device's identity is incomplete, as it is on most virtual and cloud disks. Like `sync_through`, a ticket behind the calling thread's own unreaped `Submitter` appends waits for completions only that thread can reap.
 
 ---
 
@@ -731,7 +780,7 @@ println!("{:?}", store.qos());  // pacing now: active, budget, pieces in flight
 
 ```rust
 let pages = store.page_region("pages")?;
-for chunk in pages.read_stream(0..pages.len())? {
+for chunk in pages.read_stream(0..pages.size())? {
     let chunk = chunk?;                 // a range the device cannot read is one error item
     ship(chunk.offset(), chunk.bytes()); // the chunk owns its buffer; drop it when done
 }

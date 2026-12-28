@@ -55,6 +55,9 @@ fn test_recycle_moves_the_region_generation_on() {
         cause(&log.append_durable(&[2u8; B as usize]).unwrap_err()),
         Some(NotWrittenCause::StaleGeneration)
     );
+    // Where that one ended says nothing of what is there now.
+    assert_eq!((log.tail(), log.durable_through()), (None, None));
+    assert_eq!(next.tail(), Some(0));
     // The new one starts again at 0.
     let (pos, _) = next.append_durable(&[3u8; B as usize]).unwrap();
     assert_eq!(pos.offset(), 0);
@@ -67,6 +70,26 @@ fn test_recycle_moves_the_region_generation_on() {
     assert!(s.report().unavailable.is_empty());
     assert_eq!(s.append_region("log").unwrap().generation().get(), 2);
     audit(&p);
+}
+
+/// What a recycle cut short left in a log's header is no slot's older
+/// object: a copy does not list it.
+#[test]
+fn test_a_torn_recycle_is_no_older_slot_in_a_copy() {
+    let p = fresh(1090);
+    let s = open(&p);
+    let log = s.provision_append_region("log", CAP).unwrap();
+    drop(log.recycle().unwrap());
+    crash_open(&p, s);
+    let at = (BASE + B) as usize;
+    let mut b = media(&p)[at..at + B as usize].to_vec();
+    b[100] ^= 0x5a;
+    put(&p, BASE + B, &b);
+    let to = std::path::Path::new("/copy");
+    let o = store_io_engine::CopyOptions::default().with_store(opts());
+    let r = store_io_engine::copy_store(p, std::path::Path::new(DIR), to, o).unwrap();
+    assert_eq!(r.regions, 1);
+    assert!(r.maybe_older.is_empty(), "{:?}", r.maybe_older);
 }
 
 /// Recycle writes exactly the entry's extents (an extra one, left by a
@@ -137,15 +160,15 @@ fn test_a_slot_commit_is_read_back_and_kept() {
     let p = fresh(1003);
     let s = open(&p);
     let slot = s.provision_slot("slot").unwrap();
-    assert_eq!(slot.read(), None);
+    assert_eq!(slot.read().unwrap(), None);
     slot.commit(b"abc").unwrap();
-    assert_eq!(slot.read().as_deref(), Some(&b"abc"[..]));
+    assert_eq!(slot.read().unwrap().as_deref(), Some(&b"abc"[..]));
     slot.commit(b"de").unwrap();
     drop(slot);
     drop(s);
     let s = open(&p);
     let slot = s.slot("slot").unwrap();
-    assert_eq!(slot.read().as_deref(), Some(&b"de"[..]));
+    assert_eq!(slot.read().unwrap().as_deref(), Some(&b"de"[..]));
     drop(s);
     let h = header_of(&p, 0, [BASE, BASE + B]).unwrap();
     assert_eq!((h.header.region_generation, h.slot_generation), (1, 3));
@@ -162,14 +185,17 @@ fn test_a_slot_takes_exactly_its_capacity() {
     assert_eq!(cap, B as usize - 192);
     let full = vec![7u8; cap];
     slot.commit(&full).unwrap();
-    assert_eq!(slot.read().unwrap(), full);
+    assert_eq!(slot.read().unwrap().unwrap(), full);
     assert_eq!(
         cause(&slot.commit(&vec![7u8; cap + 1]).unwrap_err()),
         Some(NotWrittenCause::TooLarge)
     );
     drop(slot);
     drop(s);
-    assert_eq!(open(&p).slot("slot").unwrap().read().unwrap(), full);
+    assert_eq!(
+        open(&p).slot("slot").unwrap().read().unwrap().unwrap(),
+        full
+    );
 }
 
 /// A slot commit keeps the header's may-ignore flags and region generation.
@@ -223,7 +249,7 @@ fn test_every_crash_of_a_slot_commit_reads_old_or_new() {
             let step = format!("submission {k} seed {seed}: {:?}", r.map(|x| x.is_ok()));
             let s = Store::open(p.clone(), Path::new(DIR), opts())
                 .unwrap_or_else(|e| panic!("{step}: {e:?}"));
-            let got = s.slot("slot").unwrap().read();
+            let got = s.slot("slot").unwrap().read().unwrap();
             assert!(
                 got.as_deref() == Some(&b"old"[..]) || got.as_deref() == Some(&b"new"[..]),
                 "{step}: {got:?}"

@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use store_io::{
-    CopyOptions, Directory, DirectoryOptions, DurabilityClass, Error, ReceiptLabel, RegionKind,
-    ScanItem, ShadowRegion, ShadowSnapshot, Store, StoreOptions, Trust,
+    CopyOptions, Directory, DirectoryOptions, DirectoryReceipt, DurabilityClass, Error,
+    ReceiptLabel, RegionKind, ScanItem, ShadowRegion, ShadowSnapshot, Store, StoreOptions, Trust,
 };
 
 struct TempDir(PathBuf);
@@ -160,7 +160,7 @@ fn test_the_stores_own_calls() {
         .unwrap();
     let pages = s.provision_page_region_default("pages").unwrap();
     assert_eq!(
-        [log.len(), log2.len(), pages.len()],
+        [log.size(), log2.size(), pages.size()],
         [1 << 20, 2 << 20, 1 << 20]
     );
     let shadow = ShadowOptions::new(16);
@@ -178,10 +178,10 @@ fn test_the_stores_own_calls() {
     let extent = s.extent_of(1 << 20).unwrap();
     assert!(extent > 1 << 20 && extent < 2 << 20, "{extent}");
     s.set_cap(9, Some(1));
-    let capped = s.reserve(1 << 20, 9);
+    let capped = s.reserve_for(9, 1 << 20);
     assert!(matches!(capped, Err(Error::NoSpace { .. })), "{capped:?}");
     s.set_cap(9, None);
-    drop(s.reserve(1 << 20, 9).unwrap());
+    drop(s.reserve_for(9, 1 << 20).unwrap());
     let bs = pages.block_size();
     let block = vec![7u8; bs as usize];
     let _receipt = pages.write_durable(pages.pos(bs).unwrap(), &block).unwrap();
@@ -232,9 +232,13 @@ fn test_the_sets_own_calls() {
     let at = |n: u64| pages.pos(n * bs as u64).unwrap();
     let ticket = set.write_after(&pages, &[dep], at(1), &page(3)).unwrap();
     let _receipts = set.barrier(&[&ticket]).unwrap();
-    let mut each = set.barrier_each(&[&ticket]).unwrap();
-    let _receipt = each.remove(0).unwrap();
-    assert!(each.is_empty(), "one result per ticket");
+    let each = set.barrier_each(&[&ticket]).unwrap();
+    assert_eq!(
+        (each.len(), each.succeeded()),
+        (1, 1),
+        "one result per ticket"
+    );
+    let _receipts = each.all().unwrap();
     let mut sub = b.submitter(SubmitterConfig::default()).unwrap();
     let filled = |sub: &store_io::Submitter, v: u8| {
         let mut buf = sub.take_buf(bs).unwrap();
@@ -336,7 +340,7 @@ fn test_store_round_trip_on_the_real_file_system() {
         .unwrap();
     let manifest = store.provision_slot("manifest").unwrap();
     manifest.commit(b"wal@0").unwrap();
-    let mut reservation = store.reserve(2 << 20, 9).unwrap();
+    let mut reservation = store.reserve_for(9, 2 << 20).unwrap();
     reservation
         .provision_page_region("tenant9", 1 << 20)
         .unwrap();
@@ -358,7 +362,7 @@ fn test_store_round_trip_on_the_real_file_system() {
         })
         .unwrap();
     assert_eq!(summary.unreadable, 0);
-    assert_eq!(summary.end, wal.len());
+    assert_eq!(summary.end, wal.size());
     let mut back = vec![0u8; big.len()];
     wal.read(big_pos.offset(), &mut back).unwrap();
     assert!(back == big, "large append round trip");
@@ -370,7 +374,10 @@ fn test_store_round_trip_on_the_real_file_system() {
 
     // Writable reopen: positions resume where the caller says.
     let store = Store::open_with(&path, opts).unwrap();
-    assert_eq!(store.slot("manifest").unwrap().read().unwrap(), b"wal@0");
+    assert_eq!(
+        store.slot("manifest").unwrap().read().unwrap().unwrap(),
+        b"wal@0"
+    );
     let wal = store.append_region("wal").unwrap();
     assert!(matches!(wal.append(b"x"), Err(Error::NotWritten { .. })));
     let end = big_pos.offset() + big.len() as u64;
@@ -450,7 +457,7 @@ fn test_releasing_a_region_leaves_its_neighbours_and_the_metadata_intact() {
             Err(Error::NotFound { .. })
         ));
         assert_eq!(
-            s.slot("manifest").unwrap().read().unwrap(),
+            s.slot("manifest").unwrap().read().unwrap().unwrap(),
             b"left,middle,right"
         );
         assert!(s.unavailable_regions().is_empty());
@@ -1196,7 +1203,7 @@ fn test_two_removes_racing_both_find_the_name_gone() {
         let removed = [&mine, &theirs].iter().filter(|r| r.is_ok()).count();
         for r in [&mine, &theirs] {
             assert!(
-                matches!(r, Ok(()) | Err(Error::NotFound { .. })),
+                matches!(r, Ok(_) | Err(Error::NotFound { .. })),
                 "round {round}: {r:?}"
             );
         }
@@ -1257,21 +1264,21 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
         let replaced = d.replace("m", &new);
         let removed = remover.join().unwrap();
         // A scanner may have the file open without sharing deletes.
-        let held = |r: &Result<(), Error>| {
+        let held = |r: &Result<DirectoryReceipt, Error>| {
             let busy = NotWrittenCause::NameBusy;
             cfg!(windows) && matches!(r, Err(Error::NotWritten { cause, .. }) if *cause == busy)
         };
         assert!(
-            matches!(removed, Ok(()) | Err(Error::NotFound { .. })) || held(&removed),
+            matches!(removed, Ok(_) | Err(Error::NotFound { .. })) || held(&removed),
             "round {round}: the remove {removed:?}"
         );
         let after = d.read("m");
         match (&replaced, &after) {
-            (Ok(()), Ok(b)) if *b == new => after_remove += 1,
+            (Ok(_), Ok(b)) if *b == new => after_remove += 1,
             // Neither took effect: the old file.
             (Err(_), Ok(b)) if held(&replaced) && held(&removed) && *b == old => busy += 1,
-            (Ok(()), Err(Error::NotFound { .. })) => first += 1,
-            (Ok(()), _) => panic!("round {round}: after a replace, {after:?}"),
+            (Ok(_), Err(Error::NotFound { .. })) => first += 1,
+            (Ok(_), _) => panic!("round {round}: after a replace, {after:?}"),
             (
                 Err(Error::NotWritten {
                     cause: NotWrittenCause::NameBusy,
@@ -1290,7 +1297,7 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
         let left: Vec<_> = std::fs::read_dir(t.path())
             .unwrap()
             .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|f| f.ends_with(".sio-tmp"))
+            .filter(|f| f.contains(".sio") && f != ".sio-lock")
             .collect();
         assert!(left.is_empty(), "round {round}: {left:?}");
     }
@@ -1301,6 +1308,138 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
     d.replace("m", b"d").unwrap();
     e.replace("m", b"e").unwrap();
     e.remove("m").unwrap();
+}
+
+/// What a power cut between NTFS's two steps of a rename leaves, laid out by
+/// hand: a file only under its other name is read under its own, and an
+/// open gives it that name; one beside its file is not it, and stays until
+/// the next change of the name.
+#[cfg(windows)]
+#[test]
+fn test_a_replace_cut_between_its_steps_is_finished() {
+    let t = TempDir::new("dirsteps");
+    let (opts, _) = options_for(t.path());
+    let open = || Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
+    drop(open());
+    let put = |n: &str, b: &[u8]| std::fs::write(t.path().join(n), b).unwrap();
+    let there = |n: &str| t.path().join(n).exists();
+    put("a.sio42z5", b"new a");
+    put("b", b"old b");
+    put("b.sio6fqa", b"new b");
+    // Listed first, and last; and files of somebody's own, or half written.
+    put("0.sioer", b"no name of ours");
+    put("c.sioer", b"no name of ours");
+    put("a.new42z5", b"theirs");
+    put("c.newr62j", b"theirs");
+    put("f.sio-tmp", b"half");
+    let d = open();
+    assert_eq!(d.read("a").unwrap(), b"new a");
+    assert_eq!(d.read("b").unwrap(), b"old b");
+    assert!(there("a") && !there("a.sio42z5") && there("b.sio6fqa"));
+    assert!(there("0.sioer") && there("c.sioer"));
+    assert!(!there("c") && !there("f"), "a file made out of another's");
+    d.remove("a").unwrap();
+    assert!(!there("a") && !there("a.sio42z5"));
+    assert!(matches!(d.read("a"), Err(Error::NotFound { .. })));
+    d.replace("b", b"newer b").unwrap();
+    assert_eq!(d.read("b").unwrap(), b"newer b");
+    assert!(!there("b.sio6fqa"));
+    assert_eq!(d.read("a.new42z5").unwrap(), b"theirs");
+    d.replace("a.new42z5", b"changed").unwrap();
+    d.remove("a.new42z5").unwrap();
+    assert!(!there("a.new42z5") && there("c.newr62j"));
+}
+
+/// Names differ in case only by what a caller types: every spelling that
+/// Windows takes for the file finds what a cut replace left of it, and a
+/// remove by another spelling leaves nothing that comes back.
+#[cfg(windows)]
+#[test]
+fn test_a_cut_replace_is_found_by_every_spelling_of_the_name() {
+    let t = TempDir::new("dirstepscase");
+    let (opts, _) = options_for(t.path());
+    let open = || Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
+    drop(open());
+    for (made, asked, other) in [
+        ("CURRENT", "current", "CURRENT.sio9pvx"),
+        ("Äx", "äx", "Äx.sio9194"),
+        ("дом", "ДОМ", "дом.sioanmm"),
+    ] {
+        let d = open();
+        d.replace(made, b"old").unwrap();
+        let left = t.path().join(other);
+        std::fs::write(&left, b"new").unwrap();
+        // Beside the file it is not it, and goes with it.
+        assert_eq!(d.read(asked).unwrap(), b"old");
+        d.remove(asked).unwrap();
+        assert!(!left.exists(), "{made}: the leftover stays");
+        assert!(matches!(open().read(made), Err(Error::NotFound { .. })));
+        // Alone it is the file.
+        std::fs::write(&left, b"new").unwrap();
+        for n in [made, asked] {
+            assert_eq!(d.read(n).unwrap(), b"new", "{made} as {n}");
+        }
+        d.remove(asked).unwrap();
+        assert!(!left.exists());
+        assert!(matches!(open().read(made), Err(Error::NotFound { .. })));
+    }
+}
+
+/// Several handles that find one leftover at once, each finishing it: every
+/// one reads the file, whole, under its name, whoever renames it and when.
+#[cfg(windows)]
+#[test]
+fn test_a_cut_replace_finished_by_several_at_once_is_always_there() {
+    let t = TempDir::new("dirstepsrace");
+    let (opts, _) = options_for(t.path());
+    let open = || Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
+    drop(open());
+    let (file, left) = (t.path().join("a"), t.path().join("a.sio42z5"));
+    for round in 0..100u32 {
+        let _none = std::fs::remove_file(&file);
+        std::fs::write(&left, round.to_le_bytes()).unwrap();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    start.wait();
+                    let read = open().read("a");
+                    assert!(
+                        matches!(&read, Ok(b) if *b == round.to_le_bytes()),
+                        "round {round}: {read:?}"
+                    );
+                });
+            }
+        });
+        assert!(file.exists() && !left.exists(), "round {round}");
+    }
+}
+
+/// A swap cut short there: no store, the mark beside its place. Told by an
+/// open and a create, finished by the swap.
+#[test]
+fn test_a_swap_cut_between_its_steps_is_told_and_finished() {
+    use store_io_core::error::NotWrittenCause::SwapUnfinished;
+    let t = TempDir::new("swapsteps");
+    let (opts, _) = options_for(t.path());
+    let (old, copy) = (t.path().join("old"), t.path().join("copy"));
+    drop(Store::create(&old, opts.clone()).unwrap());
+    let o = store_io::CopyOptions::default().with_store(opts.clone());
+    store_io::copy_store(&old, &copy, o).unwrap();
+    std::fs::copy(copy.join("store.sio.source"), old.join(store_io::SWAPPING)).unwrap();
+    // Beside a store the mark means nothing.
+    drop(Store::open_readonly_with(&old, opts.clone()).unwrap());
+    std::fs::remove_file(old.join("store.sio")).unwrap();
+    let told = |r: Result<Store, Error>| matches!(r, Err(Error::NotWritten { cause, .. }) if cause == SwapUnfinished);
+    assert!(told(Store::open_with(&old, opts.clone())));
+    assert!(told(Store::open_readonly_with(&old, opts.clone())));
+    assert!(told(Store::create(&old, opts.clone())));
+    assert!(!old.join("store.sio").exists());
+    let r = store_io::swap_into(&copy, &old, store_io::SwapOptions::default()).unwrap();
+    assert!(r.resumed);
+    drop(Store::open_with(&old, opts).unwrap());
+    // The mark goes where a platform makes it.
+    assert_eq!(old.join(store_io::SWAPPING).exists(), !cfg!(windows));
 }
 
 /// A file another program has open without sharing deletes (a backup or a
@@ -1391,7 +1530,7 @@ fn test_a_read_only_file_is_access_denied_not_unknown() {
 include!("include/same_contents.rs");
 
 /// This comparison is written with the public reads alone, apart from
-/// `check_copy`, so each is a check of the other; the engine's tests of
+/// `verify_copy`, so each is a check of the other; the engine's tests of
 /// damaged sources have the same one. (A packaged crate has neither file.)
 #[test]
 fn test_both_comparisons_are_one() {
@@ -1455,7 +1594,7 @@ fn test_a_copy_is_compared_with_its_source_before_the_source_goes() {
     assert!(same_contents(&source, &copy).unwrap());
     let pages = copy.page_region("pages").unwrap();
     let mut kept = vec![0; pages.block_size() as usize];
-    let last = pages.pos(pages.len() - kept.len() as u64).unwrap();
+    let last = pages.pos(pages.size() - kept.len() as u64).unwrap();
     pages.read(last, &mut kept).unwrap();
     pages.write_durable(last, &vec![1; kept.len()]).unwrap();
     assert!(!same_contents(&source, &copy).unwrap(), "a page");
@@ -1557,8 +1696,8 @@ fn test_a_foreign_container_never_looks_like_a_finished_copy() {
     assert!(!to.join("store.sio.source").exists(), "no stamp left");
     run().unwrap();
     let check = || {
-        let o = store_io::CheckOptions::default().with_store(opts.clone());
-        store_io::check_copy(&to, &from, o).unwrap()
+        let o = store_io::VerifyOptions::default().with_store(opts.clone());
+        store_io::verify_copy(&from, &to, o).unwrap()
     };
     let c = check();
     assert!(c.is_complete(), "{:?}", c.problems);

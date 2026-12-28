@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use store_io_core::error::{Error, NotWrittenCause};
-use store_io_engine::{Store, StoreOptions};
+use store_io_engine::{BatchOffset, Store, StoreOptions};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
 const DIR: &str = "/db";
@@ -157,11 +157,15 @@ fn test_batch_of_small_records_is_one_write_and_one_flush() {
     let wal = s.provision_append_region("wal", 1 << 20).unwrap();
     let mut batch = wal.batch();
     let recs: Vec<Vec<u8>> = (0..100).map(|i| record(i, 64)).collect();
-    let rel: Vec<u64> = recs.iter().map(|r| batch.append(r).unwrap()).collect();
+    let rel: Vec<BatchOffset> = recs.iter().map(|r| batch.append(r).unwrap()).collect();
     assert_eq!(batch.len(), 100);
     assert_eq!(batch.bytes(), 6400);
     // Packed back to back: no per-record padding.
-    assert!(rel.iter().enumerate().all(|(i, &o)| o == i as u64 * 64));
+    assert!(
+        rel.iter()
+            .enumerate()
+            .all(|(i, &o)| o.get() == i as u64 * 64)
+    );
     let (w0, f0) = counts(&p);
     let (pos, receipt) = batch.commit().unwrap();
     let (w1, f1) = counts(&p);
@@ -174,7 +178,9 @@ fn test_batch_of_small_records_is_one_write_and_one_flush() {
     let mut out = vec![0u8; 8192];
     wal.read(pos.offset(), &mut out).unwrap();
     for (r, &o) in recs.iter().zip(&rel) {
-        assert_eq!(&out[o as usize..o as usize + 64], r.as_slice());
+        let at = (pos.record(o) - pos.offset()) as usize;
+        assert_eq!(&out[at..at + 64], r.as_slice());
+        assert_eq!(pos.record(o), pos.offset() + o.get());
     }
     assert!(out[6400..].iter().all(|&b| b == 0), "padding is zero");
 }
@@ -207,7 +213,7 @@ fn test_batch_staging_matches_a_byte_model_across_buffers() {
         } else {
             batch.append(&rec).unwrap()
         };
-        assert_eq!(at, model.len() as u64);
+        assert_eq!(at.get(), model.len() as u64);
         model.extend_from_slice(&rec);
         i += 1;
     }
@@ -253,7 +259,7 @@ fn test_batch_pool_exhaustion_leaves_the_batch_unchanged() {
     // without the undo, its partial bytes preceded this record).
     let tail = b"after-exhaustion";
     let tail_at = batch.append(tail).unwrap();
-    assert_eq!(tail_at, model.len() as u64);
+    assert_eq!(tail_at.get(), model.len() as u64);
     model.extend_from_slice(tail);
     let (pos, _r) = batch.commit().unwrap();
     let mut out = vec![0u8; model.len()];
@@ -378,7 +384,7 @@ fn test_page_batch_refuses_overlap_and_keeps_the_batch() {
     assert!(
         batch
             .write(
-                pages.pos(pages.len() - bs as u64).unwrap(),
+                pages.pos(pages.size() - bs as u64).unwrap(),
                 &vec![0; 2 * bs]
             )
             .is_err()

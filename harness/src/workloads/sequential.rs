@@ -292,7 +292,9 @@ fn store_write(
     let start = Instant::now();
     let mut last = None;
     let mut i = 0u64;
-    while wal.tail() + size as u64 <= wal.len() && start.elapsed() < deadline {
+    while wal.tail().ok_or("no append position")? + size as u64 <= wal.size()
+        && start.elapsed() < deadline
+    {
         fill_write(ctx, i, size, &mut src);
         let t = Instant::now();
         let tk = wal.append(&src).map_err(|e| sioerr("append", &e))?;

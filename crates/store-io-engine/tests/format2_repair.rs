@@ -15,7 +15,7 @@ use format2_util::craft::{region, tear_newer_copy_of, write_regions};
 use format2_util::*;
 use store_io_core::error::{Capability, CorruptionKind, Error, NotWrittenCause};
 use store_io_core::id::RegionId;
-use store_io_engine::{Repair, Store};
+use store_io_engine::{EntryAt, Repair, Store};
 use store_io_format::meta::RegionKind;
 use store_io_platform::{FileMode, FileName, Platform};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
@@ -198,7 +198,7 @@ fn test_an_entry_superseding_a_live_region_is_kept_while_it_lives() {
     let writes = p.with_world(|w| w.writes());
     let e = s.release_unavailable(id).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::Overlap, ctx } if ctx.region == Some(RegionId::from_raw(0))),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::Overlap, ref ctx } if ctx.region == Some(RegionId::from_raw(0))),
         "{e:?}"
     );
     assert_eq!(
@@ -310,11 +310,13 @@ fn test_growth_stays_refused_while_any_entry_names_space_past_the_end() {
         matches!(big(&s), Err(Error::Corruption { .. })),
         "the unknown entry still names space past the end"
     );
-    let &[(page, seq)] = &s.report().metadata.invalid_entries[..] else {
+    let [EntryAt { page, seq, .. }] = &s.report().metadata.invalid_entries[..] else {
         panic!("{:?}", s.report().metadata.invalid_entries);
     };
-    s.release_unavailable(RegionId::from_raw((u64::from(page) << 32) | u64::from(seq)))
-        .unwrap();
+    s.release_unavailable(RegionId::from_raw(
+        (u64::from(*page) << 32) | u64::from(*seq),
+    ))
+    .unwrap();
     big(&s).unwrap();
     drop(s);
     audit(&p);
@@ -329,17 +331,17 @@ fn test_an_unknown_kind_entry_is_repaired_when_named() {
     newer.kind_raw = Some(9);
     write_regions(&p, 0, &[newer]);
     let s = open(&p);
-    let &[(page, seq)] = &s.report().metadata.invalid_entries[..] else {
+    let [EntryAt { page, seq, .. }] = &s.report().metadata.invalid_entries[..] else {
         panic!("{:?}", s.report().metadata.invalid_entries);
     };
     assert!(
         s.provision_page_region("newer", B).is_err(),
         "its name reserved"
     );
-    let id = RegionId::from_raw((u64::from(page) << 32) | u64::from(seq));
+    let id = RegionId::from_raw((u64::from(*page) << 32) | u64::from(*seq));
     s.release_unavailable(id).unwrap();
     assert!(
-        matches!(s.repairs()[..], [Repair::InvalidEntryReleased { page: x, seq: y, .. }] if (x, y) == (page, seq))
+        matches!(s.repairs()[..], [Repair::InvalidEntryReleased { page: x, seq: y, .. }] if (x, y) == (*page, *seq))
     );
     s.provision_page_region("newer", B).unwrap();
     drop(s);
@@ -1135,7 +1137,7 @@ fn test_accepts_are_refused_where_nothing_can_be_kept() {
         page_at(&p, 0, 0).max(page_at(&p, 0, 1)) + TABLE,
     );
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::NotReady, ctx } if ctx.range.map(|r| (r.start, r.end)) == Some(named)),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::NotReady, ref ctx } if ctx.range.map(|r| (r.start, r.end)) == Some(named)),
         "{e:?}"
     );
     let e = s.accept_page_rollback(&[1, PAGES + 1]).unwrap_err();
@@ -1169,7 +1171,7 @@ fn test_accepts_are_refused_where_nothing_can_be_kept() {
     let writes = p.with_world(|w| w.writes());
     let e = s.accept_page_rollback(&[1]).unwrap_err();
     assert!(
-        matches!(e, Error::NotWritten { cause: NotWrittenCause::Frozen, ctx } if ctx.region == Some(RegionId::from_raw(1 << 32))),
+        matches!(e, Error::NotWritten { cause: NotWrittenCause::Frozen, ref ctx } if ctx.region == Some(RegionId::from_raw(1 << 32))),
         "{e:?}"
     );
     assert_eq!(p.with_world(|w| w.writes()), writes);

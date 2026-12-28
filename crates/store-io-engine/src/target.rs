@@ -46,6 +46,77 @@ pub(crate) fn lock_file<P: Platform>(
     Ok((file, lock))
 }
 
+/// Writes the small new file `name` in `dir`, durably: created, written in
+/// one `block` of `pool`, cut to its length and flushed with its size, and
+/// the directory synced.
+///
+/// # Errors
+///
+/// `Io` if it cannot be created, its queue made, or it cannot be written,
+/// cut or flushed, or the directory synced; `DurabilityUnknown` for a short
+/// write; `NotWritten` (`PoolExhausted`, `QueueFull`, `Interrupted`) if its
+/// write was not made (the file created, empty).
+pub(crate) fn write_small<P: Platform>(
+    platform: &P,
+    dir: &P::Dir,
+    name: &FileName,
+    pool: &BufPool,
+    block: usize,
+    bytes: &[u8],
+) -> Result<(), Error> {
+    let file = platform
+        .create_file(dir, name)
+        .map_err(|raw| io(Op::Create, raw))?;
+    let mut buf = pool.take(block).map_err(|_| Error::NotWritten {
+        cause: NotWrittenCause::PoolExhausted,
+        ctx: ErrorContext::default(),
+    })?;
+    buf.as_mut_slice().fill(0);
+    buf.as_mut_slice()[..bytes.len()].copy_from_slice(bytes);
+    let queue = platform
+        .queue(QueueConfig::default().with_depth(1))
+        .map_err(|raw| io(Op::Queue, raw))?;
+    let mut lane = owned_lane(queue, &std::sync::Arc::new(LaneMark::new()), 1);
+    let op = IoOp::Write {
+        file: &file,
+        offset: 0,
+        buf,
+        dsync: false,
+    };
+    let ran = run(&mut lane, op).map_err(|(_b, raw)| Error::NotWritten {
+        cause: if raw.is_some() {
+            NotWrittenCause::Interrupted
+        } else {
+            NotWrittenCause::QueueFull
+        },
+        ctx: ErrorContext::default(),
+    })?;
+    match ran {
+        Ran::Done { result: Ok(n), .. } if n == block => {}
+        // A short write: what reached the file is unknown.
+        Ran::Done { result: Ok(_), .. } => {
+            return Err(Error::DurabilityUnknown {
+                op: Op::Write,
+                raw: None,
+                ctx: ErrorContext::default(),
+            });
+        }
+        Ran::Done {
+            result: Err(raw), ..
+        }
+        | Ran::Abandoned(raw) => {
+            return Err(io(Op::Write, raw));
+        }
+    }
+    platform
+        .set_len(&file, bytes.len() as u64)
+        .map_err(|raw| io(Op::Allocate, raw))?;
+    platform
+        .flush_all(&file)
+        .map_err(|raw| io(Op::FlushAll, raw))?;
+    platform.sync_dir(dir).map_err(|raw| io(Op::SyncDir, raw))
+}
+
 /// Leaves the mark of a name not proved durable in `dir`
 /// ([`COPY_UNPROVED`]). One there already is made anew: it may be one whose
 /// own sync failed, which a later sync need not write again. The caller
@@ -176,19 +247,9 @@ impl<P: Platform> TargetDir<P> {
     }
 
     /// Writes a copy's source stamp beside its closed temporary store, so
-    /// it is durable before the rename (R5.7 step 1): created (never over
-    /// another: `open` removed a crashed copy's), written in one `block`
-    /// of the copy's `pool`, cut to the stamp's length and flushed with its
-    /// size, and the directory synced.
-    ///
-    /// # Errors
-    ///
-    /// `Io` if it cannot be created, its queue made, or it cannot be
-    /// written, cut or flushed, or the directory synced;
-    /// `DurabilityUnknown` for a short write; `NotWritten`
-    /// (`PoolExhausted`, `QueueFull`, `Interrupted`) if its write was not
-    /// made (the file created, empty). The next copy into the directory
-    /// removes what is left.
+    /// it is durable before the rename (R5.7 step 1): [`write_small`], never
+    /// over another (`open` removed a crashed copy's). The next copy into
+    /// the directory removes what a failure leaves.
     pub(crate) fn write_stamp(
         &self,
         platform: &P,
@@ -196,59 +257,7 @@ impl<P: Platform> TargetDir<P> {
         block: usize,
         bytes: &[u8],
     ) -> Result<(), Error> {
-        let file = platform
-            .create_file(&self.dir, &self.stamp)
-            .map_err(|raw| io(Op::Create, raw))?;
-        let mut buf = pool.take(block).map_err(|_| Error::NotWritten {
-            cause: NotWrittenCause::PoolExhausted,
-            ctx: ErrorContext::default(),
-        })?;
-        buf.as_mut_slice().fill(0);
-        buf.as_mut_slice()[..bytes.len()].copy_from_slice(bytes);
-        let queue = platform
-            .queue(QueueConfig::default().with_depth(1))
-            .map_err(|raw| io(Op::Queue, raw))?;
-        let mut lane = owned_lane(queue, &std::sync::Arc::new(LaneMark::new()), 1);
-        let op = IoOp::Write {
-            file: &file,
-            offset: 0,
-            buf,
-            dsync: false,
-        };
-        let ran = run(&mut lane, op).map_err(|(_b, raw)| Error::NotWritten {
-            cause: if raw.is_some() {
-                NotWrittenCause::Interrupted
-            } else {
-                NotWrittenCause::QueueFull
-            },
-            ctx: ErrorContext::default(),
-        })?;
-        match ran {
-            Ran::Done { result: Ok(n), .. } if n == block => {}
-            // A short write: what reached the file is unknown.
-            Ran::Done { result: Ok(_), .. } => {
-                return Err(Error::DurabilityUnknown {
-                    op: Op::Write,
-                    raw: None,
-                    ctx: ErrorContext::default(),
-                });
-            }
-            Ran::Done {
-                result: Err(raw), ..
-            }
-            | Ran::Abandoned(raw) => {
-                return Err(io(Op::Write, raw));
-            }
-        }
-        platform
-            .set_len(&file, bytes.len() as u64)
-            .map_err(|raw| io(Op::Allocate, raw))?;
-        platform
-            .flush_all(&file)
-            .map_err(|raw| io(Op::FlushAll, raw))?;
-        platform
-            .sync_dir(&self.dir)
-            .map_err(|raw| io(Op::SyncDir, raw))
+        write_small(platform, &self.dir, &self.stamp, pool, block, bytes)
     }
 
     /// Renames the closed temporary store into place (never replacing one
@@ -256,7 +265,7 @@ impl<P: Platform> TargetDir<P> {
     /// commit of the call. The mark [`COPY_UNPROVED`] lies beside it from
     /// before the rename (durably) until that sync succeeded, so a store whose name
     /// may not be durable says so to whoever looks later
-    /// ([`check_copy`](crate::check_copy)).
+    /// ([`verify_copy`](crate::verify_copy)).
     ///
     /// # Errors
     ///

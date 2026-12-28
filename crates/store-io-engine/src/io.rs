@@ -974,7 +974,7 @@ where
             return Ok(0);
         }
         let len = align_up(out.len() as u64, block)
-            .ok_or_else(|| not_written(NotWrittenCause::TooLarge, c))?;
+            .ok_or_else(|| not_written(NotWrittenCause::TooLarge, c.clone()))?;
         if offset.checked_add(len).is_none_or(|e| e > r.map.len()) {
             return Err(not_written(NotWrittenCause::OutOfBounds, c));
         }
@@ -989,9 +989,9 @@ where
             // One run at a time: a piece never crosses a run's end.
             let at = offset + done as u64;
             let piece = chunk.min(len - done as u64).min(r.map.run_left(at));
-            let piece_len =
-                usize::try_from(piece).map_err(|_| not_written(NotWrittenCause::TooLarge, c))?;
-            let buf = self.take(piece_len, c)?;
+            let piece_len = usize::try_from(piece)
+                .map_err(|_| not_written(NotWrittenCause::TooLarge, c.clone()))?;
+            let buf = self.take(piece_len, c.clone())?;
             let ran = run(
                 &mut lane,
                 IoOp::Read {
@@ -1004,9 +1004,9 @@ where
                 Some(raw) => Error::Io {
                     op: Op::Read,
                     raw,
-                    ctx: c,
+                    ctx: c.clone(),
                 },
-                None => not_written(NotWrittenCause::QueueFull, c),
+                None => not_written(NotWrittenCause::QueueFull, c.clone()),
             })?;
             let (got, result) = match ran {
                 Ran::Done { buf, result } => (buf, result),

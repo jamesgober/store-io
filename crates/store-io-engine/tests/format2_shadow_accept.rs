@@ -667,7 +667,7 @@ fn test_a_released_header_decides() {
     let gone = shadows_gone(&s);
     assert_eq!(gone.len(), 1, "{gone:?}");
     assert_eq!(
-        (gone[0].name.as_str(), gone[0].reason),
+        (gone[0].name.as_str(), gone[0].reason.clone()),
         ("sh", Unavailable::HeaderReleased)
     );
 }

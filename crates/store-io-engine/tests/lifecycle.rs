@@ -60,7 +60,7 @@ fn test_recycle_starts_a_new_generation_with_one_header_write() {
     let (w1, f1) = p.with_world(|w| (w.writes(), w.flushes()));
     assert_eq!((w1 - w0, f1 - f0), (1, 1), "one header write, one barrier");
     assert_eq!(wal2.generation().get(), g1.get() + 1);
-    assert_eq!(wal2.tail(), 0);
+    assert_eq!(wal2.tail().unwrap(), 0);
     // Everything of the old generation is refused.
     assert!(not_written(
         &wal.append(b"x"),
@@ -171,7 +171,7 @@ fn recycle_under_writers(seed: u64) -> bool {
             })
         })
         .collect();
-    while wal.tail() < 64 * 4096 {
+    while wal.tail().unwrap() < 64 * 4096 {
         std::thread::yield_now();
     }
     let wal2 = wal.recycle().unwrap();

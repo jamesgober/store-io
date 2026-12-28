@@ -13,7 +13,7 @@
 use std::path::Path;
 
 use store_io_core::decide::Trust;
-use store_io_core::error::{Error, Op};
+use store_io_core::error::{Error, Named, Op};
 use store_io_core::evidence::Bus;
 use store_io_engine::{Directory, DirectoryOptions, Store, StoreOptions};
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
@@ -191,6 +191,43 @@ fn test_remove_is_durable_and_reports_missing_files() {
     assert_eq!(d.read("b").unwrap(), b"y");
 }
 
+/// A missing file is told as a file, by a read and by a remove.
+#[test]
+fn test_a_missing_file_is_named_a_file() {
+    let d = open(&SimPlatform::new(SimConfig::volatile(66)));
+    for r in [d.read("no").map(drop), d.remove("no").map(drop)] {
+        assert!(
+            matches!(
+                r,
+                Err(Error::NotFound {
+                    what: Named::File,
+                    ..
+                })
+            ),
+            "{r:?}"
+        );
+    }
+}
+
+/// Each change says the class it is durable at and why that is trusted;
+/// before a file was opened nothing is known of the device, and it says so.
+#[test]
+fn test_a_change_says_at_which_class_it_is_durable() {
+    let p = SimPlatform::new(SimConfig::volatile(67));
+    let d = open(&p);
+    let unknown = d.sync().unwrap();
+    assert_eq!((unknown.class, unknown.label), (None, None));
+    let r = d.replace("a", b"x").unwrap();
+    let known = d.decision().unwrap();
+    assert_eq!(r.class, Some(known.class));
+    assert_eq!(r.label, Some(known.label));
+    assert_eq!(r.class, d.class());
+    assert_eq!(d.replace_batch(&[("b", b"y")]).unwrap(), r);
+    assert_eq!(d.replace_batch(&[]).unwrap(), r);
+    assert_eq!(d.sync().unwrap(), r);
+    assert_eq!(d.remove("a").unwrap(), r);
+}
+
 #[test]
 fn test_names_are_single_components() {
     let p = SimPlatform::new(SimConfig::volatile(66));
@@ -240,7 +277,7 @@ fn test_objects_past_the_handle_s_largest_are_refused() {
     // Exactly the limit is written and read back.
     d.replace("big", &bytes(2, 1 << 20)).unwrap();
     assert_eq!(d.read("big").unwrap().len(), 1 << 20);
-    let too_big = |r: Result<_, Error>| {
+    let too_big = |r: Result<(), Error>| {
         matches!(
             r,
             Err(Error::NotWritten {
@@ -249,7 +286,9 @@ fn test_objects_past_the_handle_s_largest_are_refused() {
             })
         )
     };
-    assert!(too_big(d.replace("manifest", &bytes(3, (1 << 20) + 1))));
+    assert!(too_big(
+        d.replace("manifest", &bytes(3, (1 << 20) + 1)).map(drop)
+    ));
     assert_eq!(d.read("manifest").unwrap(), old, "the old bytes stay");
     // The file grown past the limit behind the handle's back.
     let dir = p.open_dir(Path::new(DIR), false).unwrap();

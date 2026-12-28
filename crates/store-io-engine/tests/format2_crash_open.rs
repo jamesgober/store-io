@@ -25,7 +25,7 @@ use format2_util::audit::{assert_closed_in, audit_closed, audit_space};
 use format2_util::craft::{lose_page, tear_newer_copy_of};
 use format2_util::enumerate::{Case, Outcomes, enumerate_with, summary};
 use format2_util::*;
-use store_io_engine::{Healed, Store, StoreReport};
+use store_io_engine::{Healed, ReadOnlyReason, Store, StoreReport};
 use store_io_sim::{SimConfig, SimPlatform};
 
 const B: u64 = 4096;
@@ -153,7 +153,7 @@ fn every_crash_of_an_open(state: &State) {
                 r.read(r.pos(0).unwrap(), &mut back).unwrap();
                 assert!(back == [5; B as usize], "{name} {case:?}");
                 assert_eq!(
-                    s.slot("s").unwrap().read().as_deref(),
+                    s.slot("s").unwrap().read().unwrap().as_deref(),
                     Some(&b"object"[..]),
                     "{name} {case:?}"
                 );
@@ -380,7 +380,7 @@ fn test_every_crash_of_an_open_made_read_only() {
             assert!(r.read_only);
             assert_eq!(
                 r.metadata.read_only_reason,
-                Some("the metadata carries a feature this version may read but not write")
+                Some(ReadOnlyReason::NewerFeature)
             );
         },
         data: false,

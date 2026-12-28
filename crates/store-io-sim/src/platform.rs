@@ -679,6 +679,21 @@ impl Platform for SimPlatform {
         lock(&self.world).renames_by_name
     }
 
+    fn replaces_in_steps(&self) -> bool {
+        lock(&self.world).config().journaled_names
+    }
+
+    // A query: no step of a power-cut schedule.
+    fn names_containing(&self, dir: &SimDir, part: &str) -> RawResult<Vec<FileName>> {
+        let w = lock(&self.world);
+        dir.check(&w)?;
+        Ok(w.names_in(&dir.path)?
+            .into_iter()
+            .filter(|n| n.contains(part))
+            .filter_map(|n| FileName::new(&n).ok())
+            .collect())
+    }
+
     fn rename_replace_closed(
         &self,
         dir: &SimDir,

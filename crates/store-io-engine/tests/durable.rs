@@ -506,7 +506,7 @@ fn test_a_store_reopens_right_after_its_last_handle_drops() {
             Ok(w) => w,
             Err(_) => s.provision_append_region("wal", MIB).unwrap(),
         };
-        let _ = wal.resume_at(wal.tail());
+        let _ = wal.resume_at(wal.tail().unwrap_or(0));
         let mut sub = sub(&s, 4);
         let mut done = Vec::new();
         append(

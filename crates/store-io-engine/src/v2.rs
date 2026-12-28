@@ -43,7 +43,7 @@ pub enum SlotDamage {
 }
 
 /// A metadata slot an open found damaged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DamagedSlot {
     /// The pair: `None` for the volume record, `Some(p)` for table page `p`.
@@ -54,8 +54,8 @@ pub struct DamagedSlot {
     pub damage: SlotDamage,
 }
 
-/// What a format-2 open found in its metadata pairs (the volume record and
-/// the table pages).
+/// What an open found in its metadata pairs (the volume record and the
+/// table pages). Of a format-1 store only [`Self::retried_reads`] is filled.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MetadataReport {
@@ -77,7 +77,7 @@ pub struct MetadataReport {
     /// it; now: `Store::frozen`).
     pub frozen: bool,
     /// Why a writable open was made read-only, if it was.
-    pub read_only_reason: Option<&'static str>,
+    pub read_only_reason: Option<crate::report::ReadOnlyReason>,
     /// Metadata pairs read a second time because a slot read failed
     /// (each failed read is retried once).
     pub retried_reads: u32,
@@ -86,14 +86,14 @@ pub struct MetadataReport {
     /// slots are all damage; a page whose winner fails the page checks
     /// counts its winner as damage too.
     pub damaged_slots: Vec<DamagedSlot>,
-    /// Table entries whose kind or name do not decode, as `(page, seq)`:
+    /// Table entries whose kind or name do not decode:
     /// unavailable, their spans reserved (the regions with a readable name
     /// are in `StoreReport::unavailable`).
-    pub invalid_entries: Vec<(u32, u32)>,
+    pub invalid_entries: Vec<crate::report::EntryAt>,
     /// Extents a region header lists past its entry's count (a growth
     /// beyond capacity cut short): not part of the region; allocated while
     /// the region's page is stale.
-    pub extra_extents: Vec<(RegionId, (u64, u64))>,
+    pub extra_extents: Vec<crate::report::ExtraExtent>,
     /// Regions that may read another region's bytes (spec §9 step 4): an
     /// unavailable region with a newer footprint overlaps them. Read-only.
     pub superseded: Vec<RegionId>,
@@ -104,7 +104,7 @@ pub struct MetadataReport {
     /// its entry. Agreement does not prove nothing was lost (spec §9): a
     /// growth within capacity changes only the entry, and a lost release
     /// can leave a Ready header over reused space.
-    pub stale_page_agreement: Vec<(u32, bool)>,
+    pub stale_page_agreement: Vec<crate::report::StalePage>,
     /// Regions whose header pair shows a newer, unreadable version than the
     /// one the open uses (spec §8): a recycle, slot commit or growth's
     /// header possibly lost to a crash. The older version is served. After
@@ -155,7 +155,7 @@ impl core::fmt::Display for MetadataReport {
         if self.frozen {
             writeln!(f, "allocation       frozen")?;
         }
-        if let Some(r) = self.read_only_reason {
+        if let Some(r) = &self.read_only_reason {
             writeln!(f, "read-only        {r}")?;
         }
         if self.retried_reads > 0 {
@@ -174,10 +174,23 @@ impl core::fmt::Display for MetadataReport {
             writeln!(f, "damaged slot     {pair} {slot}: {what}")?;
         }
         if !self.invalid_entries.is_empty() {
-            writeln!(f, "invalid entries  {:?}", self.invalid_entries)?;
+            let at: Vec<(u32, u32)> = self
+                .invalid_entries
+                .iter()
+                .map(|e| (e.page, e.seq))
+                .collect();
+            writeln!(f, "invalid entries  {at:?}")?;
         }
-        for (id, (off, len)) in &self.extra_extents {
-            writeln!(f, "extra extent     region {id}: {len} bytes at {off}")?;
+        for crate::report::ExtraExtent {
+            region,
+            offset,
+            len,
+        } in &self.extra_extents
+        {
+            writeln!(
+                f,
+                "extra extent     region {region}: {len} bytes at {offset}"
+            )?;
         }
         if !self.superseded.is_empty() {
             writeln!(f, "superseded       {:?}", self.superseded)?;
@@ -185,8 +198,9 @@ impl core::fmt::Display for MetadataReport {
         if !self.shares_reserved.is_empty() {
             writeln!(f, "shares reserved  {:?}", self.shares_reserved)?;
         }
-        for (p, agrees) in &self.stale_page_agreement {
-            let word = if *agrees { "agree" } else { "disagree" };
+        for s in &self.stale_page_agreement {
+            let word = if s.headers_agree { "agree" } else { "disagree" };
+            let p = s.page;
             writeln!(f, "stale page {p}     headers {word} with entries")?;
         }
         if !self.lost_header_writes.is_empty() {
@@ -988,9 +1002,9 @@ pub(crate) fn open_metadata<P: Platform>(
     }
     let read_only = read_only || {
         report.read_only_reason = if !j.writable {
-            Some("the volume record is damaged and a table page holds a damaged copy")
+            Some(crate::report::ReadOnlyReason::DamagedMetadata)
         } else if foreign {
-            Some("the metadata carries a feature this version may read but not write")
+            Some(crate::report::ReadOnlyReason::NewerFeature)
         } else {
             regions.read_only_reason
         };

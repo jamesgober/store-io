@@ -96,14 +96,14 @@ fn target(p: &SimPlatform) -> Store<SimPlatform> {
 
 fn page_bytes(s: &Store<SimPlatform>, name: &str) -> Vec<u8> {
     let r = s.page_region(name).unwrap();
-    let mut out = vec![0u8; r.len() as usize];
+    let mut out = vec![0u8; r.size() as usize];
     r.read(r.pos(0).unwrap(), &mut out).unwrap();
     out
 }
 
 fn append_bytes(s: &Store<SimPlatform>, name: &str) -> Vec<u8> {
     let r = s.append_region(name).unwrap();
-    let mut out = vec![0u8; r.len() as usize];
+    let mut out = vec![0u8; r.size() as usize];
     r.read(0, &mut out).unwrap();
     out
 }
@@ -278,7 +278,7 @@ fn test_lost_pages_and_unusable_entries_are_reported() {
         "by its data size"
     );
     assert_eq!(
-        s.page_region("stale").unwrap().len(),
+        s.page_region("stale").unwrap().size(),
         CAP,
         "no extra extent: a page is lost"
     );
@@ -363,7 +363,7 @@ fn test_an_extra_extent_over_a_reserved_span_or_another_extra_is_left_out() {
     let r = copy(&p, true).unwrap();
     assert_eq!(r.omitted, [RegionId::from_raw(1 << 32)]);
     let s = target(&p);
-    assert_eq!(s.page_region("p").unwrap().len(), CAP, "the capacity only");
+    assert_eq!(s.page_region("p").unwrap().size(), CAP, "the capacity only");
     drop(s);
     audit_in(&p, OTHER);
     // Two regions of the stale page whose extra extents overlap.
@@ -380,7 +380,7 @@ fn test_an_extra_extent_over_a_reserved_span_or_another_extra_is_left_out() {
     copy(&p, true).unwrap();
     let s = target(&p);
     for name in ["a", "b"] {
-        assert_eq!(s.page_region(name).unwrap().len(), CAP, "{name}");
+        assert_eq!(s.page_region(name).unwrap().size(), CAP, "{name}");
     }
     drop(s);
     audit_in(&p, OTHER);
@@ -439,7 +439,7 @@ fn test_a_slot_of_a_stale_page_is_copied_as_committed() {
     assert_eq!(verified(&r.verified_up_to), [("x", 8 * B)], "page 0 stale");
     let s = target(&p);
     assert_eq!(
-        s.slot("s").unwrap().read().as_deref(),
+        s.slot("s").unwrap().read().unwrap().as_deref(),
         Some(&b"the manifest"[..])
     );
     drop(s);
@@ -475,7 +475,7 @@ fn test_an_extra_extent_over_metadata_or_possible_writes_is_left_out() {
         tear_newer_copy_of(&p, 0);
         copy(&p, true).unwrap();
         let s = target(&p);
-        assert_eq!(s.page_region("p").unwrap().len(), CAP, "{case}");
+        assert_eq!(s.page_region("p").unwrap().size(), CAP, "{case}");
         drop(s);
         audit_in(&p, OTHER);
     }
@@ -538,7 +538,7 @@ fn test_an_extra_extent_in_an_unavailable_span_is_left_out() {
     let r = copy(&p, true).unwrap();
     assert_eq!(r.omitted, [RegionId::from_raw(1 << 32)]);
     let s = target(&p);
-    assert_eq!(s.page_region("p").unwrap().len(), CAP);
+    assert_eq!(s.page_region("p").unwrap().size(), CAP);
     drop(s);
     audit_in(&p, OTHER);
 }
@@ -577,7 +577,10 @@ fn test_a_stale_page_holding_only_a_slot_is_reported() {
         s.page_region("lost").is_err(),
         "the given-up commit's region"
     );
-    assert_eq!(s.slot("s").unwrap().read().as_deref(), Some(&b"kept"[..]));
+    assert_eq!(
+        s.slot("s").unwrap().read().unwrap().as_deref(),
+        Some(&b"kept"[..])
+    );
 }
 
 /// With two pages stale, each one's regions may hold the other's lost

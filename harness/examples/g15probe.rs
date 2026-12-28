@@ -122,7 +122,7 @@ fn main() {
                     sc.spawn(|| {
                         let buf = vec![7u8; K];
                         while !stop.load(Ordering::Relaxed) {
-                            if wal.tail() + margin > wal.len() {
+                            if wal.tail().unwrap() + margin > wal.size() {
                                 break;
                             }
                             let _ = wal.append_durable(&buf).unwrap();
@@ -137,7 +137,7 @@ fn main() {
                 let r0 = usage();
                 counting.store(true, Ordering::Relaxed);
                 let t0 = Instant::now();
-                while t0.elapsed() < window && wal.tail() + margin <= wal.len() {
+                while t0.elapsed() < window && wal.tail().unwrap() + margin <= wal.size() {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 counting.store(false, Ordering::Relaxed);

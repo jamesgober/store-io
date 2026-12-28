@@ -2388,7 +2388,9 @@ fn crash_phase_subsets() {
         }
         if let Some(e) = e {
             apply(&log, &base, e);
-            cache.pass(n, e);
+            if own {
+                cache.pass(n, e);
+            }
             if let Some((m, a)) = e.mark.as_deref().and_then(|m| acks.get_key_value(m)) {
                 now = times[m.as_str()];
                 if !created && starts_checking(a) {

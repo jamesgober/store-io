@@ -126,7 +126,7 @@ pub use file_sink::{FileSink, FileSinkOptions, REGIONS_INFO, file_sink};
 pub use file_source::{FileSource, FileSourceOptions, file_source};
 pub use flusher::SubmitterWaker;
 pub use import::{ImportError, ImportOptions, ImportReport, import};
-pub use multi::{Each, MAX_SET_STORES, SetStats, StoreSet};
+pub use multi::{Each, EachIntoIter, EachIter, MAX_SET_STORES, SetStats, StoreSet};
 pub use numa::{NodePlacement, NumaPolicy, NumaReport};
 pub use options::{RegionOptions, ShadowOptions};
 pub use qos::{CommitHold, QosReport};

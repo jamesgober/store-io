@@ -83,6 +83,10 @@ where
         if new <= len {
             return Ok(len);
         }
+        // Its header write would go over the copy that shows the doubt.
+        if r.maybe_older.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(not_written(NotWrittenCause::MayBeOlder, c));
+        }
         // Past 2^32 blocks the append frontier cannot address it.
         if new / block >= u64::from(u32::MAX) {
             return Err(too_large());

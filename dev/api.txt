@@ -111,6 +111,7 @@ fn store_io::AppendBatch::is_empty(self: &Self) -> bool
 fn store_io::AppendBatch::len(self: &Self) -> usize
 fn store_io::AppendBatch::max_in_place(self: &Self) -> usize
 fn store_io::AppendBatch::write(self: &mut Self) -> core::result::Result<(store_io::RegionPos, store_io::WriteTicket), store_io::Error>
+fn store_io::AppendRegion::accept_older(self: &Self) -> core::result::Result<(), store_io::Error>
 fn store_io::AppendRegion::append(self: &Self, data: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
 fn store_io::AppendRegion::append_after(self: &Self, deps: &[store_io::DurableReceipt], data: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
 fn store_io::AppendRegion::append_durable(self: &Self, data: &[u8]) -> core::result::Result<(store_io::RegionPos, store_io::DurableReceipt), store_io::Error>
@@ -122,6 +123,7 @@ fn store_io::AppendRegion::durable_through(self: &Self) -> core::option::Option<
 fn store_io::AppendRegion::force_data_sync(self: &Self) -> bool
 fn store_io::AppendRegion::generation(self: &Self) -> store_io::Generation
 fn store_io::AppendRegion::grow(self: &Self, new_size: u64) -> core::result::Result<u64, store_io::Error>
+fn store_io::AppendRegion::may_be_older(self: &Self) -> bool
 fn store_io::AppendRegion::read(self: &Self, offset: u64, out: &mut [u8]) -> core::result::Result<usize, store_io::Error>
 fn store_io::AppendRegion::read_stream(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
 fn store_io::AppendRegion::read_stream_with(self: &Self, range: core::ops::range::Range<u64>, opts: store_io::StreamOptions) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
@@ -179,10 +181,11 @@ fn store_io::DurableReceipt::untorn(self: &Self) -> bool
 fn store_io::DurableReceipt::volume(self: &Self) -> store_io::VolumeId
 fn store_io::Each::all(self: Self) -> core::result::Result<alloc::vec::Vec<T>, store_io::Error>
 fn store_io::Each::into_vec(self: Self) -> alloc::vec::Vec<core::result::Result<T, store_io::Error>>
-fn store_io::Each::is_empty(self: &Self) -> bool
-fn store_io::Each::iter(self: &Self) -> core::slice::iter::Iter<'_, core::result::Result<T, store_io::Error>>
-fn store_io::Each::len(self: &Self) -> usize
+fn store_io::Each::iter(self: &Self) -> store_io::EachIter<'_, T>
 fn store_io::Each::succeeded(self: &Self) -> usize
+fn store_io::Each::total(self: &Self) -> usize
+fn store_io::ErrorContext::file(self: &Self) -> core::option::Option<&str>
+fn store_io::ErrorContext::with_file(self: Self, name: &str) -> Self
 fn store_io::ExportHeader::from_bytes(bytes: &[u8]) -> core::result::Result<Self, store_io::Error>
 fn store_io::ExportHeader::to_bytes(self: &Self) -> core::result::Result<alloc::vec::Vec<u8>, store_io::Error>
 fn store_io::ExportOptions::with_accept_stale_pages(self: Self, accept_stale_pages: bool) -> Self
@@ -218,12 +221,14 @@ fn store_io::PageBatch::is_empty(self: &Self) -> bool
 fn store_io::PageBatch::len(self: &Self) -> usize
 fn store_io::PageBatch::write(self: &mut Self, pos: store_io::RegionPos, data: &[u8]) -> core::result::Result<(), store_io::Error>
 fn store_io::PageBatch::write_with(self: &mut Self, pos: store_io::RegionPos, len: usize, fill: impl core::ops::function::FnOnce(&mut [u8])) -> core::result::Result<(), store_io::Error>
+fn store_io::PageRegion::accept_older(self: &Self) -> core::result::Result<(), store_io::Error>
 fn store_io::PageRegion::batch(self: &Self) -> store_io::PageBatch<P>
 fn store_io::PageRegion::block_size(self: &Self) -> u64
 fn store_io::PageRegion::capacity(self: &Self) -> u64
 fn store_io::PageRegion::force_data_sync(self: &Self) -> bool
 fn store_io::PageRegion::generation(self: &Self) -> store_io::Generation
 fn store_io::PageRegion::grow(self: &Self, new_size: u64) -> core::result::Result<u64, store_io::Error>
+fn store_io::PageRegion::may_be_older(self: &Self) -> bool
 fn store_io::PageRegion::pos(self: &Self, offset: u64) -> core::result::Result<store_io::RegionPos, store_io::Error>
 fn store_io::PageRegion::read(self: &Self, pos: store_io::RegionPos, out: &mut [u8]) -> core::result::Result<usize, store_io::Error>
 fn store_io::PageRegion::read_stream(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
@@ -472,6 +477,7 @@ impl Clone for store_io::DurabilityClass
 impl Clone for store_io::DurableOpen
 impl Clone for store_io::DurableReceipt
 impl Clone for store_io::Each<T>
+impl Clone for store_io::EachIter<'_, T>
 impl Clone for store_io::EntryAt
 impl Clone for store_io::Error
 impl Clone for store_io::ErrorContext
@@ -655,6 +661,8 @@ impl Debug for store_io::DurabilityClass
 impl Debug for store_io::DurableOpen
 impl Debug for store_io::DurableReceipt
 impl Debug for store_io::Each<T>
+impl Debug for store_io::EachIntoIter<T>
+impl Debug for store_io::EachIter<'a, T>
 impl Debug for store_io::EntryAt
 impl Debug for store_io::Error
 impl Debug for store_io::ErrorContext
@@ -855,6 +863,8 @@ impl Display for store_io::StoreReport
 impl Display for store_io::Unavailable
 impl Display for store_io::UnavailableRegion
 impl Display for store_io::VolumeId
+impl DoubleEndedIterator for store_io::EachIntoIter<T>
+impl DoubleEndedIterator for store_io::EachIter<'_, T>
 impl DoubleEndedIterator for store_io::StoreSetIter<'_>
 impl Drop for store_io::Chunk
 impl Drop for store_io::CombiningRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
@@ -982,6 +992,8 @@ impl Error for store_io::ExportError
 impl Error for store_io::ImportError
 impl Error for store_io::OsError
 impl Error for store_io::SinkError
+impl ExactSizeIterator for store_io::EachIntoIter<T>
+impl ExactSizeIterator for store_io::EachIter<'_, T>
 impl ExactSizeIterator for store_io::StoreSetIter<'_>
 impl ExactSizeIterator for store_io::submit::Completions<'_>
 impl ExportSink for store_io::FileSink<P>
@@ -990,6 +1002,8 @@ impl Flag for store_io::Missing
 impl Flag for store_io::Reason
 impl From<store_io::BatchError> for store_io::Error
 impl FromIterator<T> for store_io::MissingSet<T>
+impl FusedIterator for store_io::EachIntoIter<T>
+impl FusedIterator for store_io::EachIter<'_, T>
 impl FusedIterator for store_io::StoreSetIter<'_>
 impl Hash for store_io::BatchOffset
 impl Hash for store_io::CertId
@@ -1014,6 +1028,8 @@ impl Index<usize> for store_io::StoreSet
 impl IntoIterator for &'a store_io::Each<T>
 impl IntoIterator for &'a store_io::StoreSet
 impl IntoIterator for store_io::Each<T>
+impl Iterator for store_io::EachIntoIter<T>
+impl Iterator for store_io::EachIter<'a, T>
 impl Iterator for store_io::ReadStream<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Iterator for store_io::StoreSetIter<'a>
 impl Iterator for store_io::submit::Completions<'_>
@@ -1165,6 +1181,8 @@ impl Send for store_io::DurabilityClass
 impl Send for store_io::DurableOpen
 impl Send for store_io::DurableReceipt
 impl Send for store_io::Each<T> where T: core::marker::Send
+impl Send for store_io::EachIntoIter<T> where T: core::marker::Send
+impl Send for store_io::EachIter<'a, T> where T: core::marker::Sync
 impl Send for store_io::EntryAt
 impl Send for store_io::Error
 impl Send for store_io::ErrorContext
@@ -1313,6 +1331,8 @@ impl Sync for store_io::DurabilityClass
 impl Sync for store_io::DurableOpen
 impl Sync for store_io::DurableReceipt
 impl Sync for store_io::Each<T> where T: core::marker::Sync
+impl Sync for store_io::EachIntoIter<T> where T: core::marker::Sync
+impl Sync for store_io::EachIter<'a, T> where T: core::marker::Sync
 impl Sync for store_io::EntryAt
 impl Sync for store_io::Error
 impl Sync for store_io::ErrorContext
@@ -1461,6 +1481,8 @@ impl Unpin for store_io::DurabilityClass
 impl Unpin for store_io::DurableOpen
 impl Unpin for store_io::DurableReceipt
 impl Unpin for store_io::Each<T> where T: core::marker::Unpin
+impl Unpin for store_io::EachIntoIter<T> where T: core::marker::Unpin
+impl Unpin for store_io::EachIter<'a, T>
 impl Unpin for store_io::EntryAt
 impl Unpin for store_io::Error
 impl Unpin for store_io::ErrorContext
@@ -1807,6 +1829,7 @@ store_io::NotWrittenCause::Interrupted
 store_io::NotWrittenCause::InvalidName
 store_io::NotWrittenCause::InvalidOptions
 store_io::NotWrittenCause::LossyCopy
+store_io::NotWrittenCause::MayBeOlder
 store_io::NotWrittenCause::Misaligned
 store_io::NotWrittenCause::NameBusy
 store_io::NotWrittenCause::NoStamp
@@ -2062,7 +2085,7 @@ store_io::evidence::DeviceFacts.backup_failed: store_io::evidence::Tri
 store_io::evidence::DeviceFacts.bus: store_io::evidence::Bus
 store_io::evidence::DeviceFacts.cache_enabled: store_io::evidence::Tri
 store_io::evidence::DeviceFacts.cache_present: store_io::evidence::Tri
-store_io::evidence::DeviceFacts.capacity: u64
+store_io::evidence::DeviceFacts.capacity: core::option::Option<u64>
 store_io::evidence::DeviceFacts.firmware: core::option::Option<alloc::string::String>
 store_io::evidence::DeviceFacts.fua_supported: store_io::evidence::Tri
 store_io::evidence::DeviceFacts.identity: store_io::evidence::DeviceIdentity
@@ -2222,6 +2245,8 @@ struct store_io::DirectoryReceipt  (can grow)
 struct store_io::DomainStats  (can grow)
 struct store_io::DurableReceipt
 struct store_io::Each<T>
+struct store_io::EachIntoIter<T>
+struct store_io::EachIter<'a, T>
 struct store_io::EntryAt  (can grow)
 struct store_io::ErrorContext  (can grow)
 struct store_io::ExportError  (can grow)
@@ -2309,10 +2334,12 @@ trait store_io::ExportSink:
 trait store_io::ImportSource: 
 trait store_io::Registrar: core::marker::Send + core::marker::Sync
 type <store_io::Each as Index>::Output = core::result::Result<T, store_io::Error>
-type <store_io::Each as IntoIterator>::IntoIter = alloc::vec::into_iter::IntoIter<core::result::Result<T, store_io::Error>>
-type <store_io::Each as IntoIterator>::IntoIter = core::slice::iter::Iter<'a, core::result::Result<T, store_io::Error>>
+type <store_io::Each as IntoIterator>::IntoIter = store_io::EachIntoIter<T>
+type <store_io::Each as IntoIterator>::IntoIter = store_io::EachIter<'a, T>
 type <store_io::Each as IntoIterator>::Item = &'a core::result::Result<T, store_io::Error>
 type <store_io::Each as IntoIterator>::Item = core::result::Result<T, store_io::Error>
+type <store_io::EachIntoIter as Iterator>::Item = core::result::Result<T, store_io::Error>
+type <store_io::EachIter as Iterator>::Item = &'a core::result::Result<T, store_io::Error>
 type <store_io::ReadStream as Iterator>::Item = core::result::Result<store_io::Chunk, store_io::Error>
 type <store_io::StoreSet as Index>::Output = store_io::Store
 type <store_io::StoreSet as IntoIterator>::IntoIter = store_io::StoreSetIter<'a>

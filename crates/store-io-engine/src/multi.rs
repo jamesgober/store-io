@@ -101,21 +101,16 @@ impl<T> Each<T> {
         self.0.iter().filter(|r| r.is_ok()).count()
     }
 
-    /// How many results: as many as were asked for.
+    /// How many were asked for, **the failed ones too**: not what a quorum
+    /// counts ([`Self::succeeded`]).
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub fn total(&self) -> usize {
         self.0.len()
     }
 
-    /// Whether nothing was asked for.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// The results, in order.
-    pub fn iter(&self) -> core::slice::Iter<'_, Result<T, Error>> {
-        self.0.iter()
+    pub fn iter(&self) -> EachIter<'_, T> {
+        EachIter(self.0.iter())
     }
 
     /// The results as a vector.
@@ -144,21 +139,78 @@ impl<T> core::ops::Index<usize> for Each<T> {
 
 impl<'a, T> IntoIterator for &'a Each<T> {
     type Item = &'a Result<T, Error>;
-    type IntoIter = core::slice::Iter<'a, Result<T, Error>>;
+    type IntoIter = EachIter<'a, T>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.iter()
     }
 }
 
 impl<T> IntoIterator for Each<T> {
     type Item = Result<T, Error>;
-    type IntoIter = std::vec::IntoIter<Result<T, Error>>;
+    type IntoIter = EachIntoIter<T>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
+        EachIntoIter(self.0.into_iter())
     }
 }
+
+/// The results of an [`Each`], in order ([`Each::iter`]).
+#[derive(Debug)]
+#[must_use = "iterators do nothing unless consumed"]
+pub struct EachIter<'a, T>(core::slice::Iter<'a, Result<T, Error>>);
+
+impl<T> Clone for EachIter<'_, T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+/// The results of an [`Each`], in order, owned.
+#[derive(Debug)]
+#[must_use = "iterators do nothing unless consumed"]
+pub struct EachIntoIter<T>(std::vec::IntoIter<Result<T, Error>>);
+
+impl<'a, T> Iterator for EachIter<'a, T> {
+    type Item = &'a Result<T, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<T> Iterator for EachIntoIter<T> {
+    type Item = Result<T, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<T> DoubleEndedIterator for EachIter<'_, T> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back()
+    }
+}
+
+impl<T> DoubleEndedIterator for EachIntoIter<T> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back()
+    }
+}
+
+impl<T> ExactSizeIterator for EachIter<'_, T> {}
+impl<T> ExactSizeIterator for EachIntoIter<T> {}
+impl<T> core::iter::FusedIterator for EachIter<'_, T> {}
+impl<T> core::iter::FusedIterator for EachIntoIter<T> {}
 
 /// Stores on several devices, made durable together (R5.3).
 ///

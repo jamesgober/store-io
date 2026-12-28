@@ -479,9 +479,12 @@ pub struct ExportReport {
     /// but its file not yet durable (`FileSink` syncs its region files in
     /// batches, D-190); `bytes` then counts it, `regions` does not.
     pub offset: u64,
-    /// The slots exported, by name, whose object may be older than the last
-    /// one committed ([`Slot::may_be_older`](crate::Slot::may_be_older)): an
-    /// import's slot does not say so again.
+    /// The regions exported, by name, that may be older than the last
+    /// version of them: a slot's object
+    /// ([`Slot::may_be_older`](crate::Slot::may_be_older)), a log's or a
+    /// page region's generation
+    /// ([`AppendRegion::may_be_older`](crate::AppendRegion::may_be_older)).
+    /// An import's do not say so again.
     pub maybe_older: Vec<String>,
     /// Whether the store was open for writing.
     pub writable: bool,
@@ -999,7 +1002,7 @@ where
         let r = &f.source;
         r.gate.live().map_err(|why| retired_error(why, r))?;
         let id = Some(r.id);
-        let mut maybe_older = false;
+        let mut maybe_older = r.maybe_older.load(Ordering::Acquire);
         let (durable_len, object, part) = match (f.kind, &f.full) {
             (RegionKind::Slot, _) => {
                 let object;

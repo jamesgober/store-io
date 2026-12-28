@@ -128,7 +128,7 @@ where
                     raw: Some(e),
                     ctx: ErrorContext::default(),
                 })?;
-            forget_swap(&platform, &dir);
+            forget_swap(&platform, &dir, &file);
             // The container's own name, before any write: a copy (and, from
             // v0.6, an import or a swap) that renamed it into place and
             // stopped before its directory flush leaves a name a power cut

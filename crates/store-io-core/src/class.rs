@@ -227,7 +227,7 @@ pub type MissingSet = BitSet<Missing>;
 
 /// The number of a certificate on store-io's own list
 /// ([`Certificate`](crate::certificate::Certificate)), or one the operator
-/// chose for an attestation.
+/// chose for an attestation. A number, and never more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CertId(pub u64);
 

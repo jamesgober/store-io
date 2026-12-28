@@ -296,7 +296,7 @@ fn copy(from: &str, to: &str, flags: CopyFlags) -> Result<bool, store_io::Error>
     }
     for name in &r.maybe_older {
         out!(
-            "  possibly older: slot {name} (a newer commit may be lost: check it against your own records)"
+            "  possibly older: {name} (a newer version of it may be lost: check it against your own records)"
         );
     }
     Ok(!(r.omitted.is_empty()

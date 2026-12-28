@@ -602,7 +602,7 @@ fn probe_drive(drive: &Handle, ev: &mut Evidence) {
         };
         d.firmware = desc.revision;
     }
-    d.capacity = disk_size(drive).unwrap_or(0);
+    d.capacity = disk_size(drive);
 
     if let Some(node) =
         query(drive, StorageDeviceNumaProperty, 16).and_then(|b| storage::parse_numa(&b))

@@ -183,6 +183,24 @@ where
     /// keep a position you know to be durable elsewhere (a checkpoint in a
     /// slot), compare it with what this returns before you append.
     ///
+    /// # When the log may be an older one
+    ///
+    /// Where [`Self::may_be_older`] says so, this call is refused,
+    /// `NotWritten(MayBeOlder)`, before it asks `record_at` anything: the
+    /// newest copy of the region's header is damaged, and the generation in
+    /// use may be the one before the last, in which the log looks empty or
+    /// holds what was there before the recycle. The next append would go
+    /// over acknowledged records that are whole. So, in this order:
+    ///
+    /// 1. Look for the newer generation's records: walk the region with
+    ///    [`Self::scan`] from 0, the first checksum taken from
+    ///    [`Self::generation`] **plus one**.
+    /// 2. Any found: they are the log. Take from them what you need, make it
+    ///    durable elsewhere, then [`Self::recycle`]: the new generation is
+    ///    two on, so nothing there passes for its own.
+    /// 3. None found: nothing was written since, or what the damaged copy
+    ///    held was a growth. [`Self::accept_older`], then call this again.
+    ///
     /// ```no_run
     /// # use store_io_core::error::Error;
     /// # use store_io_engine::AppendRegion;
@@ -205,6 +223,8 @@ where
     /// # Errors
     ///
     /// The region is not positioned after any of them.
+    /// `NotWritten(MayBeOlder)` while a newer generation may have been lost
+    /// (above).
     /// `Corruption(MediaError)`, with the range, if the device cannot read
     /// bytes that a record may lie in, just past the last record included:
     /// what they held cannot be known, so decide with [`Self::scan`] and

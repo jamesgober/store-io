@@ -648,9 +648,9 @@ where
     /// records you were told are durable, may have been lost to sight: the
     /// other copy of its header is damaged, cannot be read or is blank, and
     /// nothing shows that it was the older one. The region's bytes are not
-    /// in doubt, only which of them count. While it says so,
-    /// every append, [`Self::recover`], [`Self::resume_at`] and
-    /// [`Self::grow`] are refused `NotWritten(MayBeOlder)`, and so is a copy or an export of the store
+    /// in doubt, only which of them count. While it says so, every append,
+    /// [`Self::recover`], [`Self::resume_at`] and [`Self::grow`] are refused
+    /// `NotWritten(MayBeOlder)`, and so is a copy or an export of the store
     /// unless its options accept it
     /// ([`CopyOptions::accept_older`](crate::CopyOptions::accept_older): the
     /// copy's region is then in doubt too); [`Self::recover`] says what to
@@ -678,10 +678,10 @@ where
 
     /// Goes on with this generation though a newer one may have been lost
     /// ([`Self::may_be_older`]): writes the header in use over the copy in
-    /// doubt and then once more over the other, durably. What that copy could have shown is gone then, so look
-    /// for the newer generation's records first ([`Self::recover`] says
-    /// how). Nothing is written where nothing is in doubt. After an error
-    /// the region is in doubt as before.
+    /// doubt and then once more over the other, durably. What that copy could
+    /// have shown is gone then, so look for the newer generation's records
+    /// first ([`Self::recover`] says how). Nothing is written where nothing
+    /// is in doubt. After an error the region is in doubt as before.
     ///
     /// # Errors
     ///

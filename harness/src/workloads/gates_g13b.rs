@@ -515,8 +515,8 @@ mod tests {
         assert_eq!(judged(ROUNDS / 2 + 1), Verdict::Fail);
     }
 
-    /// A point that is missing, failed, did not read back or lacks a side's
-    /// round is a failure, and so is no point at all.
+    /// A point that is missing, failed, did not read back or lacks a round,
+    /// of one side or of all, is a failure, and so is no point at all.
     #[test]
     fn test_a_point_missing_or_not_checked_fails() {
         let good = || all([100.0, 100.0, 100.0, 10.0]);
@@ -531,9 +531,11 @@ mod tests {
         let mut odd = good();
         odd[3].verify = Verify::Failed("different bytes".to_owned());
         assert_eq!(row(&odd).verdict, Verdict::Fail);
-        for side in [0, 1, 3] {
+        for sides in [&[0][..], &[1], &[3], &[0, 1, 2, 3]] {
             let mut rates = [100.0, 100.0, 100.0, 10.0].map(|r| vec![r; ROUNDS]);
-            let _round = rates[side].pop();
+            for side in sides {
+                let _round = rates[*side].pop();
+            }
             let mut p = Point::new(System::StoreIo, "t")
                 .param("n", Json::Num(1.0))
                 .param("record_bytes", Json::Num(64.0));
@@ -541,7 +543,7 @@ mod tests {
             p.verify = Verify::Passed("t".to_owned());
             let mut short = good();
             short[0] = p;
-            assert_eq!(row(&short).verdict, Verdict::Fail, "side {side}");
+            assert_eq!(row(&short).verdict, Verdict::Fail, "sides {sides:?}");
         }
     }
 

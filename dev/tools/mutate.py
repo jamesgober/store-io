@@ -83,6 +83,8 @@ JUDGE = "crates/store-io-format/src/judge.rs"
 F2 = ["-p", "store-io-engine", "--test", "format2", "--test", "format2_create"]
 # The harness's G19 unit tests (a standalone workspace: its own manifest).
 HARNESS_G19 = ["--manifest-path", "harness/Cargo.toml", "--bin", "store-io-harness", "gates_g19::"]
+# And those of G13b.
+HARNESS_G13B = ["--manifest-path", "harness/Cargo.toml", "--bin", "store-io-harness", "gates_g13b::"]
 # The format-2 open's region checks, on crafted media.
 F2R = ["-p", "store-io-engine", "--test", "format2_regions", "--test", "format2"]
 # Format-2 provisioning, audited on the raw media.
@@ -3581,6 +3583,12 @@ M += [
     ('crates/store-io-format/src/exportinfo.rs', '            next_used: flags & R_NEXT_USED != 0,', '            next_used: false,', ["-p", "store-io-format", "--lib", "exportinfo"]),
     ('crates/store-io-format/src/exportinfo.rs', '        if (self.full_copy || self.maybe_older || self.next_used) && slot {', '        if (self.full_copy || self.next_used) && slot {', ["-p", "store-io-format", "--lib", "exportinfo"]),
     ('crates/store-io-format/src/exportinfo.rs', '        if (self.full_copy || self.maybe_older || self.next_used) && slot {', '        if (self.full_copy || self.maybe_older) && slot {', ["-p", "store-io-format", "--lib", "exportinfo"]),
+    # G13b judged on alternated rounds: the limits, and what is missing.
+    ("harness/src/workloads/gates_g13b.rs", "const FLOOR: f64 = 0.9;", "const FLOOR: f64 = 0.8;", HARNESS_G13B),
+    ("harness/src/workloads/gates_g13b.rs", "(Some(_), Some(x)) if x >= BETTER => better += 1", "(Some(x), Some(_)) if x >= BETTER => better += 1", HARNESS_G13B),
+    ("harness/src/workloads/gates_g13b.rs", "let Some(p) = p.filter(|p| p.usable()) else {", "let Some(p) = p else {", HARNESS_G13B),
+    ("harness/src/workloads/gates_g13b.rs", "(Some(x), Some(_)) if x >= FLOOR => floor += 1", "(Some(x), _) if x >= FLOOR => floor += 1", HARNESS_G13B),
+    ("harness/src/workloads/paired.rs", "let usable = ours.len() == rounds\n        && theirs.len() == rounds", "let usable = ours.len() == theirs.len()\n        && !ours.is_empty()", HARNESS_G13B),
 ]
 
 def kill_stuck_tests():

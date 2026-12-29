@@ -294,7 +294,8 @@ pub(crate) fn kernel_release() -> Option<String> {
         .release
         .iter()
         .take_while(|&&c| c != 0)
-        .map(|&c| c as u8)
+        // `c_char` is signed on x86-64 and unsigned on arm64.
+        .flat_map(|c| c.to_ne_bytes())
         .collect();
     String::from_utf8(bytes).ok()
 }

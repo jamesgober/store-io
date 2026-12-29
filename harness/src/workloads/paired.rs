@@ -41,29 +41,58 @@ pub fn median(v: &[f64]) -> f64 {
     }
 }
 
+/// What a set of paired rounds says.
+#[derive(Debug, Clone, Copy)]
+pub struct Ratios {
+    /// The median of the rounds' ratios.
+    pub median: f64,
+    /// The interval's low end.
+    pub lo: f64,
+    /// The interval's high end.
+    pub hi: f64,
+    /// The ratio of the two sides' medians.
+    pub pooled: f64,
+}
+
+/// `ours` over `theirs`, round by round: none when a side did not measure
+/// all of `rounds`, or a baseline was not a positive number. The interval
+/// runs from the `bound`th smallest ratio to the `bound`th largest.
+#[must_use]
+pub fn ratios(ours: &[f64], theirs: &[f64], rounds: usize, bound: usize) -> Option<Ratios> {
+    let usable = ours.len() == rounds
+        && theirs.len() == rounds
+        && ours.iter().chain(theirs).all(|x| x.is_finite())
+        && theirs.iter().all(|t| *t > 0.0);
+    if !usable {
+        return None;
+    }
+    let mut r: Vec<f64> = ours.iter().zip(theirs).map(|(o, t)| o / t).collect();
+    r.sort_by(f64::total_cmp);
+    Some(Ratios {
+        median: median(&r),
+        lo: *r.get(bound.checked_sub(1)?)?,
+        hi: *r.get(r.len().checked_sub(bound)?)?,
+        pooled: median(ours) / median(theirs),
+    })
+}
+
 /// The per-round ratios' median, its interval and the pooled ratio, as
 /// `ratio`, `ratio_lo`, `ratio_hi` and `pooled_ratio` on `p`: none, and a
 /// note saying why, when the two sides did not measure every round or a
 /// baseline was not a positive number.
 pub fn record(p: &mut Point, ours: &[f64], theirs: &[f64]) {
-    let usable = ours.len() == ROUNDS
-        && theirs.len() == ROUNDS
-        && ours.iter().chain(theirs).all(|x| x.is_finite())
-        && theirs.iter().all(|t| *t > 0.0);
-    if !usable {
+    let Some(r) = ratios(ours, theirs, ROUNDS, BOUND) else {
         p.notes.push(format!(
             "the rounds' ratios not taken: {} store-io and {} baseline rounds of {ROUNDS}, or a baseline not a positive number",
             ours.len(),
             theirs.len()
         ));
         return;
-    }
-    let mut r: Vec<f64> = ours.iter().zip(theirs).map(|(o, t)| o / t).collect();
-    r.sort_by(f64::total_cmp);
-    p.metric("ratio", Some(median(&r)));
-    p.metric("ratio_lo", r.get(BOUND - 1).copied());
-    p.metric("ratio_hi", r.len().checked_sub(BOUND).map(|i| r[i]));
-    p.metric("pooled_ratio", Some(median(ours) / median(theirs)));
+    };
+    p.metric("ratio", Some(r.median));
+    p.metric("ratio_lo", Some(r.lo));
+    p.metric("ratio_hi", Some(r.hi));
+    p.metric("pooled_ratio", Some(r.pooled));
 }
 
 /// The verdict on `gate` (a ratio): PASS when the worse of the median and

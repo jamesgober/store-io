@@ -397,7 +397,7 @@ fn raw_point(ctx: &Ctx, f: &RawFile, n: usize, size: usize, packed: bool) -> Poi
 }
 
 #[allow(clippy::too_many_arguments)]
-fn verify_raw_commit(
+pub(super) fn verify_raw_commit(
     ctx: &Ctx,
     f: &RawFile,
     c: u64,

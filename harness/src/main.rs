@@ -100,7 +100,8 @@ const WORKLOADS: &[Workload] = &[
     Workload {
         command: Command::Gates,
         run: workloads::gates::run,
-        // W1-W5, G13's reruns (Windows: W2 and W3 twice more), G15's 21
+        // W1-W5, G13's reruns (Windows: W2 twice more, and G13b's 12 points
+        // of 20 rounds of 4 bursts, counted as 144 points), G15's 21
         // points, the gate-only measurements and fio, G7's and G20's 10
         // rounds each (fio's QD8 and QD1 reads and store-io's: 60 points),
         // G7's published Background scans (3), and G21's 10 rounds (an
@@ -108,9 +109,9 @@ const WORKLOADS: &[Workload] = &[
         // exports (3) and fio's fresh-file writes after (about 2 points):
         // 13 more than its 3 rounds took.
         points: 476,
-        // Before W2-W5 and the fio controls (5), and before each of G13's
-        // reruns (at most 4, on Windows).
-        settles: 9,
+        // Before W2-W5 and the fio controls (5), before each of G13's
+        // reruns and before G13b (at most 3, on Windows).
+        settles: 8,
         fixed_secs: 0.0,
     },
     #[cfg(windows)]
@@ -122,6 +123,15 @@ const WORKLOADS: &[Workload] = &[
         points: 140,
         settles: 0,
         fixed_secs: 540.0,
+    },
+    Workload {
+        command: Command::G13b,
+        run: workloads::gates_g13b::run,
+        // 12 points of 20 rounds of 4 bursts, a burst a tenth of a point's
+        // time and at least 0.2 s.
+        points: 144,
+        settles: 0,
+        fixed_secs: 0.0,
     },
     Workload {
         command: Command::MultiGates,
@@ -314,11 +324,12 @@ fn run_in(args: &Args, base: &Path, started: Instant) -> Result<(), String> {
     let selected: Vec<&Workload> = WORKLOADS
         .iter()
         // `gates` reruns the workloads itself, and `multi-gates` and `g19`
-        // need devices, and `fresh-files` answers one question: none is
-        // part of `all`.
+        // need devices, `g13b` is part of `gates`, and `fresh-files` answers
+        // one question: none is part of `all`.
         .filter(|w| {
             (args.command == Command::All
                 && w.command != Command::Gates
+                && w.command != Command::G13b
                 && w.command != Command::MultiGates
                 && w.command != Command::FreshFiles
                 && w.command != Command::G19)

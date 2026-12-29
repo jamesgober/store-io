@@ -4,7 +4,8 @@
 //!
 //! It runs the workloads the gates need (W1 to W5), fio controls,
 //! and the measurements no workload makes (`gates_extra`, and the
-//! alternated rounds of `gates_g1` and `gates_g2`), then judges each row:
+//! alternated rounds of `gates_g1`, `gates_g2` and `gates_g13b`), then judges
+//! each row:
 //!
 //! - PASS: within the gate.
 //! - NOT RESOLVABLE: outside the gate by less than the baseline's own spread
@@ -15,9 +16,9 @@
 //! - ELSEWHERE: measured by another check (cited).
 
 use super::{
-    Ctx, caller_batch, concurrent, gates_extra, gates_g1, gates_g2, gates_g15, gates_g17,
-    gates_g18, gates_g19, gates_g20, gates_g21, gates_scan, gates_seq, lone, page_batch, paired,
-    remove, sequential,
+    Ctx, caller_batch, concurrent, gates_extra, gates_g1, gates_g2, gates_g13b, gates_g15,
+    gates_g17, gates_g18, gates_g19, gates_g20, gates_g21, gates_scan, gates_seq, lone, page_batch,
+    paired, remove, sequential,
 };
 use crate::fio;
 use crate::json::Json;
@@ -226,7 +227,6 @@ fn rerun(ctx: &Ctx, id: &str) -> Section {
     ctx.settle(&format!("gates: {id} rerun"));
     match id {
         "G13a" => page_batch::run(ctx),
-        "G13b" => caller_batch::run(ctx),
         _ => concurrent::run(ctx),
     }
 }
@@ -246,6 +246,7 @@ pub fn run(ctx: &Ctx) -> Section {
         "Verdicts: PASS within the gate; NOT RESOLVABLE when outside it by less than the baseline's own run-to-run spread on this machine (each fio control a gate judged this way runs three times), or for alternated rounds by less than the median's interval (below); FAIL beyond that, when a baseline did not run, or when the measurement failed or its data check did not pass; REPORTED where the table asks for a report; ELSEWHERE where another check measures it.".to_owned(),
         "G1 and G2 are measured in 20 alternated rounds (`gates_g1`, `gates_g2`, G2 at p50 and p99): PASS when the worse of the median per-round difference and the pooled difference is within the gate; NOT RESOLVABLE when it is not but the median's interval (6th smallest to 6th largest difference, ~96%) reaches the gate; FAIL when the interval is over the gate. G3 against raw is judged the same way on G1's rounds, on the ratio of the two sides' mean latencies.".to_owned(),
         "G7 and G20 are measured in 10 alternated rounds (`paired`), store-io first in half of them, against fio's best sequential read in the same round: PASS when the worse of the median per-round ratio and the pooled ratio (the two sides' medians) reaches the gate; NOT RESOLVABLE when it does not but the median's interval (2nd smallest to 2nd largest ratio, ~98%) does; FAIL when the interval is below the gate.".to_owned(),
+        gates_g13b::method(),
         "The latency gates (+2 µs, +5 µs) are far below the spread of a virtual disk's flush (milliseconds): on such a disk they are expected to be NOT RESOLVABLE; certified results need bare metal (dev/TODO.md).".to_owned(),
     ];
     // Each inner workload idles first, as the top-level ones do.
@@ -840,7 +841,8 @@ pub fn run(ctx: &Ctx) -> Section {
     });
     // G13: the v0.3 gates moved to v0.4 (dev/ROADMAP.md), each against fsys
     // on its own comparisons. A gate for the other operating system is
-    // ELSEWHERE; one with no comparison fails closed.
+    // ELSEWHERE; one with no comparison fails closed. G13b has rounds of its
+    // own, after these.
     let os = if cfg!(target_os = "linux") {
         "linux"
     } else if cfg!(windows) {
@@ -856,13 +858,6 @@ pub fn run(ctx: &Ctx) -> Section {
             &w4,
             "linux",
             (|_: &Comparison| true) as fn(&Comparison) -> bool,
-        ),
-        (
-            "G13b",
-            "Windows: N x append + one sync_through at least 20% better than fsys, or at the device floor",
-            &w3,
-            "windows",
-            |c: &Comparison| c.case.contains(" x append("),
         ),
         (
             "G13c",
@@ -912,6 +907,11 @@ pub fn run(ctx: &Ctx) -> Section {
             },
         });
     }
+    if cfg!(windows) {
+        ctx.settle("gates: G13b");
+    }
+    let (g13b, g13b_row) = gates_g13b::measure(ctx);
+    rows.push(g13b_row);
     // G14: lone writer, one primitive per durable write.
     let fl = get(page(&l1), "flushes_per_op");
     rows.push(Row {
@@ -984,6 +984,9 @@ pub fn run(ctx: &Ctx) -> Section {
         ]);
     }
     sec.tables.push(t);
+    if !g13b.is_empty() {
+        sec.tables.push(gates_g13b::table(&g13b));
+    }
     for r in rows.iter().filter(|r| r.verdict == Verdict::Fail) {
         sec.findings
             .push(format!("{} FAIL: {} ({})", r.id, r.gate, r.measured));
@@ -995,6 +998,7 @@ pub fn run(ctx: &Ctx) -> Section {
     pts.extend(g6);
     pts.extend(g6q1);
     pts.extend(g4);
+    pts.extend(g13b);
     pts.extend(g15.points);
     pts.extend(g17.points);
     pts.push(g18.point);

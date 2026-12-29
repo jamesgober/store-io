@@ -58,6 +58,10 @@ jobs:
     # and was cut off: raise `total` before a shard nears three hours. Eight
     # since V10 (2,166 entries, many behind crash enumerations).
     timeout-minutes: 240
+    # On 1.85: the same tests, whose builds run the simulator suites 3 to 10
+    # times faster than Rust 1.101's on these machines.
+    env:
+      RUSTUP_TOOLCHAIN: "1.85"
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -66,7 +70,9 @@ jobs:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.85"
       - uses: Swatinem/rust-cache@v2
         with:
           # One shard saves the cache the others restore.

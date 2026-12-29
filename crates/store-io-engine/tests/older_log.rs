@@ -395,7 +395,8 @@ fn test_a_cut_recycle_or_growth_is_in_doubt_only_past_twenty_extents() {
                 }
                 let mut all = fate.clone();
                 all.resize(held, Fate::Kept);
-                std::mem::forget((s, wal));
+                p.with_world(|w| w.cut_power());
+                drop((s, wal));
                 p.with_world(|w| w.crash(&CrashMode::Exact(all.clone())));
                 let s = open(&p);
                 let torn = all.iter().any(|f| matches!(f, Fate::Torn(_)));
@@ -537,7 +538,8 @@ fn test_a_second_lost_header_costs_nothing() {
                 let done = accepted && wal.recycle().is_ok_and(|w| !w.may_be_older());
                 cut |= steps.load(Ordering::SeqCst) >= k;
                 p.with_world(|w| w.set_step_probe(None));
-                std::mem::forget((s, wal));
+                p.with_world(|w| w.cut_power());
+                drop((s, wal));
                 p.with_world(|w| w.crash(&mode));
 
                 let s = open(&p);
@@ -638,6 +640,99 @@ fn test_a_lost_number_is_never_given_out_again() {
     }
 }
 
+/// Accepted, then either copy of the header lost in any way: the lost
+/// generation's number is never given out again, and what was written since
+/// is found. After a region's very first recycle the other copy is the one
+/// it was made with, which by itself says nothing.
+#[test]
+fn test_a_header_lost_after_accepting_gives_no_number_out_again() {
+    for recycles in [1, 2, 3] {
+        for how in [Lost::Damaged, Lost::Zeros] {
+            for block in [0, 1] {
+                let at = format!("recycled {recycles}, {how:?}, block {block}");
+                let p = lost(recycles, Lost::Damaged, false);
+                let blocks = header_blocks(&p);
+                let s = open(&p);
+                let wal = s.append_region("wal").unwrap();
+                let accepted = wal.generation().get();
+                wal.accept_older().unwrap();
+                assert!(!wal.may_be_older(), "{at}");
+                wal.recover(0, |_, _| None).unwrap();
+                records(&wal, 4);
+                drop(wal);
+                crash_open(&p, s);
+                match how {
+                    Lost::Zeros => put(&p, blocks[block], &vec![0; B as usize]),
+                    _ => damage(&p, blocks[block]),
+                }
+                let s = open(&p);
+                let wal = s.append_region("wal").unwrap();
+                assert_eq!(wal.generation().get(), accepted, "{at}");
+                assert_eq!(walked(&wal, accepted), 4, "{at}");
+                let new = wal.recycle().unwrap();
+                assert_eq!(new.generation().get(), accepted + 2, "{at}");
+                assert_eq!(walked(&new, accepted + 2), 0, "{at}");
+            }
+        }
+    }
+}
+
+/// A receipt kept from an earlier open, of a log now in doubt: a record that
+/// depends on it is refused for the doubt, not for the append position.
+#[test]
+fn test_a_receipt_of_a_log_in_doubt_is_refused_for_the_doubt() {
+    let p = SimPlatform::new(SimConfig::volatile(9913));
+    let s = create(&p);
+    let wal = s.provision_append_region("wal", CAP).unwrap();
+    s.provision_append_region("index", CAP).unwrap();
+    let (_, receipt) = wal.append_durable(b"one").unwrap();
+    let before = media(&p);
+    drop(wal.recycle().unwrap());
+    let after = media(&p);
+    let header = (0..before.len())
+        .step_by(B as usize)
+        .find(|&i| before[i..i + B as usize] != after[i..i + B as usize])
+        .unwrap();
+    drop(wal);
+    crash_open(&p, s);
+    damage(&p, header as u64);
+    let s = open(&p);
+    assert!(s.append_region("wal").unwrap().may_be_older());
+    let index = s.append_region("index").unwrap();
+    index.recover(0, |_, _| None).unwrap();
+    refused(index.append_after(&[receipt], b"points at it"));
+}
+
+/// An accept whose second write the system refused: in doubt as before,
+/// on the handle and after a crash, and accepted by the next call.
+#[test]
+fn test_an_accept_half_made_is_made_again() {
+    for crashed in [false, true] {
+        let p = lost(1, Lost::Damaged, false);
+        let mut s = open(&p);
+        let mut wal = s.append_region("wal").unwrap();
+        p.with_world(|w| {
+            let second = w.write_submits() + 2;
+            w.faults_mut().fail_submit = Some((second, 5));
+        });
+        assert!(wal.accept_older().is_err());
+        p.with_world(|w| w.faults_mut().fail_submit = None);
+        assert!(wal.may_be_older());
+        refused(wal.append(b"x"));
+        if crashed {
+            drop(wal);
+            crash_open(&p, s);
+            s = open(&p);
+            wal = s.append_region("wal").unwrap();
+            assert!(wal.may_be_older());
+        }
+        assert_eq!(walked(&wal, 2), 3, "the lost generation's records");
+        wal.accept_older().unwrap();
+        assert!(!wal.may_be_older());
+        assert_eq!(wal.recycle().unwrap().generation().get(), 3);
+    }
+}
+
 /// A copy and an export of a store in doubt are refused, unless asked for;
 /// then the copy's region is in doubt as the source's is, a swap puts no
 /// other in its place, and the records are still found.
@@ -722,8 +817,16 @@ fn a_recycle_half_made(crashed: bool, again: bool) {
     let next = wal.recycle().unwrap();
     assert_eq!(next.generation().get(), 3);
     assert!(next.may_be_older());
-    assert!(next.append(b"x").is_err());
+    refused(next.append(b"x"));
+    refused(next.stream_range(0..0));
     refused(next.resume_at(0));
+    let mut sub = s.submitter(SubmitterConfig::default()).unwrap();
+    let buf = sub.take_buf(100).unwrap();
+    refused(
+        sub.append(&next, buf, WriteMode::Durable, 1)
+            .map_err(|r| r.error),
+    );
+    drop(sub);
     drop(wal);
     let (mut s, mut next) = (s, next);
     if crashed {

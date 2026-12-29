@@ -166,7 +166,8 @@ fn test_the_last_drop_writes_the_tail_and_a_crash_before_loses_it() {
     let lost = c.append(b"never written").unwrap();
     assert_eq!(lost.offset(), 3 * BLOCK);
     // A process crash with the record in the tail.
-    std::mem::forget((c, wal, s));
+    p.with_world(|w| w.cut_power());
+    drop((c, wal, s));
     p.with_world(|w| w.crash(&CrashMode::LoseAll));
     let s = reopen(&p);
     let wal = s.append_region("wal").unwrap();

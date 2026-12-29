@@ -330,7 +330,8 @@ fn test_holders_lock_the_swap_out() {
     // the lock comes first).
     let w = open(&p);
     locked(&p);
-    std::mem::forget(w);
+    p.with_world(|w| w.cut_power());
+    drop(w);
     p.with_world(|w| w.crash(&CrashMode::LoseAll));
     let p = SimPlatform::new(SimConfig::volatile(8221));
     drop(source(&p));

@@ -259,6 +259,13 @@ where
     /// The header in use written over the copy that may have held a newer
     /// one, which settles the doubt for every later open; the number after
     /// it stays used up ([`COMPAT_NEXT_USED`]).
+    ///
+    /// Both copies are written, as a recycle that leaves a number out does:
+    /// first the copy in doubt, saying that it is, then the other, settled.
+    /// With either lost later, the one left says that the number is used, or
+    /// that the region is in doubt. Where the second write is not made the
+    /// region is in doubt as before, and accepting it again is all there is
+    /// to do.
     pub(crate) fn accept_older(&self, r: &LiveRegion) -> Result<(), Error> {
         self.ready_for(r)?;
         let mut header = r.header.lock().unwrap_or_else(PoisonError::into_inner);
@@ -266,12 +273,18 @@ where
             return Ok(());
         }
         let committed = self.committed_count(r)?;
-        let change = HeaderChange {
+        let ready = HeaderChange::to(RegionState::Ready);
+        let first = HeaderChange {
+            set: COMPAT_OLDER,
+            ..ready
+        };
+        let _same = self.rewrite_header2(r, &mut header, committed, first)?;
+        let second = HeaderChange {
             set: COMPAT_NEXT_USED,
             clear: COMPAT_OLDER,
-            ..HeaderChange::to(RegionState::Ready)
+            ..ready
         };
-        let _same = self.rewrite_header2(r, &mut header, committed, change)?;
+        let _same = self.rewrite_header2(r, &mut header, committed, second)?;
         r.maybe_older.store(false, Ordering::Release);
         Ok(())
     }

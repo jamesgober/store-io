@@ -67,7 +67,10 @@ pub(crate) fn shadows_gone(s: &Store<SimPlatform>) -> Vec<UnavailableRegion> {
 
 /// Power fails with the store still open: no clean close.
 pub(crate) fn crash_open(p: &SimPlatform, s: Store<SimPlatform>) {
-    std::mem::forget(s);
+    // Nothing of the close reaches the disk, and the store is not leaked:
+    // each one holds its buffer pool.
+    p.with_world(|w| w.cut_power());
+    drop(s);
     p.with_world(|w| w.crash(&CrashMode::LoseAll));
 }
 

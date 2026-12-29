@@ -474,7 +474,8 @@ fn test_a_failed_repair_leaves_the_entry_or_its_absence() {
             s.release_unavailable(id).unwrap();
             0
         };
-        std::mem::forget(s);
+        p.with_world(|w| w.cut_power());
+        drop(s);
         p.with_world(|w| w.crash(&crash));
         let s = open(&p);
         assert_eq!(s.unavailable_regions().len(), want, "seed {seed}");
@@ -1302,7 +1303,8 @@ fn test_a_failed_accept_leaves_the_page_stale_or_accepted() {
         p.with_world(|w| w.faults_mut().fail_flush = None);
         assert!(matches!(e, Error::DurabilityUnknown { .. }), "{e:?}");
         assert!(s.poisoned().is_some());
-        std::mem::forget(s);
+        p.with_world(|w| w.cut_power());
+        drop(s);
         p.with_world(|w| w.crash(&crash));
         let s = open(&p);
         assert!(s.page_region("a").is_ok(), "{seed}");
@@ -1426,7 +1428,8 @@ fn test_a_torn_accept_healed_never_gives_a_lost_id_again() {
     let e = s.accept_page_rollback(&[0]).unwrap_err();
     p.with_world(|w| w.faults_mut().fail_flush = None);
     assert!(matches!(e, Error::DurabilityUnknown { .. }), "{e:?}");
-    std::mem::forget(s);
+    p.with_world(|w| w.cut_power());
+    drop(s);
     p.with_world(|w| w.crash(&CrashMode::KeepAll));
     format2_util::tear(&p, page_at(&p, 0, slot));
     let s = open(&p);

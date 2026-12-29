@@ -122,10 +122,11 @@
   export of the store are refused `NotWritten(MayBeOlder)` until the caller
   recycles the region or accepts the older generation (`accept_older`). A
   recycle in that state, or the first one after accepting, leaves the lost
-  generation's number out and writes both copies of the header, so that a
-  second loss of the same block hides nothing either. The simulator cut the power at every step of a recycle and of
-  a growth, whole writes lost and single sectors torn: none looked like
-  such damage up to 20 extents (19 growths into new space).
+  generation's number out. Accepting and such a recycle write both copies of
+  the header, so that a second loss of the same block hides nothing either.
+  The simulator cut the power at every step of a recycle and of a growth,
+  whole writes lost and single sectors torn: none looked like such damage up
+  to 20 extents (19 growths into new space).
 - **Windows: a power cut in the middle of a replace could leave neither the
   old file nor the new one under the name.** NTFS renames over a file in
   two steps. The window is very small, and the new file was whole under

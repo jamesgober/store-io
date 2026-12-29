@@ -184,6 +184,7 @@ fn test_a_power_failure_at_any_point_of_a_growth() {
             });
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pages.grow(CAP)));
             finished |= matches!(r, Ok(Ok(_)));
+            // Not dropped: the panic left the queue in the middle of a submit.
             std::mem::forget((pages, s));
             p.with_world(|w| {
                 w.set_submit_probe(None);

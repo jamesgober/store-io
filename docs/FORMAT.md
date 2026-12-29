@@ -511,8 +511,8 @@ An append or page region's records carry its generation, and a header lost to da
 
 The open holds an append or page region in doubt when the pair's other slot may have held a newer header (section 6), or when the header in use has the bit *older*. Settling it:
 
-- **Accepting** the generation in use writes the same header over the slot in doubt, *older* cleared and *next used* set.
-- **Recycling** a region in doubt, or one with *next used* set, leaves the next number out and writes **both** slots, one after the other, each durable before the next step: first a header with `region_generation + 2` and *older* set, then the same with neither bit. A cut between the two leaves the new generation in doubt.
+- **Accepting** the generation in use writes **both** slots, one after the other, each durable before the next step: first the same header over the slot in doubt, *older* set, then once more over the other slot, *older* cleared and *next used* set. A cut between the two leaves the region in doubt, as before. (With one slot written, a first recycle that was lost and accepted would leave slot generation 1 without a mark beside it: if the accepted slot then read back as zeros, that would be a region never recycled, and the number would be given out again.)
+- **Recycling** a region in doubt, or one with *next used* set, leaves the next number out and writes **both** slots, one after the other, each durable before the next step: first a header with `region_generation + 2` and *older* set, then the same with neither bit. A cut between the two leaves the new generation in doubt. If the slot of the first is lost before the second is written, the open has the header before both, and the next recycle gives the same number again: nothing was written under it, since a region in doubt takes no write.
 
 So the two slots of a region that is not in doubt never hold generations more than one apart, and a lost generation's number is always the one after the header in use. `copy_store` and an export keep both bits (as the source is judged, for *older*), since they copy the data area with whatever lies in it.
 

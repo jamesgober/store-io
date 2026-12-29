@@ -310,7 +310,8 @@ fn test_refusals() {
         Err(Error::Poisoned { .. })
     ));
     assert!(media(&p) == before, "a poisoned store wrote");
-    std::mem::forget(s);
+    p.with_world(|w| w.cut_power());
+    drop(s);
     p.with_world(|w| w.crash(&store_io_sim::CrashMode::LoseAll));
     let ro = Store::open_readonly(p.clone(), Path::new(DIR), opts()).unwrap();
     let e = ro.provision_shadow_region("sh", 4).unwrap_err();

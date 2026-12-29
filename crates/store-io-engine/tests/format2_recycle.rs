@@ -143,7 +143,11 @@ fn test_a_power_failure_inside_a_recycle() {
         });
         let r =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| log.recycle().map(|_| ())));
-        std::mem::forget((s, log));
+        p.with_world(|w| {
+            w.set_submit_probe(None);
+            w.cut_power();
+        });
+        drop((s, log));
         p.with_world(|w| {
             w.set_submit_probe(None);
             w.crash(&CrashMode::Random);
@@ -249,6 +253,7 @@ fn test_every_crash_of_a_slot_commit_reads_old_or_new() {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 slot.commit(b"new").map(|_| ())
             }));
+            // Not dropped: the panic left the queue in the middle of a submit.
             std::mem::forget((s, slot));
             p.with_world(|w| {
                 w.set_submit_probe(None);

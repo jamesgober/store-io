@@ -121,7 +121,11 @@ fn test_a_failed_flush_among_overlapping_ones_poisons_and_keeps_receipts() {
             let acked = append_concurrently(&s);
             assert!(s.poisoned().is_some(), "{slots} slots, flush {nth}");
             assert!(acked.len() < (WRITERS * EACH) as usize);
-            std::mem::forget(s);
+            p.with_world(|w| {
+                w.set_submit_probe(None);
+                w.cut_power();
+            });
+            drop(s);
             p.with_world(|w| *w.faults_mut() = Default::default());
             check_after_power_failure(&p, slots, &acked);
         }

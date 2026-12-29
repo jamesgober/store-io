@@ -1,0 +1,282 @@
+diff --git a/dev/tools/ntfs-replay.ps1 b/dev/tools/ntfs-replay.ps1
+index 2b71498..c804334 100644
+--- a/dev/tools/ntfs-replay.ps1
++++ b/dev/tools/ntfs-replay.ps1
+@@ -66,58 +66,22 @@ try {
+     }
+     $n = $disk.Number
+     if ($disk.IsOffline) { Set-Disk -Number $n -IsOffline $false }
+-    Initialize-Disk -Number $n -PartitionStyle GPT
+-    New-Partition -DiskNumber $n -UseMaximumSize -DriveLetter S | Out-Null
+-    Format-Volume -DriveLetter S -FileSystem NTFS | Out-Null
+-    fsutil fsinfo ntfsinfo S:
+-    "disk $n ready after $($clock.Elapsed.TotalSeconds) s"
+-
+     $env:STORE_IO_CRASH_DM = $control
+     $env:STORE_IO_CRASH_DISK = "$n"
+-    if ($Work -in 'probe', 'rename') {
+-        $env:STORE_IO_FLUSH_DM = $control
+-        $env:STORE_IO_FLUSH_DIR = 'S:\'
+-        Phase $(if ($Work -eq 'probe') { 'flush_probe_write' } else { 'renames::rename_probe_write' })
+-    } else {
+-        $env:STORE_IO_CRASH_DIR = 'S:\'
+-        $env:STORE_IO_CRASH_ACKS = "$w\acks"
+-        Phase @{ store = 'crash_phase_write'; files = 'crash_phase_files_write'; full = 'crash_phase_full_write'; swaps = 'crash_phase_swaps_write' }[$Work]
+-        if ((Get-Item "$w\acks").Length -eq 0) { throw 'nothing was acknowledged' }
+-    }
+-    "workload over after $($clock.Elapsed.TotalSeconds) s; $(Order 'counts')"
+     Set-Disk -Number $n -IsOffline $true
+     if ((Order 'close') -ne 'closed') { throw 'the log did not close' }
+-
+-    # A write the initiator split or a flag it dropped would show here.
+-    Get-Content "$w\trace.txt" | Where-Object { $_ -match '^scsi (..)(..)' } |
+-        ForEach-Object {
+-            $op = $Matches[1]
+-            $fua = if ($Matches[1] -in '2a', '8a' -and ([Convert]::ToInt32($Matches[2], 16) -band 8)) { ' durable' } else { '' }
+-            # A flush sent while a write had no answer yet does not cover it.
+-            $early = if ($Matches[1] -in '35', '91' -and $_ -match 'beside others$') { ' beside others' } else { '' }
+-            "$op$fua$early$(if ($_ -match 'REFUSED .*') { ' ' + $Matches[0] })"
+-        } | Group-Object | Sort-Object Count -Descending |
+-        Format-Table Count, Name -AutoSize | Out-Host
+-
+-    if ($Work -in 'probe', 'rename') {
+-        $env:STORE_IO_FLUSH_LOG = "$w\log.img"
+-        $env:STORE_IO_FLUSH_SIZE = "$($Mib * 1MB)"
+-        $env:STORE_IO_FLUSH_MNT = 'S:\'
+-        $env:STORE_IO_FLUSH_WORK = $w
+-        $env:STORE_IO_FLUSH_FS = 'ntfs'
+-        Phase $(if ($Work -eq 'probe') { 'flush_probe_replay' } else { 'renames::rename_probe_replay' })
+-    } else {
+-        $env:STORE_IO_CRASH_LOG = "$w\log.img"
+-        $env:STORE_IO_CRASH_SIZE = "$($Mib * 1MB)"
+-        $env:STORE_IO_CRASH_MNT = 'S:\'
+-        $env:STORE_IO_CRASH_WORK = $w
+-        $env:STORE_IO_CRASH_FS = 'ntfs'
+-        $env:STORE_IO_CRASH_SUBSETS = "$Subsets"
+-        $env:STORE_IO_CRASH_SEED = "$Seed"
+-        Phase crash_phase_replay
+-        "every state after $($clock.Elapsed.TotalSeconds) s"
+-        Phase crash_phase_subsets
+-    }
++    # A recording made earlier; the states before its entry 2370 are checked.
++    $r = "$env:RUNNER_TEMP\recorded"
++    $env:STORE_IO_CRASH_LOG = "$r\log.img"
++    $env:STORE_IO_CRASH_ACKS = "$r\acks"
++    $env:STORE_IO_CRASH_SIZE = "$($Mib * 1MB)"
++    $env:STORE_IO_CRASH_MNT = 'S:\'
++    $env:STORE_IO_CRASH_WORK = $w
++    $env:STORE_IO_CRASH_FS = 'ntfs'
++    $env:STORE_IO_CRASH_SUBSETS = "$Subsets"
++    $env:STORE_IO_CRASH_SEED = "$Seed"
++    $env:STORE_IO_CRASH_ONLY = '2370'
++    Phase crash_phase_subsets
+     "over after $($clock.Elapsed.TotalSeconds) s"
+ } finally {
+     if (-not $server.HasExited) { $server.Kill() }
+diff --git a/tests/crash.rs b/tests/crash.rs
+index 850c253..7811043 100644
+--- a/tests/crash.rs
++++ b/tests/crash.rs
+@@ -434,6 +434,10 @@ mod stack {
+             if Instant::now() > end {
+                 return Err(format!("the file system does not mount: {e}"));
+             }
++            let disk = std::env::var("STORE_IO_CRASH_DISK").unwrap();
++            let _ = run(&format!(
++                "Get-Partition -DiskNumber {disk} | Where-Object Type -eq Basic | Set-Partition -NewDriveLetter S"
++            ));
+             std::thread::sleep(Duration::from_millis(10));
+         }
+         let checked = check(s.mnt);
+@@ -2428,6 +2432,87 @@ fn zeroed(
+     (only, said.join("\n      "))
+ }
+ 
++trait Odd {
++    fn is_err_and_odd(&self) -> bool;
++}
++impl Odd for Result<(), String> {
++    fn is_err_and_odd(&self) -> bool {
++        self.as_ref().is_err_and(|w| w.contains("HeaderCrc"))
++    }
++}
++
++fn said(program: &str, args: &[&str]) -> (Option<i32>, String) {
++    let out = std::process::Command::new(program)
++        .args(args)
++        .stdin(std::process::Stdio::null())
++        .output()
++        .unwrap();
++    let text = String::from_utf8_lossy(&out.stdout).replace('\r', "\n");
++    (out.status.code(), text)
++}
++
++/// Who Windows says has the clusters of the store, and what chkdsk says.
++fn ask(mnt: &Path, _work: &Path, odd: bool, passed: &[&Ack]) -> String {
++    let store = mnt.join("store").join(store_io::CONTAINER);
++    let owners = |all: bool| {
++        let mut found: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
++        let mut raw = Vec::new();
++        for (_, len, at) in runs_of(&store, 0) {
++            let first = at / PAGE;
++            let every: Vec<String> = (first..first + len).map(|c| c.to_string()).collect();
++            for some in every.chunks(4000) {
++                let mut args = vec!["volume", "querycluster", "S:"];
++                args.extend(some.iter().map(String::as_str));
++                let (code, text) = said("fsutil", &args);
++                if code != Some(0) {
++                    raw.push(format!("querycluster {code:?}: {}", text.trim()));
++                }
++                for l in text.lines().filter(|l| l.starts_with("Cluster")) {
++                    let mut w = l.split_whitespace();
++                    let c = w.nth(1).and_then(|c| u64::from_str_radix(c.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
++                    let who = w.collect::<Vec<_>>().join(" ");
++                    let e = found.entry(who).or_insert((0, c, c));
++                    e.0 += 1;
++                    e.1 = e.1.min(c);
++                    e.2 = e.2.max(c);
++                    if all && raw.len() < 12 && !l.contains("store.sio") {
++                        raw.push(l.to_owned());
++                    }
++                }
++            }
++        }
++        format!("owners (clusters, first, last) {found:?} {raw:?}")
++    };
++    let mut s = owners(odd);
++    let (_, dirty) = said("fsutil", &["dirty", "query", "S:"]);
++    let (code, text) = said("chkdsk", &["S:"]);
++    let lines = |t: &str| {
++        t.lines()
++            .map(str::trim)
++            .filter(|l| {
++                let l = l.to_lowercase();
++                !l.contains("percent") && !l.contains("progress:")
++                    && ["error", "corrupt", "cross", "bitmap", "allocat", "problem", "incorrect", "free space", "log file", "attribute", "orphan"]
++                        .iter()
++                        .any(|w| l.contains(w))
++            })
++            .map(str::to_owned)
++            .collect::<Vec<_>>()
++    };
++    s.push_str(&format!("; dirty: {}; chkdsk {code:?} {:?}", dirty.trim(), lines(&text)));
++    if odd {
++        let (code, fixed) = said("chkdsk", &["S:", "/f", "/x"]);
++        s.push_str(&format!("\n  CHKDSK WHOLE BEFORE /f:\n{text}\n  /f {code:?}:\n{fixed}"));
++        s.push_str(&format!(
++            "\n  after /f: {:?}; {}; there {}",
++            check_state(mnt, passed),
++            owners(true),
++            listing(mnt, 2)
++        ));
++    }
++    s
++}
++
+ /// What is under `dir`, two levels of it.
+ fn listing(dir: &Path, deep: usize) -> String {
+     let names = match std::fs::read_dir(dir) {
+@@ -2485,6 +2570,7 @@ fn crash_phase_subsets() {
+     let seed = std::env::var("STORE_IO_CRASH_SEED").map_or(0, |v| v.parse::<u64>().unwrap());
+     let seed = |n: usize| n as u64 ^ (seed << 32);
+     let entries = read_log(&log);
++    let only: usize = std::env::var("STORE_IO_CRASH_ONLY").unwrap().parse().unwrap();
+     let base_path = work.join("subset-base.img");
+     let base = std::fs::File::create(&base_path).unwrap();
+     base.set_len(size).unwrap();
+@@ -2518,7 +2604,7 @@ fn crash_phase_subsets() {
+             let run = entries[n..].iter().take_while(|e| is_cached_write(e));
+             run.enumerate().map(|(i, e)| (n + i, e.clone())).collect()
+         };
+-        if created && !run.is_empty() {
++        if created && !run.is_empty() && n == only {
+             let mut sets: Vec<Vec<(usize, Entry)>> = subsets(run.len(), cap, seed(n))
+                 .into_iter()
+                 .map(|s| s.into_iter().map(|i| (i, run[i].1.clone())).collect())
+@@ -2537,6 +2623,33 @@ fn crash_phase_subsets() {
+                 tears += torn.len() as u64;
+                 sets.extend(torn);
+             }
++            // When each write was taken, and what flushes were answered since
++            // the first: a write a flush covers is no longer among them.
++            for (i, (m, w)) in run.iter().enumerate() {
++                let since = entries[run[0].0..*m].iter();
++                let flushes = since.filter(|e| e.flags & HELD == 0 && e.len == 0 && e.flags & FLUSH != 0);
++                eprintln!("WRITE {i}: entry {m}, {} bytes at {}, flushes after write 0 and before it: {}", w.len, w.at, flushes.count());
++                // The file records in it, by number and the names they hold.
++                for from in (0..w.len).step_by(1024) {
++                    let mut r = vec![0; 1024];
++                    stack::read_at(&log, &mut r, w.data + from);
++                    if r[..4] != *b"FILE" {
++                        continue;
++                    }
++                    let number = u32::from_le_bytes([r[44], r[45], r[46], r[47]]);
++                    let mut names = vec![String::new()];
++                    for c in r[56..].chunks(2) {
++                        if c.len() == 2 && c[1] == 0 && c[0].is_ascii_graphic() {
++                            names.last_mut().unwrap().push(c[0] as char);
++                        } else if !names.last().unwrap().is_empty() {
++                            names.push(String::new());
++                        }
++                    }
++                    names.retain(|n| n.len() > 3);
++                    eprintln!("  at +{from}: file record {number}, lsn {}, in use {}, {names:?}", u64::from_le_bytes(r[8..16].try_into().unwrap()), r[22] & 1);
++                }
++            }
++            let mut sound_filled = 0;
+             for (k, kept) in sets.iter().enumerate() {
+                 let extra: Vec<&Entry> = kept.iter().map(|k| &k.1).collect();
+                 let state = State {
+@@ -2549,10 +2662,50 @@ fn crash_phase_subsets() {
+                     work: &work,
+                     name: &format!("subset-{n}-{k}"),
+                 };
++                let gap = own && journal_gap(&log, &run, kept, &cache.beside);
++                let mut asked = String::new();
+                 let checked = stack::with_state(&state, |mnt| {
+-                    check_state(mnt, &passed)
+-                        .map_err(|why| format!("{why}\n    there: {}", listing(mnt, 2)))
++                    let c = check_state(mnt, &passed)
++                        .map_err(|why| format!("{why}\n    there: {}", listing(mnt, 2)));
++                    asked = ask(mnt, &work, c.is_err_and_odd(), &passed);
++                    // The rest of the volume written to, as anybody may.
++                    let sound = asked.contains("chkdsk Some(0)");
++                    if gap && c.is_ok() && (!sound || sound_filled < 20) {
++                        sound_filled += usize::from(sound);
++                        let mut f = std::fs::File::create(mnt.join("fill")).unwrap();
++                        let (piece, mut wrote) = (vec![0xEE_u8; 1 << 20], 0_u64);
++                        while std::io::Write::write_all(&mut f, &piece).is_ok() {
++                            wrote += 1;
++                        }
++                        let synced = f.sync_all().is_ok();
++                        drop(f);
++                        let again = check_state(mnt, &passed);
++                        let again = again.map_or_else(|w| w.lines().next().unwrap().to_owned(), |()| "holds".to_owned());
++                        asked.push_str(&format!("; FILLED {wrote} MiB, synced {synced}: {again}"));
++                    }
++                    c
+                 });
++                // Of the writes this state lost, whole or in part: how many
++                // asked to be durable by themselves, and of those how many
++                // had been answered. A flush answered covers none of them:
++                // it would have taken them out of the cache.
++                let gone = |i: usize| !kept.iter().any(|(k, e)| *k == i && e.len == run[i].1.len);
++                let lost = (0..run.len()).filter(|i| gone(*i)).count();
++                let fua = (0..run.len()).filter(|i| gone(*i) && run[*i].1.flags & FUA != 0).count();
++                let answered = run
++                    .iter()
++                    .enumerate()
++                    .filter(|(i, (_, w))| {
++                        gone(*i) && w.flags & FUA != 0
++                            && cache.beside.iter().any(|b| (b.1.at, b.1.len, b.1.data) == (w.at, w.len, w.data))
++                    })
++                    .count();
++                eprintln!(
++                    "KEPT {:?} LOST {lost} writes, {fua} write-through, {answered} of them answered; ASKED {n}-{k} gap {}: {}: {asked}",
++                    kept.iter().map(|(i, e)| if e.len == run[*i].1.len { i.to_string() } else { format!("{i}:{}+{}", e.at - run[*i].1.at, e.len) }).collect::<Vec<_>>().join(" "),
++                    own && journal_gap(&log, &run, kept, &cache.beside),
++                    checked.as_ref().map_or_else(|w| w.lines().next().unwrap().to_owned(), |()| "holds".to_owned())
++                );
+                 let gap = own && journal_gap(&log, &run, kept, &cache.beside);
+                 gaps.0 += u64::from(gap);
+                 if gap {

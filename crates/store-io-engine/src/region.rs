@@ -5,7 +5,6 @@
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use store_io_core::error::{Error, FirstCause, Named, NotWrittenCause};
 use store_io_core::id::Generation;
@@ -237,6 +236,18 @@ where
     }
     store.receipt(state, 0, snapshot, need, true, synced)
 }
+
+/// Why a log whose append position is not known is refused: it may be an
+/// older one, which `resume_at` would refuse too, or it was reopened.
+pub(crate) fn unpositioned(state: &LiveRegion) -> Error {
+    let cause = if state.footing.in_doubt() {
+        NotWrittenCause::MayBeOlder
+    } else {
+        NotWrittenCause::NotPositioned
+    };
+    not_written(cause, ctx(state))
+}
+
 impl<P: Platform> AppendRegion<P>
 where
     P::Queue: Send,
@@ -262,11 +273,8 @@ where
         let pass = self.pass()?;
         self.store.ready_for(&self.state)?;
         let f = self.frontier()?;
-        if !self.state.positioned.load(Ordering::Acquire) {
-            return Err(not_written(
-                NotWrittenCause::NotPositioned,
-                ctx(&self.state),
-            ));
+        if !self.state.footing.positioned() {
+            return Err(unpositioned(&self.state));
         }
         Ok((f, pass))
     }
@@ -301,7 +309,8 @@ where
     /// new one is two on, and both copies of the header are written, one
     /// after the other. Half made is one whose second write the system
     /// refused before the device had it: nothing of the new generation was
-    /// written yet, so recycling once more loses nothing.
+    /// written yet, so recycling once more loses nothing, and if the system
+    /// still refuses, that call returns the reason.
     ///
     /// Must not be called from inside this region's own scan visitor, nor by
     /// a thread whose own [`crate::Submitter`] has operations on this region
@@ -628,9 +637,7 @@ where
             inner.epoch,
             at,
         );
-        self.state
-            .positioned
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.state.footing.set_positioned();
         Ok(at)
     }
 
@@ -638,7 +645,7 @@ where
     /// records you were told are durable, may have been lost to sight: the
     /// other copy of its header is damaged, cannot be read or is blank, and
     /// nothing shows that it was the older one. The region's bytes are not
-    /// in doubt, only which of them count. While it says so,
+    /// in doubt, only which of them count. While it says so, every append,
     /// [`Self::recover`], [`Self::resume_at`] and [`Self::grow`] are refused
     /// `NotWritten(MayBeOlder)`, and so is a copy or an export of the store
     /// unless its options accept it
@@ -663,14 +670,15 @@ where
     /// at it before you write.
     #[must_use]
     pub fn may_be_older(&self) -> bool {
-        self.state.maybe_older.load(Ordering::Acquire)
+        self.state.footing.in_doubt()
     }
 
     /// Goes on with this generation though a newer one may have been lost
     /// ([`Self::may_be_older`]): writes the header in use over the copy in
-    /// doubt, durably. What that copy could have shown is gone then, so look
-    /// for the newer generation's records first ([`Self::recover`] says
-    /// how). Nothing is written where nothing is in doubt.
+    /// doubt and then once more over the other, durably. What that copy could
+    /// have shown is gone then, so look for the newer generation's records
+    /// first ([`Self::recover`] says how). Nothing is written where nothing
+    /// is in doubt. After an error the region is in doubt as before.
     ///
     /// # Errors
     ///
@@ -711,8 +719,7 @@ where
     /// The append frontier, once the append position is known and while this
     /// handle's region is the one on disk.
     fn known_frontier(&self) -> Option<&crate::frontier::AppendFrontier> {
-        let known =
-            self.state.positioned.load(Ordering::Acquire) && self.state.gate.check().is_ok();
+        let known = self.state.footing.positioned() && self.state.gate.check().is_ok();
         self.state.frontier.as_ref().filter(|_| known)
     }
 
@@ -776,11 +783,8 @@ where
             .gate
             .live()
             .map_err(|why| retired_error(why, &self.state))?;
-        if !self.state.positioned.load(Ordering::Acquire) {
-            return Err(not_written(
-                NotWrittenCause::NotPositioned,
-                ctx(&self.state),
-            ));
+        if !self.state.footing.positioned() {
+            return Err(unpositioned(&self.state));
         }
         if range.start > range.end || range.end > self.state.map.len() {
             return Err(not_written(
@@ -969,7 +973,7 @@ where
     /// [`Self::accept_older`].
     #[must_use]
     pub fn may_be_older(&self) -> bool {
-        self.state.maybe_older.load(Ordering::Acquire)
+        self.state.footing.in_doubt()
     }
 
     /// Goes on with this generation (see [`AppendRegion::accept_older`]).

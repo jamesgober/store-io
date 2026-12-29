@@ -16,6 +16,7 @@ use store_io_format::meta::{
 use store_io_platform::{IoOp, Platform};
 
 use crate::exec::{Ran, run};
+use crate::footing::Footing;
 use crate::frontier::AppendFrontier;
 use crate::gate::Gate;
 use crate::slots::{PairRead, plan_next};
@@ -240,7 +241,7 @@ where
             map: crate::regionmap::RegionMap::single(offset + 2 * block, data_size),
             header_at: [offset, offset + block],
             header: Mutex::new(header),
-            maybe_older: std::sync::atomic::AtomicBool::new(false),
+            footing: Footing::new(false, true),
             frontier: (kind == RegionKind::Append).then(|| {
                 AppendFrontier::new(
                     0,
@@ -253,7 +254,6 @@ where
                     ),
                 )
             }),
-            positioned: std::sync::atomic::AtomicBool::new(true),
             force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             read_only: std::sync::atomic::AtomicBool::new(false),
             superseded: false,

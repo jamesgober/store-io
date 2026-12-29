@@ -574,7 +574,8 @@ fn test_a_durable_append_across_three_runs_survives_power_loss() {
     let (pos, receipt) = three.append_durable(&rec).unwrap();
     assert_eq!(pos.offset(), 0);
     assert!(receipt.durable_through() >= 40 * B);
-    std::mem::forget((three, s));
+    p.with_world(|w| w.cut_power());
+    drop((three, s));
     p.with_world(|w| w.crash(&CrashMode::LoseAll));
     let s = reopen(&p);
     let three = s.append_region("three").unwrap();
@@ -600,7 +601,8 @@ fn test_a_crash_keeps_each_run_old_or_new() {
             2,
             "two pieces"
         );
-        std::mem::forget((two, s));
+        p.with_world(|w| w.cut_power());
+        drop((two, s));
         p.with_world(|w| w.crash(&CrashMode::Subset(mask)));
         let s = reopen(&p);
         let two = s.page_region("two").unwrap();

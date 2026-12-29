@@ -289,7 +289,11 @@ fn test_a_power_failure_at_any_point_of_a_growth() {
             });
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pages.grow(NEW)));
             finished |= matches!(r, Ok(Ok(_)));
-            std::mem::forget((pages, s));
+            p.with_world(|w| {
+                w.set_submit_probe(None);
+                w.cut_power();
+            });
+            drop((pages, s));
             p.with_world(|w| {
                 w.set_submit_probe(None);
                 w.crash(&CrashMode::Random);

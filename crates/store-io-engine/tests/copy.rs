@@ -629,7 +629,8 @@ fn test_a_writer_after_an_unflushed_rename_keeps_what_it_commits() {
     let s = open(&p);
     let slot = s.slot("manifest").unwrap();
     slot.commit(b"after the rename").unwrap();
-    std::mem::forget((slot, s));
+    p.with_world(|w| w.cut_power());
+    drop((slot, s));
     p.with_world(|w| w.crash(&CrashMode::LoseAll));
     assert_eq!(files(&p, DIR), [CONTAINER], "the name kept");
     let s = open(&p);

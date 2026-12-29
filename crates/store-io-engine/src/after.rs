@@ -41,7 +41,6 @@
 //! `NotWritten` for bytes already on the device.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use store_io_core::error::{ByteRange, Error, ErrorContext, NotWrittenCause};
 use store_io_core::observe::Counter;
@@ -54,7 +53,7 @@ use crate::gate::OwnedPass;
 use crate::io::not_written;
 use crate::lifecycle::retired_error;
 use crate::receipt::{DurableReceipt, RegionPos, WriteTicket};
-use crate::region::{AppendRegion, PageRegion};
+use crate::region::{AppendRegion, PageRegion, unpositioned};
 use crate::store::{LiveRegion, Store};
 use crate::submitter::Submitter;
 use crate::test_hook::{self, Step};
@@ -152,8 +151,8 @@ pub(crate) fn check_deps<P: Platform>(
         // are never reused, so a region positioned in this open without a
         // resume (provisioned or recycled) never matches one.
         if d.epoch != store.epoch && region.frontier.is_some() {
-            if !region.positioned.load(Ordering::Acquire) {
-                return Err(not_written(NotWrittenCause::NotPositioned, c));
+            if !region.footing.positioned() {
+                return Err(unpositioned(&region));
             }
             if !vouched {
                 return Err(not_written(NotWrittenCause::StaleGeneration, c));

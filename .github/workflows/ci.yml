@@ -21,9 +21,12 @@ jobs:
     # crash enumerations' 2 to 5 minutes vary with the runner): 30 cut one
     # short with every test passing. Since V6 its three passes take 12 to
     # 15 minutes each (43.5 minutes in all on the run 45 cut short, at the
-    # third pass, every test that ran passing): Windows has 60, the other
-    # legs (17 to 40 minutes) keep 45.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 45 }}
+    # third pass, every test that ran passing). Rust 1.101's test builds
+    # run the simulator suites 3 to 10 times slower on x86-64 than 1.85's
+    # (release builds are as fast): a pass takes 14 to 16 minutes on Linux
+    # and 17 to 21 on Windows, and 45 and 60 minutes cut both short with
+    # every test passing. The Intel Macs' time on 1.101 is not known yet.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 100 || matrix.os == 'macos-15-intel' && 150 || 75 }}
     # rust-toolchain.toml pins `stable` for local dev; this overrides it per-job
     # so the matrix exercises both stable and the 1.85 MSRV.
     env:
@@ -31,8 +34,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
         rust: [stable, "1.85"]
+        # The engine's atomics on a processor that reorders memory accesses
+        # x86-64 keeps in order.
+        include:
+          - os: ubuntu-24.04-arm
+            rust: stable
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master

@@ -1051,7 +1051,7 @@ where
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Under the header lock: what is said of this object, or of the
         // generation served (the copy's header will not show it).
-        let maybe_older = r.maybe_older.load(std::sync::atomic::Ordering::Acquire);
+        let maybe_older = r.footing.in_doubt();
         let header = header.clone();
         if r.gate.live().is_err() {
             return Err(refused(NotWrittenCause::StaleGeneration, Some(r.id)));

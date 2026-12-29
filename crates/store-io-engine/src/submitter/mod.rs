@@ -37,7 +37,7 @@ use crate::lifecycle::retired_error;
 use crate::optable::{Finish, Kind, Parked, Split, Table};
 use crate::queue_core::Core;
 use crate::receipt::RegionPos;
-use crate::region::{AppendRegion, PageRegion};
+use crate::region::{AppendRegion, PageRegion, unpositioned};
 use crate::store::{LiveRegion, Store};
 
 /// The largest `SubmitterConfig::depth`.
@@ -378,11 +378,8 @@ where
         let Some(f) = state.frontier.as_ref() else {
             return Err(rejected(not_written(NotWrittenCause::NotReady, c), buf));
         };
-        if !state.positioned.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(rejected(
-                not_written(NotWrittenCause::NotPositioned, c),
-                buf,
-            ));
+        if !state.footing.positioned() {
+            return Err(rejected(unpositioned(state), buf));
         }
         let len = buf.len();
         if len == 0 {

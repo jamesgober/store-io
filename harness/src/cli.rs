@@ -19,6 +19,8 @@ COMMANDS:
     submitter      W6  N in flight from one thread, random 4 KiB, vs fio
     gates          the performance gate table (W1-W5, fio controls, extras;
                    G17 and G18 too with --devices, else NOT RUN)
+    g13b           Windows: G13b alone (N appends and one barrier beside the
+                   raw primitive and fsys, in alternated rounds)
     multi-gates    the gates that need several devices (G17, G18), on --devices
     g19            G19 (commits beside a background Submitter), on --g19-dir
     fresh-files    Windows: new files written 1, 2, 4 and 8 at once beside fio
@@ -74,6 +76,8 @@ pub enum Command {
     Submitter,
     /// The performance gates.
     Gates,
+    /// G13b alone (Windows).
+    G13b,
     /// The gates that need several devices.
     MultiGates,
     /// G19 alone.
@@ -101,6 +105,7 @@ impl Command {
             Self::Sequential => "sequential",
             Self::Submitter => "submitter",
             Self::Gates => "gates",
+            Self::G13b => "g13b",
             Self::MultiGates => "multi-gates",
             Self::G19 => "g19",
             Self::FreshFiles => "fresh-files",
@@ -120,6 +125,7 @@ impl Command {
             Self::Sequential,
             Self::Submitter,
             Self::Gates,
+            Self::G13b,
             Self::MultiGates,
             Self::G19,
             Self::FreshFiles,
@@ -274,6 +280,9 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     if a.command == Command::FreshFiles && !cfg!(windows) {
         return Err("`fresh-files` measures NTFS: Windows only".to_owned());
     }
+    if a.command == Command::G13b && !cfg!(windows) {
+        return Err("`g13b` is a Windows gate".to_owned());
+    }
     if a.dry && a.command != Command::FreshFiles {
         return Err("--dry is `fresh-files`' alone".to_owned());
     }
@@ -317,6 +326,13 @@ mod tests {
         assert_eq!(v.g19_part, G19Part::Variants);
         assert!(args(&["g19", "--g19-dir", "/d", "--g19-part", "some"]).is_err());
         assert!(args(&["gates"]).is_ok_and(|a| a.g19_dir.is_none()));
+    }
+
+    #[test]
+    fn test_g13b_runs_on_windows_only() {
+        let a = args(&["g13b"]);
+        assert_eq!(a.is_ok(), cfg!(windows));
+        assert!(a.is_ok_and(|a| a.command == Command::G13b) || !cfg!(windows));
     }
 
     #[test]

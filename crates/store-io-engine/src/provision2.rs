@@ -35,6 +35,7 @@ use store_io_format::shadow::{
 use store_io_format::slot::{FORMAT_2, SlotIndex, SlotStatus};
 use store_io_platform::Platform;
 
+use crate::footing::Footing;
 use crate::frontier::AppendFrontier;
 use crate::gate::Gate;
 use crate::io::not_written;
@@ -552,7 +553,9 @@ where
             map,
             header_at: [pl.offset, pl.offset + block],
             header: Mutex::new(header),
-            maybe_older: std::sync::atomic::AtomicBool::new(pl.compat & COMPAT_OLDER != 0),
+            // An append region's position is known from the start (a
+            // shadow region has none: as the open makes it).
+            footing: Footing::new(pl.compat & COMPAT_OLDER != 0, pl.kind != RegionKind::Shadow),
             frontier: (pl.kind == RegionKind::Append).then(|| {
                 AppendFrontier::new(
                     0,
@@ -565,9 +568,6 @@ where
                     ),
                 )
             }),
-            // An append region's position is known from the start (a
-            // shadow region has none: as the open makes it).
-            positioned: std::sync::atomic::AtomicBool::new(pl.kind != RegionKind::Shadow),
             force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             read_only: std::sync::atomic::AtomicBool::new(false),
             superseded: false,

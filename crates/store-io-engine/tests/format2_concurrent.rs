@@ -416,7 +416,11 @@ fn test_a_power_failure_beside_a_concurrent_provisioning() {
         });
         hold.release();
         let finished = a.join().unwrap();
-        std::mem::forget(s);
+        p.with_world(|w| {
+            w.set_submit_probe(None);
+            w.cut_power();
+        });
+        drop(s);
         p.with_world(|w| {
             w.set_submit_probe(None);
             w.crash(&CrashMode::Random);

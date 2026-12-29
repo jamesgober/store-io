@@ -5,7 +5,6 @@
 //! `next_seq` never reused), then its header says Released, its data
 //! extents are deallocated, and free space is the complement again.
 
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use store_io_core::error::{Error, NotWrittenCause, Op};
@@ -226,7 +225,7 @@ where
         let mut header = r.header.lock().unwrap_or_else(PoisonError::into_inner);
         let committed = self.committed_count(r)?;
         let ready = HeaderChange::to(RegionState::Ready);
-        let used = r.maybe_older.load(Ordering::Acquire)
+        let used = r.footing.in_doubt()
             || header_compat(&header, self.inner.layout.log2_block)
                 & (COMPAT_OLDER | COMPAT_NEXT_USED)
                 != 0;
@@ -259,20 +258,33 @@ where
     /// The header in use written over the copy that may have held a newer
     /// one, which settles the doubt for every later open; the number after
     /// it stays used up ([`COMPAT_NEXT_USED`]).
+    ///
+    /// Both copies are written, as a recycle that leaves a number out does:
+    /// first the copy in doubt, saying that it is, then the other, settled.
+    /// With either lost later, the one left says that the number is used, or
+    /// that the region is in doubt. Where the second write is not made the
+    /// region is in doubt as before, and accepting it again is all there is
+    /// to do.
     pub(crate) fn accept_older(&self, r: &LiveRegion) -> Result<(), Error> {
         self.ready_for(r)?;
         let mut header = r.header.lock().unwrap_or_else(PoisonError::into_inner);
-        if !r.maybe_older.load(Ordering::Acquire) {
+        if !r.footing.in_doubt() {
             return Ok(());
         }
         let committed = self.committed_count(r)?;
-        let change = HeaderChange {
+        let ready = HeaderChange::to(RegionState::Ready);
+        let first = HeaderChange {
+            set: COMPAT_OLDER,
+            ..ready
+        };
+        let _same = self.rewrite_header2(r, &mut header, committed, first)?;
+        let second = HeaderChange {
             set: COMPAT_NEXT_USED,
             clear: COMPAT_OLDER,
-            ..HeaderChange::to(RegionState::Ready)
+            ..ready
         };
-        let _same = self.rewrite_header2(r, &mut header, committed, change)?;
-        r.maybe_older.store(false, Ordering::Release);
+        let _same = self.rewrite_header2(r, &mut header, committed, second)?;
+        r.footing.set_doubt(false);
         Ok(())
     }
 

@@ -336,7 +336,11 @@ fn test_a_power_failure_at_any_point_of_a_capped_provisioning() {
             s.provision_page_region_with("p", capped()).map(|_| ())
         }));
         let finished = matches!(r, Ok(Ok(())));
-        std::mem::forget(s);
+        p.with_world(|w| {
+            w.set_submit_probe(None);
+            w.cut_power();
+        });
+        drop(s);
         p.with_world(|w| {
             w.set_submit_probe(None);
             w.crash(&CrashMode::Random);

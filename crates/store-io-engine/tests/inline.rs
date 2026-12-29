@@ -63,7 +63,11 @@ fn ending(p: &SimPlatform, s: Store<SimPlatform>, r: &Result<(), Error>) -> Stri
             .to_owned(),
     };
     let poisoned = s.poisoned().is_some();
-    std::mem::forget(s);
+    p.with_world(|w| {
+        w.set_submit_probe(None);
+        w.cut_power();
+    });
+    drop(s);
     p.with_world(|w| {
         *w.faults_mut() = store_io_sim::FaultPlan::default();
         w.crash(&CrashMode::LoseAll);

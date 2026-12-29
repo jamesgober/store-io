@@ -3590,12 +3590,12 @@ M += [
     ("harness/src/workloads/gates_g13b.rs", "(Some(x), Some(_)) if x >= FLOOR => floor += 1", "(Some(x), _) if x >= FLOOR => floor += 1", HARNESS_G13B),
     ("harness/src/workloads/paired.rs", "let usable = ours.len() == rounds\n        && theirs.len() == rounds", "let usable = ours.len() == theirs.len()\n        && !ours.is_empty()", HARNESS_G13B),
     # Accepting writes both copies, and a log in doubt says so to an append.
-    ("crates/store-io-engine/src/lifecycle2.rs", "        let _same = self.rewrite_header2(r, &mut header, committed, first)?;\n        let second = HeaderChange {\n            set: COMPAT_NEXT_USED,", "        let second = HeaderChange {\n            set: COMPAT_NEXT_USED,", ["-p", "store-io-engine", "--test", "older_log"]),
+    ("crates/store-io-engine/src/lifecycle2.rs", "        let _same = self.rewrite_header2(r, &mut header, committed, first)?;\n        let second = HeaderChange {\n            set: COMPAT_NEXT_USED,", "        let _not_written = first;\n        let second = HeaderChange {\n            set: COMPAT_NEXT_USED,", ["-p", "store-io-engine", "--test", "older_log"]),
     ("crates/store-io-engine/src/lifecycle2.rs", "            set: COMPAT_OLDER,\n            ..ready\n        };\n        let _same", "            set: 0,\n            ..ready\n        };\n        let _same", ["-p", "store-io-engine", "--test", "older_log"]),
     ("crates/store-io-engine/src/lifecycle2.rs", "        let _same = self.rewrite_header2(r, &mut header, committed, second)?;\n        r.maybe_older", "        let _same = self.rewrite_header2(r, &mut header, committed, second);\n        r.maybe_older", ["-p", "store-io-engine", "--test", "older_log"]),
     ("crates/store-io-engine/src/region.rs", "    let cause = if state.maybe_older.load(Ordering::Acquire) {", "    let cause = if false {", ["-p", "store-io-engine", "--test", "older_log"]),
-    ("crates/store-io-engine/src/submitter/mod.rs", "return Err(rejected(unpositioned(state), buf));", "return Err(rejected(not_written(NotWrittenCause::NotPositioned, c), buf));", ["-p", "store-io-engine", "--test", "older_log"]),
-    ("crates/store-io-engine/src/after.rs", "return Err(unpositioned(&region));", "return Err(not_written(NotWrittenCause::NotPositioned, c));", ["-p", "store-io-engine", "--test", "older_log"]),
+    ("crates/store-io-engine/src/submitter/mod.rs", "return Err(rejected(unpositioned(state), buf));", "let _unasked = unpositioned;\n            return Err(rejected(not_written(NotWrittenCause::NotPositioned, c), buf));", ["-p", "store-io-engine", "--test", "older_log"]),
+    ("crates/store-io-engine/src/after.rs", "return Err(unpositioned(&region));", "let _unasked = unpositioned;\n                return Err(not_written(NotWrittenCause::NotPositioned, c));", ["-p", "store-io-engine", "--test", "older_log"]),
 ]
 
 def kill_stuck_tests():

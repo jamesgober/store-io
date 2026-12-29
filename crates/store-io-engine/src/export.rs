@@ -41,7 +41,6 @@
 //! `Ok`.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use store_io_core::error::{Error, ErrorContext, NotWrittenCause, Op, OsError};
 use store_io_core::id::RegionId;
@@ -1008,7 +1007,7 @@ where
             .header
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let maybe_older = r.maybe_older.load(Ordering::Acquire);
+        let maybe_older = r.footing.in_doubt();
         let header = header.clone();
         let object = committed_object(&header, &self.inner.layout, crate::io::ctx(r))?;
         if object
@@ -1035,7 +1034,7 @@ where
         let r = &f.source;
         r.gate.live().map_err(|why| retired_error(why, r))?;
         let id = Some(r.id);
-        let mut maybe_older = r.maybe_older.load(Ordering::Acquire);
+        let mut maybe_older = r.footing.in_doubt();
         let (durable_len, object, part) = match (f.kind, &f.full) {
             (RegionKind::Slot, _) => {
                 let object;
@@ -1052,13 +1051,12 @@ where
             (kind, None) => {
                 // A positioned append region's durable prefix, clamped to
                 // its planned data size (still a valid prefix).
-                let durable = (kind == RegionKind::Append && r.positioned.load(Ordering::Acquire))
-                    .then(|| {
-                        r.frontier
-                            .as_ref()
-                            .map_or(0, crate::frontier::AppendFrontier::durable)
-                            .min(f.data_size)
-                    });
+                let durable = (kind == RegionKind::Append && r.footing.positioned()).then(|| {
+                    r.frontier
+                        .as_ref()
+                        .map_or(0, crate::frontier::AppendFrontier::durable)
+                        .min(f.data_size)
+                });
                 (
                     durable,
                     None,

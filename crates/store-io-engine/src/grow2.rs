@@ -85,7 +85,7 @@ where
             return Ok(len);
         }
         // Its header write would go over the copy that shows the doubt.
-        if r.maybe_older.load(std::sync::atomic::Ordering::Acquire) {
+        if r.footing.in_doubt() {
             return Err(not_written(NotWrittenCause::MayBeOlder, c));
         }
         // Past 2^32 blocks the append frontier cannot address it.

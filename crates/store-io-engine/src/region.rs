@@ -5,7 +5,6 @@
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use store_io_core::error::{Error, FirstCause, Named, NotWrittenCause};
 use store_io_core::id::Generation;
@@ -241,7 +240,7 @@ where
 /// Why a log whose append position is not known is refused: it may be an
 /// older one, which `resume_at` would refuse too, or it was reopened.
 pub(crate) fn unpositioned(state: &LiveRegion) -> Error {
-    let cause = if state.maybe_older.load(Ordering::Acquire) {
+    let cause = if state.footing.in_doubt() {
         NotWrittenCause::MayBeOlder
     } else {
         NotWrittenCause::NotPositioned
@@ -274,7 +273,7 @@ where
         let pass = self.pass()?;
         self.store.ready_for(&self.state)?;
         let f = self.frontier()?;
-        if !self.state.positioned.load(Ordering::Acquire) {
+        if !self.state.footing.positioned() {
             return Err(unpositioned(&self.state));
         }
         Ok((f, pass))
@@ -638,9 +637,7 @@ where
             inner.epoch,
             at,
         );
-        self.state
-            .positioned
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.state.footing.set_positioned();
         Ok(at)
     }
 
@@ -673,7 +670,7 @@ where
     /// at it before you write.
     #[must_use]
     pub fn may_be_older(&self) -> bool {
-        self.state.maybe_older.load(Ordering::Acquire)
+        self.state.footing.in_doubt()
     }
 
     /// Goes on with this generation though a newer one may have been lost
@@ -722,8 +719,7 @@ where
     /// The append frontier, once the append position is known and while this
     /// handle's region is the one on disk.
     fn known_frontier(&self) -> Option<&crate::frontier::AppendFrontier> {
-        let known =
-            self.state.positioned.load(Ordering::Acquire) && self.state.gate.check().is_ok();
+        let known = self.state.footing.positioned() && self.state.gate.check().is_ok();
         self.state.frontier.as_ref().filter(|_| known)
     }
 
@@ -787,7 +783,7 @@ where
             .gate
             .live()
             .map_err(|why| retired_error(why, &self.state))?;
-        if !self.state.positioned.load(Ordering::Acquire) {
+        if !self.state.footing.positioned() {
             return Err(unpositioned(&self.state));
         }
         if range.start > range.end || range.end > self.state.map.len() {
@@ -977,7 +973,7 @@ where
     /// [`Self::accept_older`].
     #[must_use]
     pub fn may_be_older(&self) -> bool {
-        self.state.maybe_older.load(Ordering::Acquire)
+        self.state.footing.in_doubt()
     }
 
     /// Goes on with this generation (see [`AppendRegion::accept_older`]).

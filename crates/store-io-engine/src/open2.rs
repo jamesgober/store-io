@@ -18,6 +18,7 @@ use store_io_format::slot::FORMAT_2;
 use store_io_platform::Queue;
 
 use crate::exec::{Lane, solo_lane};
+use crate::footing::Footing;
 use crate::footprint::{Extent, FreeMap, Unavailable as Gone, Usable, settle, shares_reserved};
 use crate::frontier::AppendFrontier;
 use crate::gate::Gate;
@@ -807,9 +808,8 @@ pub(crate) fn check_regions<Q: Queue>(
                 map: crate::regionmap::RegionMap::from_extents(&c.extents, e.capacity),
                 header_at: [e.header_a, e.header_b],
                 header: Mutex::new(c.header),
-                maybe_older: std::sync::atomic::AtomicBool::new(c.maybe_older),
+                footing: Footing::new(c.maybe_older, false),
                 frontier: None,
-                positioned: std::sync::atomic::AtomicBool::new(false),
                 force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 // As any region's (below); `foreign` from either slot.
                 read_only: std::sync::atomic::AtomicBool::new(read_only),
@@ -844,9 +844,8 @@ pub(crate) fn check_regions<Q: Queue>(
             map,
             header_at: [e.header_a, e.header_b],
             header: Mutex::new(c.header),
-            maybe_older: std::sync::atomic::AtomicBool::new(c.maybe_older),
+            footing: Footing::new(c.maybe_older, false),
             frontier,
-            positioned: std::sync::atomic::AtomicBool::new(false),
             force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             // On a stale page; on a page possibly accepted (a twin, or its
             // older copy damaged) while

@@ -29,6 +29,7 @@ use store_io_platform::{
 
 use crate::domain::Domain;
 use crate::exec::{Lane, QueueSet, Ran, run};
+use crate::footing::Footing;
 use crate::frontier::AppendFrontier;
 use crate::gate::Gate;
 use crate::layout::{Layout, TABLE_OBJECT, VOLUME_OBJECT};
@@ -637,14 +638,10 @@ pub(crate) struct LiveRegion {
     /// The header pair's slot offsets.
     pub(crate) header_at: [u64; 2],
     pub(crate) header: Mutex<PairRead>,
-    /// The header pair's other copy may have held a newer version than the
-    /// one in use, and no slot commit replaced it since
-    /// (`Slot::may_be_older`).
-    pub(crate) maybe_older: std::sync::atomic::AtomicBool,
+    /// Whether the version in use may be an older one, and whether the
+    /// append position is known.
+    pub(crate) footing: Footing,
     pub(crate) frontier: Option<AppendFrontier>,
-    /// Append regions: whether the append position is known (true when
-    /// provisioned in this process; after a reopen, only after `resume_at`).
-    pub(crate) positioned: std::sync::atomic::AtomicBool,
     /// Admission of data operations; closed by recycle and release.
     pub(crate) gate: Gate,
     /// Every barrier on the region issues a data flush, even on a

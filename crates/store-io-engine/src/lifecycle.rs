@@ -24,6 +24,7 @@ use store_io_core::id::Generation;
 use store_io_format::meta::{REGION_META_LEN, RegionKind, RegionMeta, RegionState};
 use store_io_platform::{Platform, ReleaseHow};
 
+use crate::footing::Footing;
 use crate::frontier::AppendFrontier;
 use crate::gate::{Gate, Retire, Retired};
 use crate::io::{ctx, not_written};
@@ -191,7 +192,9 @@ where
             map: r.map.clone(),
             header_at: r.header_at,
             header: std::sync::Mutex::new(header),
-            maybe_older: std::sync::atomic::AtomicBool::new(in_doubt),
+            // A new generation starts at 0, unless it is not settled that it
+            // is the last (`recycle_header2`).
+            footing: Footing::new(in_doubt, !in_doubt),
             frontier: (r.kind == RegionKind::Append).then(|| {
                 AppendFrontier::new(
                     0,
@@ -204,9 +207,6 @@ where
                     ),
                 )
             }),
-            // A new generation starts at 0, unless it is not settled that it
-            // is the last (`recycle_header2`).
-            positioned: std::sync::atomic::AtomicBool::new(!in_doubt),
             gate: Gate::new(),
             // A runtime setting of the region, shared with its next
             // generation.

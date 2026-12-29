@@ -19,6 +19,7 @@ use store_io_platform::{FileMode, FileName, IoOp, Platform, Queue, QueueConfig};
 use crate::NumaReport;
 use crate::domain::Domain;
 use crate::exec::{Lane, QueueSet, Ran, run};
+use crate::footing::Footing;
 use crate::frontier::AppendFrontier;
 use crate::gate::Gate;
 use crate::layout::Layout;
@@ -318,9 +319,8 @@ where
                 ),
                 header_at: [e.offset, e.offset + layout.block()],
                 header: Mutex::new(header),
-                maybe_older: std::sync::atomic::AtomicBool::new(maybe_older),
+                footing: Footing::new(maybe_older, false),
                 frontier,
-                positioned: std::sync::atomic::AtomicBool::new(false),
                 force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 read_only: std::sync::atomic::AtomicBool::new(false),
                 superseded: false,

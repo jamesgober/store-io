@@ -110,9 +110,7 @@ where
     /// zeros, the same as a slot never committed.
     #[must_use]
     pub fn may_be_older(&self) -> bool {
-        self.state
-            .maybe_older
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.state.footing.in_doubt()
     }
 
     /// Commits a new version of the object.
@@ -175,17 +173,13 @@ where
         .inspect_err(|e| {
             if matches!(e, Error::DurabilityUnknown { .. }) {
                 // The new object may be the one the next open finds.
-                self.state
-                    .maybe_older
-                    .store(true, std::sync::atomic::Ordering::Release);
+                self.state.footing.set_doubt(true);
             }
             s.wake_frontiers();
         })?;
         *header = written;
         // The commit took the place of the copy in doubt.
-        self.state
-            .maybe_older
-            .store(false, std::sync::atomic::Ordering::Release);
+        self.state.footing.set_doubt(false);
         // A slot has no tickets: its receipt covers the commit alone.
         let mut receipt = s.receipt(&self.state, 0, data.len() as u64, 0, false, flushed);
         if let Some(g) = store_io_core::id::Generation::from_raw(generation) {

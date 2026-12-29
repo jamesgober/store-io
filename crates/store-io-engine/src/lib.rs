@@ -42,6 +42,7 @@ mod flush_slot_tests;
 #[cfg(all(test, not(loom)))]
 extern crate self as store_io_engine;
 mod flusher;
+mod footing;
 mod footprint;
 mod force;
 pub mod frontier;

@@ -5,7 +5,6 @@
 //! `next_seq` never reused), then its header says Released, its data
 //! extents are deallocated, and free space is the complement again.
 
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use store_io_core::error::{Error, NotWrittenCause, Op};
@@ -226,7 +225,7 @@ where
         let mut header = r.header.lock().unwrap_or_else(PoisonError::into_inner);
         let committed = self.committed_count(r)?;
         let ready = HeaderChange::to(RegionState::Ready);
-        let used = r.maybe_older.load(Ordering::Acquire)
+        let used = r.footing.in_doubt()
             || header_compat(&header, self.inner.layout.log2_block)
                 & (COMPAT_OLDER | COMPAT_NEXT_USED)
                 != 0;
@@ -269,7 +268,7 @@ where
     pub(crate) fn accept_older(&self, r: &LiveRegion) -> Result<(), Error> {
         self.ready_for(r)?;
         let mut header = r.header.lock().unwrap_or_else(PoisonError::into_inner);
-        if !r.maybe_older.load(Ordering::Acquire) {
+        if !r.footing.in_doubt() {
             return Ok(());
         }
         let committed = self.committed_count(r)?;
@@ -285,7 +284,7 @@ where
             ..ready
         };
         let _same = self.rewrite_header2(r, &mut header, committed, second)?;
-        r.maybe_older.store(false, Ordering::Release);
+        r.footing.set_doubt(false);
         Ok(())
     }
 

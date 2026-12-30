@@ -3703,7 +3703,7 @@ M += [
     # A read of a file gone from its directory, where the queue may not open it again.
     ('crates/store-io-win/src/queue.rs', '                    Err(raw) if store_io_core::errno::is_not_found(raw) => {\n                        return self.read_gone', '                    Err(raw) if raw.code != 0 => {\n                        return self.read_gone', WIN_QUEUE_T),
     ('crates/store-io-win/src/queue.rs', '                    Err(raw) if store_io_core::errno::is_not_found(raw) => {\n                        return self.read_gone', '                    Err(raw) if raw.code == 0 => {\n                        return self.read_gone', WIN_QUEUE_T),
-    ('crates/store-io-win/src/sys.rs', '            ptr::null_mut(),\n            &mut ov,\n        )\n    };\n    if ok == FALSE {\n        let e = last_error();\n        if e.code != ERROR_IO_PENDING as i32 {\n            return Err(e);', '            ptr::null_mut(),\n            &mut ov,\n        )\n    };\n    if ok == FALSE {\n        let e = last_error();\n        if e.code != ERROR_IO_PENDING as i32 {\n            return Ok(0);', WIN_QUEUE_T),
+    ('crates/store-io-win/src/sys.rs', '    let ok = unsafe { ReadFile(h.raw(), buf.as_mut_ptr(), len, ptr::null_mut(), &mut ov) };\n    if ok == FALSE {\n        let e = last_error();\n        if e.code != ERROR_IO_PENDING as i32 {\n            return Err(e);', '    let ok = unsafe { ReadFile(h.raw(), buf.as_mut_ptr(), len, ptr::null_mut(), &mut ov) };\n    if ok == FALSE {\n        let e = last_error();\n        if e.code != ERROR_IO_PENDING as i32 {\n            return Ok(0);', WIN_QUEUE_T),
 ]
 
 def kill_stuck_tests():

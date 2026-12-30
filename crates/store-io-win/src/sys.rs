@@ -366,7 +366,7 @@ fn nt_open_then_check(
         return Ok(h);
     }
     if disposition == FILE_CREATE {
-        let _removed = set_file_info(&h, FileDispositionInfo, &[1u8]);
+        let _removed = set_file_info(&h, FileDispositionInfo, [1u8]);
     }
     Err(STATUS_REPARSE_POINT_ENCOUNTERED)
 }
@@ -972,8 +972,10 @@ pub fn file_info_bytes(
     class: FILE_INFO_BY_HANDLE_CLASS,
     len: usize,
 ) -> RawResult<Vec<u8>> {
-    let mut buf = vec![0u8; len];
-    // SAFETY: `buf` is `len` writable bytes that outlive the call.
+    // Of `u64`s: a `Vec<u8>` promises no alignment (see `Aligned`).
+    let mut buf = vec![0u64; len.div_ceil(8)];
+    // SAFETY: `buf` is at least `len` writable bytes, aligned to 8, that
+    // outlive the call.
     let ok = unsafe {
         GetFileInformationByHandleEx(
             h.raw(),
@@ -983,26 +985,41 @@ pub fn file_info_bytes(
         )
     };
     if ok != FALSE {
-        Ok(buf)
+        let bytes = buf.iter().flat_map(|w| w.to_ne_bytes());
+        Ok(bytes.take(len).collect())
     } else {
         Err(last_error())
     }
 }
 
-/// `SetFileInformationByHandle` with a raw, caller-built record.
+/// A record of `N` bytes at an address Windows takes for every class of
+/// file information (the largest field is 8 bytes). It refuses a record that
+/// is not aligned for its class with `ERROR_NOACCESS`, and a plain byte array
+/// lies wherever the compiler puts it.
+#[repr(C, align(8))]
+struct Aligned<const N: usize>([u8; N]);
+
+/// `SetFileInformationByHandle` with a raw, caller-built record, aligned
+/// here ([`Aligned`]).
 ///
 /// # Errors
 ///
 /// The Win32 error.
-pub fn set_file_info(h: &Handle, class: FILE_INFO_BY_HANDLE_CLASS, record: &[u8]) -> RawResult<()> {
-    // SAFETY: `record` is a readable buffer laid out by the caller for
-    // `class`, alive for the call; the kernel only reads it.
+pub fn set_file_info<const N: usize>(
+    h: &Handle,
+    class: FILE_INFO_BY_HANDLE_CLASS,
+    record: [u8; N],
+) -> RawResult<()> {
+    let record = Aligned(record);
+    // SAFETY: `record` is a readable buffer of `N` bytes laid out by the
+    // caller for `class`, aligned to 8 and alive for the call; the kernel
+    // only reads it.
     let ok = unsafe {
         SetFileInformationByHandle(
             h.raw(),
             class,
-            record.as_ptr().cast::<c_void>(),
-            record.len() as u32,
+            ptr::from_ref(&record).cast::<c_void>(),
+            N as u32,
         )
     };
     if ok != FALSE {
@@ -1777,6 +1794,54 @@ mod tests {
         ]
         .concat();
         assert_eq!(read(&four), ("ab cd ef".to_owned(), true));
+    }
+
+    /// Windows takes a record only at an aligned address, so the wrapper
+    /// gives it none from a place the compiler chose.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_a_record_reaches_windows_aligned() {
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_GENERIC_WRITE, FileAllocationInfo,
+            FileDispositionInfoEx, FileEndOfFileInfo,
+        };
+        assert_eq!(align_of::<Aligned<1>>(), 8);
+        assert_eq!(align_of::<Aligned<4>>(), 8);
+        let path = std::env::temp_dir().join(format!("sio-win-aligned-{}", std::process::id()));
+        std::fs::write(&path, b"x").unwrap();
+        let access = DELETE | FILE_GENERIC_WRITE;
+        let h = create_file(&path, access, SHARE_ALL, OPEN_EXISTING, 0).unwrap();
+        let flags = FILE_DISPOSITION_FLAG_DELETE.to_le_bytes();
+        let size = 65536i64.to_le_bytes();
+        let refused = |class, record: &[u8], off: usize| {
+            let mut place = Aligned([0u8; 16]);
+            place.0[off..off + record.len()].copy_from_slice(record);
+            // SAFETY: the record's bytes inside `place`, alive for the call.
+            let ok = unsafe {
+                let at = place.0[off..].as_ptr().cast::<c_void>();
+                SetFileInformationByHandle(h.raw(), class, at, record.len() as u32)
+            };
+            let code = last_error().code;
+            assert_eq!((ok, code), (FALSE, 998), "class {class} at {off}");
+        };
+        for off in 1..4 {
+            refused(FileDispositionInfoEx, &flags, off);
+            refused(FileAllocationInfo, &size, off);
+            refused(FileEndOfFileInfo, &size, off);
+        }
+        assert_eq!(file_size(&h), Ok(1));
+        set_file_info(&h, FileAllocationInfo, size).unwrap();
+        set_file_info(&h, FileEndOfFileInfo, size).unwrap();
+        assert_eq!(file_size(&h), Ok(65536));
+        match set_file_info(&h, FileDispositionInfoEx, flags) {
+            // A file system without the class.
+            Err(e) if is_unsupported(e) => {
+                set_file_info(&h, FileDispositionInfo, [1u8]).unwrap();
+            }
+            r => r.unwrap(),
+        }
+        drop(h);
+        assert!(!path.exists());
     }
 
     #[test]

@@ -21,16 +21,30 @@ jobs:
     # crash enumerations' 2 to 5 minutes vary with the runner): 30 cut one
     # short with every test passing. Since V6 its three passes take 12 to
     # 15 minutes each (43.5 minutes in all on the run 45 cut short, at the
-    # third pass, every test that ran passing). Rust 1.101's test builds
-    # run the simulator suites 3 to 10 times slower on x86-64 than 1.85's
-    # (release builds are as fast): a pass takes 14 to 16 minutes on Linux
-    # and 17 to 21 on Windows, and 45 and 60 minutes cut both short with
-    # every test passing. The Intel Macs' time on 1.101 is not known yet.
+    # third pass, every test that ran passing). Rust 1.101's unoptimized
+    # test builds run the simulator suites 3 to 10 times slower on x86-64
+    # than 1.85's (release builds are as fast): a pass took 14 to 16
+    # minutes on Linux and 17 to 21 on Windows, and 45 and 60 minutes cut
+    # both short with every test passing. The limits are still those of
+    # unoptimized builds.
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 100 || matrix.os == 'macos-15-intel' && 150 || 75 }}
     # rust-toolchain.toml pins `stable` for local dev; this overrides it per-job
     # so the matrix exercises both stable and the 1.85 MSRV.
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+      # Light optimization on stable, for Rust 1.101.0: what its debug
+      # assertions add to unoptimized code makes the crash enumerations
+      # several times slower. One pass of the whole suite, build and run,
+      # measured on 1.101.0 on 2026-12-30: 1002 s unoptimized and 424 s with
+      # these three on ubuntu-latest, 1212 s and 662 s on windows-latest.
+      # LTO and debug info are off because they only make the build longer.
+      # Debug assertions and overflow checks stay on, and 1.85 stays
+      # unoptimized, for a fault that only such code shows. Older versions
+      # do not need this, so it is not in Cargo.toml; it can go once a newer
+      # Rust is as fast without it.
+      CARGO_PROFILE_DEV_OPT_LEVEL: ${{ matrix.rust == '1.85' && '0' || '1' }}
+      CARGO_PROFILE_DEV_LTO: ${{ matrix.rust == '1.85' && 'false' || 'off' }}
+      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.rust == '1.85' && '2' || '0' }}
     strategy:
       fail-fast: false
       matrix:

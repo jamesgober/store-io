@@ -76,11 +76,6 @@ criteria = "safe-to-deploy"
 version = "1.5.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.libc]]
-version = "0.2.190"
-criteria = "safe-to-deploy"
-notes = "Runtime dependency. 0.2.190 was published by the rust-lang CI (no person to trust) and no imported audit set covers it; an own delta audit from the newest imported version is a 1.0 item (dev/TODO.md)."
-
 [[exemptions.log]]
 version = "0.4.34"
 criteria = "safe-to-deploy"

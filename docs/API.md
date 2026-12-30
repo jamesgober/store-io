@@ -613,6 +613,21 @@ A type of those crates that `store-io` exports is covered as exported there, wit
 
 `dev/api.txt` lists all that is covered, every item with its signature, on Windows, Linux and macOS. `dev/tools/api_names.py` writes it from the compiler's own output, and CI fails when the code and the file differ, or when a signature names a type of ours you could not name. What it names and you never do: the bounds on the parameters that names like `AppendRegion` and `ReasonSet` fix. What is hidden from the documentation (`#[doc(hidden)]`: hooks and settings for store-io's own tests) is in neither the list nor the promise, and neither is unwind safety (`UnwindSafe`): a later option may hold a handle that has none.
 
+### What a version number will say
+
+From 1.0:
+
+| Release | May | Will not |
+|---|---|---|
+| Patch (1.2.**3**) | Fix a fault; judge a drive or a folder more strictly (below) | Add to the interface, raise the minimum Rust version, write anything into a store that the patch releases before it cannot open |
+| Minor (1.**3**.0) | Add to the interface; deprecate; raise the minimum Rust version; offer something new in the container format to those who ask for it by an option | Remove or change what is covered; stop opening a store that an earlier 1.x wrote |
+| Major (**2**.0.0) | Remove what is deprecated and change what is covered | Leave a store behind: it will open those of 1.x, or come with a way to move them |
+
+- **The minimum Rust version** (`rust-version` in `Cargo.toml`, 1.85 today, the same for every crate of store-io) is what CI builds and tests with on Linux, macOS and Windows. A new one will have been stable for six months at least, and the changelog names it.
+- **Something deprecated** keeps working until the next major release, and its note says what to use.
+- **Integrity comes before a promise of behaviour.** When store-io learns that a kind of drive, driver, file system or folder does not keep what it says, any release may give it a weaker class or refuse it for writing, a patch release too. The changelog says so first, a store that is there still opens read-only and can be copied, and the override remains (`Trust`). In the same way a call may return an error where it returned a success that was not true.
+- **Not covered:** the wording of an error, a report or the command-line tool's text; which `Error` variant an operating system's failure becomes, where the documents name none; speed; how many threads, files or bytes of memory a store uses; the names of files store-io keeps beside a store while a copy or swap runs.
+
 ### Types that may gain members
 
 Option and report structs, and enums, are `#[non_exhaustive]`: a later release can add a field or a variant without breaking your build. Build them from `default()` (or `new`) and the `with_*` methods, and end a pattern on one with `..`. The options are `Clone`, not `Copy`. So are the reports and what they hold, `ReadOnlyReason` too, and `ErrorContext` and `FirstCause`. The small values are `Copy` (ids, positions, receipts, `Packed`, and the enums whose variants carry nothing or a number): what those gain stays a number.

@@ -8,8 +8,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, LUA_TOKEN,
-    LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_REMOVED, TOKEN_ADJUST_PRIVILEGES,
-    TOKEN_ALL_ACCESS, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_REMOVED, TOKEN_ALL_ACCESS,
+    TOKEN_PRIVILEGES,
 };
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken,
@@ -26,7 +26,7 @@ fn icacls(args: &[&str]) {
 }
 
 /// Runs `line` with this process's token less every administrator's right.
-fn as_plain_user(line: &str) -> u32 {
+fn as_plain_user(line: &str, traverse: bool) -> u32 {
     let mut token: HANDLE = std::ptr::null_mut();
     let mut plain: HANDLE = std::ptr::null_mut();
     let mut line = wide(line);
@@ -58,6 +58,9 @@ fn as_plain_user(line: &str) -> u32 {
             "{}",
             GetLastError()
         );
+        if traverse {
+            check_traverse(plain);
+        }
         for h in handles {
             SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
         }
@@ -94,32 +97,18 @@ fn as_plain_user(line: &str) -> u32 {
     }
 }
 
-/// Takes `SeChangeNotifyPrivilege` from this process: Windows then checks
-/// the right to traverse each folder on a path.
-fn check_traverse() {
+/// Takes `SeChangeNotifyPrivilege` from `token`: Windows then checks the
+/// right to traverse each folder on a path.
+fn check_traverse(token: HANDLE) {
     let mut luid = LUID {
         LowPart: 0,
         HighPart: 0,
     };
-    let mut token: HANDLE = std::ptr::null_mut();
-    // SAFETY: as above.
+    let name = wide("SeChangeNotifyPrivilege");
+    // SAFETY: as above; `token` is a live token handle.
     unsafe {
-        assert_ne!(
-            LookupPrivilegeValueW(
-                std::ptr::null(),
-                wide("SeChangeNotifyPrivilege").as_ptr(),
-                &mut luid
-            ),
-            0
-        );
-        assert_ne!(
-            OpenProcessToken(
-                GetCurrentProcess(),
-                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
-                &mut token
-            ),
-            0
-        );
+        let found = LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut luid);
+        assert_ne!(found, 0, "{}", GetLastError());
         let gone = TOKEN_PRIVILEGES {
             PrivilegeCount: 1,
             Privileges: [LUID_AND_ATTRIBUTES {
@@ -127,19 +116,10 @@ fn check_traverse() {
                 Attributes: SE_PRIVILEGE_REMOVED,
             }],
         };
-        assert_ne!(
-            AdjustTokenPrivileges(
-                token,
-                0,
-                &gone,
-                0,
-                std::ptr::null_mut(),
-                std::ptr::null_mut()
-            ),
-            0
-        );
+        let (old, len) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let done = AdjustTokenPrivileges(token, 0, &gone, 0, old, len);
+        assert_ne!(done, 0, "{}", GetLastError());
         assert_eq!(GetLastError(), 0);
-        CloseHandle(token);
     }
 }
 
@@ -205,7 +185,15 @@ pub fn main() {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     if let ["as-plain-user", base, traverse] = a[..] {
         if traverse == "traverse" {
-            check_traverse();
+            // The folder above cannot be traversed: the way through it is
+            // shut, though the file at its end is this user's.
+            let through = std::fs::read(Path::new(base).join("shut").join("open").join("f"));
+            println!("  a read through a folder without traverse: {through:?}");
+            assert_eq!(
+                through.unwrap_err().raw_os_error(),
+                Some(5),
+                "still skipped"
+            );
         }
         let base = Path::new(base);
         // The token really is weaker: a folder for administrators only.
@@ -243,14 +231,31 @@ pub fn main() {
             ]);
         }
     }
+    // For the control of `traverse`.
+    let shut = Path::new(base).join("shut");
+    std::fs::create_dir_all(shut.join("open")).unwrap();
+    std::fs::write(shut.join("open").join("f"), b"f").unwrap();
+    icacls(&[
+        shut.join("open").to_str().unwrap(),
+        "/inheritance:r",
+        "/grant:r",
+        &format!("{user}:(OI)(CI)F"),
+        "/T",
+    ]);
+    icacls(&[
+        shut.to_str().unwrap(),
+        "/inheritance:r",
+        "/grant:r",
+        &format!("{user}:(RD,RA,RC,S)"),
+    ]);
     let me = std::env::current_exe().unwrap();
     let there = Path::new(base).join("limited.exe");
     std::fs::copy(me, &there).unwrap();
     icacls(&[there.to_str().unwrap(), "/grant", &format!("{user}:RX")]);
-    let code = as_plain_user(&format!(
-        "\"{}\" as-plain-user {base} {traverse}",
-        there.display()
-    ));
+    let code = as_plain_user(
+        &format!("\"{}\" as-plain-user {base} {traverse}", there.display()),
+        traverse == "traverse",
+    );
     println!("  ended with {code:#x}");
     assert_eq!(code, 0);
 }

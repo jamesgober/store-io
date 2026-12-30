@@ -291,6 +291,9 @@ EXPORTINFO = "crates/store-io-format/src/exportinfo.rs"
 EXPORTINFO_T = ["-p", "store-io-format", "--lib", "exportinfo"]
 STAMP = "crates/store-io-format/src/stamp.rs"
 STAMP_T = ["-p", "store-io-format", "--lib", "stamp::"]
+# The files released versions wrote (tests/data/released): what changes the
+# reader and the writer alike, so that no round trip can see it.
+RELEASED_T = ["-p", "store-io", "--test", "released"]
 # The platform conformance suite on the simulator, and on this system (V6c0).
 CONF_SIM_T = ["-p", "store-io-conformance"]
 CONF_NATIVE_T = ["-p", "store-io", "--features", "engine", "--test", "conformance"]
@@ -3726,6 +3729,16 @@ M += [
     ('crates/store-io-win/src/probe/volume.rs', '                .filter(|c| !c.is_control())\n', '', ["-p", "store-io-win", "--lib", "probe::volume"]),
     ('crates/store-io-win/src/probe/volume.rs', 'char::decode_utf16(name.into_iter().take_while(|&u| u != 0))', 'char::decode_utf16(name)', ["-p", "store-io-win", "--lib", "probe::volume"]),
     ('crates/store-io-win/src/sys.rs', '        Some(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) => Ok(None),', '        Some(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) if hr > 0 => Ok(None),', ["-p", "store-io-win", "--lib", "dir::"]),
+    # The files released versions wrote.
+    (META2, 'pub const COMPAT_OLDER: u8 = 1 << 0;', 'pub const COMPAT_OLDER: u8 = 1 << 3;', RELEASED_T),
+    (META2, 'pub const COMPAT_NEXT_USED: u8 = 1 << 1;', 'pub const COMPAT_NEXT_USED: u8 = 1 << 2;', RELEASED_T),
+    (META2, 'pub const FLAG_CAPPED: u8 = 1 << 1;', 'pub const FLAG_CAPPED: u8 = 1 << 2;', RELEASED_T),
+    (FORMAT_SHADOW, 'pub const MAP_MAGIC: [u8; 8] = *b"SIOSHMAP";', 'pub const MAP_MAGIC: [u8; 8] = *b"SIOSHTAB";', RELEASED_T),
+    (FORMAT_SHADOW, 'pub const FLAG_LOG_POSITION: u8 = 0x01;', 'pub const FLAG_LOG_POSITION: u8 = 0x04;', RELEASED_T),
+    (EXPORTINFO, 'pub const SPAN: u64 = 1 << 20;', 'pub const SPAN: u64 = 1 << 15;', RELEASED_T),
+    (EXPORTINFO, 'const R_CAPPED: u16 = 1;', 'const R_CAPPED: u16 = 1 << 7;', RELEASED_T),
+    (STAMP, 'const FLAG_CLEAN: u16 = 1;', 'const FLAG_CLEAN: u16 = 2;', RELEASED_T),
+    (STAMP, 'pub const MAGIC: [u8; 8] = *b"SIOSTAMP";', 'pub const MAGIC: [u8; 8] = *b"SIOSWAPS";', RELEASED_T),
 ]
 
 def kill_stuck_tests():

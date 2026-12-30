@@ -17,6 +17,9 @@
   now and say what is known (`HealthReport`): whether its power-loss backup
   works, when it last said so, why it did not answer, and how far each
   append region was durable at the last good answer.
+- Tests: files written by 0.4.1, 0.5.0, 0.6.8, 0.7.1 and 0.9.1 are kept in
+  the repository (`tests/data/released/`). Every later version must open,
+  read, copy and import them, and write to those of container format 2.
 
 ### Fixed
 

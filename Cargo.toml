@@ -39,8 +39,11 @@ authors = ["James Gober <me@jamesgober.com>"]
 include = [
     "src/**/*",
     "tests/**/*",
+    # Files released versions wrote, and their test: 12 MB, for the repository.
+    "!tests/released.rs",
+    "!tests/data/released/**",
     "Cargo.toml",
-    "README.md",
+    "/README.md",
     "CHANGELOG.md",
     "LICENSE-APACHE",
     "LICENSE-MIT",

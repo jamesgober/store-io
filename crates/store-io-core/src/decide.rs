@@ -15,8 +15,9 @@
 //!    unqualified filesystem, weak error modes, write-through reported over an
 //!    unreadable cache state, USB bridges, write-behind mirrors, filter
 //!    drivers, loop devices, a hypervisor, or mount
-//!    options or file flags that could not be read. An attestation lifts
-//!    this to flush-required.
+//!    options or file flags that could not be read; or a failed power-loss
+//!    backup on a drive that does not report a volatile cache, whose flushes
+//!    may do nothing. An attestation lifts this to flush-required.
 //! 3. Otherwise **power-safe** only when the device itself reports no volatile
 //!    cache, its health shows the backup capacitors working, and no layer can
 //!    allocate on overwrite, cache writes, or (Linux) is unknown; or, on the
@@ -211,12 +212,13 @@ fn decide_by(ev: &Evidence, trust: &Trust, list: &[Certificate]) -> ClassDecisio
             );
         }
     }
-    if d.cache_present == Tri::No && d.backup_failed == Tri::Yes {
+    // What it acknowledged may be lost, and a flush helps only where the
+    // drive says it has a volatile cache: one that says it has none may do
+    // nothing on a flush (NVMe base specification, Flush), whatever the OS
+    // passes on.
+    if d.cache_present != Tri::Yes && d.backup_failed == Tri::Yes {
         reasons.insert(Reason::BackupFailed);
-        // What it acknowledged may be lost, and no flush is known to reach it.
-        if !flushes_reach_device(ev) {
-            return unverified(reasons, missing, trust);
-        }
+        return unverified(reasons, missing, trust);
     }
     if d.cache_present == Tri::No && only_sharing {
         // Still a power-safe candidate where its health could not be read.
@@ -237,14 +239,7 @@ fn decide_by(ev: &Evidence, trust: &Trust, list: &[Certificate]) -> ClassDecisio
                 missing,
                 false,
             ),
-            Tri::Yes => allowed(
-                DurabilityClass::FlushRequired,
-                ReceiptLabel::Evidence,
-                reasons,
-                missing,
-                false,
-            ),
-            Tri::Unknown => allowed(
+            _ => allowed(
                 DurabilityClass::FlushRequired,
                 ReceiptLabel::Evidence,
                 reasons,
@@ -558,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn test_failed_backup_demotes_power_safe() {
+    fn test_a_failed_backup_is_refused_whatever_the_os_flushes() {
         let mut ev = plp_linux();
         ev.device.backup_failed = Tri::Yes;
         let d = decide(&ev, &Trust::default());
@@ -574,9 +569,35 @@ mod tests {
         assert_eq!(d.class, DurabilityClass::Unverified, "not known to be");
         assert!(d.reasons.contains(Reason::BackupFailed));
         ev.device.os_cache_mode = OsCacheMode::WriteBack;
+        for cache in [Tri::No, Tri::Unknown] {
+            ev.device.cache_present = cache;
+            let d = decide(&ev, &Trust::default());
+            assert_eq!(d.class, DurabilityClass::Unverified, "{cache:?}");
+            assert_eq!(d.durable_open, DurableOpen::RefusedUnverified);
+            assert!(d.reasons.contains(Reason::BackupFailed));
+            let d = decide(&ev, &t);
+            assert_eq!(d.class, DurabilityClass::FlushRequired);
+            assert_eq!(d.label, ReceiptLabel::Attested(CertId(3)));
+        }
+        // A volatile cache reported: a flush empties it.
+        ev.device.cache_present = Tri::Yes;
         let d = decide(&ev, &Trust::default());
         assert_eq!(d.class, DurabilityClass::FlushRequired);
-        assert!(d.reasons.contains(Reason::BackupFailed));
+        assert!(!d.reasons.contains(Reason::BackupFailed));
+    }
+
+    /// As above on Windows, whose class driver answers for its flushes.
+    #[test]
+    fn test_a_failed_backup_is_refused_on_windows() {
+        let mut ev = plp_linux();
+        ev.platform = PlatformKind::Windows;
+        ev.device.os_cache_mode = OsCacheMode::Unknown;
+        ev.device.os_flush_supported = Tri::Yes;
+        assert_eq!(class(&ev).0, DurabilityClass::PowerSafe);
+        ev.device.backup_failed = Tri::Yes;
+        assert_eq!(class(&ev).0, DurabilityClass::Unverified);
+        ev.device.cache_present = Tri::Yes;
+        assert_eq!(class(&ev).0, DurabilityClass::FlushRequired);
     }
 
     #[test]
@@ -997,7 +1018,7 @@ mod tests {
         assert_eq!(d.class, DurabilityClass::Unsafe, "no flush is sent");
         failed.device.os_cache_mode = OsCacheMode::WriteBack;
         let d = decide_shared(&failed, &Trust::default(), SharedExtents::Yes);
-        assert_eq!(d.class, DurabilityClass::FlushRequired);
+        assert_eq!(d.class, DurabilityClass::Unverified);
         assert!(d.reasons.contains(Reason::AllocatingLayer));
         assert!(d.reasons.contains(Reason::BackupFailed));
     }

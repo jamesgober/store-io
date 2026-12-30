@@ -11,6 +11,18 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **A drive whose power-loss backup has failed is refused when a store is
+  opened, on every system.** A drive that reports no volatile write cache
+  may do nothing on a flush, so a flush does not make up for a failed
+  backup. Before, Windows opened such a drive as `FlushRequired` and relied
+  on its flushes, as did Linux where the kernel sends them. Now it is
+  `Unverified` with the reason `BackupFailed` (`Unsafe` where the system
+  sends no flush, as before): a store on it opens read-only, or for writing
+  with an attestation or with refused drives allowed. A drive that reports a
+  volatile cache is judged by its flushes, as before.
+
 ## [0.9.1] - 2026-12-30
 
 ### Fixed

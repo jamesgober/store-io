@@ -133,15 +133,18 @@ impl Member {
 /// (tested against it over every combination).
 fn standing(d: &DeviceFacts) -> u8 {
     match (d.cache_present, d.os_cache_mode) {
-        // Its backup is gone: flushed, or refused where no flush arrives.
-        (Tri::No, OsCacheMode::WriteBack) if d.backup_failed == Tri::Yes => 3,
+        // Its backup is gone, and its flushes may do nothing: refused.
+        (Tri::No | Tri::Unknown, OsCacheMode::WriteBack) if d.backup_failed == Tri::Yes => 2,
         (Tri::No, OsCacheMode::WriteThrough) if d.backup_failed == Tri::Yes => 0,
         (Tri::No, _) if d.backup_failed == Tri::Yes => 2,
         // No volatile cache: power-safe if its health allows.
-        (Tri::No, OsCacheMode::WriteBack) => 5,
-        (Tri::No, _) => 4,
-        // Flushes reach its cache, or what may be one.
-        (_, OsCacheMode::WriteBack) => 3,
+        (Tri::No, OsCacheMode::WriteBack) => 6,
+        (Tri::No, _) => 5,
+        // Flushes reach its cache, or what may be one: the known cache
+        // stands for both, so that another member's failed backup is not
+        // taken for one of a drive that may have none.
+        (Tri::Unknown, OsCacheMode::WriteBack) => 4,
+        (Tri::Yes, OsCacheMode::WriteBack) => 3,
         // The kernel sends no flush: to a cache known to be off, or that
         // may not be there.
         (Tri::Yes, OsCacheMode::WriteThrough) if d.cache_enabled != Tri::No => 0,

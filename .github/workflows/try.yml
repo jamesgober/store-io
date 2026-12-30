@@ -58,15 +58,9 @@ jobs:
               }
             }
           }
-          $n = @()
-          foreach ($d in 'a', 'b') {
-            $file = Join-Path $env:RUNNER_TEMP "$d.vhd"
-            Run-Diskpart "create vdisk file=`"$file`" maximum=2048 type=fixed`nselect vdisk file=`"$file`"`nattach vdisk"
-            Start-Sleep 3
-            $n += (Get-DiskImage -ImagePath $file).Number
-          }
-          Try-Pair 'vhd' $n[0] $n[1] @('J', 'K', 'L', 'M')
           Install-WindowsFeature FS-iSCSITarget-Server | Out-String | Write-Host
+          New-ItemProperty -Path 'HKLM:\Software\Microsoft\iSCSI Target' -Name AllowLoopBack -Value 1 -PropertyType DWord -Force | Out-Null
+          Restart-Service WinTarget
           Start-Service MSiSCSI
           $before = (Get-Disk).Number
           New-IscsiServerTarget -TargetName t1 -InitiatorIds @('IPAddress:127.0.0.1') | Out-Null

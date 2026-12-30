@@ -369,16 +369,16 @@ fn nt_open_then_check(
     }
 }
 
-/// Whether [`nt_open_then_check`] refuses to open, or to make, `name` in
-/// `dir`.
+/// Opens, or makes, `name` in `dir` by [`nt_open_then_check`].
 #[cfg(test)]
-pub fn refuses_after_the_open(dir: &Handle, name: &str, make: bool) -> bool {
+pub fn opened_then_checked(dir: &Handle, name: &str, make: bool) -> RawResult<()> {
     let name: Vec<u16> = name.encode_utf16().collect();
     let options = FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT;
     let how = if make { FILE_CREATE } else { FILE_OPEN };
     let access = windows_sys::Win32::Storage::FileSystem::DELETE;
     nt_open_then_check(dir, &name, access, how, options)
-        .is_err_and(|status| status == STATUS_REPARSE_POINT_ENCOUNTERED)
+        .map(drop)
+        .map_err(|status| win32(dos_error(status)))
 }
 
 /// `NtCreateFile` for [`nt_open`], with `attributes` besides
@@ -519,7 +519,10 @@ pub fn make_directory_at(parent: &Handle, name: &OsStr, access: u32) -> RawResul
             &name,
             access,
             FILE_CREATE,
-            FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT,
+            FILE_DIRECTORY_FILE
+                | FILE_OPEN_REPARSE_POINT
+                | FILE_OPEN_FOR_BACKUP_INTENT
+                | FILE_SYNCHRONOUS_IO_NONALERT,
         )
         .map_err(|s| (create_error(s), s))
     });

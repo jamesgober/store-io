@@ -635,11 +635,13 @@ mod tests {
             "made {made:?}, found {found:?}, id {id:?}, below {below:?}, \
              listed {listed:?}, removed {removed:?}, renamed {renamed:?}"
         );
-        let there: Vec<_> = std::fs::read_dir(&two)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(there, ["theirs"], "{all}");
+        let there = || -> Vec<_> {
+            std::fs::read_dir(&two)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect()
+        };
+        assert_eq!(there(), ["theirs"], "{all}");
         assert!(made.is_err() && found.is_err(), "{all}");
         assert!(id.is_err() && below.is_err() && removed.is_err(), "{all}");
         // What a caller is told: `Io` with this code.
@@ -649,7 +651,10 @@ mod tests {
         assert_eq!((made.err(), found.err()), (refused, refused), "{all}");
         assert!(!listed.is_ok_and(|n| n.contains(&name("theirs"))));
         // Without the attribute that says so, by the check after the open.
-        assert!(sys::refuses_after_the_open(dir.handle(), "theirs"));
+        // What it made is not left there.
+        assert!(sys::refuses_after_the_open(dir.handle(), "other", true));
+        assert_eq!(there(), ["theirs"]);
+        assert!(!sys::refuses_after_the_open(from.handle(), "moved", false));
         drop((dir, from, moved));
         std::fs::remove_dir(&one).unwrap();
         std::fs::remove_dir_all(&base).unwrap();

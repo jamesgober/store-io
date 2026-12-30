@@ -350,6 +350,13 @@ jobs:
             uring: 1
           - kernel: v6.6
             uring: 1
+          - kernel: v6.12
+            uring: 1
+          - kernel: v6.18
+            uring: 1
+          # The newest release when this was last looked at.
+          - kernel: v7.4
+            uring: 1
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -806,6 +813,45 @@ jobs:
           sudo e2fsck -fy /dev/mapper/sio || true
           sudo mount /dev/mapper/sio /mnt/dm
           cargo test --test dm -- --ignored --exact dm_phase_verify --nocapture
+
+  # Devices that run out, lose a disk or cannot read (tests/stacks.rs): ext4
+  # and XFS without a free block, an exhausted dm-thin pool, md arrays that
+  # lose a disk under a writing store (and what the probe says of their
+  # write hole), blocks that cannot be read, and writes that fail while reads
+  # work.
+  stacks:
+    name: Full, thin, md and failing devices
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tools and modules
+        run: |
+          bash dev/tools/apt-install.sh --update xfsprogs mdadm thin-provisioning-tools
+          for m in dm-thin-pool dm-flakey raid0 raid1 raid456; do
+            sudo modprobe "$m" && continue
+            bash dev/tools/apt-install.sh "linux-modules-extra-$(uname -r)"
+            sudo modprobe "$m"
+          done
+      - name: Build the test
+        run: cargo test --test stacks --no-run
+      - name: Run it on each
+        run: bash dev/tools/stacks.sh full-ext4 full-xfs thin md unreadable flakey
+
+  # Hosts that refuse io_uring: Docker's default system-call filter, and the
+  # kernel's own switch (kernel.io_uring_disabled=2, as RHEL 9 sets it).
+  no-uring:
+    name: Hosts without io_uring (Docker, sysctl)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Conformance, end-to-end and backend tests
+        run: bash dev/tools/sync-tier-host.sh docker sysctl
 
   package:
     name: Package

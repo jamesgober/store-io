@@ -20,6 +20,11 @@
 - Tests: files written by 0.4.1, 0.5.0, 0.6.8, 0.7.1 and 0.9.1 are kept in
   the repository (`tests/data/released/`). Every later version must open,
   read, copy and import them, and write to those of container format 2.
+- Tests on more real conditions: ext4 and XFS without a free block, an
+  exhausted thin pool, md arrays that lose a disk while a store writes,
+  blocks that cannot be read, writes that fail while reads work; hosts that
+  refuse io_uring (Docker's default filter, the kernel's own switch); and
+  Linux 6.12, 6.18 and 7.4.
 
 ### Fixed
 

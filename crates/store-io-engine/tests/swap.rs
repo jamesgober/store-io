@@ -1067,6 +1067,42 @@ fn test_a_failed_sync_after_the_rename() {
     }
 }
 
+/// Whether a refused rename changed nothing is asked of the folder renamed
+/// into, the source's: the copy's may be where another file system answers.
+#[test]
+fn test_a_refused_swap_asks_about_the_sources_folder() {
+    let held = OsError {
+        code: 32,
+        source: OsErrorSource::Win32,
+    };
+    for (dir, known) in [(DIR, true), (TO, false)] {
+        let p = SimPlatform::new(SimConfig::volatile(8296));
+        drop(source(&p));
+        copy(&p);
+        p.with_world(|w| {
+            w.set_refusals_known_in(Path::new(dir));
+            w.set_refuse_name(Some((CONTAINER, held)));
+        });
+        let e = swap(&p, None, false).unwrap_err();
+        assert_eq!(
+            matches!(
+                e,
+                Error::NotWritten {
+                    cause: NotWrittenCause::NameBusy,
+                    ..
+                }
+            ),
+            known,
+            "{dir}: {e:?}"
+        );
+        assert_eq!(
+            matches!(e, Error::DurabilityUnknown { .. }),
+            !known,
+            "{dir}"
+        );
+    }
+}
+
 /// The rename refused at a held source: busy only where that is known to
 /// come before any change, else unknown. Run again, the swap is made.
 #[test]

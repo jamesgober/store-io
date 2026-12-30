@@ -388,7 +388,9 @@ mod tests {
     fn background(p: &SimPlatform, dir: &str, format: u16) -> Store<SimPlatform> {
         Store::create_named(
             p.clone(),
-            Path::new(dir),
+            std::sync::Arc::new(
+                store_io_platform::Platform::open_dir(p, Path::new(dir), true).unwrap(),
+            ),
             opts8().with_container_format(format),
             &container_name().unwrap(),
             IoClass::Background,

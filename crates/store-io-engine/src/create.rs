@@ -2,6 +2,7 @@
 //! and writing the first volume record and region table.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use store_io_buf::BufPool;
 use store_io_core::IoClass;
@@ -57,10 +58,14 @@ where
     /// `NotWritten(SwapUnfinished)` where a crash cut a swap short.
     pub fn create(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {
         crate::store::check_pacing(&opts)?;
-        Self::create_as(platform, path, opts, &container_name()?, Creator::Commit)
+        let dir = platform
+            .open_dir(path, true)
+            .map_err(|e| space_err(Op::Create, e, 0))?;
+        let name = container_name()?;
+        Self::create_as(platform, Arc::new(dir), opts, &name, Creator::Commit)
     }
 
-    /// [`Self::create`] with the container under `name` (`copy_store`
+    /// [`Self::create`] in the open directory `dir`, the container under `name` (`copy_store`
     /// builds its target under a temporary one), for a call of `class`: a
     /// store created at `Background` belongs to its creating call (PLANNING
     /// R5.4), so its metadata, from the first write of its creation to its
@@ -68,7 +73,7 @@ where
     /// admitted by its device group, and mark no activity.
     pub(crate) fn create_named(
         platform: P,
-        path: &Path,
+        dir: Arc<P::Dir>,
         opts: StoreOptions,
         name: &store_io_platform::FileName,
         class: IoClass,
@@ -78,7 +83,7 @@ where
         } else {
             Creator::Commit
         };
-        Self::create_as(platform, path, opts, name, creator)
+        Self::create_as(platform, dir, opts, name, creator)
     }
 
     /// [`Self::create_named`] for `creator`: a store an import builds is a
@@ -86,14 +91,11 @@ where
     /// on its device group (made for that group when the call has none).
     pub(crate) fn create_as(
         platform: P,
-        path: &Path,
+        dir: Arc<P::Dir>,
         opts: StoreOptions,
         name: &store_io_platform::FileName,
         creator: Creator<'_>,
     ) -> Result<Self, Error> {
-        let dir = platform
-            .open_dir(path, true)
-            .map_err(|e| space_err(Op::Create, e, 0))?;
         // No store here because a crash cut a swap short: a new one would
         // take the place of the store that swap has ready.
         let container = container_name()?;

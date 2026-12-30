@@ -1907,7 +1907,7 @@ M = [
  ("crates/store-io-engine/src/store.rs", '        pacing: opts.background_pacing,', '        pacing: true,', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        background_io: (piece / block * block).max(block),', '        background_io: piece.max(block * 0),', QOS_STORE_T),
  ("crates/store-io-engine/src/open.rs", '        crate::store::check_pacing(&opts)?;\n        Self::open_inner(platform, path, opts, false)', '        let _ = crate::store::check_pacing(&opts);\n        Self::open_inner(platform, path, opts, false)', QOS_STORE_T),
- ("crates/store-io-engine/src/create.rs", '        crate::store::check_pacing(&opts)?;\n        Self::create_as(', '        let _ = crate::store::check_pacing(&opts);\n        Self::create_as(', QOS_STORE_T),
+ ("crates/store-io-engine/src/create.rs", '        crate::store::check_pacing(&opts)?;\n        let dir = platform', '        let _ = crate::store::check_pacing(&opts);\n        let dir = platform', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        platform.identity_scope(),\n        &placement(ev),', '        0,\n        &placement(ev),', QOS_STORE_T),
  # QOS_CLASS (V3c2): only a commit-class barrier marks activity; the pump
  # never submits a piece to a poisoned store, and reports the stop.
@@ -3811,6 +3811,10 @@ M += [
     ('crates/store-io-engine/src/file_sink.rs', 'op: op @ (Op::Create | Op::Allocate),', 'op: op @ Op::Create,', NO_ROOM_T),
     ('crates/store-io-engine/src/file_sink.rs', 'op: op @ (Op::Create | Op::Allocate),', 'op: op @ Op::Allocate,', NO_ROOM_T),
     ('crates/store-io-engine/src/store.rs', '        _ => io(op, raw),\n', '        _ if op == Op::Probe => io(op, raw),\n        _ => Error::NoSpace {\n            tag: ReserveTag::Caller(tag),\n            ctx: ErrorContext::default(),\n        },\n', NO_ROOM_T),
+    # The target's path looked up once (`tests/one_lookup.rs`), and the folder a refused swap asks about.
+    ('crates/store-io-engine/src/copy.rs', '            Arc::clone(&target.dir),', '            Arc::new(platform.open_dir(to, true).map_err(|raw| crate::store::io(store_io_core::error::Op::Create, raw))?),', ["-p", "store-io-engine", "--test", "one_lookup"]),
+    ('crates/store-io-engine/src/restore.rs', '            Arc::clone(&target.dir),', '            {\n                let _again = platform.open_dir(std::path::Path::new("/from"), false);\n                Arc::clone(&target.dir)\n            },', ["-p", "store-io-engine", "--test", "one_lookup"]),
+    ('crates/store-io-engine/src/swap.rs', 'Err(unchanged(p, sdir, raw).map_or_else(', 'Err(unchanged(p, cdir, raw).map_or_else(', ["-p", "store-io-engine", "--test", "swap", "test_a_refused_swap_asks"]),
 ]
 
 def kill_stuck_tests():

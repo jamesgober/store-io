@@ -749,8 +749,10 @@ impl Platform for SimPlatform {
         w.unlink(&dir.path, name.as_str())
     }
 
-    fn refused_unchanged(&self, _dir: &SimDir, raw: OsError) -> bool {
-        lock(&self.world).refusals_known
+    fn refused_unchanged(&self, dir: &SimDir, raw: OsError) -> bool {
+        let w = lock(&self.world);
+        w.refusals_known
+            && w.refusals_known_in.as_ref().is_none_or(|d| *d == dir.path)
             && (store_io_core::errno::is_name_busy(raw)
                 || store_io_core::errno::is_access_denied(raw))
     }

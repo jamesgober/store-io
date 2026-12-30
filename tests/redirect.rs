@@ -193,16 +193,15 @@ fn test_an_export_ends_in_the_folder_it_was_begun_in() {
 }
 
 /// A store copied into a folder whose path is turned while the copy runs:
-/// the copy ends in the folder it was begun in, or is refused with no store
-/// made.
+/// the copy ends in the folder it was begun in.
 #[test]
 fn test_a_copy_ends_in_the_folder_it_was_begun_in() {
     if skipped(&["exfat"], "no junctions") {
         return;
     }
-    // Once the copy's lock is there the path may be looked up once more, for
-    // the new store; once that store's file is there, never.
-    for (mark, must) in [("store.sio.copying", true), ("store.sio.copy-lock", false)] {
+    // The path is looked up once: from the first file on, the lock's, it does
+    // not matter where it leads.
+    for mark in ["store.sio.copying", "store.sio.copy-lock"] {
         let mut during = 0;
         for round in 0..64 {
             if round >= 8 && during > 0 {
@@ -218,13 +217,10 @@ fn test_a_copy_ends_in_the_folder_it_was_begun_in() {
             let how = CopyOptions::default().with_store(opts);
             let (turned, r) = f.turned_at(&at, || copy_store(&from, f.path(), how));
             during += u32::from(turned);
-            let there = f.names("two");
-            assert!(!there.contains(&"store.sio".to_owned()), "{there:?}");
-            let made = f.names("one").contains(&"store.sio".to_owned());
-            assert_eq!(r.is_ok(), made, "{r:?}");
-            if must {
-                assert!(made && there.is_empty(), "{r:?} {there:?}");
-            }
+            let (there, here) = (f.names("two"), f.names("one"));
+            assert!(there.is_empty(), "{r:?} {there:?}");
+            assert!(r.is_ok(), "{r:?} {here:?}");
+            assert!(here.contains(&"store.sio".to_owned()), "{here:?}");
         }
         assert!(during > 0, "never turned while a copy ran ({mark})");
     }

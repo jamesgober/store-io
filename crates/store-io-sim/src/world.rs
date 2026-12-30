@@ -543,6 +543,8 @@ pub struct World {
     pub(crate) renames_by_name: bool,
     /// `Platform::refused_unchanged` ([`World::set_refusals_known`]).
     pub(crate) refusals_known: bool,
+    /// The one directory it is on for ([`World::set_refusals_known_in`]).
+    pub(crate) refusals_known_in: Option<PathBuf>,
     /// What `Platform::set_thread_node` answers
     /// ([`World::set_thread_node_result`]).
     pub(crate) thread_node: Option<Result<(), OsError>>,
@@ -561,6 +563,7 @@ pub struct World {
     names: Vec<NameChange>,
     fail_rename: Option<(u64, OsError)>,
     fail_create: Option<(String, OsError)>,
+    dir_lookups: u64,
     /// [`World::set_refuse_name`].
     refuse_name: Option<(String, OsError)>,
     releases: u64,
@@ -647,6 +650,7 @@ impl World {
             step_probe: StepProbe::default(),
             renames_by_name: false,
             refusals_known: false,
+            refusals_known_in: None,
             thread_node: None,
             thread_node_calls: Vec::new(),
             powered_off: false,
@@ -657,6 +661,7 @@ impl World {
             names: Vec::new(),
             fail_rename: None,
             fail_create: None,
+            dir_lookups: 0,
             refuse_name: None,
             releases: 0,
             range_allocations: 0,
@@ -907,6 +912,13 @@ impl World {
     /// volume); false by default, as on a network file system.
     pub fn set_refusals_known(&mut self, on: bool) {
         self.refusals_known = on;
+        self.refusals_known_in = None;
+    }
+
+    /// [`Self::set_refusals_known`], on for the directory `dir` alone.
+    pub fn set_refusals_known_in(&mut self, dir: &Path) {
+        self.refusals_known = true;
+        self.refusals_known_in = Some(dir.to_path_buf());
     }
 
     /// Sets what `Platform::set_thread_node` answers from now on: `None`
@@ -1085,6 +1097,13 @@ impl World {
     /// 303), a name being removed by another handle. `None` clears it.
     pub fn set_fail_rename(&mut self, plan: Option<(u64, OsError)>) {
         self.fail_rename = plan;
+    }
+
+    /// How often a directory's path was looked up so far
+    /// (`Platform::open_dir`).
+    #[must_use]
+    pub fn dir_lookups(&self) -> u64 {
+        self.dir_lookups
     }
 
     /// Every creation of a file with this name fails with this error and
@@ -1284,6 +1303,7 @@ impl World {
     }
 
     pub(crate) fn open_dir(&mut self, path: PathBuf, create: bool) -> Result<(), OsError> {
+        self.dir_lookups += 1;
         if self.dirs.contains_key(&path) {
             return Ok(());
         }

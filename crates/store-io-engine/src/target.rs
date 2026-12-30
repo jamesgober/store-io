@@ -7,6 +7,7 @@
 //! R5.6).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use store_io_buf::BufPool;
 use store_io_core::errno::{is_already_exists, is_lock_held, is_not_found};
@@ -170,7 +171,8 @@ fn name(s: &str) -> Result<FileName, Error> {
 /// The target directory of a call building a new store, its copy lock
 /// held until it drops.
 pub(crate) struct TargetDir<P: Platform> {
-    pub(crate) dir: P::Dir,
+    /// Given to the store built in it, so that its path is looked up once.
+    pub(crate) dir: Arc<P::Dir>,
     /// The container's name, and the temporary one the store is built
     /// under.
     pub(crate) final_name: FileName,
@@ -246,7 +248,7 @@ impl<P: Platform> TargetDir<P> {
             Err(raw) => return Err(io(Op::Unlink, raw)),
         }
         Ok(Self {
-            dir,
+            dir: Arc::new(dir),
             final_name,
             temp,
             stamp,

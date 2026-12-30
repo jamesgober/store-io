@@ -1055,10 +1055,9 @@ fn test_a_recycle_or_release_refused_on_a_stopped_store_leaves_the_region_readab
             let wal = s.provision_append_region("log", 1 << 20).unwrap();
             let _kept = wal.append_durable(&[7; B]).unwrap();
             fail_backup(&p);
-            pass(&p, DUE);
-            // Starts a look; its answer is met by a later write alone.
-            let _r = wal.append_durable(&[8; B]);
-            std::thread::sleep(Duration::from_millis(50));
+            // As a look that a write started comes back: no call has met its
+            // answer yet.
+            s.look_alone();
             let r = if release {
                 wal.clone().release()
             } else {
@@ -1390,15 +1389,8 @@ fn wakes_the_waiter(write: impl FnOnce(&S) -> Result<(), Error>) {
     let waiter = ends(move || w2.sync_through(&t).map(drop));
     std::thread::sleep(Duration::from_millis(300));
     assert!(waiter.try_recv().is_err(), "it does not wait");
-    // The look runs beside this write and finds the failure.
-    let looks = p.with_world(|w| w.looks());
     fail_backup(&p);
-    pass(&p, DUE);
-    let _r = s.slot("slot").unwrap().commit(b"x").unwrap();
-    while p.with_world(|w| w.looks()) == looks {
-        std::thread::yield_now();
-    }
-    std::thread::sleep(Duration::from_millis(300));
+    s.look_alone();
     assert!(s.poisoned().is_none(), "met already");
     assert!(write(&s).is_err());
     assert!(s.poisoned().is_some());

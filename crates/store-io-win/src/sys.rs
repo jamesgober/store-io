@@ -26,11 +26,12 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Wdk::System::SystemServices::{FILE_FS_FULL_SIZE_INFORMATION, RtlGetVersion};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING, ERROR_FILE_EXISTS,
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, FALSE,
-    GetLastError, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
-    RtlNtStatusToDosError, STATUS_DELETE_PENDING, STATUS_FILE_DELETED, STATUS_FILE_IS_A_DIRECTORY,
-    STATUS_INVALID_PARAMETER, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE,
-    STATUS_OBJECT_NAME_COLLISION, STATUS_REPARSE_POINT_ENCOUNTERED, TRUE, UNICODE_STRING,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_IO_PENDING,
+    ERROR_REPARSE_POINT_ENCOUNTERED, FALSE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
+    OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError, STATUS_DELETE_PENDING,
+    STATUS_FILE_DELETED, STATUS_FILE_IS_A_DIRECTORY, STATUS_INVALID_PARAMETER,
+    STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_COLLISION,
+    STATUS_REPARSE_POINT_ENCOUNTERED, TRUE, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
@@ -358,14 +359,23 @@ fn nt_open_then_check(
     options: u32,
 ) -> Result<Handle, NTSTATUS> {
     let h = nt_create(dir, name, access, disposition, options, 0)?;
-    match attribute_tag(dir) {
-        Ok((attributes, _)) if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 => Ok(h),
-        _ => {
-            if disposition == FILE_CREATE {
-                let _removed = set_file_info(&h, FileDispositionInfo, &[1u8]);
-            }
-            Err(STATUS_REPARSE_POINT_ENCOUNTERED)
-        }
+    if not_turned(dir).is_ok() {
+        return Ok(h);
+    }
+    if disposition == FILE_CREATE {
+        let _removed = set_file_info(&h, FileDispositionInfo, &[1u8]);
+    }
+    Err(STATUS_REPARSE_POINT_ENCOUNTERED)
+}
+
+/// Fails if the directory `dir` is open on was made a junction or a mount
+/// point since it was opened, or cannot be asked.
+pub fn not_turned(dir: &Handle) -> RawResult<()> {
+    let (attributes, _tag) = attribute_tag(dir)?;
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        Ok(())
+    } else {
+        Err(win32(ERROR_REPARSE_POINT_ENCOUNTERED))
     }
 }
 

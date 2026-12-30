@@ -17,8 +17,7 @@ use store_io_core::error::OsError;
 use store_io_platform::{FileMode, FileName, RawResult};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANT_ACCESS_FILE, ERROR_DIRECTORY,
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND,
-    ERROR_REPARSE_POINT_ENCOUNTERED, ERROR_WRITE_PROTECT,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND, ERROR_WRITE_PROTECT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY,
@@ -244,23 +243,12 @@ impl WinDir {
     pub(crate) fn rename_into(&self, to: &FileName, file: &WinFile) -> Option<RawResult<()>> {
         let how =
             RenameHow::Flags(FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS);
-        if let Err(e) = self.not_turned() {
+        if let Err(e) = sys::not_turned(&self.handle) {
             return Some(Err(e));
         }
         match new_name(to).and_then(|to| sys::rename_at(file.handle(), how, &self.handle, to)) {
             Err(e) if sys::is_unsupported(e) => None,
-            r => Some(r.and_then(|()| self.not_turned())),
-        }
-    }
-
-    /// Fails if the directory was made a junction or a mount point since it
-    /// was opened, or cannot be asked.
-    fn not_turned(&self) -> RawResult<()> {
-        let (attributes, _tag) = sys::attribute_tag(&self.handle)?;
-        if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-            Ok(())
-        } else {
-            Err(sys::win32(ERROR_REPARSE_POINT_ENCOUNTERED))
+            r => Some(r.and_then(|()| sys::not_turned(&self.handle))),
         }
     }
 
@@ -478,7 +466,9 @@ fn plain_directory(h: Handle) -> RawResult<Handle> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::Foundation::{ERROR_BAD_PATHNAME, ERROR_CANT_RESOLVE_FILENAME};
+    use windows_sys::Win32::Foundation::{
+        ERROR_BAD_PATHNAME, ERROR_CANT_RESOLVE_FILENAME, ERROR_REPARSE_POINT_ENCOUNTERED,
+    };
 
     /// The file system `STORE_IO_TEST_FS` says the tests run on (`refs-2022`,
     /// `refs-2025`, `exfat`); nothing on NTFS, where every test runs.
@@ -652,7 +642,8 @@ mod tests {
         let junction = WinDir::open(&link, true).err();
         assert_eq!(junction, Some(sys::win32(ERROR_CANT_ACCESS_FILE)));
         for n in ["", "a\\b", "a:b"] {
-            assert!(open_or_make_in(&parent, OsStr::new(n)).is_err(), "{n:?}");
+            let refused = open_or_make_in(&parent, OsStr::new(n)).map(drop);
+            assert_eq!(refused, Err(sys::win32(ERROR_INVALID_NAME)), "{n:?}");
         }
         drop(parent);
         std::fs::remove_dir(&link).unwrap();

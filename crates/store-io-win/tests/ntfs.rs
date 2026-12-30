@@ -121,8 +121,10 @@ fn test_create_exclusive_allocate_write_read_flush_rename_sync() {
     assert_eq!(fx.p.size(&f).unwrap(), 1 << 20);
 
     let ev = fx.p.probe(&fx.dir, &f).unwrap();
-    assert!(ev.fs.dio_offset_align > 0 && BLOCK as u32 % ev.fs.dio_offset_align == 0);
-    assert!(ev.fs.dio_mem_align <= BLOCK as u32);
+    // Some drives ask for more than a block of 4096.
+    for align in [ev.fs.dio_offset_align, ev.fs.dio_mem_align] {
+        assert!(align.is_power_of_two() && align <= 1 << 16, "{align}");
+    }
 
     let mut q = fx.p.queue(QueueConfig::default().with_depth(16)).unwrap();
     for i in 0..8u64 {

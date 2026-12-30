@@ -43,6 +43,9 @@ use store_io_platform::{
 /// Bytes per block in the scenarios: a multiple of every direct-I/O
 /// alignment store-io supports.
 const BLOCK: usize = 4096;
+/// The largest block a store can have, so the largest alignment a probe may
+/// report.
+const LARGEST: u32 = 1 << 16;
 
 /// One scenario's outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1193,11 +1196,11 @@ fn probe_is_honest<P: Platform>(c: &Ctx<'_, P>) -> Check {
         );
     } else {
         check!(
-            a.is_power_of_two() && a as usize <= BLOCK,
+            a.is_power_of_two() && a <= LARGEST,
             "direct-I/O offset alignment {a}"
         );
         check!(
-            m.is_power_of_two() && m as usize <= BLOCK,
+            m.is_power_of_two() && m <= LARGEST,
             "direct-I/O memory alignment {m}"
         );
     }
@@ -1243,10 +1246,11 @@ where
     }
     let (bpos, _r) = done(batch.commit(), "batch commit")?;
     let pages = done(s.provision_page_region("pages", 1 << 20), "provision pages")?;
+    let block = pages.block_size();
     let _p = done(
         pages.write_durable(
-            done(pages.pos(4 * BLOCK as u64), "pos")?,
-            &pattern(11, BLOCK),
+            done(pages.pos(4 * block), "pos")?,
+            &pattern(11, block as usize),
         ),
         "page write",
     )?;
@@ -1270,12 +1274,15 @@ where
         "slot did not round-trip"
     );
     let pages = done(s.page_region("pages"), "pages lookup")?;
-    let mut page = vec![0; BLOCK];
+    let mut page = vec![0; block as usize];
     let _n = done(
-        pages.read(done(pages.pos(4 * BLOCK as u64), "pos")?, &mut page),
+        pages.read(done(pages.pos(4 * block), "pos")?, &mut page),
         "page read",
     )?;
-    check!(page == pattern(11, BLOCK), "page did not round-trip");
+    check!(
+        page == pattern(11, block as usize),
+        "page did not round-trip"
+    );
     check!(
         wal.append(b"x").is_err(),
         "a reopened append region accepted an unpositioned append"

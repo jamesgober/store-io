@@ -471,10 +471,15 @@ mod stack {
 
 // ----- the workload ------------------------------------------------------------
 
-const RECORD: usize = 4096;
+include!("include/block.rs");
+
+/// A record: one block.
+fn record_len() -> usize {
+    block_here()
+}
 
 fn record(i: u64) -> Vec<u8> {
-    let mut r = vec![0u8; RECORD];
+    let mut r = vec![0u8; record_len()];
     for (j, b) in r.iter_mut().enumerate() {
         *b = (i as usize * 131 + j * 7) as u8;
     }
@@ -569,9 +574,9 @@ fn workload(dir: &Path, acks_path: &Path, dm: Option<String>) {
         for p in 0..4u64 {
             let page = round * 4 + p;
             let seed = 10_000 + page;
-            let pos = pages.pos(page * RECORD as u64).unwrap();
+            let pos = pages.pos(page * record_len() as u64).unwrap();
             pages.write_durable(pos, &record(seed)).unwrap();
-            acks.note(&format!("page {} {seed}", page * RECORD as u64));
+            acks.note(&format!("page {} {seed}", page * record_len() as u64));
         }
         // A slot commit, marked when attempted and when acknowledged.
         acks.note(&format!("slot-try {round}"));
@@ -620,7 +625,7 @@ fn workload(dir: &Path, acks_path: &Path, dm: Option<String>) {
     let mut sub = store.submitter(SubmitterConfig::default()).unwrap();
     let mut live = BTreeMap::new();
     for k in 0..12u64 {
-        let mut b = sub.take_buf(RECORD).unwrap();
+        let mut b = sub.take_buf(record_len()).unwrap();
         b.as_mut_slice().copy_from_slice(&record(i));
         let mode = if k < 6 {
             WriteMode::Durable
@@ -734,7 +739,7 @@ fn full_workload(root: &Path, acks_path: &Path, dm: Option<String>) {
             i += 1;
         }
         busy();
-        let (offset, seed) = (round * RECORD as u64, 10_000 + round);
+        let (offset, seed) = (round * record_len() as u64, 10_000 + round);
         pages
             .write_durable(pages.pos(offset).unwrap(), &record(seed))
             .unwrap();
@@ -880,13 +885,13 @@ fn small_opts() -> StoreOptions {
 fn make_source(dir: &Path) -> String {
     let s = Store::create(dir, small_opts()).unwrap();
     let pages = s
-        .provision_page_region("pages", STORE_PAGES * RECORD as u64)
+        .provision_page_region("pages", STORE_PAGES * record_len() as u64)
         .unwrap();
     pages
         .write_durable(pages.pos(0).unwrap(), &store_bytes("pages"))
         .unwrap();
     let wal = s.provision_append_region("wal", WAL_LEN).unwrap();
-    for r in store_bytes("wal").chunks(RECORD) {
+    for r in store_bytes("wal").chunks(record_len()) {
         wal.append_durable(r).unwrap();
     }
     s.provision_slot("value")
@@ -915,7 +920,7 @@ fn index_record(i: u64) -> Vec<u8> {
 /// An empty store with one log, for the pairs.
 fn make_log(dir: &Path) -> Store {
     let s = Store::create(dir, small_opts()).unwrap();
-    s.provision_append_region("log", PAIRS * RECORD as u64)
+    s.provision_append_region("log", PAIRS * record_len() as u64)
         .unwrap();
     s
 }
@@ -1266,7 +1271,7 @@ fn place_of(dir: &Path) -> Result<Place, String> {
     let want = store_bytes("pages");
     let mut back = vec![0u8; want.len()];
     let pages = store.page_region("pages").map_err(|e| e.to_string())?;
-    if pages.size() != STORE_PAGES * RECORD as u64 {
+    if pages.size() != STORE_PAGES * record_len() as u64 {
         return Err(format!("{NEVER}pages is {} bytes long", pages.size()));
     }
     pages
@@ -1353,10 +1358,10 @@ fn records_in(dir: &Path, want: fn(u64) -> Vec<u8>) -> Result<Vec<&'static str>,
     let log = store
         .append_region("log")
         .map_err(|e| format!("log: {e}"))?;
-    let mut back = vec![0u8; PAIRS as usize * RECORD];
+    let mut back = vec![0u8; PAIRS as usize * record_len()];
     log.read(0, &mut back).map_err(|e| format!("log: {e}"))?;
     Ok((0..PAIRS)
-        .zip(back.chunks(RECORD))
+        .zip(back.chunks(record_len()))
         .map(|(i, got)| {
             let want = want(i);
             if got == want {
@@ -1661,7 +1666,7 @@ fn check_state(mnt: &Path, passed: &[&Ack]) -> Result<(), String> {
         {
             sizes.insert((name.as_str(), *size));
         }
-        let mut back = vec![0u8; RECORD];
+        let mut back = vec![0u8; record_len()];
         match a {
             Ack::Created => {}
             Ack::Append { i, offset } => {

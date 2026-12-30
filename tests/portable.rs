@@ -21,6 +21,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::print_stderr,
     unused_results,
     unused_must_use
 )]
@@ -44,6 +45,19 @@ const GOLDEN_KEYED: (u64, usize) = (3_652_586_157_313_089_982, 3_219_456);
 
 /// The scenario's block and slot size.
 const B: usize = 4096;
+
+include!("include/block.rs");
+
+/// Whether this drive asks for a block larger than the portable container's:
+/// no store here can be that container then, and the tests that make it say
+/// so and end.
+fn larger_block_here() -> bool {
+    let larger = block_here() > B;
+    if larger {
+        eprintln!("SKIPPED: a store here has blocks of {}", block_here());
+    }
+    larger
+}
 
 /// A region header's object id bit (`2^62 | region id`).
 const REGION_OBJECT: u64 = 1 << 62;
@@ -509,6 +523,9 @@ fn twice(keyed: bool) -> (Vec<u8>, TempDir) {
 /// every system makes.
 #[test]
 fn test_the_same_operations_make_the_same_container_on_every_system() {
+    if larger_block_here() {
+        return;
+    }
     let (m, a) = twice(false);
     if let Some(out) = std::env::var_os("STORE_IO_PORTABLE_FIXTURE") {
         // Writes the fixture (run on Linux; see the module doc).
@@ -533,6 +550,9 @@ fn test_the_same_operations_make_the_same_container_on_every_system() {
 /// and the fill it makes.
 #[test]
 fn test_keyed_fill_makes_the_same_container_on_every_system() {
+    if larger_block_here() {
+        return;
+    }
     let (m, _a) = twice(true);
     assert_eq!(
         fingerprint(&m),

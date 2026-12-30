@@ -134,7 +134,10 @@ fn test_a_set_barrier_over_every_device() {
         tickets.push(wal.append(&[i as u8 + 1; B]).unwrap());
         tickets.push(
             pages
-                .write(pages.pos(0).unwrap(), &[i as u8 + 0x41; B])
+                .write(
+                    pages.pos(0).unwrap(),
+                    &vec![i as u8 + 0x41; pages.block_size() as usize],
+                )
                 .unwrap(),
         );
     }

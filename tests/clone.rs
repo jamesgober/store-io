@@ -30,8 +30,10 @@ use store_io::{
 const OBJECT: &[u8] = b"the manifest";
 /// The page region's length.
 const PAGES: usize = 1 << 20;
-/// The append region's records: 64 of 4 KiB.
+/// The append region's records: 64 of a block each.
 const RECORDS: usize = 64;
+
+include!("include/block.rs");
 
 struct TempDir(PathBuf);
 
@@ -82,9 +84,9 @@ fn fs_of(dir: &Path) -> (String, bool) {
     )
 }
 
-/// The page region's bytes: each 4 KiB page its index.
+/// The page region's bytes: each block its index.
 fn pattern() -> Vec<u8> {
-    (0..PAGES).map(|i| (i >> 12) as u8).collect()
+    (0..PAGES).map(|i| (i / block_here()) as u8).collect()
 }
 
 /// A closed source store in `dir`: a page region of written pages, an
@@ -96,10 +98,12 @@ fn source(dir: &Path, opts: &StoreOptions) {
         .write_durable(pages.pos(0).unwrap(), &pattern())
         .unwrap();
     let log = s
-        .provision_append_region("log", (RECORDS as u64) << 12)
+        .provision_append_region("log", (RECORDS * block_here()) as u64)
         .unwrap();
     for i in 0..RECORDS {
-        let _receipt = log.append_durable(&[i as u8 + 1; 4096]).unwrap();
+        let _receipt = log
+            .append_durable(&vec![i as u8 + 1; block_here()])
+            .unwrap();
     }
     let _receipt = s
         .provision_slot("manifest")
@@ -199,18 +203,20 @@ fn test_a_shared_copy_on_this_file_system() {
     assert_eq!(r.shared_bytes, shareable, "{fs}");
 
     // Each side's overwrite leaves the other's bytes.
+    let b = block_here();
+    let (one, two) = (b..2 * b, 2 * b..3 * b);
     let s = Store::open_with(&to, opts.clone()).unwrap();
     let report = s.report().clone();
     let pages = s.page_region("pages").unwrap();
     let _receipt = pages
-        .write_durable(pages.pos(4096).unwrap(), &[0xEE; 4096])
+        .write_durable(pages.pos(b as u64).unwrap(), &vec![0xEE; b])
         .unwrap();
     drop((pages, s));
     let s = Store::open_with(&from, opts.clone()).unwrap();
     let src_report = s.report().clone();
     let pages = s.page_region("pages").unwrap();
     let _receipt = pages
-        .write_durable(pages.pos(8192).unwrap(), &[0xDD; 4096])
+        .write_durable(pages.pos(2 * b as u64).unwrap(), &vec![0xDD; b])
         .unwrap();
     drop((pages, s));
     let (mine, theirs) = (
@@ -218,10 +224,10 @@ fn test_a_shared_copy_on_this_file_system() {
         data(&to, &opts, "pages", RegionKind::Page),
     );
     let want = pattern();
-    assert!(mine[4096..8192] == want[4096..8192], "{fs}: the source");
-    assert!(mine[8192..12288].iter().all(|&x| x == 0xDD), "{fs}");
-    assert!(theirs[4096..8192].iter().all(|&x| x == 0xEE), "{fs}");
-    assert!(theirs[8192..12288] == want[8192..12288], "{fs}: the copy");
+    assert!(mine[one.clone()] == want[one.clone()], "{fs}: the source");
+    assert!(mine[two.clone()].iter().all(|&x| x == 0xDD), "{fs}");
+    assert!(theirs[one.clone()].iter().all(|&x| x == 0xEE), "{fs}");
+    assert!(theirs[two.clone()] == want[two.clone()], "{fs}: the copy");
 
     if cow {
         // A file system that copies on write anyway is not asked.
@@ -248,7 +254,7 @@ fn test_a_shared_copy_on_this_file_system() {
             .shared_bytes
             .expect("the extent map counts shared bytes");
         assert!(
-            n + 4096 >= shareable && n <= shareable,
+            n + b as u64 >= shareable && n <= shareable,
             "{who}: {n} of {shareable}"
         );
     }
@@ -264,6 +270,6 @@ fn test_a_shared_copy_on_this_file_system() {
         drop(s);
     }
     let theirs = data(&to, &opts, "pages", RegionKind::Page);
-    assert!(theirs[4096..8192].iter().all(|&x| x == 0xEE));
-    assert!(theirs[8192..12288] == want[8192..12288]);
+    assert!(theirs[one].iter().all(|&x| x == 0xEE));
+    assert!(theirs[two.clone()] == want[two]);
 }

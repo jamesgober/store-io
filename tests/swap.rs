@@ -51,7 +51,10 @@ fn store(dir: &Path, opts: &StoreOptions, tag: u8) {
     let s = Store::create(dir, opts.clone()).unwrap();
     let pages = s.provision_page_region("pages", 1 << 16).unwrap();
     let _receipt = pages
-        .write_durable(pages.pos(0).unwrap(), &[tag; 4096])
+        .write_durable(
+            pages.pos(0).unwrap(),
+            &vec![tag; pages.block_size() as usize],
+        )
         .unwrap();
     let _receipt = s
         .provision_slot("manifest")
@@ -109,14 +112,14 @@ fn test_the_native_backend_swaps_a_copy_under_a_reader() {
     let s = Store::open_with(&src, opts.clone()).unwrap();
     assert_eq!(page(&s), 0x11);
     assert_eq!(s.slot("manifest").unwrap().read().unwrap().unwrap(), [0x11]);
-    let _receipt = s
-        .page_region("pages")
-        .unwrap()
+    let pages = s.page_region("pages").unwrap();
+    let _receipt = pages
         .write_durable(
-            s.page_region("pages").unwrap().pos(0).unwrap(),
-            &[0x22; 4096],
+            pages.pos(0).unwrap(),
+            &vec![0x22; pages.block_size() as usize],
         )
         .unwrap();
+    drop(pages);
     assert_eq!(page(&reader), 0x11, "the reader's store is not the new one");
     drop((s, reader));
     assert!(!dst.join(store_io::CONTAINER).exists());

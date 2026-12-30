@@ -78,7 +78,7 @@ fn test_the_native_backend_combines_records_from_many_threads() {
     drop(c);
     let check = |wal: &store_io::AppendRegion| {
         for (at, r) in placed.iter().flatten() {
-            let start = at / 4096 * 4096;
+            let start = at - at % wal.block_size();
             let mut b = vec![0u8; (at - start) as usize + 64];
             wal.read(start, &mut b).unwrap();
             assert_eq!(&b[(at - start) as usize..], r, "at {at}");

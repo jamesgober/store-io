@@ -168,8 +168,9 @@ fn test_copy_copies_a_store_and_refuses_a_second_time() {
         let wal = s.provision_append_region("wal", 1 << 20).unwrap();
         wal.append_durable(b"order 1001").unwrap();
         let pages = s.provision_page_region("pages", 1 << 20).unwrap();
+        let block = pages.block_size();
         pages
-            .write_durable(pages.pos(4096).unwrap(), &[7u8; 4096])
+            .write_durable(pages.pos(block).unwrap(), &vec![7u8; block as usize])
             .unwrap();
         s.provision_slot("manifest")
             .unwrap()
@@ -202,10 +203,11 @@ fn test_copy_copies_a_store_and_refuses_a_second_time() {
     regions.sort_by(|a, b| a.name.cmp(&b.name));
     let names: Vec<_> = regions.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["manifest", "pages", "wal"]);
-    let mut b = vec![0u8; 4096];
     let pages = s.page_region("pages").unwrap();
-    pages.read(pages.pos(4096).unwrap(), &mut b).unwrap();
-    assert!(b == [7u8; 4096]);
+    let block = pages.block_size();
+    let mut b = vec![0u8; block as usize];
+    pages.read(pages.pos(block).unwrap(), &mut b).unwrap();
+    assert!(b.iter().all(|&x| x == 7));
     let mut w = vec![0u8; 4096];
     s.append_region("wal").unwrap().read(0, &mut w).unwrap();
     assert_eq!(&w[..10], b"order 1001");

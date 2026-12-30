@@ -419,6 +419,30 @@ fn test_sleep_counts() {
     stopped(wal.append_durable(&[2; B]));
 }
 
+/// The report names how far each append region had been made durable when
+/// the last good look began, and no byte that is only written.
+#[test]
+fn test_the_report_names_what_was_durable_at_the_last_good_look() {
+    let p = sim();
+    let s = create(&p, Trust::default());
+    let (wal, other) = (log(&s), s.provision_append_region("other", 1 << 20));
+    let other = other.unwrap();
+    let ends = || -> Vec<u64> { s.health().durable.iter().map(|d| d.end).collect() };
+    assert_eq!(ends(), [0, 0]);
+    let _pos = wal.append_durable(&[1; B]).unwrap();
+    let _pos = other.append_durable(&[1; 2 * B]).unwrap();
+    let ticket = wal.append(&[2; B]).unwrap();
+    assert_eq!(ends(), [B as u64, 2 * B as u64]);
+    let _receipt = wal.sync_through(&ticket).unwrap();
+    unreadable(&p, Some(5));
+    assert_eq!(ends(), [B as u64, 2 * B as u64], "no good look since");
+    unreadable(&p, None);
+    assert_eq!(ends(), [2 * B as u64, 2 * B as u64]);
+    fail_backup(&p);
+    let _lost = wal.append(&[3; B]).unwrap();
+    assert_eq!(ends(), [2 * B as u64, 2 * B as u64]);
+}
+
 /// What the report promises: whatever step the backup fails at and the power
 /// is cut after, each region holds all that was durable when the last good
 /// look began. And without the failure nothing acknowledged is lost.

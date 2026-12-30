@@ -3705,7 +3705,7 @@ M += [
     ('crates/store-io-win/src/queue.rs', '                    Err(raw) if store_io_core::errno::is_not_found(raw) => {\n                        return self.read_gone', '                    Err(raw) if raw.code == 0 => {\n                        return self.read_gone', WIN_QUEUE_T),
     ('crates/store-io-win/src/sys.rs', '    let ok = unsafe { ReadFile(h.raw(), buf.as_mut_ptr(), len, ptr::null_mut(), &mut ov) };\n    if ok == FALSE {\n        let e = last_error();\n        if e.code != ERROR_IO_PENDING as i32 {\n            return Err(e);', '    let ok = unsafe { ReadFile(h.raw(), buf.as_mut_ptr(), len, ptr::null_mut(), &mut ov) };\n    if ok == FALSE {\n        let e = last_error();\n        if e.code != ERROR_IO_PENDING as i32 {\n            return Ok(0);', WIN_QUEUE_T),
     # One error for a folder turned while it is open; the folder is looked at.
-    ('crates/store-io-win/src/dir.rs', '                Err(turned) if may_be.map(sys::win32).contains(&e) => turned,', '                Err(turned) if false => turned,', ["-p", "store-io-win", "--lib", "dir::"]),
+    ('crates/store-io-win/src/dir.rs', '                Err(turned) if may_be.map(sys::win32).contains(&e) => turned,', '                Err(turned) if may_be.is_empty() => turned,', ["-p", "store-io-win", "--lib", "dir::"]),
     ('crates/store-io-win/src/dir.rs', '                Err(turned) if may_be.map(sys::win32).contains(&e) => turned,', '                Err(turned) if e.code != 0 => turned,\n                _ if may_be.map(sys::win32).contains(&e) => sys::win32(ERROR_REPARSE_POINT_ENCOUNTERED),', ["-p", "store-io-win", "--lib", "dir::"]),
 ]
 

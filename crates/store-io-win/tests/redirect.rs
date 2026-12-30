@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use store_io_platform::{FileMode, FileName, Platform};
 use store_io_win::{WinDir, WinPlatform};
@@ -35,11 +36,17 @@ struct Redirect {
     drive: Option<String>,
     one: PathBuf,
     two: PathBuf,
+    /// Tests of one run share the drive letter.
+    _letter: Option<MutexGuard<'static, ()>>,
 }
 
 impl Redirect {
     fn new(drive: Option<String>, other: Option<PathBuf>) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
+        static LETTER: Mutex<()> = Mutex::new(());
+        let _letter = drive
+            .is_some()
+            .then(|| LETTER.lock().unwrap_or_else(PoisonError::into_inner));
         let tag = format!(
             "sio-win-redirect-{}-{}",
             std::process::id(),
@@ -58,6 +65,7 @@ impl Redirect {
             drive,
             one,
             two,
+            _letter,
         };
         r.point(&r.one);
         r
@@ -132,7 +140,6 @@ fn ways() -> Vec<Redirect> {
     if other.is_some() {
         all.push(Redirect::new(None, other.clone()));
     }
-    // One at a time: they share the drive letter.
     if drive.is_some() {
         all.push(Redirect::new(drive, other));
     }

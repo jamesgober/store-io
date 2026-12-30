@@ -114,6 +114,49 @@ impl FileName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether this is a Windows device name, with or without an extension
+    /// (older Windows treats `NUL.txt` as the device too), in any case. The
+    /// Windows backend gives no file such a name: many programs could
+    /// neither open nor delete it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use store_io_platform::FileName;
+    /// assert!(FileName::new("nul.txt").unwrap().is_device_name());
+    /// assert!(!FileName::new("null").unwrap().is_device_name());
+    /// ```
+    #[must_use]
+    pub fn is_device_name(&self) -> bool {
+        let name = self.as_str();
+        let stem = name.split('.').next().unwrap_or(name).trim_end();
+        let upper = stem.to_ascii_uppercase();
+        let numbered = |prefix: &str| {
+            upper.strip_prefix(prefix).is_some_and(|n| {
+                matches!(
+                    n,
+                    "0" | "1"
+                        | "2"
+                        | "3"
+                        | "4"
+                        | "5"
+                        | "6"
+                        | "7"
+                        | "8"
+                        | "9"
+                        | "\u{B9}"
+                        | "\u{B2}"
+                        | "\u{B3}"
+                )
+            })
+        };
+        matches!(
+            upper.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || numbered("COM")
+            || numbered("LPT")
+    }
 }
 
 impl fmt::Debug for FileName {
@@ -897,9 +940,8 @@ pub trait Platform: Send + Sync + 'static {
     /// `dir`: the blocks free to an unprivileged writer on Linux
     /// (`fstatvfs`: `f_bavail * f_frsize`) and macOS (`fstatfs`: `f_bavail *
     /// f_bsize`, its counts 64 bits wide), user and group quotas not
-    /// counted; `GetDiskFreeSpaceExW`'s bytes available to the caller on
-    /// Windows (its quota counted); in the simulator its capacity less the
-    /// files a directory entry still names. A hint for a check before a
+    /// counted; the volume's bytes available to the caller on Windows (its
+    /// quota counted); in the simulator its capacity less the files a directory entry still names. A hint for a check before a
     /// large write (an import's), never a reservation: another writer may
     /// take the space meanwhile, and a quota may refuse the write first.
     ///
@@ -912,8 +954,7 @@ pub trait Platform: Send + Sync + 'static {
     /// directory, nothing else, hidden and system entries counted (so a
     /// volume's root, which holds `lost+found` or `System Volume
     /// Information`, is never empty, nor is a folder a file manager wrote
-    /// its `.DS_Store` or `desktop.ini` into). Read through `dir` itself on
-    /// Linux and macOS, by its path on Windows.
+    /// its `.DS_Store` or `desktop.ini` into). Read through `dir` itself.
     ///
     /// # Errors
     ///

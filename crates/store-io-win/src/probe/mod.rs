@@ -93,17 +93,26 @@ pub(crate) fn probe(dir: &WinDir, file: &WinFile) -> RawResult<Evidence> {
     }
 
     // The file's own volume (from its handle, whatever junctions the path
-    // went through), the directory path's only when the handle cannot name
-    // one (a network file).
+    // went through), its path's root only when the handle cannot name one (a
+    // network file): the path the handle has now, never the one the
+    // directory was opened by, which may lead elsewhere since.
     let mount_root = sys::volume_guid_root(file.handle())
         .ok()
-        .or_else(|| sys::volume_mount_root(dir.path()).ok());
-    if let Some(root) = &mount_root {
-        match volume::drive_class(sys::drive_type(root)) {
-            volume::DriveClass::Network => ev.fs.kind = FsKind::Network,
-            volume::DriveClass::Ram => ev.device.bus = Bus::Ram,
-            volume::DriveClass::Local => {}
-        }
+        .or_else(|| sys::volume_mount_root(&sys::final_path(file.handle()).ok()?).ok());
+    // Where neither names one (a driver the mount manager does not know, a
+    // share whose upper folders are closed to the user), the path the
+    // directory was opened by still tells a share or a RAM disk. It may lead
+    // elsewhere by now, so it is asked nothing else.
+    let own = mount_root.as_deref().map(sys::drive_type);
+    let opened_by = || {
+        Some(sys::drive_type(
+            &sys::volume_mount_root(dir.opened_by()).ok()?,
+        ))
+    };
+    match volume::drive_class_or(own, opened_by) {
+        volume::DriveClass::Network => ev.fs.kind = FsKind::Network,
+        volume::DriveClass::Ram => ev.device.bus = Bus::Ram,
+        volume::DriveClass::Local => {}
     }
 
     ev.device.identity = if ev.fs.kind == FsKind::Network {

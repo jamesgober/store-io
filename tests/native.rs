@@ -1122,6 +1122,9 @@ fn cached_read_racing(tag: &str, remove: bool) {
     let d = std::sync::Arc::new(
         Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap(),
     );
+    // Known on ReFS and exFAT, dev/TODO.md: `Io` where the file is gone.
+    let gone =
+        |e: &Error| !test_fs().is_empty() && matches!(e, Error::Io { raw, .. } if raw.code == 2);
     let len = 12 << 20;
     for round in 0..8u8 {
         let (old, new) = (vec![2 * round + 1; len], vec![2 * round + 2; len]);
@@ -1150,6 +1153,7 @@ fn cached_read_racing(tag: &str, remove: bool) {
                 b.len()
             ),
             Err(Error::NotFound { .. }) => assert!(remove, "round {round}"),
+            Err(e) if gone(&e) => {}
             Err(e) => panic!("round {round}: {e:?}"),
         }
         match d.read("m") {
@@ -1162,6 +1166,12 @@ fn cached_read_racing(tag: &str, remove: bool) {
 
 #[test]
 fn test_a_cached_read_racing_a_replace_returns_one_file_whole() {
+    if skipped(
+        &["refs-2022", "exfat"],
+        "no rename over an open file (POSIX semantics)",
+    ) {
+        return;
+    }
     cached_read_racing("dirrace-replace", false);
 }
 
@@ -1231,6 +1241,12 @@ fn test_two_removes_racing_both_find_the_name_gone() {
 #[test]
 #[allow(clippy::print_stderr)]
 fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
+    if skipped(
+        &["exfat"],
+        "what a refusal left is known on NTFS and ReFS only",
+    ) {
+        return;
+    }
     use store_io_core::error::NotWrittenCause;
     let t = TempDir::new("dirrace-replace-remove");
     let (opts, _) = options_for(t.path());
@@ -1463,6 +1479,12 @@ fn test_a_cut_replace_finished_by_several_at_once_is_always_there() {
 /// open and a create, finished by the swap.
 #[test]
 fn test_a_swap_cut_between_its_steps_is_told_and_finished() {
+    if skipped(
+        &["refs-2022", "exfat"],
+        "no swap: no rename over an open file (POSIX semantics)",
+    ) {
+        return;
+    }
     use store_io_core::error::NotWrittenCause::SwapUnfinished;
     let t = TempDir::new("swapsteps");
     let (opts, _) = options_for(t.path());
@@ -1493,7 +1515,15 @@ fn test_a_swap_cut_between_its_steps_is_told_and_finished() {
 #[test]
 fn test_a_file_held_without_delete_sharing_is_busy_not_unknown() {
     use std::os::windows::fs::OpenOptionsExt;
-    use store_io_core::error::NotWrittenCause::NameBusy;
+    use store_io_core::error::NotWrittenCause::{AccessDenied, NameBusy};
+    if skipped(
+        &["exfat"],
+        "what a refusal left is known on NTFS and ReFS only",
+    ) {
+        return;
+    }
+    // ReFS of Server 2022 denies a rename over an open file, whoever has it.
+    let why = [NameBusy, AccessDenied][usize::from(test_fs() == "refs-2022")];
     let t = TempDir::new("dirheld");
     let (opts, _) = options_for(t.path());
     let d = Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
@@ -1505,22 +1535,16 @@ fn test_a_file_held_without_delete_sharing_is_busy_not_unknown() {
             .share_mode(share)
             .open(t.path().join("m"))
             .unwrap();
-        for r in [d.replace("m", b"new"), d.remove("m")] {
+        for (r, why) in [(d.replace("m", b"new"), why), (d.remove("m"), NameBusy)] {
             assert!(
-                matches!(
-                    r,
-                    Err(Error::NotWritten {
-                        cause: NameBusy,
-                        ..
-                    })
-                ),
+                matches!(&r, Err(Error::NotWritten { cause, .. }) if *cause == why),
                 "{r:?}"
             );
         }
         let e = d
             .replace_batch(&[("a", b"1"), ("m", b"2"), ("z", b"3")])
             .unwrap_err();
-        assert_eq!(e.error, Error::partly_applied(1, NameBusy));
+        assert_eq!(e.error, Error::partly_applied(1, why));
         assert_eq!(std::fs::read(t.path().join("m")).unwrap(), b"old");
         assert!(!t.path().join("m.sio-tmp").exists() && !t.path().join("z").exists());
         drop(holder);
@@ -1535,6 +1559,12 @@ fn test_a_file_held_without_delete_sharing_is_busy_not_unknown() {
 #[cfg(windows)]
 #[test]
 fn test_a_read_only_file_is_access_denied_not_unknown() {
+    if skipped(
+        &["exfat"],
+        "what a refusal left is known on NTFS and ReFS only",
+    ) {
+        return;
+    }
     use store_io_core::error::NotWrittenCause::AccessDenied;
     let t = TempDir::new("dirdenied");
     let (opts, _) = options_for(t.path());
@@ -1569,6 +1599,8 @@ fn test_a_read_only_file_is_access_denied_not_unknown() {
     d.replace("m", b"new").unwrap();
     d.remove("m").unwrap();
 }
+
+include!("include/volume.rs");
 
 // Two stores compared through the public reads (`same_contents`).
 include!("include/same_contents.rs");

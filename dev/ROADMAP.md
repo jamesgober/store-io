@@ -220,6 +220,8 @@ Everything in [`dev/TODO.md`](./TODO.md) that needs hardware: power-cut rig (the
 
 **0.9.0 released 2026-12-30** (`docs/release/v0.9.0.md`): the last breaking changes planned before 1.0, only store-io's own list makes a receipt `Certified` (empty until a drive has passed), `AppendRegion::recover`, a replace cut short on Windows finished, and the crash replay on NTFS. No drive's power has been cut yet: that, and the criteria below, remain.
 
+**0.9.1** (`docs/release/v0.9.1.md`): on Windows a folder is worked through its own handle, so a path redirected meanwhile changes nothing.
+
 Exit criteria:
 - [ ] Rig logs published with the release.
 - [ ] The power-safe gates measured on a power-loss-protected drive.

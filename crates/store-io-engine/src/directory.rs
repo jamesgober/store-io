@@ -295,32 +295,7 @@ fn ignorable(c: char) -> bool {
 /// Whether `name` is a Windows device name, with or without an extension
 /// (older Windows treats `NUL.txt` as the device too), in any case.
 fn device_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name).trim_end();
-    let upper = stem.to_ascii_uppercase();
-    let numbered = |prefix: &str| {
-        upper.strip_prefix(prefix).is_some_and(|n| {
-            matches!(
-                n,
-                "0" | "1"
-                    | "2"
-                    | "3"
-                    | "4"
-                    | "5"
-                    | "6"
-                    | "7"
-                    | "8"
-                    | "9"
-                    | "\u{B9}"
-                    | "\u{B2}"
-                    | "\u{B3}"
-            )
-        })
-    };
-    matches!(
-        upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || numbered("COM")
-        || numbered("LPT")
+    FileName::new(name).is_ok_and(|n| n.is_device_name())
 }
 
 /// How a [`Directory`] is opened.
@@ -770,8 +745,8 @@ impl<P: Platform> Directory<P> {
     /// network shares), a rename over a file still open fails: this handle
     /// closes its own cached handle on the name first, but a read of the
     /// name in flight on another thread, or another handle's cache, makes
-    /// the rename fail and poisons the handle. NTFS and ReFS are not
-    /// affected.
+    /// the rename fail and poisons the handle. NTFS is not affected,
+    /// nor is ReFS on Windows Server 2025; ReFS on Windows Server 2022 is.
     ///
     /// # Errors
     ///

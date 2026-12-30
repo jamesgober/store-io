@@ -17,6 +17,9 @@ use store_io_platform::{
 use store_io_win::{FlushMode, WinDir, WinFile, WinPlatform, WinQueue};
 
 const BLOCK: usize = 4096;
+mod volume;
+use volume::{skipped, test_fs};
+
 const ERROR_FILE_NOT_FOUND: i32 = 2;
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_LOCK_VIOLATION: i32 = 33;
@@ -112,7 +115,8 @@ fn test_create_exclusive_allocate_write_read_flush_rename_sync() {
             .code,
         ERROR_FILE_EXISTS
     );
-    assert_eq!(f.flush_mode(), FlushMode::DataSyncOnly);
+    let mode = [FlushMode::Full, FlushMode::DataSyncOnly][usize::from(test_fs().is_empty())];
+    assert_eq!(f.flush_mode(), mode);
     fx.p.allocate(&f, 1 << 20).unwrap();
     assert_eq!(fx.p.size(&f).unwrap(), 1 << 20);
 
@@ -143,7 +147,9 @@ fn test_create_exclusive_allocate_write_read_flush_rename_sync() {
     drop(b);
     fx.p.rename_replace(&fx.dir, &name("a.sio"), &name("b.sio"), &f)
         .unwrap();
-    assert!(!fx.dir.used_legacy_rename());
+    // ReFS of Server 2022 and exFAT have no rename with POSIX semantics.
+    let legacy = ["refs-2022", "exfat"].contains(&test_fs().as_str());
+    assert_eq!(fx.dir.used_legacy_rename(), legacy);
     fx.p.sync_dir(&fx.dir).unwrap();
     assert_eq!(
         fx.p.open_file(&fx.dir, &name("a.sio"), FileMode::ReadOnly)
@@ -348,8 +354,26 @@ fn test_two_files_in_one_directory_share_a_device_and_differ_as_files() {
     assert!(fx.p.path_identity(&fx.dir, &name("none.sio")).is_err());
 }
 
+/// `STORE_IO_TEST_FS` names the file system the tests are on: a wrong name
+/// would skip what can be tested.
+#[test]
+fn test_the_file_system_named_is_the_one_here() {
+    let fx = fixture("named");
+    let f = fx.p.create_file(&fx.dir, &name("g.sio")).unwrap();
+    let kind = fx.p.probe(&fx.dir, &f).unwrap().fs.kind;
+    match test_fs().as_str() {
+        "" => {}
+        "refs-2022" | "refs-2025" => assert_eq!(kind, FsKind::Refs),
+        "exfat" => assert_eq!(kind, FsKind::Fat),
+        other => panic!("no such name: {other}"),
+    }
+}
+
 #[test]
 fn test_probe_reports_windows_evidence() {
+    if skipped(&["exfat"], "the evidence is that of NTFS and ReFS") {
+        return;
+    }
     let fx = fixture("probe");
     let f = fx.p.create_file(&fx.dir, &name("g.sio")).unwrap();
     let ev = fx.p.probe(&fx.dir, &f).unwrap();
@@ -396,9 +420,18 @@ fn test_release_range_zero_data_and_range_state() {
     fx.p.flush_all(&f).unwrap();
     let written = fx.p.range_state(&f, 0, 16 * BLOCK as u64).unwrap();
     assert_eq!(written.cached_pages, Some(0));
-    assert_eq!(written.valid_data, Tri::Yes, "{written:?}");
     let never = fx.p.range_state(&f, 1 << 19, 16 * BLOCK as u64).unwrap();
-    assert_eq!(never.valid_data, Tri::No, "{never:?}");
+    // ReFS of Server 2025 says yes of a range never written.
+    let valid = match test_fs().as_str() {
+        "refs-2022" | "exfat" => (Tri::Unknown, Tri::Unknown),
+        "refs-2025" => (Tri::Yes, Tri::Yes),
+        _ => (Tri::Yes, Tri::No),
+    };
+    let said = (written.valid_data, never.valid_data);
+    assert_eq!(said, valid, "{written:?} {never:?}");
+    if skipped(&["exfat"], "a range cannot be released") {
+        return;
+    }
 
     fx.p.release_range(&f, 0, 8 * BLOCK as u64, ReleaseHow::Deallocate)
         .unwrap();
@@ -444,6 +477,9 @@ fn test_release_range_zero_data_and_range_state() {
 
 #[test]
 fn test_trim_in_place_keeps_allocation_on_a_plain_file() {
+    if skipped(&["exfat"], "no such call") {
+        return;
+    }
     let fx = fixture("trim");
     let f = fx.p.create_file(&fx.dir, &name("n.sio")).unwrap();
     fx.p.allocate(&f, 1 << 20).unwrap();
@@ -472,16 +508,19 @@ fn test_trim_in_place_keeps_allocation_on_a_plain_file() {
             .iter()
             .all(|&b| b == 0x5A)
     );
-    assert_eq!(
-        fx.p.range_state(&f, 0, 16 * BLOCK as u64)
-            .unwrap()
-            .valid_data,
-        Tri::Yes
-    );
+    let state = fx.p.range_state(&f, 0, 16 * BLOCK as u64).unwrap();
+    let valid = [Tri::Yes, Tri::Unknown][usize::from(test_fs() == "refs-2022")];
+    assert_eq!(state.valid_data, valid);
 }
 
 #[test]
 fn test_unlink_is_posix_and_open_handles_survive() {
+    if skipped(
+        &["refs-2022", "exfat"],
+        "a deleted name stays until its last handle closes",
+    ) {
+        return;
+    }
     let fx = fixture("unlink");
     let f = fx.p.create_file(&fx.dir, &name("i.sio")).unwrap();
     fx.p.allocate(&f, BLOCK as u64).unwrap();
@@ -504,6 +543,9 @@ fn test_unlink_is_posix_and_open_handles_survive() {
 
 #[test]
 fn test_reparse_points_are_refused() {
+    if skipped(&["exfat"], "no junctions") {
+        return;
+    }
     let fx = fixture("reparse");
     let target = fx.path.join("real");
     std::fs::create_dir(&target).unwrap();
@@ -826,6 +868,9 @@ fn test_idle_wakes_do_not_pile_up_and_never_count_as_completions() {
 /// may hold holes NTFS allocates only by writing: refused as unsupported.
 #[test]
 fn test_allocate_range_inside_a_plain_file_and_not_a_sparse_one() {
+    if skipped(&["exfat"], "no such call") {
+        return;
+    }
     const ERROR_NOT_SUPPORTED: i32 = 50;
     const ERROR_INVALID_PARAMETER: i32 = 87;
     let fx = fixture("arange");

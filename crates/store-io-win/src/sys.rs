@@ -6,28 +6,44 @@
 //! `read_file`, `get_queued`, `overlapped_result`, `flush_data`).
 
 use core::ffi::c_void;
+use core::mem::offset_of;
+use core::ops::ControlFlow;
 use core::ptr;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use store_io_core::error::{OsError, OsErrorSource};
 use store_io_platform::RawResult;
-use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
-use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NAMES_INFORMATION, FILE_NO_INTERMEDIATE_BUFFERING,
+    FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT,
+    FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, FileFsFullSizeInformation,
+    FileNamesInformation, FileRenameInformation, FileRenameInformationEx, NtCreateFile,
+    NtFlushBuffersFileEx, NtQueryDirectoryFile, NtQueryVolumeInformationFile, NtSetInformationFile,
+};
+use windows_sys::Wdk::System::SystemServices::{FILE_FS_FULL_SIZE_INFORMATION, RtlGetVersion};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING, ERROR_FILE_NOT_FOUND,
-    ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, FALSE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-    NTSTATUS, STATUS_DELETE_PENDING, STATUS_FILE_DELETED, TRUE,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING, ERROR_FILE_EXISTS,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_IO_PENDING,
+    ERROR_REPARSE_POINT_ENCOUNTERED, FALSE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
+    OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError, STATUS_DELETE_PENDING,
+    STATUS_FILE_DELETED, STATUS_FILE_IS_A_DIRECTORY, STATUS_INVALID_PARAMETER,
+    STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_COLLISION,
+    STATUS_REPARSE_POINT_ENCOUNTERED, TRUE, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DeleteFileW,
-    FILE_ATTRIBUTE_TAG_INFO, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, FileIdInfo, FlushFileBuffers,
-    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileSizeEx,
-    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, GetVolumeNameForVolumeMountPointW,
-    LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_EXISTING, ReOpenFile,
-    ReadFile, SetFileCompletionNotificationModes, SetFileInformationByHandle, UnlockFileEx,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_NO_BUFFERING, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_ID_INFO,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, FileDispositionInfo, FileIdInfo,
+    FlushFileBuffers, GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFileSizeEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
+    GetVolumeNameForVolumeMountPointW, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    LockFileEx, OPEN_EXISTING, ReOpenFile, ReadFile, SYNCHRONIZE,
+    SetFileCompletionNotificationModes, SetFileInformationByHandle, UnlockFileEx, VOLUME_NAME_DOS,
     VOLUME_NAME_GUID, WriteFile,
 };
 use windows_sys::Win32::System::IO::{
@@ -116,8 +132,8 @@ pub fn wide_str(s: &str) -> Vec<u16> {
 }
 
 // The NTSTATUS a failed call left in the thread's environment block, set
-// with its Win32 error (`CreateFileW`, `DeleteFileW` and
-// `SetFileInformationByHandle` set both). Exported by ntdll since Windows
+// with its Win32 error (`CreateFileW` and `SetFileInformationByHandle` set
+// both). Exported by ntdll since Windows
 // XP; windows-sys does not bind it.
 mod ntdll {
     use windows_sys::Win32::Foundation::NTSTATUS;
@@ -151,7 +167,7 @@ fn file_deleted(code: u32, status: NTSTATUS) -> bool {
 /// as a refusal ([`by_name`]).
 const BY_NAME_TRIES: u32 = 16;
 
-/// Makes `call`, which opens or deletes a file by its name, again while it
+/// Makes `call`, which opens a file by its name, again while it
 /// finds the file deleted since it looked the name up ([`file_deleted`];
 /// rare: seen on NTFS under load). The name may be gone by then, or, after
 /// a rename over it, name another file: only another look tells. Each try
@@ -170,8 +186,8 @@ fn by_name<T>(mut call: impl FnMut() -> Result<T, (u32, NTSTATUS)>) -> Result<T,
     made
 }
 
-/// The Win32 error a failed `CreateFileW` of `disposition` (or a
-/// `DeleteFileW`, as `OPEN_EXISTING`) reports. A delete-pending name
+/// The Win32 error a failed `CreateFileW` or [`open_at`] of `disposition`
+/// reports. A delete-pending name
 /// ([`delete_pending`]) is gone to an open of an existing file
 /// (`ERROR_FILE_NOT_FOUND`: a read racing a remove takes effect after it)
 /// and `ERROR_DELETE_PENDING` to any other disposition. Every other
@@ -281,43 +297,471 @@ pub fn reopen(h: &Handle, access: u32, share: u32, flags: u32) -> RawResult<Hand
     }
 }
 
-/// `CreateDirectoryW`. `Ok(false)` when it already existed.
-///
-/// # Errors
-///
-/// The Win32 error other than "already exists"; a name being deleted as
-/// `ERROR_DELETE_PENDING` ([`open_error`], a create).
-pub fn create_directory(path: &Path) -> RawResult<bool> {
-    let w = wide(path);
-    // SAFETY: `w` is NUL-terminated and outlives the call; null security
-    // attributes are allowed.
-    if unsafe { CreateDirectoryW(w.as_ptr(), ptr::null()) } != FALSE {
-        return Ok(true);
-    }
-    let (code, status) = last_failure();
-    if code == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
-        Ok(false)
-    } else {
-        Err(win32(open_error(code, status, CREATE_NEW)))
+/// The Win32 error Windows gives for `status`: what `GetLastError` says
+/// after the Win32 call that fails with it.
+fn dos_error(status: NTSTATUS) -> u32 {
+    // SAFETY: RtlNtStatusToDosError has no preconditions.
+    unsafe { RtlNtStatusToDosError(status) }
+}
+
+/// The Win32 error `CreateFileW` gives where the open below it fails with
+/// `status`: as [`dos_error`], but for a name taken, which it calls
+/// `ERROR_FILE_EXISTS`, and a directory opened as a file, which it refuses.
+fn create_error(status: NTSTATUS) -> u32 {
+    match status {
+        STATUS_OBJECT_NAME_COLLISION => ERROR_FILE_EXISTS,
+        STATUS_FILE_IS_A_DIRECTORY => ERROR_ACCESS_DENIED,
+        s => dos_error(s),
     }
 }
 
-/// `DeleteFileW`.
+/// `name` as the kernel takes it: counted, not NUL-terminated.
+fn unicode(name: &[u16]) -> UNICODE_STRING {
+    let bytes = (name.len() * 2) as u16;
+    UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: name.as_ptr().cast_mut(),
+    }
+}
+
+/// `NtCreateFile` of `name` (at most 255 characters) looked up in the
+/// directory `dir` is open on, wherever its path leads now; the empty name
+/// is the directory itself. A directory that was made a junction or a mount
+/// point since it was opened (possible while it is empty) is not followed.
+/// NTFS refuses that by itself (seen on Windows Server 2022 and 2025), so no
+/// test there can see `OBJ_DONT_REPARSE`: it is asked for where a file
+/// system would follow. A name that is one itself is opened as itself
+/// (`FILE_OPEN_REPARSE_POINT`).
+fn nt_open(
+    dir: &Handle,
+    name: &[u16],
+    access: u32,
+    disposition: u32,
+    options: u32,
+) -> Result<Handle, NTSTATUS> {
+    match nt_create(dir, name, access, disposition, options, OBJ_DONT_REPARSE) {
+        // Early builds of Windows 10 do not know the attribute.
+        Err(STATUS_INVALID_PARAMETER) => {
+            nt_open_then_check(dir, name, access, disposition, options)
+        }
+        r => r,
+    }
+}
+
+/// [`nt_open`] without `OBJ_DONT_REPARSE`: what was opened counts only if
+/// `dir` is seen to be no reparse point afterwards (every handle here can
+/// read attributes: `CreateFileW` asks for that right too). A file made
+/// elsewhere is removed again, if its handle may delete it (no test sees
+/// that either: NTFS makes none).
+fn nt_open_then_check(
+    dir: &Handle,
+    name: &[u16],
+    access: u32,
+    disposition: u32,
+    options: u32,
+) -> Result<Handle, NTSTATUS> {
+    let h = nt_create(dir, name, access, disposition, options, 0)?;
+    if not_turned(dir).is_ok() {
+        return Ok(h);
+    }
+    if disposition == FILE_CREATE {
+        let _removed = set_file_info(&h, FileDispositionInfo, &[1u8]);
+    }
+    Err(STATUS_REPARSE_POINT_ENCOUNTERED)
+}
+
+/// Fails if the directory `dir` is open on was made a junction or a mount
+/// point since it was opened, or cannot be asked.
+pub fn not_turned(dir: &Handle) -> RawResult<()> {
+    let (attributes, _tag) = attribute_tag(dir)?;
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        Ok(())
+    } else {
+        Err(win32(ERROR_REPARSE_POINT_ENCOUNTERED))
+    }
+}
+
+/// Opens, or makes, `name` in `dir` by [`nt_open_then_check`].
+#[cfg(test)]
+pub fn opened_then_checked(dir: &Handle, name: &str, make: bool) -> RawResult<()> {
+    let name: Vec<u16> = name.encode_utf16().collect();
+    let options = FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT;
+    let how = if make { FILE_CREATE } else { FILE_OPEN };
+    let access = windows_sys::Win32::Storage::FileSystem::DELETE;
+    nt_open_then_check(dir, &name, access, how, options)
+        .map(drop)
+        .map_err(|status| win32(dos_error(status)))
+}
+
+/// `NtCreateFile` for [`nt_open`], with `attributes` besides
+/// `OBJ_CASE_INSENSITIVE`.
+fn nt_create(
+    dir: &Handle,
+    name: &[u16],
+    access: u32,
+    disposition: u32,
+    options: u32,
+    attributes: u32,
+) -> Result<Handle, NTSTATUS> {
+    let object = unicode(name);
+    let object_attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: dir.raw(),
+        ObjectName: &object,
+        Attributes: OBJ_CASE_INSENSITIVE | attributes,
+        SecurityDescriptor: ptr::null(),
+        SecurityQualityOfService: ptr::null(),
+    };
+    let mut handle: HANDLE = ptr::null_mut();
+    let mut io = IO_STATUS_BLOCK::default();
+    // SAFETY: `object_attributes` points at `object`, which points at `name`, all
+    // alive for the call and only read by it; `handle` and `io` are
+    // writable; no allocation size and no extended attributes are given.
+    // An open is synchronous: nothing is written after the call returned.
+    let status = unsafe {
+        NtCreateFile(
+            &mut handle,
+            access | SYNCHRONIZE | FILE_READ_ATTRIBUTES,
+            &object_attributes,
+            &mut io,
+            ptr::null(),
+            FILE_ATTRIBUTE_NORMAL,
+            SHARE_ALL,
+            disposition,
+            options,
+            ptr::null(),
+            0,
+        )
+    };
+    if status < 0 {
+        Err(status)
+    } else {
+        Ok(Handle(handle))
+    }
+}
+
+/// Opens (`OPEN_EXISTING`) or creates (`CREATE_NEW`) the file `name` of the
+/// directory `dir` is open on: [`create_file`] for a bare name, looked up
+/// through the directory's handle and never through its path, which may
+/// have been pointed elsewhere since. `flags` are `CreateFileW`'s, of which
+/// those named here are known.
+///
+/// The kernel takes a name as it is given, where Win32 first rewrites it:
+/// it drops trailing dots and spaces, and takes `\\`, `/` and `:` for more
+/// than a name. Such a name is refused. A device name (`NUL`) is a plain
+/// file's here: an existing one can be opened, and [`WinDir`] makes none.
+///
+/// [`WinDir`]: crate::WinDir
 ///
 /// # Errors
 ///
-/// The Win32 error; a delete-pending name as gone ([`open_error`]).
-pub fn delete_file(path: &Path) -> RawResult<()> {
-    let w = wide(path);
-    by_name(|| {
-        // SAFETY: `w` is NUL-terminated and outlives the call.
-        if unsafe { DeleteFileW(w.as_ptr()) } != FALSE {
-            Ok(())
-        } else {
-            Err(last_failure())
+/// As [`create_file`]; `ERROR_INVALID_NAME` for a name refused.
+pub fn open_at(
+    dir: &Handle,
+    name: &str,
+    access: u32,
+    disposition: u32,
+    flags: u32,
+) -> RawResult<Handle> {
+    let more_than_a_name = |b: u8| matches!(b, b'\\' | b'/' | b':' | 0);
+    let name: Vec<u16> = match name {
+        "" => return Err(win32(ERROR_INVALID_NAME)),
+        n if n.ends_with(['.', ' ']) || n.bytes().any(more_than_a_name) => {
+            return Err(win32(ERROR_INVALID_NAME));
         }
+        n => n.encode_utf16().collect(),
+    };
+    if name.len() > 255 {
+        return Err(win32(ERROR_INVALID_NAME));
+    }
+    let mut options = if flags & FILE_FLAG_BACKUP_SEMANTICS == 0 {
+        FILE_NON_DIRECTORY_FILE
+    } else {
+        FILE_OPEN_FOR_BACKUP_INTENT
+    };
+    for (flag, option) in [
+        (FILE_FLAG_OPEN_REPARSE_POINT, FILE_OPEN_REPARSE_POINT),
+        (FILE_FLAG_NO_BUFFERING, FILE_NO_INTERMEDIATE_BUFFERING),
+    ] {
+        if flags & flag != 0 {
+            options |= option;
+        }
+    }
+    if flags & FILE_FLAG_OVERLAPPED == 0 {
+        options |= FILE_SYNCHRONOUS_IO_NONALERT;
+    }
+    let how = if disposition == CREATE_NEW {
+        FILE_CREATE
+    } else {
+        FILE_OPEN
+    };
+    by_name(|| nt_open(dir, &name, access, how, options).map_err(|s| (create_error(s), s)))
+        .map_err(|(code, status)| win32(open_error(code, status, disposition)))
+}
+
+/// `name`, one component of a path, for a call through its directory's
+/// handle.
+///
+/// # Errors
+///
+/// `ERROR_INVALID_NAME` for one that is empty, too long or more than a name.
+fn component(name: &OsStr) -> RawResult<Vec<u16>> {
+    let name: Vec<u16> = name.encode_wide().collect();
+    let more_than_a_name = |c: &u16| [0, b'\\', b'/', b':'].map(u16::from).contains(c);
+    if name.is_empty() || name.len() > 255 || name.iter().any(more_than_a_name) {
+        Err(win32(ERROR_INVALID_NAME))
+    } else {
+        Ok(name)
+    }
+}
+
+/// Makes the directory `name` in the directory `parent` is open on, and
+/// opens it: `CreateDirectoryW` through the parent's handle. `None` where
+/// the name is taken.
+///
+/// # Errors
+///
+/// The Win32 error; a name being deleted as `ERROR_DELETE_PENDING`;
+/// `ERROR_INVALID_NAME` for more than a name.
+pub fn make_directory_at(parent: &Handle, name: &OsStr, access: u32) -> RawResult<Option<Handle>> {
+    let name = component(name)?;
+    let made = by_name(|| {
+        nt_open(
+            parent,
+            &name,
+            access,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE
+                | FILE_OPEN_REPARSE_POINT
+                | FILE_OPEN_FOR_BACKUP_INTENT
+                | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .map_err(|s| (create_error(s), s))
+    });
+    match made {
+        Ok(h) => Ok(Some(h)),
+        Err((ERROR_FILE_EXISTS, _)) => Ok(None),
+        Err((code, status)) => Err(win32(open_error(code, status, CREATE_NEW))),
+    }
+}
+
+/// Opens what `name` names in the directory `parent` is open on, a file or
+/// a directory, a reparse point as itself.
+///
+/// # Errors
+///
+/// As [`create_file`] for an existing file; `ERROR_INVALID_NAME` for more
+/// than a name.
+pub fn open_directory_at(parent: &Handle, name: &OsStr, access: u32) -> RawResult<Handle> {
+    let name = component(name)?;
+    by_name(|| {
+        nt_open(
+            parent,
+            &name,
+            access,
+            FILE_OPEN,
+            FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .map_err(|s| (create_error(s), s))
     })
     .map_err(|(code, status)| win32(open_error(code, status, OPEN_EXISTING)))
+}
+
+/// Which rename [`rename_at`] asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenameHow {
+    /// `FileRenameInformationEx` with these `FILE_RENAME_FLAG_*`.
+    Flags(u32),
+    /// `FileRenameInformation`, replacing the target or not.
+    Legacy {
+        /// Whether an existing target is replaced.
+        replace: bool,
+    },
+}
+
+/// Renames the open `file` to the bare `name` in the directory `dir` is
+/// open on, wherever its path leads now.
+///
+/// `SetFileInformationByHandle` will not do: it refuses a record that names
+/// a directory, and looks a bare name up in the process's current one (seen
+/// on Windows Server 2022 and 2025).
+///
+/// # Errors
+///
+/// The Win32 error, as [`set_file_info`] gives it.
+pub fn rename_at(file: &Handle, how: RenameHow, dir: &Handle, name: &str) -> RawResult<()> {
+    let (class, first) = match how {
+        RenameHow::Flags(f) => (FileRenameInformationEx, f),
+        RenameHow::Legacy { replace } => (FileRenameInformation, u32::from(replace)),
+    };
+    let record = rename_record(first, dir, name);
+    let mut io = IO_STATUS_BLOCK::default();
+    // SAFETY: `record` is a readable FILE_RENAME_INFORMATION with its name,
+    // aligned to 8, alive for the call; `io` is writable. The I/O manager
+    // waits inside the call on an overlapped handle too.
+    let status = unsafe {
+        NtSetInformationFile(
+            file.raw(),
+            &mut io,
+            record.as_ptr().cast::<c_void>(),
+            size_of_val(record.as_slice()) as u32,
+            class,
+        )
+    };
+    if status < 0 {
+        Err(win32(handle_error(dos_error(status), status)))
+    } else {
+        Ok(())
+    }
+}
+
+/// A `FILE_RENAME_INFORMATION` record, laid out by hand because the
+/// structure ends in a flexible array: a union of `ReplaceIfExists`
+/// (`BOOLEAN`) and `Flags` (`u32`), of which writing the `u32` covers both
+/// readings, the directory, the name's length in bytes, the name.
+fn rename_record(first: u32, dir: &Handle, name: &str) -> Vec<u64> {
+    let name: Vec<u16> = name.encode_utf16().collect();
+    let name_off = offset_of!(FILE_RENAME_INFORMATION, FileName);
+    let len = (name_off + name.len() * 2).max(size_of::<FILE_RENAME_INFORMATION>());
+    let mut bytes = vec![0u8; len.next_multiple_of(8)];
+    let mut put = |at: usize, b: &[u8]| bytes[at..at + b.len()].copy_from_slice(b);
+    put(0, &first.to_ne_bytes());
+    put(
+        offset_of!(FILE_RENAME_INFORMATION, RootDirectory),
+        &dir.raw().addr().to_ne_bytes(),
+    );
+    put(
+        offset_of!(FILE_RENAME_INFORMATION, FileNameLength),
+        &((name.len() * 2) as u32).to_ne_bytes(),
+    );
+    for (i, ch) in name.iter().enumerate() {
+        put(name_off + i * 2, &ch.to_ne_bytes());
+    }
+    bytes
+        .chunks_exact(8)
+        .map(|c| u64::from_ne_bytes(core::array::from_fn(|i| c[i])))
+        .collect()
+}
+
+/// Hands `each` the names of the directory `dir` is open on that match
+/// `pattern` (`*` for any run of characters), `.` and `..` included, through
+/// a handle of the listing's own, so that two never share a position.
+///
+/// # Errors
+///
+/// The Win32 error.
+pub fn names_at(
+    dir: &Handle,
+    pattern: &str,
+    mut each: impl FnMut(&[u16]) -> ControlFlow<()>,
+) -> RawResult<()> {
+    let listed = |s: NTSTATUS| win32(dos_error(s));
+    let own = nt_open(
+        dir,
+        &[],
+        FILE_LIST_DIRECTORY,
+        FILE_OPEN,
+        FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT,
+    )
+    .map_err(listed)?;
+    let pattern: Vec<u16> = pattern.encode_utf16().collect();
+    let pattern = unicode(&pattern);
+    let mut buf = vec![0u64; 1024];
+    let mut first = true;
+    loop {
+        let mut io = IO_STATUS_BLOCK::default();
+        // SAFETY: `own` is a synchronous handle, so the call has finished
+        // when it returns; `buf` is writable with its true length and
+        // aligned to 8; `pattern` and `io` outlive the call.
+        let status = unsafe {
+            NtQueryDirectoryFile(
+                own.raw(),
+                ptr::null_mut(),
+                None,
+                ptr::null(),
+                &mut io,
+                buf.as_mut_ptr().cast::<c_void>(),
+                size_of_val(buf.as_slice()) as u32,
+                FileNamesInformation,
+                false,
+                &pattern,
+                first,
+            )
+        };
+        match status {
+            // No (further) match; a volume's root has no `.` either.
+            STATUS_NO_MORE_FILES | STATUS_NO_SUCH_FILE => return Ok(()),
+            s if s < 0 => return Err(listed(s)),
+            _ => {}
+        }
+        first = false;
+        let filled: Vec<u8> = buf.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        let filled = &filled[..io.Information.min(filled.len())];
+        if names_in(filled, &mut each).is_break() {
+            return Ok(());
+        }
+    }
+}
+
+/// The names in a buffer of `FILE_NAMES_INFORMATION` entries; one that does
+/// not lie whole inside it ends the list.
+fn names_in(buf: &[u8], each: &mut impl FnMut(&[u16]) -> ControlFlow<()>) -> ControlFlow<()> {
+    let u32_at = |at: usize| {
+        let b = buf.get(at..at + 4)?;
+        Some(u32::from_ne_bytes(core::array::from_fn(|i| b[i])) as usize)
+    };
+    let mut at = 0;
+    loop {
+        let entry = u32_at(at + offset_of!(FILE_NAMES_INFORMATION, NextEntryOffset)).zip(u32_at(
+            at + offset_of!(FILE_NAMES_INFORMATION, FileNameLength),
+        ));
+        let Some((next, len)) = entry else {
+            return ControlFlow::Continue(());
+        };
+        let start = at + offset_of!(FILE_NAMES_INFORMATION, FileName);
+        let Some(name) = buf.get(start..start + len) else {
+            return ControlFlow::Continue(());
+        };
+        let name: Vec<u16> = name
+            .chunks_exact(2)
+            .map(|c| u16::from_ne_bytes([c[0], c[1]]))
+            .collect();
+        each(&name)?;
+        if next == 0 {
+            return ControlFlow::Continue(());
+        }
+        at += next;
+    }
+}
+
+/// Bytes the caller may still write to the volume holding `h`, its quota
+/// counted (`FileFsFullSizeInformation`, as `GetDiskFreeSpaceExW` reads it).
+///
+/// # Errors
+///
+/// The Win32 error.
+pub fn free_space(h: &Handle) -> RawResult<u64> {
+    let mut v = FILE_FS_FULL_SIZE_INFORMATION::default();
+    let mut io = IO_STATUS_BLOCK::default();
+    // SAFETY: `v` is a correctly sized, writable record of the class, `io`
+    // is writable; a volume query is synchronous.
+    let status = unsafe {
+        NtQueryVolumeInformationFile(
+            h.raw(),
+            &mut io,
+            ptr::addr_of_mut!(v).cast::<c_void>(),
+            size_of::<FILE_FS_FULL_SIZE_INFORMATION>() as u32,
+            FileFsFullSizeInformation,
+        )
+    };
+    if status < 0 {
+        return Err(win32(dos_error(status)));
+    }
+    let units = u64::try_from(v.CallerAvailableAllocationUnits).unwrap_or(0);
+    Ok(units
+        .saturating_mul(u64::from(v.SectorsPerAllocationUnit))
+        .saturating_mul(u64::from(v.BytesPerSector)))
 }
 
 /// File attributes and reparse tag of an open handle. A failure takes the
@@ -444,6 +888,30 @@ fn id_identifies(id: &[u8; 16]) -> bool {
 /// The Win32 error, or `ERROR_INVALID_DATA` if the answer is not a volume
 /// GUID path.
 pub fn volume_guid_root(h: &Handle) -> RawResult<Vec<u16>> {
+    let text = final_name(h, VOLUME_NAME_GUID)?;
+    let Some(close) = text
+        .find("}\\")
+        .filter(|_| text.starts_with("\\\\?\\Volume{"))
+    else {
+        return Err(win32(windows_sys::Win32::Foundation::ERROR_INVALID_DATA));
+    };
+    let mut root: Vec<u16> = text[..close + 2].encode_utf16().collect();
+    root.push(0);
+    Ok(root)
+}
+
+/// The path `h` has now, with a drive letter or a server and share
+/// (`GetFinalPathNameByHandleW` with `VOLUME_NAME_DOS`).
+///
+/// # Errors
+///
+/// The Win32 error.
+pub fn final_path(h: &Handle) -> RawResult<PathBuf> {
+    final_name(h, VOLUME_NAME_DOS).map(PathBuf::from)
+}
+
+/// `GetFinalPathNameByHandleW`, the volume named as `volume` asks.
+fn final_name(h: &Handle, volume: u32) -> RawResult<String> {
     let mut buf = vec![0u16; 1024];
     let mut n = 0usize;
     // Twice at most: the first answer too long for the buffer says the
@@ -453,12 +921,7 @@ pub fn volume_guid_root(h: &Handle) -> RawResult<Vec<u16>> {
         // the call writes at most that many characters and returns the
         // count, or the length needed when the buffer is too small.
         n = unsafe {
-            GetFinalPathNameByHandleW(
-                h.raw(),
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-                VOLUME_NAME_GUID,
-            )
+            GetFinalPathNameByHandleW(h.raw(), buf.as_mut_ptr(), buf.len() as u32, volume)
         } as usize;
         if n == 0 {
             return Err(last_error());
@@ -476,16 +939,7 @@ pub fn volume_guid_root(h: &Handle) -> RawResult<Vec<u16>> {
             windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER,
         ));
     }
-    let text = String::from_utf16_lossy(&buf[..n]);
-    let Some(close) = text
-        .find("}\\")
-        .filter(|_| text.starts_with("\\\\?\\Volume{"))
-    else {
-        return Err(win32(windows_sys::Win32::Foundation::ERROR_INVALID_DATA));
-    };
-    let mut root: Vec<u16> = text[..close + 2].encode_utf16().collect();
-    root.push(0);
-    Ok(root)
+    Ok(String::from_utf16_lossy(&buf[..n]))
 }
 
 /// The raw SMBIOS table (`GetSystemFirmwareTable('RSMB', 0)`), unprivileged,
@@ -1259,6 +1713,70 @@ mod tests {
             .unwrap_or_else(|_| panic!("the thread panicked"));
         assert_eq!(r.0, Ok(()));
         assert!(r.1.is_err());
+    }
+
+    /// The record as the kernel reads it: flags, the directory's handle, the
+    /// name's length in bytes and the name, aligned to 8.
+    #[test]
+    fn test_a_rename_record_is_laid_out_as_the_c_structure() {
+        let dir = open_device(&wide_str("NUL"), 0).unwrap_or_else(|e| panic!("{e:?}"));
+        for name in ["a", "name.sio"] {
+            let bytes: Vec<u8> = rename_record(3, &dir, name)
+                .iter()
+                .flat_map(|w| w.to_ne_bytes())
+                .collect();
+            let at = |off: usize, len: usize| &bytes[off..off + len];
+            assert!(bytes.len() >= size_of::<FILE_RENAME_INFORMATION>());
+            assert_eq!(at(0, 4), 3u32.to_ne_bytes());
+            assert_eq!(
+                at(offset_of!(FILE_RENAME_INFORMATION, RootDirectory), 8)[..size_of::<usize>()],
+                dir.raw().addr().to_ne_bytes()
+            );
+            assert_eq!(
+                at(offset_of!(FILE_RENAME_INFORMATION, FileNameLength), 4),
+                (name.len() as u32 * 2).to_ne_bytes()
+            );
+            let wide: Vec<u8> = name.encode_utf16().flat_map(u16::to_ne_bytes).collect();
+            let start = offset_of!(FILE_RENAME_INFORMATION, FileName);
+            assert_eq!(at(start, wide.len()), wide);
+        }
+    }
+
+    /// Entries one after another; one that claims more than the buffer holds
+    /// ends the list.
+    #[test]
+    fn test_listed_names_are_read_only_from_whole_entries() {
+        let entry = |next: u32, len: u32, name: &str| {
+            let mut e = [next, 0, len].map(u32::to_ne_bytes).concat();
+            e.extend(name.encode_utf16().flat_map(u16::to_ne_bytes));
+            e
+        };
+        let read = |buf: &[u8]| {
+            let mut names = Vec::new();
+            let end = names_in(buf, &mut |n: &[u16]| {
+                names.push(String::from_utf16_lossy(n));
+                if names.len() == 3 {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            });
+            (names.join(" "), end.is_break())
+        };
+        let two = [entry(16, 4, "ab"), entry(0, 2, "c")].concat();
+        assert_eq!(read(&two), ("ab c".to_owned(), false));
+        assert_eq!(read(&[]), (String::new(), false));
+        assert_eq!(read(&two[..17]), ("ab".to_owned(), false));
+        let long = [entry(16, 4, "ab"), entry(0, 4, "c")].concat();
+        assert_eq!(read(&long), ("ab".to_owned(), false));
+        let four = [
+            entry(16, 4, "ab"),
+            entry(16, 4, "cd"),
+            entry(16, 4, "ef"),
+            entry(0, 4, "gh"),
+        ]
+        .concat();
+        assert_eq!(read(&four), ("ab cd ef".to_owned(), true));
     }
 
     #[test]

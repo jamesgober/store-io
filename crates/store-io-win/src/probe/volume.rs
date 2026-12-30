@@ -14,6 +14,7 @@ const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x4_0000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
+const DRIVE_NO_ROOT_DIR: u32 = 1;
 const DRIVE_REMOTE: u32 = 4;
 const DRIVE_RAMDISK: u32 = 6;
 
@@ -28,6 +29,7 @@ const _: () = {
     assert!(FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS == fs::FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS);
     assert!(DRIVE_REMOVABLE == wp::DRIVE_REMOVABLE);
     assert!(DRIVE_FIXED == wp::DRIVE_FIXED);
+    assert!(DRIVE_NO_ROOT_DIR == wp::DRIVE_NO_ROOT_DIR);
     assert!(DRIVE_REMOTE == wp::DRIVE_REMOTE);
     assert!(DRIVE_RAMDISK == wp::DRIVE_RAMDISK);
 };
@@ -57,6 +59,20 @@ pub(crate) fn drive_class(drive_type: u32) -> DriveClass {
         DRIVE_RAMDISK => DriveClass::Ram,
         _ => DriveClass::Local,
     }
+}
+
+/// The class by the volume's `own` drive type; where it has none (or Windows
+/// cannot tell: `DRIVE_UNKNOWN`, `DRIVE_NO_ROOT_DIR`), by that of
+/// the path the directory was opened by, which may lead elsewhere since.
+/// That path can only take trust away: a local drive found there is what an
+/// unknown one counts as.
+pub(crate) fn drive_class_or(
+    own: Option<u32>,
+    opened_by: impl FnOnce() -> Option<u32>,
+) -> DriveClass {
+    own.filter(|&t| t > DRIVE_NO_ROOT_DIR)
+        .or_else(opened_by)
+        .map_or(DriveClass::Local, drive_class)
 }
 
 /// Whether a volume's file system is one known to check a rename's and a
@@ -116,6 +132,25 @@ pub(crate) fn attribute_facts(attrs: u32) -> AttributeFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The path a directory was opened by is asked only where the volume has
+    /// no answer of its own, and never makes the class better.
+    #[test]
+    fn test_the_old_path_only_makes_the_class_worse() {
+        const FIXED: u32 = 3;
+        let class = |own, path| drive_class_or(own, || path);
+        for own in [FIXED, DRIVE_REMOTE, DRIVE_RAMDISK] {
+            for path in [None, Some(FIXED), Some(DRIVE_REMOTE), Some(DRIVE_RAMDISK)] {
+                assert_eq!(class(Some(own), path), drive_class(own), "{own} {path:?}");
+            }
+            assert_eq!(class(None, Some(own)), drive_class(own));
+        }
+        for unsaid in [0, DRIVE_NO_ROOT_DIR] {
+            assert_eq!(class(Some(unsaid), Some(DRIVE_REMOTE)), DriveClass::Network);
+        }
+        assert_eq!(class(None, Some(FIXED)), class(None, None));
+        assert_eq!(class(None, None), DriveClass::Local);
+    }
 
     #[test]
     fn test_only_a_local_ntfs_or_refs_checks_names_first() {

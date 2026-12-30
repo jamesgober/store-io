@@ -21,16 +21,30 @@ jobs:
     # crash enumerations' 2 to 5 minutes vary with the runner): 30 cut one
     # short with every test passing. Since V6 its three passes take 12 to
     # 15 minutes each (43.5 minutes in all on the run 45 cut short, at the
-    # third pass, every test that ran passing). Rust 1.101's test builds
-    # run the simulator suites 3 to 10 times slower on x86-64 than 1.85's
-    # (release builds are as fast): a pass takes 14 to 16 minutes on Linux
-    # and 17 to 21 on Windows, and 45 and 60 minutes cut both short with
-    # every test passing. The Intel Macs' time on 1.101 is not known yet.
+    # third pass, every test that ran passing). Rust 1.101's unoptimized
+    # test builds run the simulator suites 3 to 10 times slower on x86-64
+    # than 1.85's (release builds are as fast): a pass took 14 to 16
+    # minutes on Linux and 17 to 21 on Windows, and 45 and 60 minutes cut
+    # both short with every test passing. The limits are still those of
+    # unoptimized builds.
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 100 || matrix.os == 'macos-15-intel' && 150 || 75 }}
     # rust-toolchain.toml pins `stable` for local dev; this overrides it per-job
     # so the matrix exercises both stable and the 1.85 MSRV.
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+      # Light optimization on stable, for Rust 1.101.0: what its debug
+      # assertions add to unoptimized code makes the crash enumerations
+      # several times slower. One pass of the whole suite, build and run,
+      # measured on 1.101.0 on 2026-12-30: 1002 s unoptimized and 424 s with
+      # these three on ubuntu-latest, 1212 s and 662 s on windows-latest.
+      # LTO and debug info are off because they only make the build longer.
+      # Debug assertions and overflow checks stay on, and 1.85 stays
+      # unoptimized, for a fault that only such code shows. Older versions
+      # do not need this, so it is not in Cargo.toml; it can go once a newer
+      # Rust is as fast without it.
+      CARGO_PROFILE_DEV_OPT_LEVEL: ${{ matrix.rust == '1.85' && '0' || '1' }}
+      CARGO_PROFILE_DEV_LTO: ${{ matrix.rust == '1.85' && 'false' || 'off' }}
+      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.rust == '1.85' && '2' || '0' }}
     strategy:
       fail-fast: false
       matrix:
@@ -56,6 +70,30 @@ jobs:
           uname -r
           findmnt -no SOURCE,FSTYPE,OPTIONS --target "$HOME"
           for f in /proc/fs/ext4/*/options; do echo "== $f"; paste -sd, "$f"; done
+      # tests/redirect.rs, here and in store-io-win: an open folder's path
+      # pointed at another folder, also by a drive letter and at another
+      # volume.
+      - name: A second volume and a free drive letter (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'second.vhdx'
+          $script = @"
+          create vdisk file="$file" maximum=1024 type=expandable
+          select vdisk file="$file"
+          attach vdisk
+          convert gpt
+          create partition primary
+          format fs=ntfs quick label=second
+          assign letter=N
+          "@
+          $at = Join-Path $env:RUNNER_TEMP 'second.txt'
+          Set-Content -Path $at -Value $script
+          diskpart /s $at
+          if (-not (Test-Path 'N:\')) { throw 'no drive N' }
+          if (Test-Path 'S:\') { throw 'the letter S is taken' }
+          "STORE_IO_TEST_DIR2=N:\" >> $env:GITHUB_ENV
+          "STORE_IO_TEST_SUBST=S" >> $env:GITHUB_ENV
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy (default features)
@@ -84,6 +122,47 @@ jobs:
       - name: Idle store is silent (60 s)
         if: runner.os != 'Linux' && matrix.rust == 'stable'
         run: cargo test --test idle -- --ignored --test-threads=1 --nocapture
+      # What the backend does on ReFS and exFAT. A test they cannot run is
+      # skipped there with its reason, and says so.
+      - name: The backend on ReFS and exFAT (Windows)
+        if: matrix.os == 'windows-latest' && matrix.rust == 'stable'
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($v in @(@('R', 'refs', 8192, 'refs-2025'), @('X', 'exfat', 2048, 'exfat'))) {
+            $file = Join-Path $env:RUNNER_TEMP "$($v[0]).vhdx"
+            $script = @"
+          create vdisk file="$file" maximum=$($v[2]) type=expandable
+          select vdisk file="$file"
+          attach vdisk
+          convert gpt
+          create partition primary
+          format fs=$($v[1]) quick label=$($v[1])
+          assign letter=$($v[0])
+          "@
+            $at = Join-Path $env:RUNNER_TEMP "$($v[0]).txt"
+            Set-Content -Path $at -Value $script
+            diskpart /s $at
+            if (-not (Test-Path "$($v[0]):\")) { throw "no drive $($v[0])" }
+            New-Item -ItemType Directory "$($v[0]):\t" | Out-Null
+            $env:TMP = "$($v[0]):\t"; $env:TEMP = $env:TMP; $env:STORE_IO_TEST_FS = $v[3]
+            cargo test -p store-io-win --no-fail-fast -- --test-threads=1 --show-output
+            if ($LASTEXITCODE) { $failed += "store-io-win on $($v[1])" }
+            cargo test --all-features --test conformance --test redirect --test native --no-fail-fast -- --test-threads=1 --show-output
+            if ($LASTEXITCODE) { $failed += "store-io on $($v[1])" }
+          }
+          if ($failed) { throw ($failed -join ', ') }
+      - name: Those disks away again (Windows)
+        if: always() && matrix.os == 'windows-latest' && matrix.rust == 'stable'
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          foreach ($v in 'R', 'X') {
+            $file = Join-Path $env:RUNNER_TEMP "$v.vhdx"
+            if (Test-Path $file) { Dismount-DiskImage -ImagePath $file | Out-Null }
+          }
       # 512 MiB of writes in flight at each of four kills: once, on stable.
       - name: Killed owner's lock waits for its writes
         if: runner.os == 'Windows' && matrix.rust == 'stable'

@@ -15,7 +15,10 @@
 //! - A `dsync` write performs the write and then that same data flush before
 //!   it completes, so "durable at completion" never depends on
 //!   `FILE_FLAG_WRITE_THROUGH`, whose FUA path is not certified on Windows.
-//! - Rename replaces by handle with `FileRenameInfoEx(REPLACE_IF_EXISTS |
+//! - A directory's path is looked up once, when it is opened; every file is
+//!   found, made, renamed and removed through the directory's handle
+//!   (`NtCreateFile` and `NtSetInformationFile` with `RootDirectory`).
+//! - Rename replaces with `FileRenameInformationEx(REPLACE_IF_EXISTS |
 //!   POSIX_SEMANTICS)`; delete uses `FileDispositionInfoEx(DELETE |
 //!   POSIX_SEMANTICS)`. Legacy fallbacks are recorded, never silent.
 //! - [`Platform::probe`](store_io_platform::Platform::probe) fills

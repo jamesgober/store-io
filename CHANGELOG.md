@@ -11,6 +11,57 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-30
+
+### Fixed
+
+- **Windows: a receipt could be wrong when the path of an open folder was
+  redirected.** In 0.3.0 to 0.9.0 a `Directory`, an export to files, the
+  last steps of a store copy and `swap_into` looked each file up by the
+  folder's path, but flushed the folder opened first. When a junction, a
+  `subst` drive or a mount point on that path was pointed elsewhere
+  meanwhile, a change went to the other folder, whose device had not been
+  checked, and its receipt named the class of the first. It said durable
+  for a change that nothing had flushed. Even a drive that store-io refuses
+  when opened directly, such as an exFAT one, was written to in this way,
+  with a receipt. Now every file is found, made, renamed and removed through
+  the handle of the folder that was opened, as on Linux and macOS.
+- Windows: a folder made by `Directory::open_with` or for a new store is
+  made, opened and flushed through the handle of its parent. Before, each of
+  the three looked the path up again, so with the path redirected in between
+  another parent could be flushed than the one that has the new folder. A
+  folder just made that cannot be opened again by its path (its rights
+  refuse the one who made it) is removed again, if they may delete it;
+  before, it was left behind.
+
+### Changed
+
+- Windows: a `Directory` whose path is redirected while it is open goes on
+  in the folder it opened. Open it again to work in the other.
+- Windows: the backend makes no file with a device name (`NUL`, `COM1`,
+  `nul.txt`) or a trailing dot or space, nor renames one to such a name.
+  `Directory` refused these names already; new is that programs that use the
+  `Platform` trait themselves get the refusal too. A file that has a device
+  name can still be opened and removed there.
+
+### Added
+
+- `store-io-platform`: `FileName::is_device_name`, whether a name is one
+  Windows keeps for a device.
+
+### Documentation
+
+- The guide says that a store's blocks can be larger than 4 KiB and where to
+  ask for their size (section 3).
+- **A `PowerSafe` drive whose power-loss backup fails while a store is open
+  is not noticed** (`docs/DURABILITY.md`, section 11). The drive's health is
+  read when the store is opened. After a failure receipts still say
+  `PowerSafe`, and no setting of store-io helps: such a drive need not act
+  on a flush. Opened again, the store is refused on Linux, but on Windows it
+  opens as `FlushRequired`. This holds from 0.3.0 on, 0.9.1 included. Watch
+  the drive's health with its own tool; when the backup has failed, stop
+  writing and move the data.
+
 ## [0.9.0] - 2026-12-30
 
 ### Changed
@@ -3937,7 +3988,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/jamesgober/store-io/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/jamesgober/store-io/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/jamesgober/store-io/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/jamesgober/store-io/compare/v0.7.1...v0.8.0

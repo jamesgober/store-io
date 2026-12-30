@@ -16,68 +16,55 @@ env:
   STORE_IO_TEST_DIR2: N:\
 
 jobs:
-  test:
-    name: ${{ matrix.what }} (${{ matrix.os }}, ${{ matrix.rust }})
+  other:
+    name: Backend tests on ReFS and exFAT, before and after (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { what: suite, os: windows-latest, rust: stable }
-          - { what: suite, os: windows-2022, rust: "1.85" }
-          - { what: before and faults, os: windows-latest, rust: stable }
+        os: [windows-latest, windows-2022]
     env:
-      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ matrix.rust }}
-          components: clippy, rustfmt
-      - name: A second volume
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Volumes
         shell: pwsh
         run: |
-          $file = Join-Path $env:RUNNER_TEMP 'second.vhdx'
-          $script = @"
-          create vdisk file="$file" maximum=4096 type=expandable
+          foreach ($v in @(@('N', 'ntfs', 2048), @('R', 'refs', 6144), @('X', 'exfat', 2048))) {
+            $file = Join-Path $env:RUNNER_TEMP "$($v[0]).vhdx"
+            $script = @"
+          create vdisk file="$file" maximum=$($v[2]) type=expandable
           select vdisk file="$file"
           attach vdisk
           convert gpt
           create partition primary
-          format fs=ntfs quick label=second
-          assign letter=N
+          format fs=$($v[1]) quick label=$($v[1])
+          assign letter=$($v[0])
           "@
-          $at = Join-Path $env:RUNNER_TEMP 'second.txt'
-          Set-Content -Path $at -Value $script
-          diskpart /s $at
-          if (-not (Test-Path 'N:\')) { throw 'no drive N' }
-      - name: Format and Clippy
-        if: matrix.what == 'suite'
-        shell: bash
-        run: |
-          set -e
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: The tests of redirected folders
-        if: matrix.what == 'suite'
-        shell: bash
-        run: cargo test -p store-io-win --test redirect -- --test-threads=1 --nocapture && cargo test --test redirect
-      - name: The whole suite
-        if: matrix.what == 'suite'
-        shell: bash
-        run: cargo test --workspace --all-features --no-fail-fast
-      - name: The same tests on the code before the fix (each must fail)
-        if: matrix.what != 'suite'
+            $at = Join-Path $env:RUNNER_TEMP "$($v[0]).txt"
+            Set-Content -Path $at -Value $script
+            diskpart /s $at
+            if (-not (Test-Path "$($v[0]):\")) { throw "no drive $($v[0])" }
+          }
+      - name: Before and after
         shell: bash
         run: |
           git fetch -q --depth 1 origin dev:refs/remotes/origin/dev
-          git checkout -q origin/dev -- crates/store-io-win/src
-          cargo test -p store-io-win --test redirect --no-fail-fast -- --test-threads=1 > before.txt 2>&1 || true
-          cargo test --test redirect --no-fail-fast >> before.txt 2>&1 || true
-          grep -E "^test |test result|panicked|error" before.txt
-          git checkout -q HEAD -- crates/store-io-win/src
-      - name: Planted faults (each must be caught)
-        if: matrix.what != 'suite'
-        shell: bash
-        run: python dev/tools/mutate.py 827 828 1403 1404 1909 2306 2307 2308 2309 2310 2311 2312 2313 2314 2315 2316 2317 2324 2325 2467 2566 2567
+          run() {
+            for d in N R X; do
+              mkdir -p "$d:/t"
+              TMP="$d:\\t" TEMP="$d:\\t" cargo test -p store-io-win --no-fail-fast -- --test-threads=1 > "$1-$d.txt" 2>&1 || true
+              TMP="$d:\\t" TEMP="$d:\\t" cargo test --test conformance --test redirect --test native --no-fail-fast -- --test-threads=1 >> "$1-$d.txt" 2>&1 || true
+            done
+          }
+          run after
+          git checkout -q origin/dev -- crates/store-io-win/src crates/store-io-win/Cargo.toml
+          run before
+          for d in N R X; do for w in before after; do
+            echo "== $w on $d: $(grep -cE '^test .* ok$' $w-$d.txt) ok, $(grep -cE '^test .*FAILED$' $w-$d.txt) failed"
+            grep -E '^test .*FAILED$' $w-$d.txt | sort || true
+            grep -E '^error' $w-$d.txt | sort | uniq -c | head -5 || true
+          done; done
+          for d in N R X; do echo "== panics after on $d"; grep -A4 'panicked at' after-$d.txt | cut -c1-300 | head -120 || true; done

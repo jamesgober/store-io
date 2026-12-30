@@ -70,6 +70,30 @@ jobs:
           uname -r
           findmnt -no SOURCE,FSTYPE,OPTIONS --target "$HOME"
           for f in /proc/fs/ext4/*/options; do echo "== $f"; paste -sd, "$f"; done
+      # tests/redirect.rs, here and in store-io-win: an open folder's path
+      # pointed at another folder, also by a drive letter and at another
+      # volume.
+      - name: A second volume and a free drive letter (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'second.vhdx'
+          $script = @"
+          create vdisk file="$file" maximum=1024 type=expandable
+          select vdisk file="$file"
+          attach vdisk
+          convert gpt
+          create partition primary
+          format fs=ntfs quick label=second
+          assign letter=N
+          "@
+          $at = Join-Path $env:RUNNER_TEMP 'second.txt'
+          Set-Content -Path $at -Value $script
+          diskpart /s $at
+          if (-not (Test-Path 'N:\')) { throw 'no drive N' }
+          if (Test-Path 'S:\') { throw 'the letter S is taken' }
+          "STORE_IO_TEST_DIR2=N:\" >> $env:GITHUB_ENV
+          "STORE_IO_TEST_SUBST=S" >> $env:GITHUB_ENV
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy (default features)

@@ -285,10 +285,10 @@ impl WinDir {
     /// another handle since `h` was opened is `Ok`.
     fn delete_through(&self, h: &Handle) -> RawResult<()> {
         let flags: u32 = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
-        let deleted = match sys::set_file_info(h, FileDispositionInfoEx, &flags.to_le_bytes()) {
+        let deleted = match sys::set_file_info(h, FileDispositionInfoEx, flags.to_le_bytes()) {
             Err(e) if sys::is_unsupported(e) => {
                 self.legacy_delete.store(true, Ordering::Relaxed);
-                sys::set_file_info(h, FileDispositionInfo, &[1u8])
+                sys::set_file_info(h, FileDispositionInfo, [1u8])
             }
             r => r,
         };
@@ -432,8 +432,8 @@ fn remove_made(parent: &Handle, name: &OsStr, h: &Handle) -> RawResult<()> {
         return Err(sys::win32(ERROR_CANT_ACCESS_FILE));
     }
     let flags: u32 = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
-    match sys::set_file_info(&d, FileDispositionInfoEx, &flags.to_le_bytes()) {
-        Err(e) if sys::is_unsupported(e) => sys::set_file_info(&d, FileDispositionInfo, &[1u8]),
+    match sys::set_file_info(&d, FileDispositionInfoEx, flags.to_le_bytes()) {
+        Err(e) if sys::is_unsupported(e) => sys::set_file_info(&d, FileDispositionInfo, [1u8]),
         r => r,
     }
 }
@@ -510,7 +510,7 @@ mod tests {
             FILE_FLAG_OPEN_REPARSE_POINT,
         )
         .unwrap();
-        sys::set_file_info(&h, FileDispositionInfo, &[1u8]).unwrap();
+        sys::set_file_info(&h, FileDispositionInfo, [1u8]).unwrap();
         h
     }
 
@@ -904,7 +904,7 @@ mod tests {
             FILE_FLAG_OPEN_REPARSE_POINT,
         )
         .unwrap();
-        sys::set_file_info(&held, FileDispositionInfo, &[1u8]).unwrap();
+        sys::set_file_info(&held, FileDispositionInfo, [1u8]).unwrap();
         assert!(sys::reopen(&reader, GENERIC_READ, sys::SHARE_ALL, 0).is_ok());
         drop((reader, held));
         let sub = base.join("sub");
@@ -917,7 +917,7 @@ mod tests {
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
         )
         .unwrap();
-        sys::set_file_info(&held, FileDispositionInfo, &[1u8]).unwrap();
+        sys::set_file_info(&held, FileDispositionInfo, [1u8]).unwrap();
         let pending = Some(sys::win32(ERROR_DELETE_PENDING));
         let gone = Some(sys::win32(ERROR_FILE_NOT_FOUND));
         assert_eq!(WinDir::open(&sub, false).err(), gone);
@@ -955,7 +955,7 @@ mod tests {
         .unwrap();
         let flags =
             (FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS).to_le_bytes();
-        sys::set_file_info(&remover, FileDispositionInfoEx, &flags).unwrap();
+        sys::set_file_info(&remover, FileDispositionInfoEx, flags).unwrap();
         let file = dir.create_file(&t).unwrap();
         let temp = sys::file_id(file.handle()).unwrap();
         assert_eq!(
@@ -1005,8 +1005,8 @@ mod tests {
         };
         let flags =
             (FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS).to_le_bytes();
-        let delete = |h: &Handle| match sys::set_file_info(h, FileDispositionInfoEx, &flags) {
-            Err(e) if sys::is_unsupported(e) => sys::set_file_info(h, FileDispositionInfo, &[1u8]),
+        let delete = |h: &Handle| match sys::set_file_info(h, FileDispositionInfoEx, flags) {
+            Err(e) if sys::is_unsupported(e) => sys::set_file_info(h, FileDispositionInfo, [1u8]),
             r => r,
         };
         drop(dir.create_file(&n).unwrap());

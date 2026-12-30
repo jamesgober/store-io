@@ -33,6 +33,13 @@
   folder just made that cannot be opened again by its path (its rights
   refuse the one who made it) is removed again, if they may delete it;
   before, it was left behind.
+- Windows: in some builds a `remove` failed every time with
+  `DurabilityUnknown` and Windows error 998 (`ERROR_NOACCESS`), and the file
+  stayed. In 0.3.0 to 0.9.0 the few bytes that tell Windows to delete a file
+  or to set its size were not aligned as Windows demands; where they lay was
+  up to the compiler. Seen in an unoptimized build with Rust 1.85. Making or
+  growing a store could fail in the same way (not seen). They are aligned
+  now.
 
 ### Changed
 

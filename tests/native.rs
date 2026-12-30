@@ -1295,13 +1295,13 @@ fn test_a_replace_racing_a_remove_ends_in_one_order_or_is_refused() {
             (Err(_), Ok(b)) if held(&replaced) && held(&removed) && *b == old => busy += 1,
             (Ok(_), Err(Error::NotFound { .. })) => first += 1,
             (Ok(_), _) => panic!("round {round}: after a replace, {after:?}"),
-            (
-                Err(Error::NotWritten {
-                    cause: NotWrittenCause::NameBusy,
-                    ..
-                }),
-                _,
-            ) if cfg!(windows) => {
+            (Err(Error::NotWritten { cause, .. }), _)
+                if cfg!(windows)
+                    && (*cause == NotWrittenCause::NameBusy
+                    // A rename over a name being deleted is denied there like
+                    // any other.
+                    || *cause == NotWrittenCause::AccessDenied && test_fs() == "refs-2022") =>
+            {
                 assert!(
                     matches!(after, Err(Error::NotFound { .. })),
                     "round {round}: after a busy name, {after:?}"

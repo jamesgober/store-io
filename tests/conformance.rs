@@ -126,6 +126,17 @@ const REPLACES_OPEN: [&str; 2] = [
     "file identity follows the file, and one directory is one device",
 ];
 
+/// Those and the one that releases a range.
+const REPLACES_OPEN_OR_RELEASES: [&str; 3] = [
+    "rename replaces, unlink removes, the directory syncs",
+    "file identity follows the file, and one directory is one device",
+    "a released range keeps the file's size",
+];
+
+/// The one that first reads a file after it was replaced.
+const READS_REPLACED: [&str; 1] =
+    ["a rename across directories replaces the name and keeps the replaced file's readers"];
+
 fn conforms(platform: &NativePlatform, label: &str) {
     conforms_as(platform, label, store_io_platform::Owner::Shared);
 }
@@ -164,14 +175,8 @@ fn conforms_with(
     let fs = test_fs();
     let known: &[&str] = match fs.as_str() {
         "refs-2022" => &REPLACES_OPEN,
-        "exfat" => &[
-            REPLACES_OPEN[0],
-            REPLACES_OPEN[1],
-            "a released range keeps the file's size",
-        ],
-        "refs-2025" => {
-            &["a rename across directories replaces the name and keeps the replaced file's readers"]
-        }
+        "exfat" => &REPLACES_OPEN_OR_RELEASES,
+        "refs-2025" => &READS_REPLACED,
         _ => &[],
     };
     let failed: Vec<_> = report

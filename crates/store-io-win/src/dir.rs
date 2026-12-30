@@ -17,7 +17,8 @@ use store_io_core::error::OsError;
 use store_io_platform::{FileMode, FileName, RawResult};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANT_ACCESS_FILE, ERROR_DIRECTORY,
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND, ERROR_WRITE_PROTECT,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND,
+    ERROR_REPARSE_POINT_ENCOUNTERED, ERROR_WRITE_PROTECT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY,
@@ -232,12 +233,34 @@ impl WinDir {
     /// it is on this volume, with POSIX semantics only (open handles of the
     /// replaced file keep working): `None` where the volume has none (the
     /// legacy rename fails while the replaced file is open).
+    ///
+    /// A rename cannot be told to follow no reparse point, and this
+    /// directory, if it is empty, may have been made one since it was
+    /// opened: refused before, and after, where the file may have gone
+    /// elsewhere (`ERROR_REPARSE_POINT_ENCOUNTERED`, which says nothing
+    /// about the outcome). A rename inside one directory needs no such
+    /// look: the file it renames is in it, and only an empty directory can
+    /// be turned.
     pub(crate) fn rename_into(&self, to: &FileName, file: &WinFile) -> Option<RawResult<()>> {
         let how =
             RenameHow::Flags(FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS);
+        if let Err(e) = self.not_turned() {
+            return Some(Err(e));
+        }
         match new_name(to).and_then(|to| sys::rename_at(file.handle(), how, &self.handle, to)) {
             Err(e) if sys::is_unsupported(e) => None,
-            r => Some(r),
+            r => Some(r.and_then(|()| self.not_turned())),
+        }
+    }
+
+    /// Fails if the directory was made a junction or a mount point since it
+    /// was opened, or cannot be asked.
+    fn not_turned(&self) -> RawResult<()> {
+        let (attributes, _tag) = sys::attribute_tag(&self.handle)?;
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            Ok(())
+        } else {
+            Err(sys::win32(ERROR_REPARSE_POINT_ENCOUNTERED))
         }
     }
 
@@ -330,7 +353,20 @@ fn open_or_make(path: &Path, parent: &Path, name: &OsStr) -> RawResult<Handle> {
         }
         Err(e) => return Err(e),
     };
+    if let Ok((attributes, _tag)) = sys::attribute_tag(&parent) {
+        if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Err(sys::win32(ERROR_PATH_NOT_FOUND));
+        }
+    }
     let (handle, made) = open_or_make_in(&parent, name)?;
+    // Through a handle a name has no limit but its own; a path that Win32
+    // finds too long must not get a directory that no later open finds.
+    if made && path.as_os_str().len() >= LONG_PATH {
+        if let Err(e) = open_dir_handle(path) {
+            let _removed = remove_made(&parent, name, &handle);
+            return Err(e);
+        }
+    }
     match sys::flush_file_buffers(&parent) {
         Err(e) if made || !stays_unflushed(e) => {
             if made {
@@ -341,6 +377,10 @@ fn open_or_make(path: &Path, parent: &Path, name: &OsStr) -> RawResult<Handle> {
         _ => Ok(handle),
     }
 }
+
+/// From this length on a path may be too long for Win32 (260 characters with
+/// the terminator, 12 fewer for a directory, unless long paths are on).
+const LONG_PATH: usize = 240;
 
 /// Opens the directory `parent` with only the right a directory needs to be
 /// made in it (`FILE_ADD_SUBDIRECTORY`, which is `FILE_APPEND_DATA`, enough
@@ -562,11 +602,44 @@ mod tests {
         assert_eq!(file, Some(sys::win32(ERROR_DIRECTORY)));
         let missing = WinDir::open(&base.join("none").join("d"), true).err();
         assert_eq!(missing, Some(sys::win32(ERROR_PATH_NOT_FOUND)));
+        let below = WinDir::open(&one.join("file").join("d"), true).err();
+        assert_eq!(below, Some(sys::win32(ERROR_PATH_NOT_FOUND)));
+        assert_eq!(std::fs::metadata(one.join("file")).unwrap().len(), 0);
+        // A junction under the name is refused, as an open without `create`
+        // refuses it.
+        let junction = WinDir::open(&link, true).err();
+        assert_eq!(junction, Some(sys::win32(ERROR_CANT_ACCESS_FILE)));
         for n in ["", "a\\b", "a:b"] {
             assert!(open_or_make_in(&parent, OsStr::new(n)).is_err(), "{n:?}");
         }
         drop(parent);
         std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A path that Win32 may find too long: the directory is made and found
+    /// again by the path, or refused and not there.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_a_directory_made_is_found_by_its_path() {
+        let base = std::env::temp_dir().join(format!("sio-win-long-{}", std::process::id()));
+        let _gone = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let used = base.as_os_str().len() + 1;
+        for total in [239, 240, 247, 248, 259, 260, 300] {
+            let long = base.join("d".repeat(total - used));
+            let made = WinDir::open(&long, true).map(drop);
+            let there = std::fs::read_dir(&base).unwrap().count();
+            match made {
+                Ok(()) => {
+                    assert_eq!(there, 1, "{total}");
+                    drop(WinDir::open(&long, false).unwrap());
+                    std::fs::remove_dir_all(&long).unwrap();
+                }
+                Err(e) => assert_eq!(there, 0, "{total}: {e:?}"),
+            }
+            assert!(made.is_ok() || total >= 248, "{total}: {made:?}");
+        }
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -645,16 +718,17 @@ mod tests {
         assert!(made.is_err() && found.is_err(), "{all}");
         assert!(id.is_err() && below.is_err() && removed.is_err(), "{all}");
         // What a caller is told: `Io` with this code.
-        let refused = Some(sys::win32(
-            windows_sys::Win32::Foundation::ERROR_REPARSE_POINT_ENCOUNTERED,
-        ));
+        let refused_by = ERROR_REPARSE_POINT_ENCOUNTERED;
+        let refused = Some(sys::win32(refused_by));
         assert_eq!((made.err(), found.err()), (refused, refused), "{all}");
         assert!(!listed.is_ok_and(|n| n.contains(&name("theirs"))));
         // Without the attribute that says so, by the check after the open.
         // What it made is not left there.
-        assert!(sys::refuses_after_the_open(dir.handle(), "other", true));
+        let checked = |d: &WinDir, n, make| sys::opened_then_checked(d.handle(), n, make);
+        assert_eq!(checked(&dir, "other", true), Err(sys::win32(refused_by)));
         assert_eq!(there(), ["theirs"]);
-        assert!(!sys::refuses_after_the_open(from.handle(), "moved", false));
+        assert_eq!(checked(&from, "moved", false), Ok(()));
+        assert_eq!(renamed, Some(Err(sys::win32(refused_by))), "{all}");
         drop((dir, from, moved));
         std::fs::remove_dir(&one).unwrap();
         std::fs::remove_dir_all(&base).unwrap();
@@ -664,7 +738,7 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_files_of_a_deleted_directory_are_not_found() {
-        let base = std::env::temp_dir().join(format!("sio-win-deleted-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("sio-win-dir-gone-{}", std::process::id()));
         let _gone = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let name = FileName::new("f").unwrap();

@@ -50,7 +50,8 @@ impl Folders {
     }
 
     /// Runs `call` and turns the path the moment `mark` is there: whether
-    /// that was done before the call returned, and what it gave.
+    /// that was done before the call returned (after `mark` was made, at a
+    /// step of the call that differs from run to run), and what it gave.
     fn turned_at<R>(&self, mark: &Path, call: impl FnOnce() -> R) -> (bool, R) {
         // By two renames, for a call lasts milliseconds and `mklink` longer.
         let (link, spare) = (self.0.join("link"), self.0.join("spare"));
@@ -65,21 +66,35 @@ impl Folders {
             AtomicBool::new(false),
             AtomicBool::new(false),
         );
+        /// Tells the other thread that the call is over, a panic included.
+        struct Over<'a>(&'a AtomicBool);
+        impl Drop for Over<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        // A scanner may hold a new junction for a moment.
+        let rename = |from: &Path, to: &Path| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while let Err(e) = std::fs::rename(from, to) {
+                assert!(std::time::Instant::now() < until, "{e}");
+                std::thread::yield_now();
+            }
+        };
         let r = std::thread::scope(|s| {
+            let _over = Over(&over);
             s.spawn(|| {
                 ready.store(true, Ordering::SeqCst);
                 while !mark.exists() && !over.load(Ordering::SeqCst) {}
-                std::fs::rename(&link, self.0.join("gone")).unwrap();
-                std::fs::rename(&spare, &link).unwrap();
+                rename(&link, &self.0.join("gone"));
+                rename(&spare, &link);
                 turned.store(true, Ordering::SeqCst);
             });
             while !ready.load(Ordering::SeqCst) {
                 std::thread::yield_now();
             }
             let r = call();
-            let during = turned.load(Ordering::SeqCst);
-            over.store(true, Ordering::SeqCst);
-            (during, r)
+            (turned.load(Ordering::SeqCst), r)
         });
         std::fs::remove_dir(self.0.join("gone")).unwrap();
         r
@@ -178,7 +193,10 @@ fn test_a_copy_ends_in_the_folder_it_was_begun_in() {
     // the new store; once that store's file is there, never.
     for (mark, must) in [("store.sio.copying", true), ("store.sio.copy-lock", false)] {
         let mut during = 0;
-        for _ in 0..8 {
+        for round in 0..64 {
+            if round >= 8 && during > 0 {
+                break;
+            }
             let f = Folders::new();
             let from = f.0.join("store");
             let opts = StoreOptions::default().with_trust(trust(&f.0));
@@ -211,7 +229,10 @@ fn test_a_swap_ends_in_the_folders_it_was_begun_in() {
         store.page_region(region).is_ok()
     };
     let mut during = 0;
-    for _ in 0..8 {
+    for round in 0..64 {
+        if round >= 8 && during > 0 {
+            break;
+        }
         let f = Folders::new();
         let opts = StoreOptions::default().with_trust(trust(&f.0));
         for which in ["one", "two"] {

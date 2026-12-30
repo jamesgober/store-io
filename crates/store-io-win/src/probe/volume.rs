@@ -14,6 +14,7 @@ const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x4_0000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
+const DRIVE_NO_ROOT_DIR: u32 = 1;
 const DRIVE_REMOTE: u32 = 4;
 const DRIVE_RAMDISK: u32 = 6;
 
@@ -28,6 +29,7 @@ const _: () = {
     assert!(FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS == fs::FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS);
     assert!(DRIVE_REMOVABLE == wp::DRIVE_REMOVABLE);
     assert!(DRIVE_FIXED == wp::DRIVE_FIXED);
+    assert!(DRIVE_NO_ROOT_DIR == wp::DRIVE_NO_ROOT_DIR);
     assert!(DRIVE_REMOTE == wp::DRIVE_REMOTE);
     assert!(DRIVE_RAMDISK == wp::DRIVE_RAMDISK);
 };
@@ -59,7 +61,8 @@ pub(crate) fn drive_class(drive_type: u32) -> DriveClass {
     }
 }
 
-/// The class by the volume's `own` drive type; where it has none, by that of
+/// The class by the volume's `own` drive type; where it has none (or Windows
+/// cannot tell: `DRIVE_UNKNOWN`, `DRIVE_NO_ROOT_DIR`), by that of
 /// the path the directory was opened by, which may lead elsewhere since.
 /// That path can only take trust away: a local drive found there is what an
 /// unknown one counts as.
@@ -67,7 +70,8 @@ pub(crate) fn drive_class_or(
     own: Option<u32>,
     opened_by: impl FnOnce() -> Option<u32>,
 ) -> DriveClass {
-    own.or_else(opened_by)
+    own.filter(|&t| t > DRIVE_NO_ROOT_DIR)
+        .or_else(opened_by)
         .map_or(DriveClass::Local, drive_class)
 }
 
@@ -140,6 +144,9 @@ mod tests {
                 assert_eq!(class(Some(own), path), drive_class(own), "{own} {path:?}");
             }
             assert_eq!(class(None, Some(own)), drive_class(own));
+        }
+        for unsaid in [0, DRIVE_NO_ROOT_DIR] {
+            assert_eq!(class(Some(unsaid), Some(DRIVE_REMOTE)), DriveClass::Network);
         }
         assert_eq!(class(None, Some(FIXED)), class(None, None));
         assert_eq!(class(None, None), DriveClass::Local);

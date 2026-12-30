@@ -151,7 +151,8 @@ macro_rules! uses {
             let trust = Trust::default()
                 .with_attestation(CertId(1))
                 .with_override_refusal(true);
-            let opened = Directory::open_with(dir, DirectoryOptions::default().with_trust(trust));
+            let opened =
+                Directory::open_with(dir, DirectoryOptions::default().with_trust(trust.clone()));
             let d = match opened {
                 Ok(d) => d,
                 Err(e) => return say("open", format!("{e:?}")),
@@ -182,6 +183,11 @@ macro_rules! uses {
             );
             d.forget("a");
             say("read", format!("{:?}", d.read("a")));
+            for what in ["make a folder", "it exists, create"] {
+                let how = DirectoryOptions::default().with_trust(trust.clone());
+                let made = Directory::open_with(dir.join("new"), how.with_create(true));
+                say(what, format!("{:?}", made.map(|_| "done")));
+            }
             let left = std::fs::read_dir(dir).map(|r| {
                 let mut v: Vec<_> = r.map(|e| e.unwrap().file_name()).collect();
                 v.sort();
@@ -205,6 +211,8 @@ pub fn main() {
         // The token really is weaker: a folder for administrators only.
         let refused = std::fs::write(base.join("admins").join("x"), b"x");
         println!("  a write into the administrators' folder: {refused:?}");
+        let code = refused.unwrap_err().raw_os_error();
+        assert_eq!(code, Some(5), "the token is not weaker: nothing is shown");
         with_before(&base.join("before"));
         with_after(&base.join("after"));
         return;

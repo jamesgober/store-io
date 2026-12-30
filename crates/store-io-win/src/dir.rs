@@ -16,9 +16,10 @@ use store_io_core::errno::{is_delete_pending, is_not_found, is_unsupported};
 use store_io_core::error::OsError;
 use store_io_platform::{FileMode, FileName, RawResult};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANT_ACCESS_FILE, ERROR_DIRECTORY,
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND,
-    ERROR_REPARSE_POINT_ENCOUNTERED, ERROR_WRITE_PROTECT,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BAD_PATHNAME, ERROR_CANT_ACCESS_FILE,
+    ERROR_CANT_RESOLVE_FILENAME, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME,
+    ERROR_INVALID_REPARSE_DATA, ERROR_PATH_NOT_FOUND, ERROR_REPARSE_POINT_ENCOUNTERED,
+    ERROR_WRITE_PROTECT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY,
@@ -132,6 +133,25 @@ impl WinDir {
         Ok(found)
     }
 
+    /// `r`, of a call that found something by name in this directory, with
+    /// one error for a directory made a junction or a mount point since it
+    /// was opened (`ERROR_REPARSE_POINT_ENCOUNTERED`): each file system has
+    /// its own, and ReFS of Server 2022 one that a bad name gets too, so the
+    /// directory is looked at.
+    fn told_turned<T>(&self, r: RawResult<T>) -> RawResult<T> {
+        r.map_err(|e| {
+            let may_be = [
+                ERROR_CANT_RESOLVE_FILENAME,
+                ERROR_BAD_PATHNAME,
+                ERROR_INVALID_REPARSE_DATA,
+            ];
+            match sys::not_turned(&self.handle) {
+                Err(turned) if may_be.map(sys::win32).contains(&e) => turned,
+                _ => e,
+            }
+        })
+    }
+
     /// Hands `each` the names that match `pattern`, `.` and `..` aside.
     fn each_name(
         &self,
@@ -139,13 +159,13 @@ impl WinDir {
         mut each: impl FnMut(&[u16]) -> ControlFlow<()>,
     ) -> RawResult<()> {
         const DOT: u16 = b'.' as u16;
-        sys::names_at(&self.handle, pattern, |name| {
+        self.told_turned(sys::names_at(&self.handle, pattern, |name| {
             if name == [DOT] || name == [DOT, DOT] {
                 ControlFlow::Continue(())
             } else {
                 each(name)
             }
-        })
+        }))
     }
 
     /// The path the directory was opened by, which may lead elsewhere now.
@@ -163,9 +183,8 @@ impl WinDir {
     /// through a handle with attribute access only, every share mode, and
     /// no reparse point followed (the container is a plain file).
     pub(crate) fn child_id(&self, name: &FileName) -> RawResult<(u64, [u8; 16])> {
-        let h = sys::open_at(
-            &self.handle,
-            name.as_str(),
+        let h = self.open_at(
+            name,
             FILE_READ_ATTRIBUTES,
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -189,10 +208,20 @@ impl WinDir {
             mode,
             create,
             self.child(name),
-            |access, disposition, flags| {
-                sys::open_at(&self.handle, name.as_str(), access, disposition, flags)
-            },
+            |access, disposition, flags| self.open_at(name, access, disposition, flags),
         )
+    }
+
+    /// `name` of this directory, opened as `CreateFileW` would.
+    fn open_at(
+        &self,
+        name: &FileName,
+        access: u32,
+        disposition: u32,
+        flags: u32,
+    ) -> RawResult<Handle> {
+        let name = name.as_str();
+        self.told_turned(sys::open_at(&self.handle, name, access, disposition, flags))
     }
 
     /// Renames the open `file` over `to` in this directory.
@@ -261,9 +290,8 @@ impl WinDir {
 
     /// Removes `name` with POSIX semantics (open handles keep working).
     pub(crate) fn unlink(&self, name: &FileName) -> RawResult<()> {
-        let h = sys::open_at(
-            &self.handle,
-            name.as_str(),
+        let h = self.open_at(
+            name,
             DELETE | FILE_READ_ATTRIBUTES,
             OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT,
@@ -476,7 +504,6 @@ fn plain_directory(h: Handle) -> RawResult<Handle> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::Foundation::{ERROR_BAD_PATHNAME, ERROR_CANT_RESOLVE_FILENAME};
 
     /// The file system `STORE_IO_TEST_FS` says the tests run on (`refs-2022`,
     /// `refs-2025`, `exfat`); nothing on NTFS, where every test runs.
@@ -776,8 +803,14 @@ mod tests {
                 .collect()
         };
         assert_eq!(there(), ["theirs"], "{all}");
-        // What a caller is told: `Io` with one of these codes. NTFS refuses
-        // with the second, ReFS of Windows Server 2022 with the third.
+        // What a caller is told: `Io` with one code, whatever the file
+        // system said. Below the directory's own calls it is that system's:
+        // the second on NTFS, the third on ReFS of Windows Server 2022.
+        let looked = sys::win32(ERROR_REPARSE_POINT_ENCOUNTERED);
+        for r in [&made, &found, &id, &removed] {
+            assert_eq!(*r, Err(looked), "{all}");
+        }
+        assert_eq!(listed, Err(looked), "{all}");
         let refused = |r: &RawResult<()>| {
             [
                 ERROR_REPARSE_POINT_ENCOUNTERED,
@@ -787,10 +820,10 @@ mod tests {
             .map(|code| Err(sys::win32(code)))
             .contains(r)
         };
-        for r in [&made, &found, &id, &below, &removed] {
-            assert!(refused(r), "{all}");
-        }
-        assert!(!listed.is_ok_and(|n| n.contains(&name("theirs"))));
+        assert!(refused(&below), "{all}");
+        // The same number where the directory is as it was: something else.
+        let bad = sys::win32(ERROR_BAD_PATHNAME);
+        assert_eq!(from.told_turned::<()>(Err(bad)), Err(bad));
         // Without the attribute that says so, by the check after the open.
         // What it made is not left there.
         let checked = |d: &WinDir, n, make| sys::opened_then_checked(d.handle(), n, make);
@@ -798,7 +831,6 @@ mod tests {
         assert!(refused(&other), "{other:?}");
         assert_eq!(there(), ["theirs"]);
         assert_eq!(checked(&from, "moved", false), Ok(()));
-        let looked = sys::win32(ERROR_REPARSE_POINT_ENCOUNTERED);
         assert_eq!(renamed, Some(Err(looked)), "{all}");
         drop((dir, from, moved));
         std::fs::remove_dir(&one).unwrap();

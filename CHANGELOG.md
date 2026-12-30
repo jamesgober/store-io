@@ -45,6 +45,10 @@
   A process that opens a store as root on Linux and then gives up
   `CAP_SYS_ADMIN` gets that. Before, the health was read only at open
   (`docs/DURABILITY.md`, section 11, says what is still not covered).
+- Windows: using a `Directory` whose own folder was made a junction or a
+  mount point while it was open fails with one Windows error, 4395, on
+  every file system. Before, the number was the file system's own (1921, 161
+  or 4392).
 - **A drive whose power-loss backup has failed is refused when a store is
   opened, on every system.** A drive that reports no volatile write cache
   may do nothing on a flush, so a flush does not make up for a failed

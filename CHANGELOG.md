@@ -51,6 +51,8 @@
 
 ### Documentation
 
+- The guide says that a store's blocks can be larger than 4 KiB and where to
+  ask for their size (section 3).
 - **A `PowerSafe` drive whose power-loss backup fails while a store is open
   is not noticed** (`docs/DURABILITY.md`, section 11). The drive's health is
   read when the store is opened. After a failure receipts still say

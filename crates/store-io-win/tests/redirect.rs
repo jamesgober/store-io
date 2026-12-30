@@ -282,6 +282,14 @@ fn test_a_name_that_win32_would_rewrite_is_refused() {
             ERROR_INVALID_NAME,
             "{n:?}"
         );
+        // Nor is another file meant by it, or one said to be missing.
+        assert_eq!(
+            p.open_file(&dir, &name(n), FileMode::ReadOnly)
+                .unwrap_err()
+                .code,
+            ERROR_INVALID_NAME,
+            "{n:?}"
+        );
     }
     for n in ["a\\b", "a/b", "a:b", "..", ".", "", "a\0b"] {
         assert!(FileName::new(n).is_err(), "{n:?}");

@@ -689,7 +689,7 @@ mod tests {
         record.extend_from_slice(&[0; 2]);
         record.extend_from_slice(&data);
         let set = windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
-        sys::ioctl(&h, set, &record, &mut []).unwrap();
+        let _none = sys::ioctl(&h, set, &record, &mut []).unwrap();
     }
 
     /// A directory that is itself made a junction while it is open and
@@ -789,7 +789,11 @@ mod tests {
                 Some(Err(sys::win32(ERROR_INVALID_NAME)))
             );
         }
-        assert_eq!(dir.names_containing("").unwrap(), [plain.clone()]);
+        let only_plain = || {
+            let names = dir.names_containing("").unwrap();
+            assert_eq!(names, std::slice::from_ref(&plain));
+        };
+        only_plain();
         drop(file);
         for n in ["NUL", "nul.txt"] {
             // By the path form that Win32 leaves as it is.
@@ -803,7 +807,7 @@ mod tests {
             std::fs::write(&verbatim, b"here").unwrap();
             dir.unlink(&n).unwrap();
         }
-        assert_eq!(dir.names_containing("").unwrap(), [plain]);
+        only_plain();
         drop(dir);
         std::fs::remove_dir_all(&base).unwrap();
     }

@@ -1,8 +1,9 @@
 //! Looks at the health of the drives under a store while it is open
 //! (DUR-04), and one set of device facts for a volume on several disks.
 
-use store_io_core::class::Missing;
-use store_io_core::evidence::{Evidence, OsCacheMode, Tri};
+use store_io_core::class::{DurabilityClass, Missing};
+use store_io_core::decide::{Trust, decide};
+use store_io_core::evidence::{DeviceFacts, Evidence, FsKind, PlatformKind, Tri};
 use store_io_platform::{HealthLook, HealthReader, RawResult};
 
 use super::storage::{self, NvmeQuery};
@@ -106,6 +107,25 @@ fn bus_rank(b: store_io_core::evidence::Bus) -> u8 {
     }
 }
 
+/// How far a disk with these facts is trusted, lowest first, on a file
+/// system that hides nothing. Of two alike, one whose cache is known comes
+/// first: another's failed backup is then not taken for one of a drive that
+/// may have no cache.
+fn standing(d: &DeviceFacts) -> (u8, bool) {
+    let mut ev = Evidence::unknown(PlatformKind::Windows);
+    ev.fs.kind = FsKind::Ntfs;
+    ev.fs.direct_io = Tri::Yes;
+    ev.fs.cow = Tri::No;
+    ev.device = d.clone();
+    let class = match decide(&ev, &Trust::default()).class {
+        DurabilityClass::PowerSafe => 3,
+        DurabilityClass::FlushRequired => 2,
+        DurabilityClass::Unverified => 1,
+        _ => 0,
+    };
+    (class, d.cache_present != Tri::Yes)
+}
+
 /// `ev`, read of one disk of a volume, weakened by what `other` says of
 /// another: a volume holds what it acknowledged on every disk, so it is as
 /// durable as the weakest of them. `None`: a disk that could not be read.
@@ -127,29 +147,16 @@ pub(super) fn weaken(ev: &mut Evidence, other: Option<Evidence>) {
         ev.privilege = store_io_core::evidence::Privilege::Unprivileged;
     }
     ev.hypervisor = ev.hypervisor.or(o.hypervisor);
-    let (d, o) = (&mut ev.device, o.device);
-    // A drive with a failed backup that reports no volatile cache may do
-    // nothing on a flush: its answer stands, whatever another's cache is.
-    let helpless = |cache: Tri, backup: Tri| backup == Tri::Yes && cache != Tri::Yes;
-    d.cache_present = match (
-        helpless(d.cache_present, d.backup_failed),
-        helpless(o.cache_present, o.backup_failed),
-    ) {
-        (true, true) | (false, false) => any(d.cache_present, o.cache_present),
-        (true, false) => d.cache_present,
-        (false, true) => o.cache_present,
-    };
-    d.cache_enabled = any(d.cache_enabled, o.cache_enabled);
+    let (d, mut o) = (&mut ev.device, o.device);
+    // The cache facts go together: those of the disk trusted least stand.
+    if standing(&o) < standing(d) {
+        std::mem::swap(&mut d.cache_present, &mut o.cache_present);
+        std::mem::swap(&mut d.cache_enabled, &mut o.cache_enabled);
+        std::mem::swap(&mut d.os_cache_mode, &mut o.os_cache_mode);
+    }
     d.backup_failed = any(d.backup_failed, o.backup_failed);
     d.os_flush_supported = all(d.os_flush_supported, o.os_flush_supported);
     d.user_power_protection = any(d.user_power_protection, o.user_power_protection);
-    d.os_cache_mode = match (d.os_cache_mode, o.os_cache_mode) {
-        (a, b) if a == b => a,
-        (OsCacheMode::WriteThrough, _) | (_, OsCacheMode::WriteThrough) => {
-            OsCacheMode::WriteThrough
-        }
-        _ => OsCacheMode::Unknown,
-    };
     d.fua_supported = all(d.fua_supported, o.fua_supported);
     if bus_rank(o.bus) < bus_rank(d.bus) {
         d.bus = o.bus;
@@ -181,9 +188,7 @@ pub(super) fn weaken(ev: &mut Evidence, other: Option<Evidence>) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
 mod tests {
-    use store_io_core::class::DurabilityClass;
-    use store_io_core::decide::{Trust, decide};
-    use store_io_core::evidence::{Bus, FsKind, PlatformKind};
+    use store_io_core::evidence::{Bus, OsCacheMode};
 
     use super::*;
 
@@ -215,18 +220,20 @@ mod tests {
                             ev.fs.cow = Tri::No;
                             let d = &mut ev.device;
                             d.bus = Bus::Nvme;
-                            d.model = Some("one".to_owned());
                             d.cache_present = present;
                             d.cache_enabled = enabled;
                             d.backup_failed = failed;
                             d.os_flush_supported = flush;
                             d.user_power_protection = dropped;
-                            d.os_cache_mode = match (dropped, flush) {
-                                (Tri::Yes, _) => OsCacheMode::WriteThrough,
-                                (_, Tri::Yes) => OsCacheMode::WriteBack,
-                                _ => OsCacheMode::Unknown,
-                            };
-                            out.push(ev);
+                            for mode in [
+                                OsCacheMode::WriteBack,
+                                OsCacheMode::WriteThrough,
+                                OsCacheMode::Unknown,
+                            ] {
+                                let mut ev = ev.clone();
+                                ev.device.os_cache_mode = mode;
+                                out.push(ev);
+                            }
                         }
                     }
                 }

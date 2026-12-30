@@ -687,8 +687,8 @@ mod tests {
             (c.result, c.buf.unwrap())
         };
         // As through a handle of a queue's own: what is there, less at the
-        // end, and the same past it.
-        for at in [0, 4096, 2 * 4096, 3 * 4096, 5 * 4096] {
+        // end, and the same past it and at an offset no device takes.
+        for at in [0, 4096, 2 * 4096, 3 * 4096, 5 * 4096, 1] {
             let (own, a) = read(&mut q, at);
             let (via, b) = read(&mut known, at);
             assert_eq!(own, via, "at {at}");

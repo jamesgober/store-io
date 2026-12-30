@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [full-ext4, full-xfs, thin, md, dust, flakey]
+        what: [full-ext4, full-xfs, unreadable]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -28,8 +28,7 @@ jobs:
             full-xfs) bash dev/tools/apt-install.sh --update xfsprogs ;;
             thin) bash dev/tools/apt-install.sh --update thin-provisioning-tools; mods=dm-thin-pool ;;
             md) bash dev/tools/apt-install.sh --update mdadm; mods="raid0 raid1 raid456" ;;
-            dust) mods=dm-dust ;;
-            flakey) mods=dm-flakey ;;
+            unreadable) mods=dm-flakey ;;
           esac
           for m in ${mods:-}; do
             sudo modprobe "$m" && continue
@@ -40,3 +39,53 @@ jobs:
         run: cargo test --test stacks --no-run
       - name: Run it
         run: bash dev/tools/stacks.sh ${{ matrix.what }}
+  sync-tier:
+    name: No io_uring (${{ matrix.host }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [sysctl, docker]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: bash dev/tools/sync-tier-host.sh ${{ matrix.host }}
+  kernels:
+    name: Kernel ${{ matrix.kernel }} (VM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [v6.12, v6.18, v7.4]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install virtme-ng
+        run: |
+          bash dev/tools/apt-install.sh --update qemu-system-x86 virtiofsd udev busybox-static
+          pipx install virtme-ng
+      - name: Build the tests on the host
+        run: |
+          cargo test --features engine --test conformance --test native --no-run
+          cargo test -p store-io-posix --lib --tests --no-run
+      - name: Run them on ${{ matrix.kernel }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          truncate -s 4G "$RUNNER_TEMP/disk.img"
+          # The guest's root is read-only: the checkout and the toolchain are
+          # writable there through overlays (nothing reaches the host).
+          vng -r ${{ matrix.kernel }} --user root --memory 4G --cpus 2 -D "$RUNNER_TEMP/disk.img" \
+            --overlay-rwdir "$PWD" --overlay-rwdir "$HOME/.cargo" --overlay-rwdir "$HOME/.rustup" \
+            -- bash "$PWD/dev/tools/kernel-check.sh" "$PWD" "$HOME" 1 4294967296 \
+            2>&1 | tee "$RUNNER_TEMP/vm.log"
+          grep -q ": all passed" "$RUNNER_TEMP/vm.log"

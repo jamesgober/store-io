@@ -856,6 +856,10 @@ fn test_the_io_tier_is_chosen_and_reported() {
     drop(ro);
     match Store::open_with(&path, at(LinuxTier::Uring)) {
         Ok(s) => {
+            assert!(
+                std::env::var_os("STORE_IO_EXPECT_NO_URING").is_none(),
+                "io_uring works where STORE_IO_EXPECT_NO_URING says it is refused"
+            );
             assert_eq!(s.report().io.interface, IoInterface::IoUring);
             assert_eq!(auto_io.interface, IoInterface::IoUring);
             assert!(auto_io.reason.starts_with("auto"), "{auto_io:?}");

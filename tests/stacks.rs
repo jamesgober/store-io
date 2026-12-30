@@ -167,6 +167,14 @@ fn stack_full() {
         files.replace("CURRENT", &vec![1; 8 << 20]).unwrap_err(),
     );
     assert_eq!(files.read("CURRENT").unwrap(), b"old");
+    assert!(s.poisoned().is_none(), "{:?}", s.poisoned());
+    write(&s, "pages", 63, 9).unwrap();
+
+    no_space("a probe", store_io::probe(dir()).unwrap_err());
+
+    // Closed, copied (a copy needs the store closed) and opened again, still
+    // full.
+    drop((log, slot, tree, capped, s));
     let copied = store_io::copy_store(
         at("store"),
         at("copy"),
@@ -174,11 +182,6 @@ fn stack_full() {
     );
     no_space("a copy", copied.unwrap_err());
     assert!(!at("copy").join(CONTAINER).exists());
-    assert!(s.poisoned().is_none(), "{:?}", s.poisoned());
-    write(&s, "pages", 63, 9).unwrap();
-
-    // Closed and opened again, still full.
-    drop((log, slot, tree, capped, s));
     let s = Store::open_with(at("store"), opts()).unwrap();
     for w in 0..4u64 {
         for i in (w * 16..w * 16 + 16).step_by(5) {
@@ -335,7 +338,7 @@ fn stack_marks() {
 }
 
 /// Sectors that cannot be read: named as they are asked for, everything
-/// beside them served, and good again once written.
+/// beside them served, and writes over them taken.
 #[test]
 #[ignore = "run by dev/tools/stacks.sh"]
 fn stack_unreadable() {
@@ -378,14 +381,23 @@ fn stack_unreadable() {
     assert!(slot.may_be_older());
     assert_eq!(slot.read().unwrap().unwrap(), b"the version before");
     assert!(s.poisoned().is_none(), "a read poisons nothing");
-    // Written, both are good again.
     write(&s, "pages", 5, 2).unwrap();
-    assert!(read(&s, "pages", 5).unwrap() == block(5, 2));
     slot.commit(b"the next").unwrap();
-    drop((slot, s));
+}
+
+/// The same store once its sectors read again: what was written over them.
+#[test]
+#[ignore = "run by dev/tools/stacks.sh"]
+fn stack_rewritten() {
     let s = Store::open_with(dir().join("store"), opts()).unwrap();
     let slot = s.slot("slot").unwrap();
     assert!(!slot.may_be_older());
     assert_eq!(slot.read().unwrap().unwrap(), b"the next");
-    assert!(read(&s, "pages", 5).unwrap() == block(5, 2));
+    for i in 0..16 {
+        let round = if i == 5 { 2 } else { 0 };
+        assert!(
+            read(&s, "pages", i).unwrap() == block(i, round),
+            "block {i}"
+        );
+    }
 }

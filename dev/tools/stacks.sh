@@ -4,7 +4,7 @@
 # that is not thrown away afterwards: it makes and removes md arrays and
 # device-mapper targets by name.
 #
-# Usage: bash dev/tools/stacks.sh <full-ext4|full-xfs|thin|md|dust|flakey>...
+# Usage: bash dev/tools/stacks.sh <full-ext4|full-xfs|thin|md|unreadable|flakey>...
 #        (as a user who may use sudo; the tests are built before)
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "for a CI runner only"; exit 2; }
@@ -35,7 +35,7 @@ mounted() { # <fs> <device> [mkfs options]
 }
 gone() {
   mountpoint -q "$mnt" && { sudo umount "$mnt" || sudo umount -l "$mnt"; }
-  for t in sio-user sio-hog sio-snap sio-thin sio-pool sio-meta sio-data sio-dust sio-flakey; do
+  for t in sio-user sio-hog sio-snap sio-thin sio-pool sio-meta sio-data sio-flakey; do
     if sudo dmsetup info "$t" > /dev/null 2>&1; then sudo dmsetup remove --retry "$t"; fi
   done
   for d in "${loops[@]}"; do sudo losetup -d "$d"; done
@@ -147,16 +147,18 @@ md() {
   array "raid5, partial parity log" "-ParityWriteHole" --level=5 --consistency-policy=ppl
 }
 
-# Sectors that cannot be read until they are written (dm-dust).
-dust() {
+# Two blocks that cannot be read, though writes over them succeed
+# (dm-flakey's error_reads on those blocks alone), then read again.
+unreadable() {
   say "unreadable sectors"
   loop disk 512M
-  local sectors at mark
+  local sectors at bad table next mark
   sectors=$(sudo blockdev --getsz "$dev")
-  echo "0 $sectors dust $dev 0 4096" | sudo dmsetup create sio-dust
-  mounted ext4 /dev/mapper/sio-dust
+  echo "0 $sectors linear $dev 0" | sudo dmsetup create sio-flakey
+  mounted ext4 /dev/mapper/sio-flakey
   phase stack_marks
   sudo umount "$mnt"
+  bad=()
   for mark in SIO-UNREADABLE-PAGE-HERE SIO-UNREADABLE-SLOT-HERE; do
     at=$(sudo python3 - "$dev" "$mark" << 'EOF'
 import sys
@@ -164,19 +166,30 @@ found, at = [], 0
 with open(sys.argv[1], "rb") as disk:
     while block := disk.read(4096):
         if sys.argv[2].encode() in block:
-            found.append(at)
+            found.append(at * 8)
         at += 1
 if len(found) != 1:
-    sys.exit(f"{sys.argv[2]} is in blocks {found}")
+    sys.exit(f"{sys.argv[2]} is in the blocks at {found}")
 print(found[0])
 EOF
     )
-    sudo dmsetup message sio-dust 0 addbadblock "$at"
+    bad+=("$at")
   done
-  sudo dmsetup message sio-dust 0 enable
-  sudo dmsetup status sio-dust
-  sudo mount /dev/mapper/sio-dust "$mnt"
+  table= next=0
+  for at in $(printf '%s\n' "${bad[@]}" | sort -n); do
+    [ "$at" = "$next" ] || table+="$next $((at - next)) linear $dev $next"$'\n'
+    table+="$at 8 flakey $dev $at 0 3600 1 error_reads"$'\n'
+    next=$((at + 8))
+  done
+  table+="$next $((sectors - next)) linear $dev $next"
+  swap_table sio-flakey "$table"
+  sudo dmsetup table sio-flakey
+  sudo mount /dev/mapper/sio-flakey "$mnt"
   phase stack_unreadable
+  sudo umount "$mnt"
+  swap_table sio-flakey "0 $sectors linear $dev 0"
+  sudo mount /dev/mapper/sio-flakey "$mnt"
+  phase stack_rewritten
   gone
 }
 
@@ -206,7 +219,7 @@ for what in "$@"; do
   case $what in
     full-ext4) full ext4 ;;
     full-xfs) full xfs ;;
-    thin | md | dust | flakey) "$what" ;;
+    thin | md | unreadable | flakey) "$what" ;;
     *) echo "no such stack: $what"; exit 2 ;;
   esac
   echo "stack $what: passed"

@@ -1,0 +1,73 @@
+name: Try
+on:
+  push:
+    branches: [try-volumes]
+permissions:
+  contents: read
+jobs:
+  volumes:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Both tools
+        shell: bash
+        run: |
+          cargo build --features cli --bin store-io --target-dir "$RUNNER_TEMP/new"
+          git worktree add "$RUNNER_TEMP/src" v0.9.1
+          cd "$RUNNER_TEMP/src" && cargo build --features cli --bin store-io --target-dir "$RUNNER_TEMP/old"
+      - name: Volumes on two disks
+        shell: pwsh
+        run: |
+          function Run-Diskpart($text) {
+            $at = Join-Path $env:RUNNER_TEMP 'dp.txt'
+            Set-Content -Path $at -Value $text
+            $out = diskpart /s $at
+            $out | Write-Host
+            if ($LASTEXITCODE) { Write-Host "diskpart: $LASTEXITCODE" }
+          }
+          $n = @{}
+          foreach ($d in 'a', 'b') {
+            $file = Join-Path $env:RUNNER_TEMP "$d.vhdx"
+            Run-Diskpart "create vdisk file=`"$file`" maximum=2048 type=expandable`nselect vdisk file=`"$file`"`nattach vdisk"
+            Start-Sleep 3
+            $n[$d] = (Get-DiskImage -ImagePath $file).Number
+          }
+          Write-Host "disks $($n['a']) $($n['b'])"
+          # Disk b alone: "turn off write-cache buffer flushing".
+          $dev = Get-CimInstance Win32_DiskDrive | Where-Object Index -eq $n['b']
+          Write-Host $dev.PNPDeviceID
+          $key = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($dev.PNPDeviceID)\Device Parameters\Disk"
+          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name UserWriteCacheSetting -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $key -Name CacheIsPowerProtected -Value 1 -PropertyType DWord -Force | Out-Null
+          pnputil /restart-device "$($dev.PNPDeviceID)"
+          Start-Sleep 5
+          foreach ($d in 'a', 'b') { $n[$d] = (Get-DiskImage -ImagePath (Join-Path $env:RUNNER_TEMP "$d.vhdx")).Number }
+          Write-Host "disks $($n['a']) $($n['b'])"
+          $a = $n['a']; $b = $n['b']
+          foreach ($d in $a, $b) { Run-Diskpart "select disk $d`nonline disk noerr`nattributes disk clear readonly noerr`nconvert gpt noerr`nconvert dynamic" }
+          Run-Diskpart "create volume simple size=200 disk=$a`nformat fs=ntfs quick`nassign letter=J"
+          Run-Diskpart "create volume simple size=200 disk=$b`nformat fs=ntfs quick`nassign letter=K"
+          Run-Diskpart "create volume stripe size=200 disk=$a,$b`nformat fs=ntfs quick`nassign letter=L"
+          Run-Diskpart "create volume simple size=200 disk=$a`nextend size=200 disk=$b`nformat fs=ntfs quick`nassign letter=M"
+          Run-Diskpart "create volume mirror size=200 disk=$a,$b`nformat fs=ntfs quick`nassign letter=O"
+          Run-Diskpart "list disk`nlist volume"
+          foreach ($v in 'J', 'K', 'L', 'M', 'O') {
+            if (-not (Test-Path "${v}:\")) { Write-Host "== $v missing"; continue }
+            New-Item -ItemType Directory "${v}:\t" | Out-Null
+            foreach ($t in 'old', 'new') {
+              Write-Host "== $v $t"
+              & (Join-Path $env:RUNNER_TEMP "$t\debug\store-io.exe") probe "${v}:\t" 2>&1 | Write-Host
+              Write-Host "exit $LASTEXITCODE"
+            }
+          }
+          exit 0

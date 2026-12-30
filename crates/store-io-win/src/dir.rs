@@ -480,6 +480,24 @@ mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::{ERROR_BAD_PATHNAME, ERROR_CANT_RESOLVE_FILENAME};
 
+    /// The file system `STORE_IO_TEST_FS` says the tests run on (`refs-2022`,
+    /// `refs-2025`, `exfat`); nothing on NTFS, where every test runs.
+    fn test_fs() -> String {
+        std::env::var("STORE_IO_TEST_FS").unwrap_or_default()
+    }
+
+    /// Whether the file system named is one of `on`, which cannot do what comes
+    /// next: says so, and why.
+    #[allow(clippy::print_stderr)]
+    fn skipped(on: &[&str], why: &str) -> bool {
+        let fs = test_fs();
+        let skip = on.contains(&fs.as_str());
+        if skip {
+            eprintln!("SKIPPED on {fs}: {why}");
+        }
+        skip
+    }
+
     /// A file of `dir` held delete-pending (a legacy delete, the name kept
     /// until the returned handle closes), and what each by-name operation
     /// of the directory makes of the name meanwhile.
@@ -511,6 +529,12 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_a_delete_pending_name_is_gone_and_a_refusal_stays_one() {
+        if skipped(
+            &["refs-2022"],
+            "a rename over a name being deleted is denied like any other",
+        ) {
+            return;
+        }
         use windows_sys::Win32::Foundation::ERROR_DELETE_PENDING;
         let base = std::env::temp_dir().join(format!("sio-win-pending-{}", std::process::id()));
         let _gone = std::fs::remove_dir_all(&base);
@@ -573,6 +597,9 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_a_directory_is_made_in_the_parent_that_was_opened() {
+        if skipped(&["exfat"], "no junctions") {
+            return;
+        }
         let base = std::env::temp_dir().join(format!("sio-win-parent-{}", std::process::id()));
         let _gone = std::fs::remove_dir_all(&base);
         let (one, two, link) = (base.join("one"), base.join("two"), base.join("link"));
@@ -698,6 +725,9 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_an_open_directory_made_a_junction_is_not_followed() {
+        if skipped(&["exfat"], "no junctions") {
+            return;
+        }
         let base = std::env::temp_dir().join(format!("sio-win-turned-{}", std::process::id()));
         let _gone = std::fs::remove_dir_all(&base);
         let (one, two, three) = (base.join("one"), base.join("two"), base.join("three"));
@@ -830,6 +860,12 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_a_reopen_or_a_directory_at_a_delete_pending_name_is_told_apart() {
+        if skipped(
+            &["refs-2022", "refs-2025", "exfat"],
+            "a file being deleted cannot be opened again through its handle",
+        ) {
+            return;
+        }
         use windows_sys::Win32::Foundation::{ERROR_DELETE_PENDING, GENERIC_READ};
         let base = std::env::temp_dir().join(format!("sio-win-pending2-{}", std::process::id()));
         let _gone = std::fs::remove_dir_all(&base);
@@ -881,6 +917,12 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_a_rename_over_a_name_a_posix_delete_holds_is_delete_pending() {
+        if skipped(
+            &["refs-2022", "exfat"],
+            "a deleted name stays until its last handle closes",
+        ) {
+            return;
+        }
         use windows_sys::Win32::Foundation::ERROR_DELETE_PENDING;
         let base = std::env::temp_dir().join(format!("sio-win-posixpend-{}", std::process::id()));
         let _gone = std::fs::remove_dir_all(&base);
@@ -925,6 +967,12 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_a_delete_through_a_handle_whose_file_is_deleted_finds_it_gone() {
+        if skipped(
+            &["refs-2022", "refs-2025", "exfat"],
+            "a second delete through another handle succeeds",
+        ) {
+            return;
+        }
         let base = std::env::temp_dir().join(format!("sio-win-deleted-{}", std::process::id()));
         let _gone = std::fs::remove_dir_all(&base);
         let dir = WinDir::open(&base, true).unwrap();
@@ -977,6 +1025,12 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_a_made_directory_is_removed_only_through_its_own_handle() {
+        if skipped(
+            &["refs-2022", "exfat"],
+            "a deleted name stays until its last handle closes",
+        ) {
+            return;
+        }
         let base = std::env::temp_dir().join(format!("sio-win-remove-{}", std::process::id()));
         let _gone = std::fs::remove_dir_all(&base);
         let (a, b) = (base.join("a"), base.join("b"));

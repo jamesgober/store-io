@@ -13,6 +13,8 @@ use store_io_buf::{BufPool, PoolConfig};
 use store_io_platform::{CompletionBuf, FileName, IoOp, Platform, Queue, QueueConfig};
 use store_io_win::{FlushMode, WinPlatform};
 
+mod volume;
+
 static ARMED: AtomicBool = AtomicBool::new(false);
 static COUNT: AtomicU64 = AtomicU64::new(0);
 
@@ -57,7 +59,10 @@ fn test_warm_data_flushes_allocate_nothing() {
     let f = p
         .create_file(&dir, &FileName::new("a.sio").unwrap())
         .unwrap();
-    assert_eq!(f.flush_mode(), FlushMode::DataSyncOnly);
+    // Only NTFS has the flush of the data alone; the others get the full one.
+    let ntfs = volume::test_fs().is_empty();
+    let mode = [FlushMode::Full, FlushMode::DataSyncOnly][usize::from(ntfs)];
+    assert_eq!(f.flush_mode(), mode);
     p.allocate(&f, 1 << 20).unwrap();
     let mut q = p.queue(QueueConfig::default().with_depth(4)).unwrap();
     let mut out = CompletionBuf::with_capacity(4);

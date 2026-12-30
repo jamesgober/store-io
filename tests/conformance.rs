@@ -75,6 +75,8 @@ fn test_the_io_uring_tier_conforms_on_shared_rings() {
     conforms_with(&p, "uring-shared", store_io_platform::Owner::Shared, true);
 }
 
+include!("include/volume.rs");
+
 /// The scratch base: `$STORE_IO_TEST_DIR`, else `$HOME` on Linux (`/tmp`
 /// may be tmpfs), else the temporary directory.
 fn scratch_base() -> PathBuf {
@@ -93,6 +95,12 @@ fn scratch_base() -> PathBuf {
 /// Linux and macOS `renameat`, Windows a POSIX-semantics rename (NTFS).
 #[test]
 fn test_the_native_backend_renames_across_directories() {
+    if skipped(
+        &["refs-2022", "exfat"],
+        "no rename over an open file (POSIX semantics)",
+    ) {
+        return;
+    }
     use store_io_platform::{FileName, Platform};
     let p = NativePlatform::new();
     let root = scratch_base().join(format!(".store-io-rename-across-{}", std::process::id()));

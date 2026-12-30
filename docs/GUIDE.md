@@ -321,7 +321,7 @@ let opts = StoreOptions::default()
 
 Use an override for development on virtual machines, CI runners and laptops, never for data you cannot lose.
 
-**Keep a store out of a synced folder.** A cloud program that keeps a folder in step with a server may take a file's content off the drive, put another machine's version in its place, or copy it while it is being written. On Windows store-io asks the system whether the store's folder is synced, and refuses to write there (`Unsafe`, reason `SyncedFolder`). A store that is there already opens read-only; `copy_store` takes it to another folder. Only programs that tell Windows are found, and on Linux and macOS nobody is asked: the report's line `sync program` says `none found` or `not known`.
+**Keep a store out of a synced folder.** A cloud program that keeps a folder in step with a server may take a file's content off the drive, put another machine's version in its place, or copy it while it is being written. On Windows store-io asks the system whether the store's folder is synced, and refuses to write there (`Unsafe`, reason `SyncedFolder`). A store that is there already opens read-only; `copy_store` takes it to another folder. Only programs that tell Windows are found, and on Linux and macOS nobody is asked: the report's line `sync program` says `none found` or `not known`. It is asked when a store is opened: a folder put under sync while a store is open is refused at the next open.
 
 Do not copy the container of an open store with other tools either. Such a copy can hold parts from different moments, and an open does not notice every such mix. Close the store first, or use `export`; `copy_store` copies a closed store (section 14).
 

@@ -478,6 +478,7 @@ fn plain_directory(h: Handle) -> RawResult<Handle> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Foundation::{ERROR_BAD_PATHNAME, ERROR_CANT_RESOLVE_FILENAME};
 
     /// A file of `dir` held delete-pending (a legacy delete, the name kept
     /// until the returned handle closes), and what each by-name operation
@@ -729,20 +730,30 @@ mod tests {
                 .collect()
         };
         assert_eq!(there(), ["theirs"], "{all}");
-        assert!(made.is_err() && found.is_err(), "{all}");
-        assert!(id.is_err() && below.is_err() && removed.is_err(), "{all}");
-        // What a caller is told: `Io` with this code.
-        let refused_by = ERROR_REPARSE_POINT_ENCOUNTERED;
-        let refused = Some(sys::win32(refused_by));
-        assert_eq!((made.err(), found.err()), (refused, refused), "{all}");
+        // What a caller is told: `Io` with one of these codes. NTFS refuses
+        // with the second, ReFS of Windows Server 2022 with the third.
+        let refused = |r: &RawResult<()>| {
+            [
+                ERROR_REPARSE_POINT_ENCOUNTERED,
+                ERROR_CANT_RESOLVE_FILENAME,
+                ERROR_BAD_PATHNAME,
+            ]
+            .map(|code| Err(sys::win32(code)))
+            .contains(r)
+        };
+        for r in [&made, &found, &id, &below, &removed] {
+            assert!(refused(r), "{all}");
+        }
         assert!(!listed.is_ok_and(|n| n.contains(&name("theirs"))));
         // Without the attribute that says so, by the check after the open.
         // What it made is not left there.
         let checked = |d: &WinDir, n, make| sys::opened_then_checked(d.handle(), n, make);
-        assert_eq!(checked(&dir, "other", true), Err(sys::win32(refused_by)));
+        let other = checked(&dir, "other", true);
+        assert!(refused(&other), "{other:?}");
         assert_eq!(there(), ["theirs"]);
         assert_eq!(checked(&from, "moved", false), Ok(()));
-        assert_eq!(renamed, Some(Err(sys::win32(refused_by))), "{all}");
+        let looked = sys::win32(ERROR_REPARSE_POINT_ENCOUNTERED);
+        assert_eq!(renamed, Some(Err(looked)), "{all}");
         drop((dir, from, moved));
         std::fs::remove_dir(&one).unwrap();
         std::fs::remove_dir_all(&base).unwrap();

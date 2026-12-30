@@ -436,7 +436,7 @@ where
             &inner.pool,
             &at,
             &next,
-            &inner.policy,
+            &inner.metadata_policy(),
             &inner.domain,
         )
         .map_err(WriteFate::fate_error)?

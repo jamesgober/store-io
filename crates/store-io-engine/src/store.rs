@@ -32,6 +32,7 @@ use crate::exec::{Lane, QueueSet, Ran, run};
 use crate::footing::Footing;
 use crate::frontier::AppendFrontier;
 use crate::gate::Gate;
+use crate::health::Rests;
 use crate::layout::{Layout, TABLE_OBJECT, VOLUME_OBJECT};
 use crate::slots::{NextSlot, PairAt, PairRead, Written, write_slot};
 use crate::space::Accounting;
@@ -540,6 +541,9 @@ pub(crate) struct Policy {
     /// only regions forcing data sync flush, D-102, and every region while
     /// the drive's health is not known: [`Inner::backing`]).
     pub(crate) flush: bool,
+    /// The marks a receipt given without a flush covers
+    /// ([`crate::health::Health::mark`]).
+    pub(crate) seen: u64,
 }
 
 pub use crate::report::{
@@ -994,10 +998,10 @@ pub(crate) fn durable_slot<P: Platform>(
     at: &PairAt,
     prev: &PairRead,
     next: &NextSlot<'_>,
-    policy: &Policy,
+    rests: &Rests<'_>,
     domain: &Domain,
 ) -> Result<PairRead, Error> {
-    let (written, _need) = durable_write::<P>(q, file, pool, at, next, policy, domain)?;
+    let (written, _need) = durable_write::<P>(q, file, pool, at, next, rests, domain)?;
     Ok(prev.after(written))
 }
 
@@ -1012,10 +1016,10 @@ pub(crate) fn durable_write<P: Platform>(
     pool: &BufPool,
     at: &PairAt,
     next: &NextSlot<'_>,
-    policy: &Policy,
+    rests: &Rests<'_>,
     domain: &Domain,
 ) -> Result<(Written, u64), Error> {
-    durable_write_fated::<P>(q, file, pool, at, next, policy, domain).map_err(WriteFate::fate_error)
+    durable_write_fated::<P>(q, file, pool, at, next, rests, domain).map_err(WriteFate::fate_error)
 }
 
 /// `e` as the error of a call whose bytes may be on the media, or whose
@@ -1028,11 +1032,11 @@ pub(crate) fn in_doubt(e: Error, first: Option<FirstCause>) -> Error {
         Error::Poisoned { first } => Some(first),
         _ => first,
     };
-    let (op, raw) = first.map_or((None, None), |f| (f.op, f.raw));
+    let (op, raw, reason) = first.map_or((None, None, None), |f| (f.op, f.raw, f.reason));
     Error::DurabilityUnknown {
         op: op.unwrap_or(Op::FlushData),
         raw,
-        ctx: ErrorContext::default(),
+        ctx: ErrorContext::default().with_reason(reason),
     }
 }
 
@@ -1075,7 +1079,7 @@ pub(crate) fn durable_write_fated<P: Platform>(
     pool: &BufPool,
     at: &PairAt,
     next: &NextSlot<'_>,
-    policy: &Policy,
+    rests: &Rests<'_>,
     domain: &Domain,
 ) -> Result<(Written, u64), WriteFate> {
     if let Some(first) = domain.poisoned() {
@@ -1084,12 +1088,12 @@ pub(crate) fn durable_write_fated<P: Platform>(
     // On a power-safe store the `dsync` write is the slot's flush: a
     // commit's marks the device's commits active (a background call's
     // marks nothing: `Domain::note_commit`).
-    let entry = if policy.dsync {
+    let entry = if rests.policy.dsync {
         domain.note_commit()
     } else {
         None
     };
-    let written = slot_write::<P>(q, file, pool, at, next, policy, domain).map_err(|e| {
+    let written = slot_write::<P>(q, file, pool, at, next, rests, domain).map_err(|e| {
         if matches!(e, Error::DurabilityUnknown { .. }) {
             WriteFate::Unknown(e)
         } else {
@@ -1099,7 +1103,12 @@ pub(crate) fn durable_write_fated<P: Platform>(
     // The power-safe slot write was the commit: auto-tuning's sample.
     domain.sample_since(entry);
     let mut need = 0;
-    if policy.flush {
+    // Asked now, not before the write: what was known then may have ended.
+    let flush = rests.needs_flush().map_err(|first| {
+        domain.poison(first.clone());
+        WriteFate::Unknown(Error::Poisoned { first })
+    })?;
+    if flush {
         need = domain.ticket();
         // Through this lane and the main handle: slot 0's. The slot is
         // written: whatever fails now leaves its fate unknown.
@@ -1121,10 +1130,10 @@ pub(crate) fn slot_write<P: Platform>(
     pool: &BufPool,
     at: &PairAt,
     next: &NextSlot<'_>,
-    policy: &Policy,
+    rests: &Rests<'_>,
     domain: &Domain,
 ) -> Result<Written, Error> {
-    write_slot(q, file, pool, at, next, policy.dsync, domain.pace()).inspect_err(|e| {
+    write_slot(q, file, pool, at, next, rests.policy.dsync, domain.pace()).inspect_err(|e| {
         if matches!(e, Error::DurabilityUnknown { .. }) {
             domain.poison(FirstCause::new(Some(Op::Write), None));
         }
@@ -1178,6 +1187,7 @@ pub(crate) fn policy_of(d: &ClassDecision) -> Policy {
         label: d.label,
         dsync: power_safe,
         flush: !power_safe,
+        seen: 0,
     }
 }
 

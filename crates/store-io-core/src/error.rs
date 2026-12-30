@@ -134,8 +134,16 @@ pub struct ErrorContext {
     pub region: Option<RegionId>,
     /// The byte range.
     pub range: Option<ByteRange>,
-    /// [`Self::file`]. Behind one pointer: an error stays small.
-    file: Option<Box<Box<str>>>,
+    /// What few errors have. Behind one pointer: an error stays small.
+    rare: Option<Box<Rare>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Rare {
+    /// [`ErrorContext::file`].
+    file: Option<Box<str>>,
+    /// [`ErrorContext::reason`].
+    reason: Option<Reason>,
 }
 
 impl ErrorContext {
@@ -145,7 +153,7 @@ impl ErrorContext {
         Self {
             region,
             range,
-            file: None,
+            rare: None,
         }
     }
 
@@ -153,13 +161,31 @@ impl ErrorContext {
     /// named: what an unfinished replace left under its other name.
     #[must_use]
     pub fn file(&self) -> Option<&str> {
-        self.file.as_deref().map(|name| &**name)
+        self.rare.as_ref()?.file.as_deref()
     }
 
     /// This context with [`Self::file`] set.
     #[must_use]
     pub fn with_file(mut self, name: &str) -> Self {
-        self.file = Some(Box::new(name.into()));
+        self.rare.get_or_insert_default().file = Some(name.into());
+        self
+    }
+
+    /// What the drive itself reported, where that is why a change's fate is
+    /// unknown and no operation failed: [`Reason::BackupFailed`], as
+    /// [`FirstCause::reason`].
+    #[must_use]
+    pub fn reason(&self) -> Option<Reason> {
+        self.rare.as_ref()?.reason
+    }
+
+    /// This context with [`Self::reason`] set.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_reason(mut self, reason: Option<Reason>) -> Self {
+        if reason.is_some() || self.rare.is_some() {
+            self.rare.get_or_insert_default().reason = reason;
+        }
         self
     }
 }
@@ -669,6 +695,12 @@ impl fmt::Display for Error {
                 f,
                 "partly applied: the first {done} changes made and durable, then not written ({cause}); the rest untouched, this call poisoned nothing"
             ),
+            Self::DurabilityUnknown { ctx, .. } if ctx.reason() == Some(Reason::BackupFailed) => {
+                write!(
+                    f,
+                    "the drive reports that its power-loss backup has failed, found after a change was written{ctx}; durability unknown: a power cut may undo it; nothing more is written; reading still works; copy or export the store to another drive before any power cut"
+                )
+            }
             Self::DurabilityUnknown { op, raw, ctx } => {
                 write!(f, "{op} failed after submission{ctx}")?;
                 if let Some(r) = raw {

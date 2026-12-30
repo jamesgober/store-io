@@ -186,7 +186,7 @@ where
                         volume_pair,
                         container_len,
                         read_only,
-                        &policy,
+                        &crate::health::Rests::on(policy),
                         opts.append_window,
                         &mut || {
                             let cfg = QueueConfig::default()

@@ -191,6 +191,9 @@ pub struct WriteTicket {
     pub(crate) end: u64,
     /// The first flush issued after the write completed.
     pub(crate) need: u64,
+    /// 0 for a write durable by the drive alone, else its place among those
+    /// that were not known to be (`Health::mark`).
+    pub(crate) mark: u64,
     /// The open store that issued it.
     pub(crate) epoch: u64,
     /// The write is to an append region (receipts built from the ticket
@@ -246,6 +249,9 @@ pub struct DurableReceipt {
     /// The flush the barrier waited for (`u64::MAX` when every completed
     /// write is durable at completion; 0 when no barrier ran).
     pub(crate) need: u64,
+    /// With `need` `u64::MAX`: the tickets not known to be durable at
+    /// completion that this covers all the same (`Health::mark`).
+    pub(crate) mark: u64,
     /// `through` is a contiguous durable prefix of an append region.
     pub(crate) prefix: bool,
     /// A data flush issued after the covered writes completed succeeded.
@@ -313,9 +319,10 @@ impl DurableReceipt {
     /// store (writes durable at completion, no flush needed) for a region
     /// forcing data sync. False means none is guaranteed, not that none
     /// happened. Such a receipt covers ([`Self::covers`]) the tickets of
-    /// writes completed before its flush, not later ones (an unforced
+    /// writes completed before its flush, not later ones. An unforced
     /// power-safe receipt covers every write of its region, generation and
-    /// open).
+    /// open, later ones too, that completed while the drive's health was
+    /// known to be good; of the others only those before the receipt.
     #[must_use]
     pub fn data_synced(&self) -> bool {
         self.synced
@@ -328,8 +335,9 @@ impl DurableReceipt {
     }
 
     /// Whether this receipt proves the ticket's write durable: the write
-    /// completed before the receipt's flush was issued, or (append regions)
-    /// it lies inside the durable prefix. Tickets and receipts from different
+    /// completed before the receipt's flush was issued, or was durable at
+    /// completion as the receipt's own ([`Self::data_synced`]), or (append
+    /// regions) it lies inside the durable prefix. Tickets and receipts from different
     /// opens of a store never match: a reopened store vouches only for its
     /// own writes.
     #[must_use]
@@ -338,7 +346,17 @@ impl DurableReceipt {
             && self.volume == t.volume
             && self.region == t.region
             && self.generation == t.generation
-            && (t.need <= self.need || (self.prefix && t.end <= self.through))
+            && (self.backs(t) || (self.prefix && t.end <= self.through))
+    }
+
+    /// Whether what backs the receipt backs `t` too: the drive alone, or its
+    /// flush.
+    fn backs(&self, t: &WriteTicket) -> bool {
+        if self.need == u64::MAX {
+            t.mark <= self.mark
+        } else {
+            t.need <= self.need
+        }
     }
 }
 

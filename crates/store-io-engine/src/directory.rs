@@ -689,7 +689,7 @@ impl<P: Platform> Directory<P> {
         let known = match self.health.get() {
             None => known,
             // Every change ends with flushes, whatever its class.
-            Some(h) => match h.now(Vec::new) {
+            Some(h) => match h.now(Vec::new, true) {
                 Some(p) => Some((p.class, p.label)),
                 None => return Err(self.stop_for_backup()),
             },

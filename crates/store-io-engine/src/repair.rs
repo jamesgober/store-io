@@ -211,7 +211,8 @@ where
                 &payload,
                 meta_seq,
                 inner.owner_generation,
-            )?;
+            )
+            .inspect_err(|_| self.wake_frontiers())?;
         }
         // Committed: memory follows. Exactly what the open added for the
         // entry is taken away; free space is the complement again.
@@ -355,7 +356,8 @@ where
                     &mut meta,
                     p,
                     inner.owner_generation,
-                )?;
+                )
+                .inspect_err(|_| self.wake_frontiers())?;
             }
             // Confirmed: the extra extents counted for it are free (a
             // growth beyond capacity that never committed), free space is

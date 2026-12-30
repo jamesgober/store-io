@@ -894,6 +894,11 @@ where
             start,
             end,
             need: self.inner.domain.ticket(),
+            mark: self
+                .inner
+                .health
+                .as_ref()
+                .map_or(0, crate::health::Health::mark),
             epoch: self.inner.epoch,
             append: r.kind == RegionKind::Append,
         }
@@ -922,6 +927,7 @@ where
             // durable or not on its own.
             untorn: false,
             need: by.need,
+            mark: by.policy.seen,
             prefix,
             synced: by.synced,
             epoch: self.inner.epoch,
@@ -948,6 +954,7 @@ where
             // As in `receipt`: never untorn.
             untorn: false,
             need,
+            mark: policy.seen,
             prefix: false,
             // A real flush number: not the power-safe "durable at
             // completion" mark, nor 0 (no barrier yet).

@@ -2,6 +2,9 @@
 //! (DUR-04): what receipts say, what stops, and what a power cut leaves.
 #![allow(missing_docs, clippy::unwrap_used)]
 
+#[allow(unused_results)]
+mod format2_util;
+
 use std::path::Path;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -77,6 +80,17 @@ fn stopped<T: std::fmt::Debug>(r: Result<T, Error>) {
         }
         other => panic!("not stopped for the backup: {other:?}"),
     }
+}
+
+#[track_caller]
+fn in_doubt_for_the_backup(e: &Error) {
+    match e {
+        Error::DurabilityUnknown { ctx, .. } => {
+            assert_eq!(ctx.reason(), Some(Reason::BackupFailed), "{e:?}");
+        }
+        other => panic!("not in doubt: {other:?}"),
+    }
+    assert!(e.to_string().contains("backup has failed"), "{e}");
 }
 
 type Said = Result<(DurabilityClass, ReceiptLabel), Error>;
@@ -336,13 +350,20 @@ fn test_a_failed_backup_stops_every_way() {
         // The way that meets it first: its write is made, and not durable.
         let (name, first) = way(&s, i, 9);
         match first {
+            // A submitter does not block: it flushes, and the look it
+            // started finds the failure.
+            Ok((class, _)) => {
+                assert_eq!((name, class), ("submitter", DurabilityClass::FlushRequired));
+                assert_eq!(s.health().state, HealthState::BackupFailed);
+            }
             // (A shadow commit's pages meet it first: its root is not
             // written.)
             Err(Error::Poisoned { first }) => {
                 assert_eq!(first.reason, Some(Reason::BackupFailed), "{name}");
             }
-            Err(Error::DurabilityUnknown { .. }) => {
+            Err(e @ Error::DurabilityUnknown { .. }) => {
                 assert!(matches!(name, "slot" | "shadow"), "{name}");
+                in_doubt_for_the_backup(&e);
             }
             other => panic!("{name}: {other:?}"),
         }
@@ -391,7 +412,7 @@ fn test_a_commit_written_when_the_failure_is_met_is_in_doubt() {
             s.slot("slot").unwrap().commit(b"new")
         };
         p.with_world(|w| w.set_submit_probe(None));
-        assert!(matches!(r, Err(Error::DurabilityUnknown { .. })), "{r:?}");
+        in_doubt_for_the_backup(&r.unwrap_err());
         stopped(s.append_region("log").unwrap().append(&[2; B]));
     }
 }
@@ -413,7 +434,7 @@ fn test_asking_finds_the_failure_and_stops_the_store() {
 
 /// A look that no write waited for finds the failure, and the next to write
 /// is the store itself, for a new region: refused, and the region is not
-/// there, now or in the file.
+/// there, now or in the file; or in doubt, and not there now.
 #[test]
 fn test_a_failed_backup_stops_the_stores_own_writes() {
     let p = sim();
@@ -429,14 +450,21 @@ fn test_a_failed_backup_stops_the_stores_own_writes() {
     for n in 0..100 {
         let name = format!("r{n}");
         let made = s.provision_append_region(&name, B as u64);
-        if made.is_err() {
-            stopped(made);
+        if let Err(e) = made {
+            // The answer may come while one of the region's blocks is on
+            // its way: then the region may be in the file after all.
+            let refused = matches!(e, Error::Poisoned { .. });
+            if refused {
+                stopped(Err::<(), _>(e));
+            } else {
+                in_doubt_for_the_backup(&e);
+            }
             stopped(wal.append(&[2; B]));
             assert!(s.append_region(&name).is_err());
             drop((wal, s));
             let s = Store::open_readonly(p, Path::new("/s"), StoreOptions::default()).unwrap();
             assert!(s.append_region("log").is_ok());
-            assert!(s.append_region(&name).is_err());
+            assert!(!refused || s.append_region(&name).is_err());
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -482,6 +510,9 @@ fn test_an_allowed_drive_goes_on_and_says_so() {
         ),
     ] {
         let s = full(&p, trust);
+        let pages = s.page_region("pages").unwrap();
+        let old = pages.write_durable(pages.pos(0).unwrap(), &[1; B]).unwrap();
+        power_safe(&old);
         fail_backup(&p);
         pass(&p, STALE);
         let before = flushes(&p);
@@ -491,6 +522,10 @@ fn test_an_allowed_drive_goes_on_and_says_so() {
         assert!(flushes(&p) >= before + WAYS as u64);
         assert_eq!(s.health().state, HealthState::BackupFailed);
         assert!(s.poisoned().is_none());
+        // Nor does an older receipt speak for what the drive takes now.
+        let t = pages.write(pages.pos(0).unwrap(), &[4; B]).unwrap();
+        assert!(!old.covers(&t));
+        assert!(pages.sync_through(&t).unwrap().covers(&t));
     }
     // Nobody's word makes a flush reach a drive the system sends none.
     let p = sim();
@@ -748,4 +783,251 @@ fn test_a_directory_goes_the_same_way() {
     stopped(d.sync());
     assert_eq!(d.read("a").unwrap(), b"3");
     assert_eq!(d.health().state, HealthState::BackupFailed);
+}
+
+/// What a store writes of its own accord, each on a store made for it: its
+/// name, what is done before the health is lost, the write, and whether an
+/// open finds it.
+type Own = (&'static str, fn(&S) -> bool, fn(&S));
+
+const LOG: u64 = 1 << 20;
+
+const OWN: [Own; 5] = [
+    (
+        "recycle",
+        |s| s.append_region("log").unwrap().generation().get() == 2,
+        |s| drop(s.append_region("log").unwrap().recycle().unwrap()),
+    ),
+    (
+        "release",
+        |s| s.append_region("log").is_err(),
+        |s| s.append_region("log").unwrap().release().unwrap(),
+    ),
+    (
+        "growth",
+        |s| s.append_region("log").unwrap().capacity() == 2 * LOG,
+        |s| {
+            let _size = s.append_region("log").unwrap().grow(2 * LOG).unwrap();
+        },
+    ),
+    (
+        "accept_older",
+        |s| !s.page_region("pages").unwrap().may_be_older(),
+        |s| s.page_region("pages").unwrap().accept_older().unwrap(),
+    ),
+    (
+        "accept_rollback",
+        |s| s.shadow_region("tree").unwrap().rollback().is_none(),
+        |s| {
+            let _version = s.shadow_region("tree").unwrap().accept_rollback().unwrap();
+        },
+    ),
+];
+
+/// Tears the one block that `change` writes.
+fn tear_what_changes(p: &SimPlatform, s: &S, change: impl FnOnce(&S)) {
+    let media = || format2_util::media_in(p, "/s");
+    let before = media();
+    change(s);
+    let after = media();
+    let changed: Vec<usize> = (0..before.len())
+        .step_by(B)
+        .filter(|&i| before[i..i + B] != after[i..i + B])
+        .collect();
+    assert_eq!(changed.len(), 1, "one header");
+    let mut block = after[changed[0]..changed[0] + B].to_vec();
+    block[100] ^= 1;
+    format2_util::put_in(p, "/s", changed[0] as u64, &block);
+}
+
+/// A store with a page region and a shadow region that both rest on an
+/// older header, on a drive that keeps its cache by flushes alone from the
+/// next write on.
+fn older() -> (SimPlatform, S) {
+    let p = passing_flushes();
+    let s = full(&p, Trust::default());
+    let tree = |s: &S, root: &[u8]| {
+        let txn = s.shadow_region("tree").unwrap().begin().unwrap();
+        let _commit = txn.commit(root).unwrap();
+    };
+    tear_what_changes(&p, &s, |s| {
+        drop(s.page_region("pages").unwrap().recycle().unwrap());
+    });
+    tree(&s, b"one");
+    tear_what_changes(&p, &s, |s| tree(s, b"two"));
+    drop(s);
+    let s = Store::open(p.clone(), Path::new("/s"), StoreOptions::default()).unwrap();
+    p.with_world(|w| w.drive_health(0).reports_cache = true);
+    fail_backup(&p);
+    unreadable(&p, Some(5));
+    (p, s)
+}
+
+/// Headers and table pages go the way of the data: once the health is not
+/// known they are flushed, whichever call writes them.
+#[test]
+fn test_the_stores_own_writes_are_flushed_once_the_health_is_unknown() {
+    // Before the call, or while its first write is on its way.
+    for late in [false, true] {
+        for (name, there, write) in OWN {
+            let (p, s) = older();
+            assert!(!there(&s), "{name}: there before");
+            if late {
+                let world = p.clone();
+                p.with_world(|w| {
+                    w.set_submit_probe(Some(Arc::new(move || pass(&world, STALE))));
+                });
+            } else {
+                pass(&p, STALE);
+            }
+            write(&s);
+            p.with_world(|w| {
+                w.set_submit_probe(None);
+                w.cut_power();
+            });
+            drop(s);
+            p.with_world(|w| w.crash(&CrashMode::LoseAll));
+            let s = Store::open_readonly(p, Path::new("/s"), StoreOptions::default()).unwrap();
+            assert!(there(&s), "{name}, late {late}: done, and lost");
+        }
+    }
+}
+
+/// Format 1 writes its headers another way.
+#[test]
+fn test_a_recycle_in_format_1_is_flushed_too() {
+    let p = passing_flushes();
+    let opts = StoreOptions::default().with_container_format(1);
+    let s = Store::create(p.clone(), Path::new("/s"), opts).unwrap();
+    let wal = s.provision_append_region("log", B as u64).unwrap();
+    p.with_world(|w| w.drive_health(0).reports_cache = true);
+    fail_backup(&p);
+    unreadable(&p, Some(5));
+    pass(&p, STALE);
+    let generation = wal.recycle().unwrap().generation();
+    p.with_world(|w| w.cut_power());
+    drop((wal, s));
+    p.with_world(|w| w.crash(&CrashMode::LoseAll));
+    let s = Store::open_readonly(p, Path::new("/s"), StoreOptions::default()).unwrap();
+    assert_eq!(s.append_region("log").unwrap().generation(), generation);
+}
+
+/// The failure is found while a header is on its way: the call says that
+/// the change is in doubt, and why.
+#[test]
+fn test_a_header_written_when_the_failure_is_met_is_in_doubt() {
+    let p = sim();
+    let s = create(&p, Trust::default());
+    let wal = log(&s);
+    fail_backup(&p);
+    let (other, asked) = (s.clone(), std::sync::Once::new());
+    p.with_world(|w| {
+        w.set_submit_probe(Some(Arc::new(move || {
+            asked.call_once(|| {
+                assert_eq!(other.health().state, HealthState::BackupFailed);
+            });
+        })));
+    });
+    let r = wal.recycle();
+    p.with_world(|w| w.set_submit_probe(None));
+    in_doubt_for_the_backup(&r.unwrap_err());
+}
+
+/// A receipt given without a flush speaks for the writes that the drive kept
+/// by itself, never for one made once that was no longer known.
+#[test]
+fn test_an_old_receipt_covers_no_write_made_while_the_health_is_unknown() {
+    let p = sim();
+    let s = full(&p, Trust::default());
+    let pages = s.page_region("pages").unwrap();
+    let at = |n: u64| pages.pos(n * B as u64).unwrap();
+    let plain = |n| pages.write(at(n), &[n as u8; B]).unwrap();
+    let old = pages.write_durable(at(0), &[1; B]).unwrap();
+    power_safe(&old);
+    let kept = plain(1);
+    assert!(old.covers(&kept));
+    unreadable(&p, Some(5));
+    pass(&p, STALE);
+    let mut sub = s.submitter(SubmitterConfig::default()).unwrap();
+    let buf = sub.take_buf(B).unwrap();
+    sub.write(&pages, at(2), buf, WriteMode::Plain, 1).unwrap();
+    let submitted = match sub.wait(1).unwrap().next().unwrap().outcome.unwrap() {
+        Done::Written(w) => w.ticket,
+        other => panic!("{other:?}"),
+    };
+    let doubtful = plain(3);
+    assert!(old.covers(&kept));
+    for t in [&submitted, &doubtful] {
+        assert!(!old.covers(t), "{t:?}");
+    }
+    let flush = pages.sync_through(&doubtful).unwrap();
+    flushed(&flush);
+    for t in [&kept, &submitted, &doubtful] {
+        assert!(flush.covers(t), "{t:?}");
+    }
+    let last = plain(4);
+    assert!(!old.covers(&last) && !flush.covers(&last));
+    // The drive says again that it keeps all it has.
+    unreadable(&p, None);
+    assert_eq!(s.health().state, HealthState::Good);
+    let new = pages.write_durable(at(5), &[5; B]).unwrap();
+    power_safe(&new);
+    for t in [&kept, &submitted, &doubtful, &last] {
+        assert!(new.covers(t), "{t:?}");
+    }
+    assert!(!old.covers(&last));
+    assert!(old.covers(&plain(6)));
+}
+
+/// Looks that hang from here on, until what is returned is dropped.
+fn hang(p: &SimPlatform) -> std::sync::mpsc::Sender<()> {
+    let (hold, held) = channel::<()>();
+    let held = Mutex::new(held);
+    p.with_world(|w| {
+        w.set_look_probe(Some(Arc::new(move || {
+            let _dropped = held.lock().unwrap().recv();
+        })));
+    });
+    hold
+}
+
+/// A drive that has just said nothing and then hangs holds up no write.
+#[test]
+fn test_no_write_waits_for_a_drive_that_said_nothing() {
+    let p = sim();
+    let s = create(&p, Trust::default());
+    let wal = log(&s);
+    unreadable(&p, Some(5));
+    pass(&p, STALE);
+    flushed(&wal.append_durable(&[1; B]).unwrap().1);
+    pass(&p, 1_000);
+    let hold = hang(&p);
+    flushed(&wal.append_durable(&[2; B]).unwrap().1);
+    drop(hold);
+}
+
+/// A submitter's calls do not block, whatever the drive does.
+#[test]
+fn test_a_submitter_waits_for_no_look() {
+    let p = sim();
+    let s = full(&p, Trust::default());
+    let hold = hang(&p);
+    pass(&p, STALE);
+    assert_eq!(
+        way(&s, WAYS - 1, 1).1.unwrap().0,
+        DurabilityClass::FlushRequired
+    );
+    let pages = s.page_region("pages").unwrap();
+    let t = pages.write(pages.pos(0).unwrap(), &[7; B]).unwrap();
+    let mut sub = s.submitter(SubmitterConfig::default()).unwrap();
+    sub.barrier(&t, 1).unwrap();
+    sub.barrier_all(2).unwrap();
+    for _ in 0..2 {
+        match sub.wait(1).unwrap().next().unwrap().outcome.unwrap() {
+            Done::Synced(r) => flushed(&r),
+            Done::Flushed => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    drop(hold);
 }

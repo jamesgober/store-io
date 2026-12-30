@@ -98,7 +98,8 @@ where
     /// [`Rejected`] (no buffer): `NotWritten(ForeignPosition)` for a ticket
     /// of another store or open, `NotWritten(StaleGeneration | NotReady)` for
     /// a region since recycled or released, `NotWritten(QueueFull |
-    /// ReadOnly)`.
+    /// ReadOnly)`, and `Poisoned` once the drive has reported that its
+    /// power-loss backup failed.
     pub fn barrier(&mut self, ticket: &WriteTicket, tag: u64) -> Result<(), Rejected> {
         let c = ErrorContext::new(Some(ticket.region), None);
         let refuse = |cause| Rejected {
@@ -128,7 +129,7 @@ where
         };
         let policy = self
             .store
-            .backing()
+            .backing_at_once()
             .map_err(|error| Rejected { error, buf: None })?;
         let receipt = self.store.receipt_for(ticket, 0, &policy);
         let flush = policy.flush || forced;
@@ -142,7 +143,9 @@ where
     ///
     /// # Errors
     ///
-    /// [`Rejected`] (no buffer): `NotWritten(QueueFull | ReadOnly)`.
+    /// [`Rejected`] (no buffer): `NotWritten(QueueFull | ReadOnly)`, and
+    /// `Poisoned` once the drive has reported that its power-loss backup
+    /// failed.
     pub fn barrier_all(&mut self, tag: u64) -> Result<(), Rejected> {
         if self.store.inner.read_only {
             // Nothing to flush, and a read-only handle cannot flush.
@@ -157,7 +160,7 @@ where
         // or the drive's health is not known.
         let policy = self
             .store
-            .backing()
+            .backing_at_once()
             .map_err(|error| Rejected { error, buf: None })?;
         let flush = policy.flush
             || inner

@@ -94,7 +94,7 @@ where
             &at,
             &header,
             &next,
-            &inner.policy,
+            &inner.metadata_policy(),
             &inner.domain,
         )
         .inspect_err(|_| self.wake_frontiers())?;

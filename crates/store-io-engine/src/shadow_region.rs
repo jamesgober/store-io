@@ -616,7 +616,11 @@ where
 fn spanned(e: Error, span: ErrorContext) -> Error {
     match e {
         Error::NotWritten { cause, .. } => Error::NotWritten { cause, ctx: span },
-        Error::DurabilityUnknown { op, raw, .. } => Error::DurabilityUnknown { op, raw, ctx: span },
+        Error::DurabilityUnknown { op, raw, ctx } => Error::DurabilityUnknown {
+            op,
+            raw,
+            ctx: span.with_reason(ctx.reason()),
+        },
         Error::NoSpace { tag, .. } => Error::NoSpace { tag, ctx: span },
         Error::Corruption { kind, .. } => Error::Corruption { kind, ctx: span },
         Error::Io { op, raw, .. } => Error::Io { op, raw, ctx: span },

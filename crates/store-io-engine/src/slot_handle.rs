@@ -10,6 +10,7 @@ use store_io_format::slot::HEADER_LEN;
 use store_io_platform::Platform;
 
 use crate::health::Backed;
+use crate::health::Rests;
 use crate::io::ctx;
 use crate::receipt::DurableReceipt;
 use crate::slots::{PairAt, PairRead, plan_next};
@@ -168,24 +169,27 @@ where
             &at,
             &header,
             &next,
-            &policy,
+            &Rests::on(policy),
             &s.inner.domain,
-        )
-        .and_then(|written| {
-            // What it rests on is asked once it is written; the object may
-            // be on the media, whatever fails from here.
-            let by = s
-                .slot_backing(flushed.then_some(0))
-                .map_err(|e| in_doubt(e, None))?;
-            Ok((written, by))
-        })
-        .inspect_err(|e| {
-            if matches!(e, Error::DurabilityUnknown { .. }) {
-                // The new object may be the one the next open finds.
-                self.state.footing.set_doubt(true);
-            }
-            s.wake_frontiers();
-        })?;
+        );
+        // Given back before a look at the drive's health may be waited for.
+        drop(lane);
+        let written = written
+            .and_then(|written| {
+                // What it rests on is asked once it is written; the object may
+                // be on the media, whatever fails from here.
+                let by = s
+                    .slot_backing(flushed.then_some(0))
+                    .map_err(|e| in_doubt(e, None))?;
+                Ok((written, by))
+            })
+            .inspect_err(|e| {
+                if matches!(e, Error::DurabilityUnknown { .. }) {
+                    // The new object may be the one the next open finds.
+                    self.state.footing.set_doubt(true);
+                }
+                s.wake_frontiers();
+            })?;
         let (written, by) = written;
         *header = written;
         // The commit took the place of the copy in doubt.

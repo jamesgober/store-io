@@ -541,7 +541,7 @@ impl Table {
         // on a flush-required store, for a region forcing data sync (D-102),
         // or while the drive's health is not known.
         let backing = match (live.durable, &outcome) {
-            (true, Ok(Done::Written(_))) => Some(store.backing().map(|p| {
+            (true, Ok(Done::Written(_))) => Some(store.backing_at_once().map(|p| {
                 let forced = live.pass.as_ref().is_some_and(|p| p.get().forced());
                 (p, p.flush || forced)
             })),

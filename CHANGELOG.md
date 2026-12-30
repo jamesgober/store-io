@@ -45,9 +45,11 @@
 - **A store stops writing when the drive's power-loss backup fails while it
   is open.** This is about stores classed `PowerSafe`. Durable writes have
   the drive's health read again, at most every ten seconds, and do not wait
-  for it; only the first after a minute without a good answer does. When the backup has
-  failed, writes fail with an error that names the reason `BackupFailed`,
-  and reads go on; with an attestation, or with refused drives allowed, the
+  for it; only the first after a pause of a minute does, and none of a
+  `Submitter`'s. When the backup has failed, writes fail with an error that
+  names the reason `BackupFailed` (`FirstCause::reason`, or the new
+  `ErrorContext::reason()` where a commit was already written), and reads
+  go on; with an attestation, or with refused drives allowed, the
   store goes on writing, with flushes. When the health cannot be read for a
   minute, writes are flushed and receipts say `FlushRequired` until it can.
   A process that opens a store as root on Linux and then gives up

@@ -190,6 +190,7 @@ fn store_io::Each::iter(self: &Self) -> store_io::EachIter<'_, T>
 fn store_io::Each::succeeded(self: &Self) -> usize
 fn store_io::Each::total(self: &Self) -> usize
 fn store_io::ErrorContext::file(self: &Self) -> core::option::Option<&str>
+fn store_io::ErrorContext::reason(self: &Self) -> core::option::Option<store_io::Reason>
 fn store_io::ErrorContext::with_file(self: Self, name: &str) -> Self
 fn store_io::ExportHeader::from_bytes(bytes: &[u8]) -> core::result::Result<Self, store_io::Error>
 fn store_io::ExportHeader::to_bytes(self: &Self) -> core::result::Result<alloc::vec::Vec<u8>, store_io::Error>

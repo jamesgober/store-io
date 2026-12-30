@@ -131,6 +131,9 @@ struct State {
     out: bool,
     /// Looks that have ended.
     ended: u64,
+    /// When the last look ended, whatever it said: nobody waits for one that
+    /// follows it within [`STALE_NS`].
+    heard: u64,
     /// The backup has failed: what the drive said of its cache then.
     failed: Option<Tri>,
     /// How far each append region was durable when the last good look began,
@@ -158,15 +161,22 @@ struct Out<'a>(&'a Watch);
 
 impl Drop for Out<'_> {
     fn drop(&mut self) {
+        let now = (self.0.clock)();
         let mut st = self.0.lock();
         st.unread = Some(HealthUnread::CannotAsk(None));
         self.0.due.store(u64::MAX, Ordering::Release);
         st.out = false;
+        st.heard = now;
         st.ended += 1;
         drop(st);
         self.0.done.notify_all();
     }
 }
+
+// A reader's panic is met by `Out` and a poisoned lock is taken as it is: a
+// caller that unwound finds a watch it can go on asking.
+impl std::panic::UnwindSafe for Watch {}
+impl std::panic::RefUnwindSafe for Watch {}
 
 impl std::fmt::Debug for Watch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -196,6 +206,7 @@ impl Watch {
                 reader,
                 out: false,
                 ended: 0,
+                heard: good,
                 failed: None,
                 durable: Vec::new(),
                 durable_out: Vec::new(),
@@ -211,8 +222,12 @@ impl Watch {
 
     /// What a receipt made now may rest on; starts a look if one is due.
     /// Called after the write has completed. While no look is due it reads
-    /// the clock and two words. `durable`: as for [`Health::now`].
-    pub(crate) fn now(self: &Arc<Self>, durable: impl FnOnce() -> Vec<DurableEnd>) -> Standing {
+    /// the clock and two words. `durable`, `waits`: as for [`Health::now`].
+    pub(crate) fn now(
+        self: &Arc<Self>,
+        durable: impl FnOnce() -> Vec<DurableEnd>,
+        waits: bool,
+    ) -> Standing {
         let now = (self.clock)();
         // `due` first: once a look that failed to say anything, or a good
         // one, has set it, that look's `good` is seen too.
@@ -223,7 +238,13 @@ impl Watch {
                 Standing::Good
             };
         }
-        self.now_slow(now, durable)
+        self.now_slow(now, durable, waits)
+    }
+
+    /// Whether the last good look counts, and none since has found the
+    /// backup failed: the clock and two words.
+    pub(crate) fn good_now(&self) -> bool {
+        self.due.load(Ordering::Acquire) != 0 && !self.stale((self.clock)())
     }
 
     fn stale(&self, now: u64) -> bool {
@@ -231,15 +252,21 @@ impl Watch {
     }
 
     #[cold]
-    fn now_slow(self: &Arc<Self>, now: u64, durable: impl FnOnce() -> Vec<DurableEnd>) -> Standing {
+    fn now_slow(
+        self: &Arc<Self>,
+        now: u64,
+        durable: impl FnOnce() -> Vec<DurableEnd>,
+        waits: bool,
+    ) -> Standing {
         let mut st = self.lock();
         let mut mine = None;
         if now >= self.due.load(Ordering::Acquire) && st.failed.is_none() && !st.out {
             mine = self.start(&mut st, now, durable());
         }
         // The first after a pause waits for the look it started. The others
-        // do not: they flush.
-        if self.stale(now) {
+        // do not: they flush. Nor does anyone while the drive goes on saying
+        // nothing.
+        if waits && now.saturating_sub(st.heard) >= STALE_NS && self.stale(now) {
             if let Some(look) = mine {
                 while st.ended < look {
                     st = self.done.wait(st).unwrap_or_else(PoisonError::into_inner);
@@ -283,6 +310,7 @@ impl Watch {
         }
         st.reader = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
         st.out = false;
+        st.heard = now;
         st.unread = Some(HealthUnread::NoThread);
         self.due
             .store(now.saturating_add(RETRY_NS), Ordering::Release);
@@ -293,6 +321,7 @@ impl Watch {
     fn end(&self, reader: Box<dyn HealthReader>, began: u64, found: Result<HealthLook, OsError>) {
         let now = (self.clock)();
         let mut st = self.lock();
+        st.heard = now;
         let due = match found {
             Ok(l) if l.backup_failed == Tri::Yes => {
                 st.failed = Some(l.cache_present);
@@ -384,6 +413,9 @@ pub(crate) struct Health {
     /// `Unknown`): `None` where the caller's trust does not carry a store on
     /// such a drive.
     failed: [Option<Policy>; 3],
+    /// Tickets given out while the health was not known to be good
+    /// ([`Self::mark`]).
+    unbacked: AtomicU64,
 }
 
 const fn index(cache: Tri) -> usize {
@@ -423,15 +455,36 @@ impl Health {
             good,
             stale,
             failed,
+            unbacked: AtomicU64::new(0),
         }
     }
 
     /// What a write that has completed rests on now; `None` once the drive's
     /// backup has failed and the caller's trust does not carry such a drive.
     /// Starts a look when one is due; `durable`: how far each append region
-    /// is durable, read before that look.
-    pub(crate) fn now(&self, durable: impl FnOnce() -> Vec<DurableEnd>) -> Option<Policy> {
-        self.of(self.watch.now(durable))
+    /// is durable, read before that look. `waits`: the first call after a
+    /// pause may wait for the look it starts.
+    pub(crate) fn now(
+        &self,
+        durable: impl FnOnce() -> Vec<DurableEnd>,
+        waits: bool,
+    ) -> Option<Policy> {
+        // Read first: every write counted here has completed before the
+        // question, so the answer holds for it too.
+        let seen = self.unbacked.load(Ordering::Acquire);
+        self.of(self.watch.now(durable, waits))
+            .map(|p| Policy { seen, ..p })
+    }
+
+    /// The mark of a ticket for a write that has just completed: 0 while the
+    /// drive's health is known to be good, else the count of such tickets. A
+    /// receipt given without a flush covers those counted before it, never
+    /// a later one.
+    pub(crate) fn mark(&self) -> u64 {
+        if self.watch.good_now() {
+            return 0;
+        }
+        self.unbacked.fetch_add(1, Ordering::AcqRel) + 1
     }
 
     /// As [`Self::now`], but starts no look and waits for none.
@@ -507,24 +560,50 @@ pub(crate) struct Backed {
     pub(crate) policy: Policy,
 }
 
+/// What a header or table write rests on ([`Inner::metadata_policy`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Rests<'a> {
+    pub(crate) policy: Policy,
+    /// Asked again once the write has completed.
+    health: Option<&'a Health>,
+}
+
+impl Rests<'_> {
+    /// On `policy` alone: an open's writes, and those whose caller asks for
+    /// the drive's health itself ([`Store::slot_backing`]).
+    pub(crate) const fn on(policy: Policy) -> Self {
+        Self {
+            policy,
+            health: None,
+        }
+    }
+
+    /// Whether a write that has just completed needs a flush.
+    ///
+    /// # Errors
+    ///
+    /// The drive's backup has failed, and the store may write no more.
+    pub(crate) fn needs_flush(&self) -> Result<bool, FirstCause> {
+        match self.health {
+            None => Ok(self.policy.flush),
+            Some(h) => h.peek().map(|now| now.flush).ok_or_else(backup_failed),
+        }
+    }
+}
+
 impl<P: Platform> Inner<P> {
-    /// For a write of the store's own metadata: with a flush unless the
-    /// drive's health is known to be good. Starts no look and waits for
-    /// none. Poisons a store that may write no more, so the write is
+    /// For a write of the store's own metadata: with a flush after it unless
+    /// the drive's health is known to be good then. Starts no look and waits
+    /// for none. Poisons a store that may write no more, so the write is
     /// refused.
-    pub(crate) fn metadata_policy(&self) -> Policy {
-        let Some(h) = &self.health else {
-            return self.policy;
-        };
-        match h.peek() {
-            Some(now) => Policy {
-                flush: now.flush,
-                ..self.policy
-            },
-            None => {
-                self.domain.poison(backup_failed());
-                self.policy
-            }
+    pub(crate) fn metadata_policy(&self) -> Rests<'_> {
+        let health = self.health.as_ref();
+        if health.is_some_and(|h| h.peek().is_none()) {
+            self.domain.poison(backup_failed());
+        }
+        Rests {
+            policy: self.policy,
+            health,
         }
     }
 }
@@ -535,7 +614,7 @@ where
 {
     /// What a write that has completed rests on now (DUR-04): asked once
     /// after it, before its flush, if any, and its receipt. Starts a look at
-    /// the drive's health when one is due.
+    /// the drive's health when one is due, and may wait for it after a pause.
     ///
     /// # Errors
     ///
@@ -543,12 +622,21 @@ where
     /// store's trust does not carry such a drive: the store takes no more
     /// writes.
     pub(crate) fn backing(&self) -> Result<Policy, Error> {
+        self.backed(true)
+    }
+
+    /// [`Self::backing`] for a call that does not block: waits for no look.
+    pub(crate) fn backing_at_once(&self) -> Result<Policy, Error> {
+        self.backed(false)
+    }
+
+    fn backed(&self, waits: bool) -> Result<Policy, Error> {
         let inner = &self.inner;
         let Some(health) = &inner.health else {
             return Ok(inner.policy);
         };
         health
-            .now(|| self.durable_ends())
+            .now(|| self.durable_ends(), waits)
             .ok_or_else(|| self.stop_for_backup())
     }
 
@@ -689,7 +777,7 @@ mod tests {
         }
 
         fn now(&self) -> Standing {
-            self.watch.now(Vec::new)
+            self.watch.now(Vec::new, true)
         }
 
         fn look(&self) -> Standing {
@@ -784,12 +872,16 @@ mod tests {
             assert_eq!(d.now(), Standing::Stale);
         }
         // It answers after all, a whole STALE_NS after it began: too old, so
-        // the next write looks first.
+        // the drive is asked again, and writes go on with flushes until it
+        // has answered.
         d.after(DUE_NS);
         d.says(Tri::No);
         d.settled();
         assert_eq!(d.good_ago(), STALE_NS);
+        assert_eq!(d.now(), Standing::Stale);
+        d.asked.recv().unwrap();
         d.says(Tri::No);
+        d.settled();
         assert_eq!(d.now(), Standing::Good);
         assert_eq!(d.good_ago(), 0);
     }
@@ -806,6 +898,78 @@ mod tests {
         d.after(8 * 3600 * S);
         d.says(Tri::Yes);
         assert_eq!(d.now(), Standing::Failed(Tri::No));
+    }
+
+    /// Only the first look after a pause is waited for: once one has said
+    /// nothing, the drive may hang on the next and no write with it. A good
+    /// answer ends that.
+    #[test]
+    fn test_a_drive_that_says_nothing_holds_up_no_second_write() {
+        let d = drive();
+        d.after(STALE_NS);
+        d.answer.send(Err(refused())).unwrap();
+        assert_eq!(d.now(), Standing::Stale);
+        d.asked.recv().unwrap();
+        for _ in 0..2 {
+            d.after(RETRY_NS);
+            // Unanswered until it has returned.
+            assert_eq!(d.now(), Standing::Stale);
+            d.asked.recv().unwrap();
+            d.answer.send(Err(refused())).unwrap();
+            d.settled();
+        }
+        d.after(RETRY_NS);
+        assert_eq!(d.now(), Standing::Stale);
+        d.asked.recv().unwrap();
+        d.says(Tri::No);
+        d.settled();
+        assert_eq!(d.now(), Standing::Good);
+        d.after(STALE_NS);
+        d.says(Tri::Yes);
+        assert_eq!(d.now(), Standing::Failed(Tri::No));
+    }
+
+    /// A caller that may not block waits for no look, the first included.
+    #[test]
+    fn test_who_may_not_wait_does_not() {
+        let d = drive();
+        d.after(STALE_NS);
+        assert_eq!(d.watch.now(Vec::new, false), Standing::Stale);
+        d.asked.recv().unwrap();
+        d.says(Tri::No);
+        d.settled();
+        assert_eq!(d.watch.now(Vec::new, false), Standing::Good);
+    }
+
+    /// A failure that a look has found and no call has met yet: the store's
+    /// own next write is refused before anything of it reaches the drive.
+    #[test]
+    fn test_a_failure_found_before_a_header_is_written_refuses_it() {
+        use store_io_sim::{SimConfig, SimPlatform};
+        let p = SimPlatform::new(SimConfig::power_safe(9120));
+        let dir = std::path::Path::new("/s");
+        let s = Store::create(p.clone(), dir, crate::StoreOptions::default()).unwrap();
+        let wal = s.provision_append_region("log", 4096).unwrap();
+        let written = p.with_world(|w| {
+            let now = w.writes();
+            w.drive_health(0).backup_fails = Some(now);
+            now
+        });
+        // Only the next write breaks the backup: one that says nothing.
+        let _t = wal.append(&[1; 4096]).unwrap();
+        let found = s.inner.health.as_ref().unwrap().watch.look(Vec::new);
+        assert!(matches!(found, Standing::Failed(_)), "{found:?}");
+        assert!(s.poisoned().is_none());
+        let e = wal.recycle().unwrap_err();
+        assert!(matches!(e, Error::Poisoned { .. }), "{e:?}");
+        assert_eq!(p.with_world(|w| w.writes()), written + 1);
+    }
+
+    /// What was held across a panic can be used after it.
+    #[test]
+    fn test_a_directory_can_be_kept_across_a_panic() {
+        fn unwind_safe<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+        unwind_safe::<Health>();
     }
 
     /// A look that fails, or does not say, is no verdict: it is tried again
@@ -834,9 +998,12 @@ mod tests {
         d.after(STALE_NS);
         d.answer.send(Err(refused())).unwrap();
         assert_eq!(d.now(), Standing::Stale);
+        d.settled();
         // The next good look brings it back.
         d.after(RETRY_NS);
         d.says(Tri::No);
+        let _started = d.now();
+        d.settled();
         assert_eq!(d.now(), Standing::Good);
         assert_eq!(d.unread(), None);
     }
@@ -941,9 +1108,9 @@ mod tests {
         let t = Arc::clone(&time);
         let clock: Clock = Arc::new(move || t.load(Ordering::SeqCst));
         let w = Watch::new(clock, 0, Err(Some(refused())));
-        assert_eq!(w.now(Vec::new), Standing::Good);
+        assert_eq!(w.now(Vec::new, true), Standing::Good);
         time.store(STALE_NS, Ordering::SeqCst);
-        assert_eq!(w.now(Vec::new), Standing::Stale);
+        assert_eq!(w.now(Vec::new, true), Standing::Stale);
         assert_eq!(w.look(Vec::new), Standing::Stale);
         assert_eq!(
             w.report(Standing::Stale).unread,
@@ -965,11 +1132,11 @@ mod tests {
         let clock: Clock = Arc::new(move || t.load(Ordering::SeqCst));
         let w = Watch::new(clock, 0, Ok(Box::new(Broken)));
         time.store(STALE_NS, Ordering::SeqCst);
-        assert_eq!(w.now(Vec::new), Standing::Stale);
+        assert_eq!(w.now(Vec::new, true), Standing::Stale);
         assert_eq!(
             w.report(Standing::Stale).unread,
             Some(HealthUnread::CannotAsk(None))
         );
-        assert_eq!(w.now(Vec::new), Standing::Stale);
+        assert_eq!(w.now(Vec::new, true), Standing::Stale);
     }
 }

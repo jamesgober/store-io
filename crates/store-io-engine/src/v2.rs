@@ -15,6 +15,7 @@ use store_io_platform::Platform;
 
 use crate::domain::Domain;
 use crate::exec::Lane;
+use crate::health::Rests;
 use crate::layout::Layout;
 use crate::slots::{
     OneSlot, PairAt, PairRead, plan_next, read_pair, read_pairs, read_pairs_both, reread_failed,
@@ -426,7 +427,7 @@ pub(crate) fn write_page<P: Platform>(
     pool: &store_io_buf::BufPool,
     layout: &Layout,
     volume: VolumeId,
-    policy: &Policy,
+    rests: &Rests<'_>,
     domain: &Domain,
     meta: &mut Meta,
     p: usize,
@@ -468,7 +469,7 @@ pub(crate) fn write_page<P: Platform>(
     let mut next = plan_next(&page.pair, payload, owner_generation)?;
     next.meta_seq = meta_seq;
     let at = pair_page(volume, layout, pi);
-    page.pair = durable_slot::<P>(q, file, pool, &at, &page.pair, &next, policy, domain)?;
+    page.pair = durable_slot::<P>(q, file, pool, &at, &page.pair, &next, rests, domain)?;
     page.header = Some(decoded.0);
     page.entries = decoded.1;
     Ok(())
@@ -807,7 +808,7 @@ pub(crate) fn open_metadata<P: Platform>(
     mut volume_pair: PairRead,
     container_len: u64,
     read_only: bool,
-    policy: &Policy,
+    rests: &Rests<'_>,
     append_window: u64,
     header_queue: &mut dyn FnMut() -> Option<(P::Queue, usize)>,
 ) -> Result<Opened, Error> {
@@ -1031,7 +1032,7 @@ pub(crate) fn open_metadata<P: Platform>(
     let domain = Domain::new();
     if let Some((pair, slot)) = to_heal {
         heal::<P>(
-            q, file, pool, layout, volume, policy, &domain, &mut meta, pair, slot, og,
+            q, file, pool, layout, volume, rests, &domain, &mut meta, pair, slot, og,
         )?;
         report.healed = Some(if pair == 0 {
             Healed::VolumeRecord
@@ -1040,7 +1041,7 @@ pub(crate) fn open_metadata<P: Platform>(
         });
     }
     write_volume::<P>(
-        q, file, pool, layout, volume, policy, &domain, &mut meta, og, false,
+        q, file, pool, layout, volume, rests, &domain, &mut meta, og, false,
     )?;
     Ok(Opened {
         meta,
@@ -1063,7 +1064,7 @@ fn heal<P: Platform>(
     pool: &store_io_buf::BufPool,
     layout: &Layout,
     volume: VolumeId,
-    policy: &Policy,
+    rests: &Rests<'_>,
     domain: &Domain,
     meta: &mut Meta,
     pair: usize,
@@ -1089,7 +1090,7 @@ fn heal<P: Platform>(
         Some(m) => m,
         None => next_meta_seq(&meta.volume_pair, &v2.pages, Some((pair, slot)))?,
     };
-    let healed = durable_slot::<P>(q, file, pool, &at, prev, &next, policy, domain)?;
+    let healed = durable_slot::<P>(q, file, pool, &at, prev, &next, rests, domain)?;
     if pair == 0 {
         meta.volume_pair = healed;
     } else {
@@ -1125,7 +1126,7 @@ pub(crate) fn accept_page<P: Platform>(
     pool: &store_io_buf::BufPool,
     layout: &Layout,
     volume: VolumeId,
-    policy: &Policy,
+    rests: &Rests<'_>,
     domain: &Domain,
     meta: &mut Meta,
     p: usize,
@@ -1138,7 +1139,7 @@ pub(crate) fn accept_page<P: Platform>(
     let payload = page.pair.payload.clone().ok_or_else(corrupt)?;
     let mut next = plan_next(&page.pair, &payload, og)?;
     next.meta_seq = meta_seq;
-    let _written = durable_slot::<P>(q, file, pool, &at, &page.pair, &next, policy, domain)?;
+    let _written = durable_slot::<P>(q, file, pool, &at, &page.pair, &next, rests, domain)?;
     let mut retried = 0;
     let back = read_retried(q, file, pool, &at, &mut retried).and_then(|back| {
         if back.twin {
@@ -1178,7 +1179,7 @@ pub(crate) fn write_volume<P: Platform>(
     pool: &store_io_buf::BufPool,
     layout: &Layout,
     volume: VolumeId,
-    policy: &Policy,
+    rests: &Rests<'_>,
     domain: &Domain,
     meta: &mut Meta,
     owner_generation: u64,
@@ -1193,7 +1194,7 @@ pub(crate) fn write_volume<P: Platform>(
     next.meta_seq = next_meta_seq(&meta.volume_pair, &v2.pages, Some((0, next.index)))?;
     let at = pair_volume(volume, layout);
     meta.volume_pair =
-        durable_slot::<P>(q, file, pool, &at, &meta.volume_pair, &next, policy, domain)?;
+        durable_slot::<P>(q, file, pool, &at, &meta.volume_pair, &next, rests, domain)?;
     v2.volume = vm;
     meta.volume = vm.base;
     Ok(())

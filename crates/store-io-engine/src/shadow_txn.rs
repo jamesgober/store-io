@@ -45,6 +45,7 @@ use store_io_format::shadow::{
 use store_io_format::slot::{SlotIndex, SlotStatus};
 use store_io_platform::Platform;
 
+use crate::health::Rests;
 use crate::io::{ctx, not_written};
 use crate::lifecycle::retired_error;
 use crate::receipt::DurableReceipt;
@@ -442,7 +443,7 @@ where
                 &inner.pool,
                 &at,
                 &next,
-                &inner.policy,
+                &Rests::on(inner.policy),
                 &inner.domain,
             )
         };

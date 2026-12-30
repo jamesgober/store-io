@@ -192,7 +192,7 @@ where
 /// A failed flush's error, located at the write it was for.
 pub(crate) fn in_range(e: Error, t: &WriteTicket) -> Error {
     match e {
-        Error::DurabilityUnknown { op, raw, .. } => Error::DurabilityUnknown {
+        Error::DurabilityUnknown { op, raw, ctx } => Error::DurabilityUnknown {
             op,
             raw,
             ctx: ErrorContext::new(
@@ -201,7 +201,8 @@ pub(crate) fn in_range(e: Error, t: &WriteTicket) -> Error {
                     start: t.start,
                     end: t.end,
                 }),
-            ),
+            )
+            .with_reason(ctx.reason()),
         },
         other => other,
     }

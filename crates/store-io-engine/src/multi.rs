@@ -992,30 +992,29 @@ where
         let domain = &store.inner.domain;
         let mut need = 0;
         let mut appends = false;
+        for ((s, t), &j) in self.states.iter_mut().zip(self.tickets).zip(&self.store_of) {
+            match s {
+                Ticket::Append {
+                    region, snapshot, ..
+                } if j == i => {
+                    *snapshot = region.frontier.as_ref().map(|f| f.completed());
+                    appends = true;
+                }
+                Ticket::Page { .. } if j == i => need = need.max(t.need),
+                _ => {}
+            }
+        }
+        // Asked after the last snapshot: the answer holds for all of them.
         let backing = store.backing();
         let now = backing.as_ref().is_ok_and(|p| p.flush);
         let mut flush = now;
-        for ((s, t), &j) in self.states.iter_mut().zip(self.tickets).zip(&self.store_of) {
-            if j != i {
-                continue;
-            }
+        for (s, &j) in self.states.iter_mut().zip(&self.store_of) {
             match s {
-                Ticket::Append {
-                    region,
-                    synced,
-                    snapshot,
-                } => {
-                    *snapshot = region.frontier.as_ref().map(|f| f.completed());
-                    appends = true;
+                Ticket::Append { synced, .. } | Ticket::Page { synced } if j == i => {
                     *synced |= now;
                     flush |= *synced;
                 }
-                Ticket::Page { synced } => {
-                    need = need.max(t.need);
-                    *synced |= now;
-                    flush |= *synced;
-                }
-                Ticket::Done(_) => {}
+                _ => {}
             }
         }
         if appends {

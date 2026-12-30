@@ -3283,7 +3283,9 @@ M = [
  # No fault for `OBJ_DONT_REPARSE` and the removal in `nt_open_then_check`: NTFS
  # refuses an open through a turned folder by itself (Server 2022 and 2025), so
  # neither changes what a test there sees. None for `rename_into`'s look after
- # the rename either: no test turns the directory during the call.
+ # the rename either: no test turns the directory during the call. Nor for the
+ # file ids of a directory that was there, which are not compared: every file
+ # system the tests run on has ids.
  ('crates/store-io-win/src/sys.rs', '    if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {\n        Ok(())', '    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != u32::MAX {\n        Ok(())', WIN_LIB),
  ('crates/store-io-win/src/dir.rs', "    if n.ends_with(['.', ' ']) || name.is_device_name() {", "    if n.ends_with(['.', ' ']) {", WIN_LIB),
  ('crates/store-io-win/src/dir.rs', "    if n.ends_with(['.', ' ']) || name.is_device_name() {", "    if name.is_device_name() {", WIN_LIB),

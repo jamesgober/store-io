@@ -32,7 +32,7 @@ jobs:
       - name: Volumes
         shell: pwsh
         run: |
-          foreach ($v in @(@('N', 'ntfs', 2048), @('R', 'refs', 6144), @('X', 'exfat', 2048))) {
+          foreach ($v in @(@('N', 'ntfs', 2048), @('R', 'refs', 8192), @('X', 'exfat', 2048))) {
             $file = Join-Path $env:RUNNER_TEMP "$($v[0]).vhdx"
             $script = @"
           create vdisk file="$file" maximum=$($v[2]) type=expandable

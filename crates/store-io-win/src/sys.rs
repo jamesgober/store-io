@@ -27,17 +27,18 @@ use windows_sys::Wdk::System::SystemServices::{FILE_FS_FULL_SIZE_INFORMATION, Rt
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING, ERROR_FILE_EXISTS,
     ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, FALSE,
-    GetLastError, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, OBJ_CASE_INSENSITIVE,
+    GetLastError, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
     RtlNtStatusToDosError, STATUS_DELETE_PENDING, STATUS_FILE_DELETED, STATUS_FILE_IS_A_DIRECTORY,
-    STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_COLLISION, TRUE, UNICODE_STRING,
+    STATUS_INVALID_PARAMETER, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE,
+    STATUS_OBJECT_NAME_COLLISION, STATUS_REPARSE_POINT_ENCOUNTERED, TRUE, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileAttributeTagInfo, FileIdInfo, FlushFileBuffers, GetDriveTypeW,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileSizeEx,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_NO_BUFFERING, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_ID_INFO,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, FileIdInfo, FlushFileBuffers,
+    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileSizeEx,
     GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, GetVolumeNameForVolumeMountPointW,
     LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_EXISTING, ReOpenFile,
     ReadFile, SYNCHRONIZE, SetFileCompletionNotificationModes, SetFileInformationByHandle,
@@ -294,27 +295,6 @@ pub fn reopen(h: &Handle, access: u32, share: u32, flags: u32) -> RawResult<Hand
     }
 }
 
-/// `CreateDirectoryW`. `Ok(false)` when it already existed.
-///
-/// # Errors
-///
-/// The Win32 error other than "already exists"; a name being deleted as
-/// `ERROR_DELETE_PENDING` ([`open_error`], a create).
-pub fn create_directory(path: &Path) -> RawResult<bool> {
-    let w = wide(path);
-    // SAFETY: `w` is NUL-terminated and outlives the call; null security
-    // attributes are allowed.
-    if unsafe { CreateDirectoryW(w.as_ptr(), ptr::null()) } != FALSE {
-        return Ok(true);
-    }
-    let (code, status) = last_failure();
-    if code == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
-        Ok(false)
-    } else {
-        Err(win32(open_error(code, status, CREATE_NEW)))
-    }
-}
-
 /// The Win32 error Windows gives for `status`: what `GetLastError` says
 /// after the Win32 call that fails with it.
 fn dos_error(status: NTSTATUS) -> u32 {
@@ -345,7 +325,10 @@ fn unicode(name: &[u16]) -> UNICODE_STRING {
 
 /// `NtCreateFile` of `name` (at most 255 characters) looked up in the
 /// directory `dir` is open on, wherever its path leads now; the empty name
-/// is the directory itself.
+/// is the directory itself. A directory that was made a junction or a mount
+/// point since it was opened (possible while it is empty) is not followed:
+/// `STATUS_REPARSE_POINT_ENCOUNTERED`. A name that is one itself is opened
+/// as itself (`FILE_OPEN_REPARSE_POINT`).
 fn nt_open(
     dir: &Handle,
     name: &[u16],
@@ -353,18 +336,63 @@ fn nt_open(
     disposition: u32,
     options: u32,
 ) -> Result<Handle, NTSTATUS> {
+    match nt_create(dir, name, access, disposition, options, OBJ_DONT_REPARSE) {
+        // Early builds of Windows 10 do not know the attribute.
+        Err(STATUS_INVALID_PARAMETER) => {
+            nt_open_then_check(dir, name, access, disposition, options)
+        }
+        r => r,
+    }
+}
+
+/// [`nt_open`] without `OBJ_DONT_REPARSE`: what was opened counts only if
+/// `dir` is no reparse point afterwards.
+fn nt_open_then_check(
+    dir: &Handle,
+    name: &[u16],
+    access: u32,
+    disposition: u32,
+    options: u32,
+) -> Result<Handle, NTSTATUS> {
+    let h = nt_create(dir, name, access, disposition, options, 0)?;
+    match attribute_tag(dir) {
+        Ok((attributes, _)) if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
+            Err(STATUS_REPARSE_POINT_ENCOUNTERED)
+        }
+        _ => Ok(h),
+    }
+}
+
+/// Whether [`nt_open_then_check`] refuses to open `name` in `dir`.
+#[cfg(test)]
+pub fn refuses_after_the_open(dir: &Handle, name: &str) -> bool {
+    let name: Vec<u16> = name.encode_utf16().collect();
+    let options = FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT;
+    nt_open_then_check(dir, &name, FILE_READ_ATTRIBUTES, FILE_OPEN, options).is_err()
+}
+
+/// `NtCreateFile` for [`nt_open`], with `attributes` besides
+/// `OBJ_CASE_INSENSITIVE`.
+fn nt_create(
+    dir: &Handle,
+    name: &[u16],
+    access: u32,
+    disposition: u32,
+    options: u32,
+    attributes: u32,
+) -> Result<Handle, NTSTATUS> {
     let object = unicode(name);
-    let attributes = OBJECT_ATTRIBUTES {
+    let object_attributes = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         RootDirectory: dir.raw(),
         ObjectName: &object,
-        Attributes: OBJ_CASE_INSENSITIVE,
+        Attributes: OBJ_CASE_INSENSITIVE | attributes,
         SecurityDescriptor: ptr::null(),
         SecurityQualityOfService: ptr::null(),
     };
     let mut handle: HANDLE = ptr::null_mut();
     let mut io = IO_STATUS_BLOCK::default();
-    // SAFETY: `attributes` points at `object`, which points at `name`, all
+    // SAFETY: `object_attributes` points at `object`, which points at `name`, all
     // alive for the call and only read by it; `handle` and `io` are
     // writable; no allocation size and no extended attributes are given.
     // An open is synchronous: nothing is written after the call returned.
@@ -372,7 +400,7 @@ fn nt_open(
         NtCreateFile(
             &mut handle,
             access | SYNCHRONIZE | FILE_READ_ATTRIBUTES,
-            &attributes,
+            &object_attributes,
             &mut io,
             ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
@@ -398,7 +426,10 @@ fn nt_open(
 ///
 /// The kernel takes a name as it is given, where Win32 first rewrites it:
 /// it drops trailing dots and spaces, and takes `\\`, `/` and `:` for more
-/// than a name. Such a name is refused.
+/// than a name. Such a name is refused. A device name (`NUL`) is a plain
+/// file's here: an existing one can be opened, and [`WinDir`] makes none.
+///
+/// [`WinDir`]: crate::WinDir
 ///
 /// # Errors
 ///
@@ -444,6 +475,71 @@ pub fn open_at(
     };
     by_name(|| nt_open(dir, &name, access, how, options).map_err(|s| (create_error(s), s)))
         .map_err(|(code, status)| win32(open_error(code, status, disposition)))
+}
+
+/// `name`, one component of a path, for a call through its directory's
+/// handle.
+///
+/// # Errors
+///
+/// `ERROR_INVALID_NAME` for one that is empty, too long or more than a name.
+fn component(name: &OsStr) -> RawResult<Vec<u16>> {
+    let name: Vec<u16> = name.encode_wide().collect();
+    let more_than_a_name = |c: &u16| [0, b'\\', b'/', b':'].map(u16::from).contains(c);
+    if name.is_empty() || name.len() > 255 || name.iter().any(more_than_a_name) {
+        Err(win32(ERROR_INVALID_NAME))
+    } else {
+        Ok(name)
+    }
+}
+
+/// Makes the directory `name` in the directory `parent` is open on, and
+/// opens it: `CreateDirectoryW` through the parent's handle. `None` where
+/// the name is taken.
+///
+/// # Errors
+///
+/// The Win32 error; a name being deleted as `ERROR_DELETE_PENDING`;
+/// `ERROR_INVALID_NAME` for more than a name.
+pub fn make_directory_at(parent: &Handle, name: &OsStr, access: u32) -> RawResult<Option<Handle>> {
+    let name = component(name)?;
+    let made = by_name(|| {
+        nt_open(
+            parent,
+            &name,
+            access,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .map_err(|s| (create_error(s), s))
+    });
+    match made {
+        Ok(h) => Ok(Some(h)),
+        Err((ERROR_FILE_EXISTS, _)) => Ok(None),
+        Err((code, status)) => Err(win32(open_error(code, status, CREATE_NEW))),
+    }
+}
+
+/// Opens what `name` names in the directory `parent` is open on, a file or
+/// a directory, a reparse point as itself.
+///
+/// # Errors
+///
+/// As [`create_file`] for an existing file; `ERROR_INVALID_NAME` for more
+/// than a name.
+pub fn open_directory_at(parent: &Handle, name: &OsStr, access: u32) -> RawResult<Handle> {
+    let name = component(name)?;
+    by_name(|| {
+        nt_open(
+            parent,
+            &name,
+            access,
+            FILE_OPEN,
+            FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .map_err(|s| (create_error(s), s))
+    })
+    .map_err(|(code, status)| win32(open_error(code, status, OPEN_EXISTING)))
 }
 
 /// Which rename [`rename_at`] asks for.

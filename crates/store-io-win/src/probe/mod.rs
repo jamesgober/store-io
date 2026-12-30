@@ -99,7 +99,15 @@ pub(crate) fn probe(dir: &WinDir, file: &WinFile) -> RawResult<Evidence> {
     let mount_root = sys::volume_guid_root(file.handle())
         .ok()
         .or_else(|| sys::volume_mount_root(&sys::final_path(file.handle()).ok()?).ok());
-    if let Some(root) = &mount_root {
+    // Where neither names one (a driver the mount manager does not know, a
+    // share whose upper folders are closed to the user), the path the
+    // directory was opened by still tells a share or a RAM disk. It may lead
+    // elsewhere by now, so it is asked nothing else.
+    let opened_by = match &mount_root {
+        None => sys::volume_mount_root(dir.opened_by()).ok(),
+        Some(_) => None,
+    };
+    if let Some(root) = mount_root.as_ref().or(opened_by.as_ref()) {
         match volume::drive_class(sys::drive_type(root)) {
             volume::DriveClass::Network => ev.fs.kind = FsKind::Network,
             volume::DriveClass::Ram => ev.device.bus = Bus::Ram,

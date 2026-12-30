@@ -8,15 +8,16 @@
 //! that was probed.
 
 use core::ops::ControlFlow;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use store_io_core::errno::{is_delete_pending, is_unsupported};
+use store_io_core::errno::{is_delete_pending, is_not_found, is_unsupported};
 use store_io_core::error::OsError;
 use store_io_platform::{FileMode, FileName, RawResult};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANT_ACCESS_FILE, ERROR_DIRECTORY,
-    ERROR_FILE_NOT_FOUND, ERROR_WRITE_PROTECT,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND, ERROR_WRITE_PROTECT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY,
@@ -53,32 +54,18 @@ impl WinDir {
     /// raced this one, keeps an entry that may not be durable), where it is
     /// write-protected (`ERROR_WRITE_PROTECT`), or where it cannot be
     /// flushed (unsupported: SMB and WSL shares; `sync_dir` and the probe
-    /// class such a volume). A directory made here whose flush fails is
+    /// class such a volume). A path that is a root (a volume's, or a `subst`
+    /// drive's, whose folder has its entry elsewhere) exists and has no
+    /// parent to flush. A directory made here whose flush fails is
     /// removed again (if it is still the one made), so a retry never meets
     /// it as existing.
     pub(crate) fn open(path: &Path, create: bool) -> RawResult<Self> {
         let path = std::path::absolute(path)
             .map_err(|e| sys::win32(e.raw_os_error().unwrap_or(0) as u32))?;
-        let created = create && sys::create_directory(&path)?;
-        let handle = open_dir_handle(&path)?;
-        if create {
-            if let Some(parent) = path.parent() {
-                match flush_parent(parent) {
-                    Ok(()) => {}
-                    Err(e)
-                        if !created
-                            && (e.code == ERROR_ACCESS_DENIED as i32
-                                || e.code == ERROR_WRITE_PROTECT as i32
-                                || is_unsupported(e)) => {}
-                    Err(e) => {
-                        if created {
-                            let _removed = remove_made(&path, &handle);
-                        }
-                        return Err(e);
-                    }
-                }
-            }
-        }
+        let handle = match (create, path.parent(), path.file_name()) {
+            (true, Some(parent), Some(name)) => open_or_make(&path, parent, name)?,
+            _ => open_dir_handle(&path)?,
+        };
         Ok(Self {
             handle,
             path,
@@ -160,6 +147,11 @@ impl WinDir {
         })
     }
 
+    /// The path the directory was opened by, which may lead elsewhere now.
+    pub(crate) fn opened_by(&self) -> &Path {
+        &self.path
+    }
+
     /// What `name`'s path was when the directory was opened: to name the
     /// file, never to open it.
     pub(crate) fn child(&self, name: &FileName) -> PathBuf {
@@ -189,6 +181,9 @@ impl WinDir {
     }
 
     fn open_as(&self, name: &FileName, mode: FileMode, create: bool) -> RawResult<WinFile> {
+        if create {
+            let _allowed = new_name(name)?;
+        }
         WinFile::open_with(
             mode,
             create,
@@ -212,7 +207,8 @@ impl WinDir {
         if replace {
             flags |= FILE_RENAME_FLAG_REPLACE_IF_EXISTS;
         }
-        let rename = |how| sys::rename_at(file.handle(), how, &self.handle, to.as_str());
+        let to = new_name(to)?;
+        let rename = |how| sys::rename_at(file.handle(), how, &self.handle, to);
         match rename(RenameHow::Flags(flags)) {
             Err(e) if sys::is_unsupported(e) => {
                 self.legacy_rename.store(true, Ordering::Relaxed);
@@ -239,7 +235,7 @@ impl WinDir {
     pub(crate) fn rename_into(&self, to: &FileName, file: &WinFile) -> Option<RawResult<()>> {
         let how =
             RenameHow::Flags(FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS);
-        match sys::rename_at(file.handle(), how, &self.handle, to.as_str()) {
+        match new_name(to).and_then(|to| sys::rename_at(file.handle(), how, &self.handle, to)) {
             Err(e) if sys::is_unsupported(e) => None,
             r => Some(r),
         }
@@ -293,6 +289,18 @@ impl WinDir {
     }
 }
 
+/// `name`, for a file that gets it now. Refused (`ERROR_INVALID_NAME`):
+/// what the kernel would take as it is but Win32 programs could then not
+/// open or delete, a trailing dot or space and the device names.
+fn new_name(name: &FileName) -> RawResult<&str> {
+    let n = name.as_str();
+    if n.ends_with(['.', ' ']) || name.is_device_name() {
+        Err(sys::win32(ERROR_INVALID_NAME))
+    } else {
+        Ok(n)
+    }
+}
+
 /// The error a no-replace rename reports: a target name whose file is being
 /// deleted is taken (`ERROR_ALREADY_EXISTS`); every other failure as it is.
 /// The renamed file being deleted itself is another error,
@@ -305,22 +313,74 @@ fn name_taken(e: OsError) -> OsError {
     }
 }
 
-/// Removes the directory `path` names if it is the one `h` is open on (the
-/// same volume and file id): a second handle to it, with delete access,
-/// marked for deletion with POSIX semantics (its name goes at once, so a
-/// retry can make it again while another opener holds it; else the legacy
-/// disposition, when its last handle closes); one that is not empty stays.
-/// (`ReOpenFile` refuses a directory handle.) The handle is opened by path
-/// after the create, so a directory swapped in between the two would be
-/// the one checked against: an empty directory at worst.
-fn remove_made(path: &Path, h: &Handle) -> RawResult<()> {
-    let d = sys::create_file(
-        path,
-        DELETE | FILE_READ_ATTRIBUTES,
+/// Opens the directory `name` in `parent`, made if missing, and flushes
+/// `parent`; `path` is both. The parent's path is looked up once: the
+/// directory is made, found and removed again through the handle that is
+/// flushed, wherever the path leads by then.
+fn open_or_make(path: &Path, parent: &Path, name: &OsStr) -> RawResult<Handle> {
+    let parent = match open_parent(parent) {
+        Ok(h) => h,
+        // Nothing can be made there: an existing directory is as good as it
+        // is, a missing one gets this refusal.
+        Err(e) if stays_unflushed(e) => {
+            return open_dir_handle(path).map_err(|open| if is_not_found(open) { e } else { open });
+        }
+        Err(e) if e == sys::win32(ERROR_FILE_NOT_FOUND) => {
+            return Err(sys::win32(ERROR_PATH_NOT_FOUND));
+        }
+        Err(e) => return Err(e),
+    };
+    let (handle, made) = open_or_make_in(&parent, name)?;
+    match sys::flush_file_buffers(&parent) {
+        Err(e) if made || !stays_unflushed(e) => {
+            if made {
+                let _removed = remove_made(&parent, name, &handle);
+            }
+            Err(e)
+        }
+        _ => Ok(handle),
+    }
+}
+
+/// Opens the directory `parent` with only the right a directory needs to be
+/// made in it (`FILE_ADD_SUBDIRECTORY`, which is `FILE_APPEND_DATA`, enough
+/// for `FlushFileBuffers`), following reparse points: the directory that
+/// holds the entry.
+fn open_parent(parent: &Path) -> RawResult<Handle> {
+    sys::create_file(
+        parent,
+        FILE_ADD_SUBDIRECTORY,
         sys::SHARE_ALL,
         OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-    )?;
+        FILE_FLAG_BACKUP_SEMANTICS,
+    )
+}
+
+/// Whether a parent that fails so is not an error for a directory that
+/// exists already (see [`WinDir::open`]).
+fn stays_unflushed(e: OsError) -> bool {
+    e.code == ERROR_ACCESS_DENIED as i32
+        || e.code == ERROR_WRITE_PROTECT as i32
+        || is_unsupported(e)
+}
+
+/// The directory `name` of the open `parent`, and whether this call made it.
+fn open_or_make_in(parent: &Handle, name: &OsStr) -> RawResult<(Handle, bool)> {
+    if let Some(h) = sys::make_directory_at(parent, name, DIR_ACCESS)? {
+        return Ok((h, true));
+    }
+    let h = sys::open_directory_at(parent, name, DIR_ACCESS)?;
+    Ok((plain_directory(h)?, false))
+}
+
+/// Removes the directory `name` of the open `parent` if it is the one `h`
+/// is open on (the same volume and file id): a second handle to it, with
+/// delete access, marked for deletion with POSIX semantics (its name goes at
+/// once, so a retry can make it again while another opener holds it; else
+/// the legacy disposition, when its last handle closes); one that is not
+/// empty stays. (`ReOpenFile` refuses a directory handle.)
+fn remove_made(parent: &Handle, name: &OsStr, h: &Handle) -> RawResult<()> {
+    let d = sys::open_directory_at(parent, name, DELETE | FILE_READ_ATTRIBUTES)?;
     if sys::file_id(&d)? != sys::file_id(h)? {
         return Err(sys::win32(ERROR_CANT_ACCESS_FILE));
     }
@@ -331,21 +391,6 @@ fn remove_made(path: &Path, h: &Handle) -> RawResult<()> {
     }
 }
 
-/// Flushes the directory `parent`, opened with only the right a directory
-/// needs to have been made in it (`FILE_ADD_SUBDIRECTORY`, which is
-/// `FILE_APPEND_DATA`, enough for `FlushFileBuffers`), following reparse
-/// points: the directory `path` names, which holds the entry.
-fn flush_parent(parent: &Path) -> RawResult<()> {
-    let h = sys::create_file(
-        parent,
-        FILE_ADD_SUBDIRECTORY,
-        sys::SHARE_ALL,
-        OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS,
-    )?;
-    sys::flush_file_buffers(&h)
-}
-
 /// Whether a call on an open handle failed because its file was deleted
 /// through another handle since it was opened: `STATUS_FILE_DELETED`, which
 /// the handle mapping reports as `ERROR_FILE_NOT_FOUND` (a call on a handle
@@ -354,15 +399,23 @@ fn deleted_meanwhile(e: store_io_core::error::OsError) -> bool {
     e == sys::win32(ERROR_FILE_NOT_FOUND)
 }
 
-/// Opens a directory handle with add-file access, refusing reparse points.
+/// The access a directory handle has: enough to list it, to make files in it
+/// and for `FlushFileBuffers`.
+const DIR_ACCESS: u32 = FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_READ_ATTRIBUTES;
+
+/// Opens the directory `path` names now, refusing reparse points.
 fn open_dir_handle(path: &Path) -> RawResult<Handle> {
-    let h = sys::create_file(
+    plain_directory(sys::create_file(
         path,
-        FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_READ_ATTRIBUTES,
+        DIR_ACCESS,
         sys::SHARE_ALL,
         OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-    )?;
+    )?)
+}
+
+/// `h`, if it is open on a directory that is no reparse point.
+fn plain_directory(h: Handle) -> RawResult<Handle> {
     let (attrs, _tag) = sys::attribute_tag(&h)?;
     if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(sys::win32(ERROR_CANT_ACCESS_FILE));
@@ -464,6 +517,199 @@ mod tests {
         assert_eq!(name_taken(refused), refused);
     }
 
+    /// A directory is made, found and removed again in the parent that was
+    /// opened, though its path leads to another by then. A missing parent is
+    /// a missing path.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_a_directory_is_made_in_the_parent_that_was_opened() {
+        let base = std::env::temp_dir().join(format!("sio-win-parent-{}", std::process::id()));
+        let _gone = std::fs::remove_dir_all(&base);
+        let (one, two, link) = (base.join("one"), base.join("two"), base.join("link"));
+        for d in [&one, &two] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let point = |at: &Path| {
+            let out = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([&link, at])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        point(&one);
+        let parent = open_parent(&link).unwrap();
+        std::fs::remove_dir(&link).unwrap();
+        point(&two);
+        let name = OsStr::new("new");
+        let (made, new) = open_or_make_in(&parent, name).unwrap();
+        assert!(new && one.join(name).is_dir() && !two.join(name).exists());
+        let (found, new) = open_or_make_in(&parent, name).unwrap();
+        assert!(!new);
+        assert_eq!(sys::file_id(&found).unwrap(), sys::file_id(&made).unwrap());
+        // Another directory of the name, in the other parent, stays.
+        std::fs::create_dir(two.join(name)).unwrap();
+        let other = open_dir_handle(&two.join(name)).unwrap();
+        assert!(remove_made(&parent, name, &other).is_err());
+        assert!(one.join(name).is_dir());
+        drop((found, other));
+        remove_made(&parent, name, &made).unwrap();
+        drop(made);
+        assert!(!one.join(name).exists() && two.join(name).is_dir());
+        // A file under the name, a parent that is not there, more than a name.
+        std::fs::write(one.join("file"), b"").unwrap();
+        let file = WinDir::open(&one.join("file"), true).err();
+        assert_eq!(file, Some(sys::win32(ERROR_DIRECTORY)));
+        let missing = WinDir::open(&base.join("none").join("d"), true).err();
+        assert_eq!(missing, Some(sys::win32(ERROR_PATH_NOT_FOUND)));
+        for n in ["", "a\\b", "a:b"] {
+            assert!(open_or_make_in(&parent, OsStr::new(n)).is_err(), "{n:?}");
+        }
+        drop(parent);
+        std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Makes the empty directory `at` a junction to `to`.
+    #[allow(clippy::unwrap_used)]
+    fn make_junction(at: &Path, to: &Path) {
+        const MOUNT_POINT: u32 = 0xA000_0003;
+        let h = sys::create_file(
+            at,
+            windows_sys::Win32::Foundation::GENERIC_WRITE,
+            sys::SHARE_ALL,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS
+                | FILE_FLAG_OPEN_REPARSE_POINT
+                | windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED,
+        )
+        .unwrap();
+        let target: Vec<u8> = format!("\\??\\{}", to.to_str().unwrap())
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let len = target.len() as u16;
+        // The two names' offsets and lengths, then the names, each with its
+        // terminator; the second (what a listing prints) is empty.
+        let mut data = Vec::new();
+        for n in [0, len, len + 2, 0] {
+            data.extend_from_slice(&n.to_le_bytes());
+        }
+        data.extend_from_slice(&target);
+        data.extend_from_slice(&[0; 4]);
+        let mut record = MOUNT_POINT.to_le_bytes().to_vec();
+        record.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        record.extend_from_slice(&[0; 2]);
+        record.extend_from_slice(&data);
+        let set = windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+        sys::ioctl(&h, set, &record, &mut []).unwrap();
+    }
+
+    /// A directory that is itself made a junction while it is open and
+    /// empty: nothing goes where the junction leads.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_an_open_directory_made_a_junction_is_not_followed() {
+        let base = std::env::temp_dir().join(format!("sio-win-turned-{}", std::process::id()));
+        let _gone = std::fs::remove_dir_all(&base);
+        let (one, two, three) = (base.join("one"), base.join("two"), base.join("three"));
+        for d in [&one, &two, &three] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(two.join("theirs"), b"2").unwrap();
+        let name = |s| FileName::new(s).unwrap();
+        let dir = WinDir::open(&one, false).unwrap();
+        let from = WinDir::open(&three, false).unwrap();
+        let moved = from.create_file(&name("moved")).unwrap();
+        make_junction(&one, &two);
+        assert!(one.join("theirs").exists(), "the path leads there");
+
+        let made = dir.create_file(&name("made")).map(drop);
+        let found = dir.open_file(&name("theirs"), FileMode::ReadOnly).map(drop);
+        let id = dir.child_id(&name("theirs")).map(drop);
+        let below = open_or_make_in(dir.handle(), OsStr::new("below")).map(drop);
+        let listed = dir.names_containing("theirs");
+        let removed = dir.unlink(&name("theirs"));
+        let renamed = dir.rename_into(&name("moved"), &moved);
+        let all = format!(
+            "made {made:?}, found {found:?}, id {id:?}, below {below:?}, \
+             listed {listed:?}, removed {removed:?}, renamed {renamed:?}"
+        );
+        let there: Vec<_> = std::fs::read_dir(&two)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(there, ["theirs"], "{all}");
+        assert!(made.is_err() && found.is_err(), "{all}");
+        assert!(id.is_err() && below.is_err() && removed.is_err(), "{all}");
+        assert!(!listed.is_ok_and(|n| n.contains(&name("theirs"))));
+        // Without the attribute that says so, by the check after the open.
+        assert!(sys::refuses_after_the_open(dir.handle(), "theirs"));
+        drop((dir, from, moved));
+        std::fs::remove_dir(&one).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Files of a directory that is deleted while it is open are gone.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_files_of_a_deleted_directory_are_not_found() {
+        let base = std::env::temp_dir().join(format!("sio-win-deleted-{}", std::process::id()));
+        let _gone = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let name = FileName::new("f").unwrap();
+        let dir = WinDir::open(&base, false).unwrap();
+        std::fs::remove_dir(&base).unwrap();
+        let read = dir.open_file(&name, FileMode::ReadOnly).map(drop);
+        let removed = dir.unlink(&name);
+        let made = dir.create_file(&name).map(drop);
+        let all = format!("read {read:?}, removed {removed:?}, made {made:?}");
+        assert!(read.is_err_and(is_not_found), "{all}");
+        assert!(removed.is_err_and(is_not_found), "{all}");
+        assert!(made.is_err(), "{all}");
+    }
+
+    /// A name Win32 programs could not use is given to no file; one that is
+    /// there already can be read, renamed and removed.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_no_file_gets_a_device_name() {
+        let base = std::env::temp_dir().join(format!("sio-win-device-{}", std::process::id()));
+        let _gone = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = WinDir::open(&base, false).unwrap();
+        let plain = FileName::new("plain").unwrap();
+        let file = dir.create_file(&plain).unwrap();
+        let refused = Some(sys::win32(ERROR_INVALID_NAME));
+        for n in ["NUL", "con", "nul.txt", "COM1", "lpt9.log", "x.", "x "] {
+            let n = FileName::new(n).unwrap();
+            assert_eq!(dir.create_file(&n).err(), refused, "{n:?}");
+            assert_eq!(dir.rename_replace(&n, &file).err(), refused, "{n:?}");
+            assert_eq!(dir.rename_noreplace(&n, &file).err(), refused, "{n:?}");
+            assert_eq!(
+                dir.rename_into(&n, &file),
+                Some(Err(sys::win32(ERROR_INVALID_NAME)))
+            );
+        }
+        assert_eq!(dir.names_containing("").unwrap(), [plain.clone()]);
+        drop(file);
+        for n in ["NUL", "nul.txt"] {
+            // By the path form that Win32 leaves as it is.
+            let verbatim = format!("\\\\?\\{}\\{n}", base.display());
+            std::fs::write(&verbatim, b"here").unwrap();
+            let n = FileName::new(n).unwrap();
+            let there = dir.open_file(&n, FileMode::ReadWrite).unwrap();
+            assert_eq!(sys::file_size(there.handle()).unwrap(), 4);
+            dir.rename_replace(&plain, &there).unwrap();
+            drop(there);
+            std::fs::write(&verbatim, b"here").unwrap();
+            dir.unlink(&n).unwrap();
+        }
+        assert_eq!(dir.names_containing("").unwrap(), [plain]);
+        drop(dir);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     /// A reopen of a file held delete-pending goes through the handle, not
     /// the name, and succeeds (its failures take the open mapping all the
     /// same); a directory made at a name being deleted fails
@@ -508,7 +754,6 @@ mod tests {
         .unwrap();
         sys::set_file_info(&held, FileDispositionInfo, &[1u8]).unwrap();
         let pending = Some(sys::win32(ERROR_DELETE_PENDING));
-        assert_eq!(sys::create_directory(&sub).err(), pending);
         let gone = Some(sys::win32(ERROR_FILE_NOT_FOUND));
         assert_eq!(WinDir::open(&sub, false).err(), gone);
         assert_eq!(WinDir::open(&sub, true).err(), pending);

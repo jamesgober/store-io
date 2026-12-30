@@ -53,7 +53,7 @@ A local test box is approved (2026-10-20), not yet bought: a bare-metal Linux ma
 
 ## Supply chain
 
-- [ ] Own `cargo vet` audit of `libc` (a delta from the newest version an imported audit set covers). Until then it is exempted in `supply-chain/config.toml`; `windows-sys` is trusted through its publisher, and only `loom`'s test-only tree is exempted besides.
+- [x] (2026-12-30: 0.2.189 -> 0.2.190 in `supply-chain/audits.toml`; up to 0.2.189 through its publisher, as `windows-sys`) Own `cargo vet` audit of `libc`. Only the test-only tree of `loom` is exempted now. A newer `libc` needs its own difference audited.
 
 ## Design gaps carried into the architecture phase
 

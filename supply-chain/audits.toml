@@ -1,7 +1,17 @@
 
 # cargo-vet audits file
 
-[audits]
+[[audits.libc]]
+criteria = "safe-to-deploy"
+delta = "0.2.189 -> 0.2.190"
+notes = "build.rs read in full: it only prints cfgs, and the programs it can ask for a version are as before (freebsd-version, emcc and the VxWorks check now on their own targets alone). Both versions expanded for Linux (x86-64, arm64), macOS (x86-64, arm64), FreeBSD and Windows and compared item by item; every item that differs was read: declarations, constants, padding types, bounds checks in FD_*, inline helpers (NLMSG_*, BPF_WORDALIGN). Of the items store-io uses, statvfs names a formerly spare field (f_type) with its layout unchanged, the others differ in spelling only. Other targets: the source difference was searched for anything that runs or links (no assembler, no include, no new library; link names of the same C functions); their declarations were not checked against headers."
+
+[[trusted.libc]]
+criteria = "safe-to-deploy"
+user-id = 55123 # rust-lang-owner
+start = "2024-08-15"
+end = "2026-07-22"
+notes = "The Rust project's own publishing account, up to 0.2.189, the last version it published itself. Later versions come from the repository's CI and need an audit of their difference."
 
 [[trusted.windows-sys]]
 criteria = "safe-to-deploy"

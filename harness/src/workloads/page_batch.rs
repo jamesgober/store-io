@@ -24,9 +24,9 @@ use crate::report::{Better, Comparison, Point, Section, System, Table, Verify};
 /// Pages per commit.
 pub const COUNTS: [usize; 4] = [1, 16, 64, 256];
 /// Region / file size.
-const SPAN: u64 = 256 << 20;
+pub(super) const SPAN: u64 = 256 << 20;
 /// Pages in the span.
-const PAGES: usize = (SPAN / KIB4 as u64) as usize;
+pub(super) const PAGES: usize = (SPAN / KIB4 as u64) as usize;
 /// Read-back checks per point.
 const CHECKS: usize = 1024;
 
@@ -35,20 +35,20 @@ fn stream_of(n: usize, sys: u64) -> u64 {
 }
 
 /// Chooses `n` distinct random pages for commit `c`.
-struct Picker {
+pub(super) struct Picker {
     rng: Rng,
     mark: Vec<u64>,
 }
 
 impl Picker {
-    fn new(seed: u64) -> Self {
+    pub(super) fn new(seed: u64) -> Self {
         Self {
             rng: Rng::new(seed),
             mark: vec![u64::MAX; PAGES],
         }
     }
 
-    fn pick(&mut self, c: u64, n: usize, out: &mut Vec<usize>) {
+    pub(super) fn pick(&mut self, c: u64, n: usize, out: &mut Vec<usize>) {
         out.clear();
         while out.len() < n {
             let p = self.rng.below(PAGES as u64) as usize;

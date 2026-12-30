@@ -26,15 +26,19 @@ for b in /sys/block/*; do
   fi
 done
 [ -n "$disk" ] || { echo "no disk of $bytes bytes"; ls /sys/block; exit 1; }
-mkfs.ext4 -q -F -b 4096 "$disk"
 mkdir -p /tmp/sio
-mount "$disk" /tmp/sio
+mkfs.ext4 -q -F -b 4096 "$disk"
+# A step that hangs says why: each takes under a minute, the disk's too.
+limited() { bash "$repo/dev/tools/run-limited.sh" 300 "$(basename "$disk")" /tmp/sio "$@"; }
+limited mount "$disk" /tmp/sio
 findmnt -no SOURCE,FSTYPE,OPTIONS /tmp/sio
 # Every test's scratch space on that disk ($HOME too: the guest's root is
 # read-only and its tmpfs has no direct I/O before 6.6).
 export STORE_IO_TEST_DIR=/tmp/sio HOME=/tmp/sio TMPDIR=/tmp/sio
 if [ "$expect" = 1 ]; then export STORE_IO_EXPECT_URING=1; fi
 cd "$repo"
-cargo test --offline --features engine --test conformance --test native -- --nocapture
-cargo test --offline -p store-io-posix --lib --tests
+limited cargo test --offline --features engine --test conformance --test native -- --nocapture
+limited cargo test --offline -p store-io-posix --lib --tests
+cd /
+limited umount /tmp/sio
 echo "kernel $(uname -r): all passed"

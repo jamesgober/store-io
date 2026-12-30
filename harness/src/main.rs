@@ -124,6 +124,16 @@ const WORKLOADS: &[Workload] = &[
         settles: 0,
         fixed_secs: 540.0,
     },
+    #[cfg(target_os = "linux")]
+    Workload {
+        command: Command::G13a,
+        run: workloads::gates_g13a::run,
+        // 4 points of 24 rounds of 6 sides, half a second each; counted in
+        // seconds, whatever `--secs` says, with room for slow devices.
+        points: 4,
+        settles: 0,
+        fixed_secs: 900.0,
+    },
     Workload {
         command: Command::G13b,
         run: workloads::gates_g13b::run,
@@ -329,6 +339,7 @@ fn run_in(args: &Args, base: &Path, started: Instant) -> Result<(), String> {
         .filter(|w| {
             (args.command == Command::All
                 && w.command != Command::Gates
+                && w.command != Command::G13a
                 && w.command != Command::G13b
                 && w.command != Command::MultiGates
                 && w.command != Command::FreshFiles

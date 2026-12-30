@@ -135,6 +135,12 @@ impl RawFile {
     }
 }
 
+impl AsRawFd for RawFile {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.file.as_raw_fd()
+    }
+}
+
 /// The process's I/O counters from `/proc/self/io`.
 #[must_use]
 pub fn io_counters() -> Option<IoCounters> {

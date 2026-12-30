@@ -1,8 +1,7 @@
 name: Try
 
-# This branch only: the 5.15 guest with a fresh disk each round, with the
-# tests (1 to 6) and with a plain load (7 to 12), until something stands
-# still, and what it waits for.
+# This branch only: the new G13a on both memory-backed devices, and the
+# guest jobs with the limits on every step.
 on:
   push:
     branches: [try-rust-1101]
@@ -11,20 +10,58 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  hang:
-    name: ${{ matrix.n <= 6 && 'Tests' || 'Plain' }} (${{ matrix.n }})
+  g13a:
+    name: G13a (${{ matrix.n }})
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-    env:
-      RUSTFLAGS: -D warnings
-      CARGO_INCREMENTAL: 0
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --manifest-path harness/Cargo.toml
+      - name: G13a
+        run: |
+          set -eu
+          echo "RESULT cpu $(lscpu | grep 'Model name' | tr -s ' ') cpus $(nproc) kernel $(uname -r)"
+          sudo mkdir -p /mnt/p
+          on() { # device
+            sudo mkfs.ext4 -q -m 0 -b 4096 -E lazy_itable_init=0,lazy_journal_init=0 "$1"
+            sudo mount "$1" /mnt/p; sudo chown "$(id -u):$(id -g)" /mnt/p
+            out="$RUNNER_TEMP/$(basename "$1")"
+            harness/target/release/store-io-harness g13a --secs 3 --tier uring --settle 0 --dir /mnt/p --out "$out" 2>&1
+            sed -n '/^| N |/,/^$/p;/^| gate /,/^$/p;/^## Anomalies/,/^## /p' "$out"/*g13a.md
+            sudo umount /mnt/p
+          }
+          sudo truncate -s 6G /dev/shm/p.img
+          DEV=$(sudo losetup --show -f -b 4096 /dev/shm/p.img)
+          on "$DEV"
+          sudo losetup -d "$DEV"; sudo rm /dev/shm/p.img
+          sudo modprobe null_blk nr_devices=1 gb=6 bs=4096 memory_backed=1 cache_size=1024 queue_mode=2 irqmode=0 completion_nsec=0
+          on /dev/nullb0
+
+  kernels:
+    name: Kernel ${{ matrix.kernel }} (VM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 5.15.3, the 5.15 floor, has no published build; a late 5.15 LTS
+          # point release stands for the line (neither has SUBMIT_ALL).
+          - kernel: v5.15.150
+            uring: 0
+          - kernel: v6.1
+            uring: 1
+          - kernel: v6.6
+            uring: 1
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -32,38 +69,21 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Install virtme-ng
         run: |
-          bash dev/tools/apt-install.sh --update qemu-system-x86 virtiofsd udev busybox-static gdb fio
+          bash dev/tools/apt-install.sh --update qemu-system-x86 virtiofsd udev busybox-static gdb
           pipx install virtme-ng
       - name: Build the tests on the host
-        run: cargo test --features engine --test native --no-run
-      - name: Rounds
+        run: |
+          cargo test --features engine --test conformance --test native --no-run
+          cargo test -p store-io-posix --lib --tests --no-run
+      - name: Run them on ${{ matrix.kernel }}
         shell: bash
         run: |
-          # The runner starts this with -e: a stopped watch's 143 would end it.
-          set +e -uo pipefail
-          lscpu | grep 'Model name'
-          load=tests; [ ${{ matrix.n }} -le 6 ] || load=plain
-          rounds=0 stalls=0 end=$((SECONDS + 4500))
-          while [ $SECONDS -lt $end ] && [ $stalls -lt 3 ]; do
-            rounds=$((rounds + 1))
-            rm -f "$RUNNER_TEMP/disk.img" "$RUNNER_TEMP/host.log"; truncate -s 4G "$RUNNER_TEMP/disk.img"
-            bash probe/watch.sh 600 "$RUNNER_TEMP/host.log" & watch=$!
-            vng -r v5.15.150 --user root --memory 4G --cpus 2 -D "$RUNNER_TEMP/disk.img" \
-              --overlay-rwdir "$PWD" --overlay-rwdir "$HOME/.cargo" --overlay-rwdir "$HOME/.rustup" \
-              -- bash "$PWD/probe/round.sh" "$PWD" "$HOME" 4294967296 $load \
-              > "$RUNNER_TEMP/vm.log" 2>&1
-            code=$?
-            if grep -q "RESULT round done" "$RUNNER_TEMP/vm.log" && [ ! -e "$RUNNER_TEMP/host.log" ]; then
-              kill $watch 2>/dev/null; wait $watch 2>/dev/null
-              [ $((rounds % 20)) != 0 ] || echo "$(date -u +%T) $rounds rounds, $stalls stalls"
-              continue
-            fi
-            stalls=$((stalls + 1))
-            echo "STALL in round $rounds, vng ended with $code"
-            cat "$RUNNER_TEMP/vm.log"
-            [ -s "$RUNNER_TEMP/host.log" ] || kill $watch 2>/dev/null
-            wait $watch 2>/dev/null
-            echo "STALL END"
-          done
-          echo "RESULT $load: $rounds rounds, $stalls stalls"
-          [ $stalls = 0 ]
+          set -euo pipefail
+          truncate -s 4G "$RUNNER_TEMP/disk.img"
+          # The guest's root is read-only: the checkout and the toolchain are
+          # writable there through overlays (nothing reaches the host).
+          vng -r ${{ matrix.kernel }} --user root --memory 4G --cpus 2 -D "$RUNNER_TEMP/disk.img" \
+            --overlay-rwdir "$PWD" --overlay-rwdir "$HOME/.cargo" --overlay-rwdir "$HOME/.rustup" \
+            -- bash "$PWD/dev/tools/kernel-check.sh" "$PWD" "$HOME" ${{ matrix.uring }} 4294967296 \
+            2>&1 | tee "$RUNNER_TEMP/vm.log"
+          grep -q ": all passed" "$RUNNER_TEMP/vm.log"

@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-31
+
 ### Added
 
 - `Store::health()` and `Directory::health()` ask the drive for its health
@@ -4095,7 +4097,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/jamesgober/store-io/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/jamesgober/store-io/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/jamesgober/store-io/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/jamesgober/store-io/compare/v0.8.1...v0.9.0

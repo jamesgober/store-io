@@ -129,6 +129,7 @@ jobs:
         timeout-minutes: 20
         shell: pwsh
         run: |
+          $failed = @()
           foreach ($v in @(@('R', 'refs', 8192, 'refs-2025'), @('X', 'exfat', 2048, 'exfat'))) {
             $file = Join-Path $env:RUNNER_TEMP "$($v[0]).vhdx"
             $script = @"
@@ -147,9 +148,20 @@ jobs:
             New-Item -ItemType Directory "$($v[0]):\t" | Out-Null
             $env:TMP = "$($v[0]):\t"; $env:TEMP = $env:TMP; $env:STORE_IO_TEST_FS = $v[3]
             cargo test -p store-io-win --no-fail-fast -- --test-threads=1 --show-output
-            if ($LASTEXITCODE) { throw "store-io-win on $($v[1])" }
+            if ($LASTEXITCODE) { $failed += "store-io-win on $($v[1])" }
             cargo test --all-features --test conformance --test redirect --test native --no-fail-fast -- --test-threads=1 --show-output
-            if ($LASTEXITCODE) { throw "store-io on $($v[1])" }
+            if ($LASTEXITCODE) { $failed += "store-io on $($v[1])" }
+          }
+          if ($failed) { throw ($failed -join ', ') }
+      - name: Those disks away again (Windows)
+        if: always() && matrix.os == 'windows-latest' && matrix.rust == 'stable'
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          foreach ($v in 'R', 'X') {
+            $file = Join-Path $env:RUNNER_TEMP "$v.vhdx"
+            if (Test-Path $file) { Dismount-DiskImage -ImagePath $file | Out-Null }
           }
       # 512 MiB of writes in flight at each of four kills: once, on stable.
       - name: Killed owner's lock waits for its writes

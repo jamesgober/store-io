@@ -37,9 +37,10 @@
   `DurabilityUnknown` and Windows error 998 (`ERROR_NOACCESS`), and the file
   stayed. In 0.3.0 to 0.9.0 the few bytes that tell Windows to delete a file
   or to set its size were not aligned as Windows demands; where they lay was
-  up to the compiler. Seen in an unoptimized build with Rust 1.85. Making or
-  growing a store could fail in the same way (not seen). They are aligned
-  now.
+  up to the compiler. Seen in an unoptimized build with Rust 1.85. In such a
+  build `swap_into` would fail too, after the new store is in place. Making
+  or growing a store, a `replace` or an export to files could fail in the
+  same way. (Neither was seen.) The bytes are always aligned now.
 
 ### Changed
 

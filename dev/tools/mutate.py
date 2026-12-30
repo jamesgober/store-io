@@ -3285,6 +3285,7 @@ M = [
  ('crates/store-io-win/src/dir.rs', "    if n.ends_with(['.', ' ']) || name.is_device_name() {", "    if n.ends_with(['.', ' ']) {", WIN_LIB),
  ('crates/store-io-win/src/dir.rs', "    if n.ends_with(['.', ' ']) || name.is_device_name() {", "    if name.is_device_name() {", WIN_LIB),
  ('crates/store-io-win/src/dir.rs', '            let _allowed = new_name(name)?;', '            let _allowed = new_name(name);', WIN_LIB),
+ ('crates/store-io-win/src/probe/volume.rs', '    own.or_else(opened_by)', '    opened_by().or(own)', WIN_LIB),
  ('crates/store-io-win/src/dir.rs', '        return Ok((h, true));', '        return Ok((h, false));', WIN_LIB),
  ('crates/store-io-win/src/dir.rs', '    Ok((plain_directory(h)?, false))', '    Ok((h, false))', WIN_LIB),
  ('crates/store-io-win/src/sys.rs', '    if name.is_empty() || name.len() > 255 || name.iter().any(more_than_a_name) {', '    if name.is_empty() || name.len() > 255 {', WIN_LIB),

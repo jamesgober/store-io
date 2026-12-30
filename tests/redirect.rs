@@ -9,10 +9,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use store_io::{
-    Directory, DirectoryOptions, Error, FileSinkOptions, Store, StoreOptions, Trust, file_sink,
+    CopyOptions, Directory, DirectoryOptions, Error, FileSinkOptions, Store, StoreOptions,
+    SwapOptions, Trust, copy_store, file_sink, swap_into,
 };
 
 struct Folders(PathBuf);
@@ -48,6 +49,42 @@ impl Folders {
         self.point("two");
     }
 
+    /// Runs `call` and turns the path the moment `mark` is there: whether
+    /// that was done before the call returned, and what it gave.
+    fn turned_at<R>(&self, mark: &Path, call: impl FnOnce() -> R) -> (bool, R) {
+        // By two renames, for a call lasts milliseconds and `mklink` longer.
+        let (link, spare) = (self.0.join("link"), self.0.join("spare"));
+        let out = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&spare, &self.0.join("two")])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let (ready, turned, over) = (
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+        );
+        let r = std::thread::scope(|s| {
+            s.spawn(|| {
+                ready.store(true, Ordering::SeqCst);
+                while !mark.exists() && !over.load(Ordering::SeqCst) {}
+                std::fs::rename(&link, self.0.join("gone")).unwrap();
+                std::fs::rename(&spare, &link).unwrap();
+                turned.store(true, Ordering::SeqCst);
+            });
+            while !ready.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            let r = call();
+            let during = turned.load(Ordering::SeqCst);
+            over.store(true, Ordering::SeqCst);
+            (during, r)
+        });
+        std::fs::remove_dir(self.0.join("gone")).unwrap();
+        r
+    }
+
     fn path(&self) -> PathBuf {
         self.0.join("link").join("d")
     }
@@ -73,7 +110,9 @@ impl Folders {
 
 impl Drop for Folders {
     fn drop(&mut self) {
-        let _gone = std::fs::remove_dir(self.0.join("link"));
+        for l in ["link", "spare", "gone"] {
+            let _gone = std::fs::remove_dir(self.0.join(l));
+        }
         let _cleanup = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -128,4 +167,71 @@ fn test_an_export_ends_in_the_folder_it_was_begun_in() {
     assert!(store.export(&mut sink).unwrap().complete);
     assert!(f.names("one").contains(&"regions.info".to_owned()));
     assert!(f.untouched("two"));
+}
+
+/// A store copied into a folder whose path is turned while the copy runs:
+/// the copy ends in the folder it was begun in, or is refused with no store
+/// made.
+#[test]
+fn test_a_copy_ends_in_the_folder_it_was_begun_in() {
+    // Once the copy's lock is there the path may be looked up once more, for
+    // the new store; once that store's file is there, never.
+    for (mark, must) in [("store.sio.copying", true), ("store.sio.copy-lock", false)] {
+        let mut during = 0;
+        for _ in 0..8 {
+            let f = Folders::new();
+            let from = f.0.join("store");
+            let opts = StoreOptions::default().with_trust(trust(&f.0));
+            let store = Store::create(&from, opts.clone()).unwrap();
+            store.provision_page_region("pages", 1 << 22).unwrap();
+            drop(store);
+            let at = f.0.join("one").join("d").join(mark);
+            let how = CopyOptions::default().with_store(opts);
+            let (turned, r) = f.turned_at(&at, || copy_store(&from, f.path(), how));
+            during += u32::from(turned);
+            let there = f.names("two");
+            assert!(!there.contains(&"store.sio".to_owned()), "{there:?}");
+            let made = f.names("one").contains(&"store.sio".to_owned());
+            assert_eq!(r.is_ok(), made, "{r:?}");
+            if must {
+                assert!(made && there.is_empty(), "{r:?} {there:?}");
+            }
+        }
+        assert!(during > 0, "never turned while a copy ran ({mark})");
+    }
+}
+
+/// A swap whose two folders' path is turned while it runs, to a folder where
+/// another such pair waits: the pair it was begun with is swapped, the
+/// other left as it was.
+#[test]
+fn test_a_swap_ends_in_the_folders_it_was_begun_in() {
+    let has = |dir: &Path, region: &str| {
+        let store = Store::open_readonly(dir).unwrap();
+        store.page_region(region).is_ok()
+    };
+    let mut during = 0;
+    for _ in 0..8 {
+        let f = Folders::new();
+        let opts = StoreOptions::default().with_trust(trust(&f.0));
+        for which in ["one", "two"] {
+            let (store, copy) = (f.0.join(which).join("d"), f.0.join(which).join("copy"));
+            let made = Store::create(&store, opts.clone()).unwrap();
+            made.provision_page_region(which, 1 << 16).unwrap();
+            drop(made);
+            let how = CopyOptions::default().with_store(opts.clone());
+            copy_store(&store, &copy, how).unwrap();
+        }
+        let mark = f.0.join("one").join("d").join("store.sio.swap-lock");
+        let copy = f.0.join("link").join("copy");
+        let (turned, r) = f.turned_at(&mark, || swap_into(&copy, f.path(), SwapOptions::default()));
+        during += u32::from(turned);
+        r.unwrap();
+        let (one, two) = (f.0.join("one"), f.0.join("two"));
+        assert!(has(&one.join("d"), "one") && has(&two.join("d"), "two"));
+        assert!(!one.join("copy").join("store.sio").exists(), "swapped");
+        assert!(has(&two.join("copy"), "two"), "left as it was");
+        assert!(!two.join("d").join("store.sio.swap-lock").exists());
+    }
+    assert!(during > 0, "never turned while a swap ran");
 }

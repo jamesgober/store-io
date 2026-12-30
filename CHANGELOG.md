@@ -34,6 +34,13 @@
   same file, or began after it on a file opened before, could fail with `Io`
   and Windows error 2. It now gives the bytes of the file it opened, as on
   NTFS. The same goes for a reader of a store that `swap_into` replaced.
+- A file system without room for even an empty file, as a full XFS is, gave
+  `Io` (`Op::Create`) from `Directory::replace` and `replace_batch`, from
+  creating a store, and from a copy, an export, an import, a swap or
+  `probe`. Now it is `NoSpace`, as documented; so is an export into files
+  that runs out of room after it began, and a swap or a copy that has no
+  room for its small files. In each case nothing was lost and no handle
+  poisoned, before and now.
 
 ### Changed
 

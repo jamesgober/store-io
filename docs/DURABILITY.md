@@ -258,7 +258,7 @@ After that:
 
 A poisoned store never recovers. Drop it, reopen, and recover with a scan: the writable open first flushes everything the device still holds, and whatever the scan then finds is durable. A `Directory` handle has its own poison with the same rules.
 
-Failures *before* submission are different: `NotWritten` means no target changed, so a retry once its cause is fixed is safe (a `Directory` change may have written and removed its own temporary files), and `NoSpace` means that a reservation, provisioning, growth, `unshare`, copy, export, import or `Directory` change found no room. Neither poisons the data paths. A write the operating system refused to accept at all is `Io` with `Op::Write`: nothing was submitted, and nothing is poisoned.
+Failures *before* submission are different: `NotWritten` means no target changed, so a retry once its cause is fixed is safe (a `Directory` change may have written and removed its own temporary files), and `NoSpace` means that creating a store, a reservation, provisioning, growth, `unshare`, copy, swap, export, import, `probe` or `Directory` change found no room. Neither poisons the data paths. A write the operating system refused to accept at all is `Io` with `Op::Write`: nothing was submitted, and nothing is poisoned.
 
 Source: [`crates/store-io-engine/src/domain/mod.rs`](../crates/store-io-engine/src/domain/mod.rs), [`crates/store-io-engine/src/io.rs`](../crates/store-io-engine/src/io.rs) (`unknown`, `Reserved`), [`crates/store-io-engine/src/store.rs`](../crates/store-io-engine/src/store.rs) (`poison`, `durable_slot`), [`provision.rs`](../crates/store-io-engine/src/provision.rs), [`crates/store-io-engine/src/directory.rs`](../crates/store-io-engine/src/directory.rs)
 

@@ -92,7 +92,7 @@ where
     ) -> Result<Self, Error> {
         let dir = platform
             .open_dir(path, true)
-            .map_err(|e| io(Op::Create, e))?;
+            .map_err(|e| space_err(Op::Create, e, 0))?;
         // No store here because a crash cut a swap short: a new one would
         // take the place of the store that swap has ready.
         let container = container_name()?;
@@ -117,7 +117,7 @@ where
             Err(e) if store_io_core::errno::is_already_exists(e) => {
                 Self::reclaim_abandoned(&platform, &dir, &name, &opts)?
             }
-            Err(e) => return Err(io(Op::Create, e)),
+            Err(e) => return Err(space_err(Op::Create, e, 0)),
         };
         let built = Self::build_new(&platform, &dir, &file, &opts, creator);
         match built {
@@ -251,7 +251,9 @@ where
         if holds != Some(false) || (len > v1_metadata && !leftovers) {
             return Err(exists());
         }
-        platform.set_len(&file, 0).map_err(|e| io(Op::Create, e))?;
+        platform
+            .set_len(&file, 0)
+            .map_err(|e| space_err(Op::Create, e, 0))?;
         Ok((file, lock))
     }
 

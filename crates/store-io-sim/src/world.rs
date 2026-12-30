@@ -560,6 +560,7 @@ pub struct World {
     /// ([`SimConfig::journaled_names`]).
     names: Vec<NameChange>,
     fail_rename: Option<(u64, OsError)>,
+    fail_create: Option<(String, OsError)>,
     /// [`World::set_refuse_name`].
     refuse_name: Option<(String, OsError)>,
     releases: u64,
@@ -655,6 +656,7 @@ impl World {
             replace_renames: 0,
             names: Vec::new(),
             fail_rename: None,
+            fail_create: None,
             refuse_name: None,
             releases: 0,
             range_allocations: 0,
@@ -1085,6 +1087,13 @@ impl World {
         self.fail_rename = plan;
     }
 
+    /// Every creation of a file with this name fails with this error and
+    /// makes nothing: for example ENOSPC, as on a full XFS, which has no
+    /// room for even an empty file. `None` clears it.
+    pub fn set_fail_create(&mut self, plan: Option<(&str, OsError)>) {
+        self.fail_create = plan.map(|(name, raw)| (name.to_owned(), raw));
+    }
+
     /// Every remove of this name, and every rename onto it across
     /// directories or as a free name (`rename_noreplace`), fails with this error and changes nothing. `None` clears it.
     pub fn set_refuse_name(&mut self, plan: Option<(&str, OsError)>) {
@@ -1302,6 +1311,11 @@ impl World {
         let d = self.dirs.get_mut(dir).ok_or(ENOENT)?;
         if d.entries.contains_key(name) {
             return Err(EEXIST);
+        }
+        if let Some((n, raw)) = &self.fail_create {
+            if n == name {
+                return Err(*raw);
+            }
         }
         let id = self.next_file;
         self.next_file = self.next_file.checked_add(1).ok_or(EINVAL)?;

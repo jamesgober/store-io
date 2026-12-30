@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use store_io_core::decide::{Trust, decide};
-use store_io_core::error::{Error, ErrorContext, Named, NotWrittenCause, Op, OsError};
+use store_io_core::error::{Error, ErrorContext, Named, NotWrittenCause, Op, OsError, ReserveTag};
 use store_io_platform::{FileName, LinuxTier, Platform};
 
 use crate::observe::Snapshot;
@@ -1525,7 +1525,8 @@ pub fn store_sink(to: impl AsRef<Path>, opts: StoreSinkOptions) -> Result<StoreS
 ///
 /// # Errors
 ///
-/// `NotFound`, `Io`.
+/// `NotFound`; `NoSpace` where there is no room for the temporary file;
+/// `Io`.
 pub fn probe(dir: impl AsRef<Path>) -> Result<Probe, Error> {
     let p = NativePlatform::new();
     let d = p.open_dir(path_of(&dir), false).map_err(|raw| {
@@ -1551,13 +1552,24 @@ pub fn probe(dir: impl AsRef<Path>) -> Result<Probe, Error> {
         cause: NotWrittenCause::InvalidName,
         ctx: ErrorContext::default(),
     })?;
+    // A full file system refuses the file or its block.
+    let room = |op, raw| {
+        if store_io_core::errno::is_no_space(raw) {
+            Error::NoSpace {
+                tag: ReserveTag::Caller(0),
+                ctx: ErrorContext::default(),
+            }
+        } else {
+            io(op, raw)
+        }
+    };
     let file = p
         .create_file(&d, &name)
-        .map_err(|raw| io(Op::Create, raw))?;
+        .map_err(|raw| room(Op::Create, raw))?;
     let evidence = p
         .allocate(&file, 4096)
         .and_then(|()| p.probe(&d, &file))
-        .map_err(|raw| io(Op::Probe, raw));
+        .map_err(|raw| room(Op::Probe, raw));
     drop(file);
     let _removed = p.unlink(&d, &name);
     let evidence = evidence?;

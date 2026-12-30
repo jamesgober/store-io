@@ -293,6 +293,7 @@ STAMP = "crates/store-io-format/src/stamp.rs"
 STAMP_T = ["-p", "store-io-format", "--lib", "stamp::"]
 # The files released versions wrote (tests/data/released): what changes the
 # reader and the writer alike, so that no round trip can see it.
+NO_ROOM_T = ["-p", "store-io-engine", "--test", "no_room"]
 RELEASED_T = ["-p", "store-io", "--test", "released"]
 # The platform conformance suite on the simulator, and on this system (V6c0).
 CONF_SIM_T = ["-p", "store-io-conformance"]
@@ -2244,7 +2245,7 @@ M = [
  (COPY_SRC, '            if names.is_empty() {\n                return Err(refused(NotWrittenCause::InvalidOptions, None));', '            if names.is_empty() && false {\n                return Err(refused(NotWrittenCause::InvalidOptions, None));', EXPORT_T),
  (COPY_SRC, '                if let Some(u) = meta.unavailable.iter().find(|u| u.name == **n) {', '                if let Some(u) = meta.unavailable.iter().find(|u| u.name == **n && false) {', EXPORT_T),
  (FILE_SINK_SRC, '        if !platform.dir_is_empty(&d).map_err(|raw| io(Op::Open, raw))? {', '        if !platform.dir_is_empty(&d).map_err(|raw| io(Op::Open, raw))? && false {', FILE_SINK_T),
- (FILE_SINK_SRC, '                c.part_failed(e, offset);', '                if false {\n                    c.part_failed(e, offset);\n                }', FILE_SINK_T),
+ (FILE_SINK_SRC, '                c.part_failed(told(e), offset);', '                if false {\n                    c.part_failed(told(e), offset);\n                }', FILE_SINK_T),
  (FILE_SINK_SRC, '        if self.index >= header.region_count || info.validate(header.block_size).is_err() {', '        if false || info.validate(header.block_size).is_err() {', FILE_SINK_T),
  (FILE_SINK_SRC, '        if self.index >= header.region_count || info.validate(header.block_size).is_err() {', '        if self.index >= header.region_count || info.validate(header.block_size).is_err() && false {', FILE_SINK_T),
  (FILE_SINK_SRC, '        if self.done.iter().any(|(r, _)| r.name.as_str() == info.name) {', '        if self.done.iter().any(|(r, _)| r.name.as_str() == info.name) && false {', FILE_SINK_T),
@@ -3739,6 +3740,19 @@ M += [
     (EXPORTINFO, 'const R_CAPPED: u16 = 1;', 'const R_CAPPED: u16 = 1 << 7;', RELEASED_T),
     (STAMP, 'const FLAG_CLEAN: u16 = 1;', 'const FLAG_CLEAN: u16 = 2;', RELEASED_T),
     (STAMP, 'pub const MAGIC: [u8; 8] = *b"SIOSTAMP";', 'pub const MAGIC: [u8; 8] = *b"SIOSWAPS";', RELEASED_T),
+    # No room for a file at its creation (`tests/no_room.rs`).
+    ('crates/store-io-engine/src/create.rs', '            Err(e) => return Err(space_err(Op::Create, e, 0)),', '            Err(e) => return Err(io(Op::Create, e)),', NO_ROOM_T),
+    ('crates/store-io-engine/src/directory.rs', '            .map_err(|raw| space_err(Op::Create, raw, 0))?;', '            .map_err(|raw| io(Op::Create, raw))?;', NO_ROOM_T),
+    ('crates/store-io-engine/src/directory.rs', 'BatchError::before(space_err(Op::Create, raw, 0))', 'BatchError::before(io(Op::Create, raw))', NO_ROOM_T),
+    ('crates/store-io-engine/src/directory.rs', 'Err(raw) => return Err(space_err(Op::Create, raw, 0)),', 'Err(raw) => return Err(io(Op::Create, raw)),', NO_ROOM_T),
+    ('crates/store-io-engine/src/target.rs', 'Err(raw) => return Err(space_err(Op::Create, raw, 0)),', 'Err(raw) => return Err(io(Op::Create, raw)),', NO_ROOM_T),
+    ('crates/store-io-engine/src/target.rs', '        .create_file(dir, name)\n        .map_err(|raw| space_err(Op::Create, raw, 0))?;', '        .create_file(dir, name)\n        .map_err(|raw| io(Op::Create, raw))?;', NO_ROOM_T),
+    ('crates/store-io-engine/src/target.rs', '        .map(drop)\n        .map_err(|raw| space_err(Op::Create, raw, 0))', '        .map(drop)\n        .map_err(|raw| io(Op::Create, raw))', NO_ROOM_T),
+    ('crates/store-io-engine/src/target.rs', '        .allocate(&file, block as u64)\n        .map_err(|raw| space_err(Op::Allocate, raw, 0))?;', '        .allocate(&file, 0)\n        .map_err(|raw| space_err(Op::Allocate, raw, 0))?;', NO_ROOM_T),
+    ('crates/store-io-engine/src/target.rs', '        .allocate(&file, block as u64)\n        .map_err(|raw| space_err(Op::Allocate, raw, 0))?;', '        .allocate(&file, block as u64)\n        .map_err(|raw| io(Op::Allocate, raw))?;', NO_ROOM_T),
+    ('crates/store-io-engine/src/file_sink.rs', 'op: op @ (Op::Create | Op::Allocate),', 'op: op @ Op::Create,', NO_ROOM_T),
+    ('crates/store-io-engine/src/file_sink.rs', 'op: op @ (Op::Create | Op::Allocate),', 'op: op @ Op::Allocate,', NO_ROOM_T),
+    ('crates/store-io-engine/src/store.rs', '        _ => io(op, raw),\n', '        _ if op == Op::Probe => io(op, raw),\n        _ => Error::NoSpace {\n            tag: ReserveTag::Caller(tag),\n            ctx: ErrorContext::default(),\n        },\n', NO_ROOM_T),
 ]
 
 def kill_stuck_tests():

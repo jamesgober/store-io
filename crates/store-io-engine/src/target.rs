@@ -15,15 +15,16 @@ use store_io_platform::{FileMode, FileName, IoOp, Platform, QueueConfig};
 
 use crate::copy::{COPY_LOCK, COPY_UNPROVED, COPYING};
 use crate::exec::{LaneMark, Ran, owned_lane, run};
-use crate::store::{CONTAINER, io};
+use crate::store::{CONTAINER, io, space_err};
 
 /// The exclusive lock of the lock file `lock_name` in `dir`, created if
 /// missing (a copy's or an import's target, a swap's source).
 ///
 /// # Errors
 ///
-/// `Locked` while another holder has it; `Io` if the file cannot be made
-/// or opened, or the file system cannot lock.
+/// `Locked` while another holder has it; `NoSpace` if there is no room for
+/// the file; `Io` if it cannot be made or opened, or the file system cannot
+/// lock.
 pub(crate) fn lock_file<P: Platform>(
     platform: &P,
     dir: &P::Dir,
@@ -34,7 +35,7 @@ pub(crate) fn lock_file<P: Platform>(
         Err(raw) if is_already_exists(raw) => platform
             .open_file(dir, lock_name, FileMode::ReadWrite)
             .map_err(|raw| io(Op::Open, raw))?,
-        Err(raw) => return Err(io(Op::Create, raw)),
+        Err(raw) => return Err(space_err(Op::Create, raw, 0)),
     };
     let lock = platform.lock_exclusive(&file).map_err(|raw| {
         if is_lock_held(raw) {
@@ -52,8 +53,9 @@ pub(crate) fn lock_file<P: Platform>(
 ///
 /// # Errors
 ///
-/// `Io` if it cannot be created, its queue made, or it cannot be written,
-/// cut or flushed, or the directory synced; `DurabilityUnknown` for a short
+/// `NoSpace` if there is no room for it; `Io` if it cannot be created, its
+/// queue made, or it cannot be written, cut or flushed, or the directory
+/// synced; `DurabilityUnknown` for a short
 /// write; `NotWritten` (`PoolExhausted`, `QueueFull`, `Interrupted`) if its
 /// write was not made (the file created, empty).
 pub(crate) fn write_small<P: Platform>(
@@ -66,7 +68,12 @@ pub(crate) fn write_small<P: Platform>(
 ) -> Result<(), Error> {
     let file = platform
         .create_file(dir, name)
-        .map_err(|raw| io(Op::Create, raw))?;
+        .map_err(|raw| space_err(Op::Create, raw, 0))?;
+    // Its room before its write, so that running out is told while nothing
+    // is written.
+    platform
+        .allocate(&file, block as u64)
+        .map_err(|raw| space_err(Op::Allocate, raw, 0))?;
     let mut buf = pool.take(block).map_err(|_| Error::NotWritten {
         cause: NotWrittenCause::PoolExhausted,
         ctx: ErrorContext::default(),
@@ -124,7 +131,8 @@ pub(crate) fn write_small<P: Platform>(
 ///
 /// # Errors
 ///
-/// `Io` if it cannot be created, or one there not removed.
+/// `NoSpace` if there is no room for it; `Io` if it cannot be created, or
+/// one there not removed.
 pub(crate) fn mark_unproved<P: Platform>(platform: &P, dir: &P::Dir) -> Result<(), Error> {
     let mark = name(COPY_UNPROVED)?;
     match platform.unlink(dir, &mark) {
@@ -135,7 +143,7 @@ pub(crate) fn mark_unproved<P: Platform>(platform: &P, dir: &P::Dir) -> Result<(
     platform
         .create_file(dir, &mark)
         .map(drop)
-        .map_err(|raw| io(Op::Create, raw))
+        .map_err(|raw| space_err(Op::Create, raw, 0))
 }
 
 /// Removes the mark once the name it doubts is durable, best effort: one
@@ -182,15 +190,16 @@ impl<P: Platform> TargetDir<P> {
     ///
     /// # Errors
     ///
-    /// `Io` if the directory cannot be made or opened, or whether it holds
-    /// a store cannot be told; `AlreadyExists` if it holds one; `Locked`
+    /// `NoSpace` if there is no room for the directory or a file in it; `Io`
+    /// if the directory cannot be made or opened, or whether it holds a
+    /// store cannot be told; `AlreadyExists` if it holds one; `Locked`
     /// while another copy or import into it runs; `NotWritten(SwapPending)`
     /// if it holds a source stamp and no temporary (finish the swap, or
     /// remove the stamp).
     pub(crate) fn open(platform: &P, to: &Path) -> Result<Self, Error> {
         let dir = platform
             .open_dir(to, true)
-            .map_err(|raw| io(Op::Create, raw))?;
+            .map_err(|raw| space_err(Op::Create, raw, 0))?;
         let final_name = name(CONTAINER)?;
         let temp = name(COPYING)?;
         let holds_store = || match platform.open_file(&dir, &final_name, FileMode::ReadOnly) {

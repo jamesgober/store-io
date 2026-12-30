@@ -644,6 +644,19 @@ fn io(op: Op, raw: OsError) -> Error {
     }
 }
 
+/// The error an export's caller is told: out of room is `NoSpace`. (Who
+/// drives a sink by hand is shown the system's code: [`shown`].)
+fn told(e: Error) -> Error {
+    match e {
+        Error::Io {
+            op: op @ (Op::Create | Op::Allocate),
+            raw,
+            ..
+        } => crate::store::space_err(op, raw, 0),
+        e => e,
+    }
+}
+
 /// The sink error a failure shows its caller.
 fn shown(e: &Error) -> SinkError {
     match e {
@@ -815,7 +828,7 @@ impl<P: Platform> FileSink<P> {
         let shown = shown(&e);
         if let Some(c) = &self.call {
             if !self.admit_failed {
-                c.part_failed(e, offset);
+                c.part_failed(told(e), offset);
             }
         }
         shown

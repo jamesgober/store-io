@@ -55,7 +55,7 @@ use crate::dirmode::{HandleCache, Lookup, folded, key_of};
 use crate::exec::{QueueSet, Ran, run};
 use crate::health::{Health, HealthReport, backup_failed, sleep_now};
 use crate::io::{not_written, zero_tail};
-use crate::store::{in_doubt, policy_of};
+use crate::store::{in_doubt, policy_of, space_err};
 
 /// Block granularity of directory-mode transfers.
 const BLOCK: u64 = 4096;
@@ -866,7 +866,7 @@ impl<P: Platform> Directory<P> {
         let file = self
             .platform
             .create_file(&self.dir, temp)
-            .map_err(|raw| io(Op::Create, raw))?;
+            .map_err(|raw| space_err(Op::Create, raw, 0))?;
         if let Err(e) = self.admit(&file).and_then(|()| self.fill(&file, data)) {
             drop(file);
             let _cleanup = self.platform.unlink(&self.dir, temp);
@@ -1012,7 +1012,7 @@ impl<P: Platform> Directory<P> {
                 Ok(f) => f,
                 Err(raw) => {
                     cleanup(files);
-                    return Err(BatchError::before(io(Op::Create, raw)));
+                    return Err(BatchError::before(space_err(Op::Create, raw, 0)));
                 }
             };
             if let Err(e) = self.admit(&file).and_then(|()| self.fill(&file, data)) {
@@ -1110,7 +1110,7 @@ impl<P: Platform> Directory<P> {
                             Err(raw) if store_io_core::errno::is_already_exists(raw) => {
                                 open().map_err(|raw| io(Op::Open, raw))?
                             }
-                            Err(raw) => return Err(io(Op::Create, raw)),
+                            Err(raw) => return Err(space_err(Op::Create, raw, 0)),
                         }
                     }
                     Err(raw) => return Err(io(Op::Open, raw)),
@@ -1139,7 +1139,7 @@ impl<P: Platform> Directory<P> {
             .ok_or_else(|| not_written(NotWrittenCause::TooLarge, c.clone()))?;
         self.platform
             .allocate(file, padded)
-            .map_err(|raw| crate::store::space_err(Op::Allocate, raw, 0))?;
+            .map_err(|raw| space_err(Op::Allocate, raw, 0))?;
         let mut lane = self.queue.get(0);
         for (i, piece) in data.chunks(CHUNK).enumerate() {
             let piece_len = align_up(piece.len() as u64, BLOCK).unwrap_or(BLOCK) as usize;

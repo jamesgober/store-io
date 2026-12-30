@@ -37,12 +37,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_NO_BUFFERING, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_ID_INFO,
     FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, FileIdInfo, FlushFileBuffers,
-    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileSizeEx,
-    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, GetVolumeNameForVolumeMountPointW,
-    LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_EXISTING, ReOpenFile,
-    ReadFile, SYNCHRONIZE, SetFileCompletionNotificationModes, SetFileInformationByHandle,
-    UnlockFileEx, VOLUME_NAME_DOS, VOLUME_NAME_GUID, WriteFile,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, FileDispositionInfo, FileIdInfo,
+    FlushFileBuffers, GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFileSizeEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
+    GetVolumeNameForVolumeMountPointW, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    LockFileEx, OPEN_EXISTING, ReOpenFile, ReadFile, SYNCHRONIZE,
+    SetFileCompletionNotificationModes, SetFileInformationByHandle, UnlockFileEx, VOLUME_NAME_DOS,
+    VOLUME_NAME_GUID, WriteFile,
 };
 use windows_sys::Win32::System::IO::{
     CancelIoEx, CreateIoCompletionPort, DeviceIoControl, GetOverlappedResult,
@@ -346,7 +347,9 @@ fn nt_open(
 }
 
 /// [`nt_open`] without `OBJ_DONT_REPARSE`: what was opened counts only if
-/// `dir` is no reparse point afterwards.
+/// `dir` is seen to be no reparse point afterwards (every handle here can
+/// read attributes: `CreateFileW` asks for that right too). A file made
+/// elsewhere is removed again, if its handle may delete it.
 fn nt_open_then_check(
     dir: &Handle,
     name: &[u16],
@@ -356,19 +359,26 @@ fn nt_open_then_check(
 ) -> Result<Handle, NTSTATUS> {
     let h = nt_create(dir, name, access, disposition, options, 0)?;
     match attribute_tag(dir) {
-        Ok((attributes, _)) if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
+        Ok((attributes, _)) if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 => Ok(h),
+        _ => {
+            if disposition == FILE_CREATE {
+                let _removed = set_file_info(&h, FileDispositionInfo, &[1u8]);
+            }
             Err(STATUS_REPARSE_POINT_ENCOUNTERED)
         }
-        _ => Ok(h),
     }
 }
 
-/// Whether [`nt_open_then_check`] refuses to open `name` in `dir`.
+/// Whether [`nt_open_then_check`] refuses to open, or to make, `name` in
+/// `dir`.
 #[cfg(test)]
-pub fn refuses_after_the_open(dir: &Handle, name: &str) -> bool {
+pub fn refuses_after_the_open(dir: &Handle, name: &str, make: bool) -> bool {
     let name: Vec<u16> = name.encode_utf16().collect();
     let options = FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT;
-    nt_open_then_check(dir, &name, FILE_READ_ATTRIBUTES, FILE_OPEN, options).is_err()
+    let how = if make { FILE_CREATE } else { FILE_OPEN };
+    let access = windows_sys::Win32::Storage::FileSystem::DELETE;
+    nt_open_then_check(dir, &name, access, how, options)
+        .is_err_and(|status| status == STATUS_REPARSE_POINT_ENCOUNTERED)
 }
 
 /// `NtCreateFile` for [`nt_open`], with `attributes` besides

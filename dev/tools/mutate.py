@@ -3288,7 +3288,7 @@ M = [
  ('crates/store-io-win/src/dir.rs', '            let _allowed = new_name(name)?;', '            let _allowed = new_name(name);', WIN_LIB),
  ('crates/store-io-win/src/probe/volume.rs', '    own.filter(|&t| t > DRIVE_NO_ROOT_DIR)\n        .or_else(opened_by)', '    opened_by()\n        .or(own)', WIN_LIB),
  ('crates/store-io-win/src/probe/volume.rs', '    own.filter(|&t| t > DRIVE_NO_ROOT_DIR)', '    own.filter(|_| true)', WIN_LIB),
- ('crates/store-io-win/src/dir.rs', '    if made && path.as_os_str().len() >= LONG_PATH {', '    if made && path.as_os_str().len() >= usize::MAX {', WIN_LIB),
+ ('crates/store-io-win/src/dir.rs', '    if made {\n        if let Err(e) = open_dir_handle(path) {', '    if made && path.as_os_str().is_empty() {\n        if let Err(e) = open_dir_handle(path) {', WIN_LIB),
  ('crates/store-io-win/src/dir.rs', '            return Some(Err(e));\n        }', '            let _turned = e;\n        }', WIN_LIB),
  ('crates/store-io-win/src/dir.rs', '        return Ok((h, true));', '        return Ok((h, false));', WIN_LIB),
  ('crates/store-io-win/src/dir.rs', '    Ok((plain_directory(h)?, false))', '    Ok((h, false))', WIN_LIB),

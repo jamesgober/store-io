@@ -359,9 +359,11 @@ fn open_or_make(path: &Path, parent: &Path, name: &OsStr) -> RawResult<Handle> {
         }
     }
     let (handle, made) = open_or_make_in(&parent, name)?;
-    // Through a handle a name has no limit but its own; a path that Win32
-    // finds too long must not get a directory that no later open finds.
-    if made && path.as_os_str().len() >= LONG_PATH {
+    // Whoever makes a directory may use it through that handle whatever its
+    // rights say, and through its parent's handle a name has no limit but
+    // its own. A directory that no later open by the path gets (its rights
+    // refuse, or Win32 finds the path too long) must not be handed out.
+    if made {
         if let Err(e) = open_dir_handle(path) {
             let _removed = remove_made(&parent, name, &handle);
             return Err(e);
@@ -377,10 +379,6 @@ fn open_or_make(path: &Path, parent: &Path, name: &OsStr) -> RawResult<Handle> {
         _ => Ok(handle),
     }
 }
-
-/// From this length on a path may be too long for Win32 (260 characters with
-/// the terminator, 12 fewer for a directory, unless long paths are on).
-const LONG_PATH: usize = 240;
 
 /// Opens the directory `parent` with only the right a directory needs to be
 /// made in it (`FILE_ADD_SUBDIRECTORY`, which is `FILE_APPEND_DATA`, enough
@@ -617,8 +615,8 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
-    /// A path that Win32 may find too long: the directory is made and found
-    /// again by the path, or refused and not there.
+    /// Whatever Win32 says of a path's length: the directory is made and
+    /// found again by the path, or refused and not there.
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_a_directory_made_is_found_by_its_path() {
@@ -954,9 +952,10 @@ mod tests {
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir(&b).unwrap();
         let ha = open_dir_handle(&a).unwrap();
-        assert!(remove_made(&b, &ha).is_err());
+        let parent = open_parent(&base).unwrap();
+        assert!(remove_made(&parent, OsStr::new("b"), &ha).is_err());
         assert!(b.is_dir());
-        remove_made(&a, &ha).unwrap();
+        remove_made(&parent, OsStr::new("a"), &ha).unwrap();
         // POSIX semantics: the name is gone while the handle is still open,
         // so a retry can make the directory again at once.
         std::fs::create_dir(&a).unwrap();

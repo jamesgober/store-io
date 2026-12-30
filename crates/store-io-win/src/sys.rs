@@ -328,9 +328,11 @@ fn unicode(name: &[u16]) -> UNICODE_STRING {
 /// `NtCreateFile` of `name` (at most 255 characters) looked up in the
 /// directory `dir` is open on, wherever its path leads now; the empty name
 /// is the directory itself. A directory that was made a junction or a mount
-/// point since it was opened (possible while it is empty) is not followed:
-/// `STATUS_REPARSE_POINT_ENCOUNTERED`. A name that is one itself is opened
-/// as itself (`FILE_OPEN_REPARSE_POINT`).
+/// point since it was opened (possible while it is empty) is not followed.
+/// NTFS refuses that by itself (seen on Windows Server 2022 and 2025), so no
+/// test there can see `OBJ_DONT_REPARSE`: it is asked for where a file
+/// system would follow. A name that is one itself is opened as itself
+/// (`FILE_OPEN_REPARSE_POINT`).
 fn nt_open(
     dir: &Handle,
     name: &[u16],
@@ -350,7 +352,8 @@ fn nt_open(
 /// [`nt_open`] without `OBJ_DONT_REPARSE`: what was opened counts only if
 /// `dir` is seen to be no reparse point afterwards (every handle here can
 /// read attributes: `CreateFileW` asks for that right too). A file made
-/// elsewhere is removed again, if its handle may delete it.
+/// elsewhere is removed again, if its handle may delete it (no test sees
+/// that either: NTFS makes none).
 fn nt_open_then_check(
     dir: &Handle,
     name: &[u16],

@@ -121,7 +121,7 @@ where
         };
         let built = Self::build_new(&platform, &dir, &file, &opts, creator);
         match built {
-            Ok((meta, report, layout, policy, pool, queues, joined)) => {
+            Ok((meta, report, layout, decided, pool, queues, joined)) => {
                 if let Err(e) = platform.sync_dir(&dir) {
                     return Err(Error::DurabilityUnknown {
                         op: Op::SyncDir,
@@ -137,7 +137,7 @@ where
                     lock,
                     volume,
                     layout,
-                    policy,
+                    decided,
                     pool,
                     queues,
                     meta,
@@ -267,13 +267,14 @@ where
             Meta,
             StoreReport,
             Layout,
-            Policy,
+            (Policy, u64),
             BufPool,
             QueueSet<P::Queue>,
             Joined,
         ),
         Error,
     > {
+        let looked = crate::health::sleep_now(platform);
         let evidence = platform.probe(dir, file).map_err(|e| io(Op::Probe, e))?;
         let decision = decide(&evidence, &opts.trust);
         refuse(&decision)?;
@@ -341,7 +342,7 @@ where
                 meta,
                 report,
                 layout,
-                policy,
+                (policy, looked),
                 pool,
                 queues,
                 Joined { qos, pace },
@@ -415,7 +416,7 @@ where
             meta,
             report,
             layout,
-            policy,
+            (policy, looked),
             pool,
             queues,
             Joined { qos, pace },

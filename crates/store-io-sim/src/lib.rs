@@ -11,11 +11,13 @@
 #![forbid(unsafe_code)]
 
 pub mod fault;
+pub mod health;
 pub mod platform;
 pub mod rng;
 mod share;
 pub mod world;
 
 pub use fault::{FaultPlan, FlushFailure};
+pub use health::DriveHealth;
 pub use platform::{SimDir, SimFile, SimLock, SimPlatform, SimQueue, SimWaker};
 pub use world::{CrashMode, DeviceConfig, DeviceKind, Fate, FileId, SimConfig, World};

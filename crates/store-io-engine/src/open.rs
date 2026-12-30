@@ -97,6 +97,7 @@ where
         // A writable open's probe may flush (the macOS flush check): its
         // failure leaves a dead owner's writes unknown, as the drain's below
         // does. A reader's probe never flushes.
+        let looked = crate::health::sleep_now(&platform);
         let mut evidence = platform.probe(&dir, &file).map_err(|e| {
             if read_only {
                 io(Op::Probe, e)
@@ -221,7 +222,7 @@ where
                     lock,
                     volume,
                     layout,
-                    policy,
+                    (policy, looked),
                     pool,
                     queues,
                     opened.meta,
@@ -372,7 +373,7 @@ where
             lock,
             volume,
             layout,
-            policy,
+            (policy, looked),
             pool,
             queues,
             meta,
@@ -411,7 +412,9 @@ where
         lock: P::Lock,
         volume: VolumeId,
         layout: Layout,
-        policy: Policy,
+        // The class's policy, and when its evidence was read
+        // (`health::sleep_now`).
+        (policy, looked): (Policy, u64),
         pool: BufPool,
         mut queues: QueueSet<P::Queue>,
         meta: Meta,
@@ -476,8 +479,21 @@ where
                 None,
             ),
         };
+        let health = (!read_only
+            && policy.class == store_io_core::class::DurabilityClass::PowerSafe)
+            .then(|| {
+                crate::health::Health::new(
+                    &platform,
+                    (&dir, &file),
+                    &report.evidence,
+                    &opts.trust,
+                    policy,
+                    looked,
+                )
+            });
         Self {
             inner: Arc::new(Inner {
+                health,
                 domain: Domain::with_slots(1 + flush_files.len())
                     .with_activity(Arc::clone(&qos), platform.clock(), pace)
                     .with_coarse_clock(platform.coarse_clock()),

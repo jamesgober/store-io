@@ -60,11 +60,12 @@ use store_io_platform::{IoBuf, Platform};
 use crate::completion::{Rejected, WriteMode};
 use crate::domain::{Patience, PoisonWaker};
 use crate::flusher::{Answer, Flushed};
+use crate::health::Backed;
 use crate::io::not_written;
 use crate::receipt::{DurableReceipt, RegionPos, WriteTicket};
-use crate::region::{AppendRegion, PageRegion, sync_tail};
+use crate::region::{AppendRegion, PageRegion, already_durable, sync_tail};
 use crate::settle::in_range;
-use crate::store::{LiveRegion, Store};
+use crate::store::{LiveRegion, Policy, Store};
 use crate::submitter::Submitter;
 
 /// The most stores in a set: a request's tag keeps the store's index in 16
@@ -793,6 +794,8 @@ struct Part {
     ready: bool,
     /// The flush that covers its tickets.
     need: u64,
+    /// What its tickets rest on, asked once they had all completed.
+    policy: Option<Policy>,
     /// The store's flush, its flush thread's or this call's.
     outcome: Option<Flushed>,
     /// Handed to its flush thread; the poison waker's key.
@@ -884,21 +887,23 @@ where
         if region.generation != t.generation || region.gate.check().is_err() {
             return Ticket::Done(Err(not_written(NotWrittenCause::StaleGeneration, c)));
         }
-        let flushes = store.inner.policy.flush;
-        let synced = flushes || region.forced();
+        // Whether the drive's health asks for a flush too is known once the
+        // store's tickets have completed (`ready`).
+        let synced = store.inner.policy.flush || region.forced();
         let Some(f) = region.frontier.as_ref() else {
             return Ticket::Page { synced };
         };
-        // Already durable: no flush (as `sync_through`). A forced region on
-        // a power-safe store counts only what a data flush made durable.
-        let durable = if synced && !flushes {
-            f.synced()
-        } else {
-            f.durable()
-        };
-        if durable >= t.end {
-            store.inner.domain.count_already_durable();
-            return Ticket::Done(Ok(store.receipt(&region, 0, durable, 0, true, synced)));
+        // Already durable: no flush (as `sync_through`).
+        if f.durable() >= t.end {
+            match store.backing() {
+                Err(e) => return Ticket::Done(Err(e)),
+                Ok(policy) => {
+                    if let Some(r) = already_durable(store, &region, t.end, policy) {
+                        store.inner.domain.count_already_durable();
+                        return Ticket::Done(Ok(r));
+                    }
+                }
+            }
         }
         Ticket::Append {
             region,
@@ -987,7 +992,9 @@ where
         let domain = &store.inner.domain;
         let mut need = 0;
         let mut appends = false;
-        let mut flush = store.inner.policy.flush;
+        let backing = store.backing();
+        let now = backing.as_ref().is_ok_and(|p| p.flush);
+        let mut flush = now;
         for ((s, t), &j) in self.states.iter_mut().zip(self.tickets).zip(&self.store_of) {
             if j != i {
                 continue;
@@ -1000,10 +1007,12 @@ where
                 } => {
                     *snapshot = region.frontier.as_ref().map(|f| f.completed());
                     appends = true;
+                    *synced |= now;
                     flush |= *synced;
                 }
                 Ticket::Page { synced } => {
                     need = need.max(t.need);
+                    *synced |= now;
                     flush |= *synced;
                 }
                 Ticket::Done(_) => {}
@@ -1016,6 +1025,7 @@ where
         let part = &mut self.parts[i];
         part.ready = true;
         part.need = need;
+        part.policy = backing.ok();
         if let Some(first) = domain.poisoned() {
             part.outcome = Some(Err(Error::Poisoned { first }));
             return false;
@@ -1182,11 +1192,15 @@ where
                     snapshot,
                 } => match &part.outcome {
                     Some(Ok(_)) => {
-                        let need = if synced { part.need } else { u64::MAX };
+                        let by = Backed {
+                            need: if synced { part.need } else { u64::MAX },
+                            synced,
+                            policy: part.policy.unwrap_or(store.inner.policy),
+                        };
                         let through = snapshot.unwrap_or(0);
-                        Ok(sync_tail(store, &region, through, need, synced))
+                        Ok(sync_tail(store, &region, through, by))
                     }
-                    Some(Err(e)) => failed_append(store, &region, t, synced, e),
+                    Some(Err(e)) => failed_append(store, &region, t, part.policy, e),
                     None => Err(Error::Poisoned {
                         first: FirstCause::new(None, None),
                     }),
@@ -1194,9 +1208,10 @@ where
                 Ticket::Page { synced } => match &part.outcome {
                     Some(Ok(_)) => {
                         let need = if synced { part.need } else { u64::MAX };
-                        Ok(store.receipt_for(t, need))
+                        let policy = part.policy.unwrap_or(store.inner.policy);
+                        Ok(store.receipt_for(t, need, &policy))
                     }
-                    Some(Err(e)) => failed_page(store, t, e),
+                    Some(Err(e)) => failed_page(store, t, part.policy, e),
                     None => Err(Error::Poisoned {
                         first: FirstCause::new(None, None),
                     }),
@@ -1231,29 +1246,22 @@ where
 
 /// A failed store's append ticket (R5.3 step 6): a prefix receipt if what
 /// is already published reaches its end, else a range receipt if a finished
-/// flush covers it, else the store's error.
+/// flush covers it, else the store's error; that too where the drive's
+/// health left nothing to rest on (`policy`).
 fn failed_append<P: Platform>(
     store: &Store<P>,
     region: &LiveRegion,
     t: &WriteTicket,
-    synced: bool,
+    policy: Option<Policy>,
     e: &Error,
 ) -> Result<DurableReceipt, Error>
 where
     P::Queue: Send,
 {
-    let flushes = store.inner.policy.flush;
-    if let Some(f) = region.frontier.as_ref() {
-        let durable = if synced && !flushes {
-            f.synced()
-        } else {
-            f.durable()
-        };
-        if durable >= t.end {
-            return Ok(store.receipt(region, 0, durable, 0, true, synced));
-        }
+    if let Some(r) = policy.and_then(|p| already_durable(store, region, t.end, p)) {
+        return Ok(r);
     }
-    failed_page(store, t, e)
+    failed_page(store, t, policy, e)
 }
 
 /// A failed store's page ticket: a range receipt if a finished flush covers
@@ -1261,15 +1269,15 @@ where
 fn failed_page<P: Platform>(
     store: &Store<P>,
     t: &WriteTicket,
+    policy: Option<Policy>,
     e: &Error,
 ) -> Result<DurableReceipt, Error>
 where
     P::Queue: Send,
 {
-    if store.inner.domain.join_if_done(t.need) {
-        Ok(store.receipt_for(t, t.need))
-    } else {
-        Err(in_range(e.clone(), t))
+    match policy {
+        Some(p) if store.inner.domain.join_if_done(t.need) => Ok(store.receipt_for(t, t.need, &p)),
+        _ => Err(in_range(e.clone(), t)),
     }
 }
 

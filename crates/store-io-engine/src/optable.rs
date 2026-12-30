@@ -18,7 +18,7 @@ use crate::gate::OwnedPass;
 use crate::io::not_written;
 use crate::receipt::{DurableReceipt, WriteTicket};
 use crate::settle::{Wrote, durable_receipt, in_range, settle_read, settle_write};
-use crate::store::{LiveRegion, Store};
+use crate::store::{LiveRegion, Policy, Store};
 
 /// What an operation in flight is, in region bytes.
 #[derive(Debug, Clone, Copy)]
@@ -102,7 +102,7 @@ struct Live {
     /// A durable write that completed in full, waiting for its flush: its
     /// buffer, its ticket, and for an append whose region was complete up
     /// to its end, how far (the receipt is then a prefix receipt).
-    held: Option<(Option<IoBuf>, WriteTicket, Option<u64>)>,
+    held: Option<(Option<IoBuf>, WriteTicket, Option<u64>, Policy)>,
     /// An operation across runs: where it stands.
     split: Option<Split>,
     /// The pacing charge of the piece in flight (a background submitter's):
@@ -537,16 +537,31 @@ impl Table {
         };
         let mut prefix = None;
         let mut outcome = settle(store, live, buf.as_ref(), result, &mut prefix);
-        // A flush-required store, or a region forcing data sync (D-102):
-        // read only for a durable write.
-        let flushes =
-            || store.inner.policy.flush || live.pass.as_ref().is_some_and(|p| p.get().forced());
-        if live.durable && flushes() {
+        // What a durable write rests on, read once it has completed; a flush
+        // on a flush-required store, for a region forcing data sync (D-102),
+        // or while the drive's health is not known.
+        let backing = match (live.durable, &outcome) {
+            (true, Ok(Done::Written(_))) => Some(store.backing().map(|p| {
+                let forced = live.pass.as_ref().is_some_and(|p| p.get().forced());
+                (p, p.flush || forced)
+            })),
+            _ => None,
+        };
+        let policy = match backing {
+            Some(Ok(p)) => p,
+            Some(Err(e)) => {
+                outcome = Err(e);
+                (store.inner.policy, false)
+            }
+            None => (store.inner.policy, false),
+        };
+        let (policy, flushes) = policy;
+        if live.durable && flushes {
             if let Ok(Done::Written(w)) = outcome {
                 // The ticket's need was taken when the write's completion
                 // had been observed: a flush that far covers it (D-047).
                 let need = w.ticket.need;
-                live.held = Some((buf, w.ticket, prefix));
+                live.held = Some((buf, w.ticket, prefix, policy));
                 let entry = live.entry.take();
                 self.flushing += 1;
                 if entry.is_some() {
@@ -567,6 +582,7 @@ impl Table {
                             &w.ticket,
                             prefix,
                             u64::MAX,
+                            policy,
                         ));
                     }
                 }
@@ -591,10 +607,11 @@ impl Table {
         debug_assert!(live.is_some(), "a flush outcome matched no operation");
         let Some(live) = live else { return };
         let (buf, done) = match (live.held.take(), live.kind) {
-            (Some((buf, ticket, prefix)), _) => {
+            (Some((buf, ticket, prefix, policy)), _) => {
                 let done = match outcome {
                     Ok(need) => {
-                        let receipt = durable_receipt(store, region(live), &ticket, prefix, need);
+                        let receipt =
+                            durable_receipt(store, region(live), &ticket, prefix, need, policy);
                         Ok(Done::Written(Written {
                             ticket,
                             receipt: Some(receipt),

@@ -13,9 +13,10 @@ use store_io_platform::{IoBuf, Platform, RawResult};
 
 use crate::exec::Pumped;
 use crate::frontier::Reservation;
+use crate::health::Backed;
 use crate::io::{ctx_range, not_written};
 use crate::receipt::{DurableReceipt, WriteTicket};
-use crate::store::{LiveRegion, Store};
+use crate::store::{LiveRegion, Policy, Store};
 
 /// What a write wrote, in region bytes.
 #[derive(Debug, Clone, Copy)]
@@ -160,8 +161,8 @@ where
     }
 }
 
-/// A durable write's receipt, backed by flush `need` (`u64::MAX` on a
-/// power-safe store): a prefix receipt through `prefix` for an append whose
+/// A durable write's receipt under `policy`, backed by flush `need`
+/// (`u64::MAX` where none is needed): a prefix receipt through `prefix` for an append whose
 /// region was complete that far (published as the region's durable
 /// frontier), else one for the write's own range.
 pub(crate) fn durable_receipt<P: Platform>(
@@ -170,15 +171,21 @@ pub(crate) fn durable_receipt<P: Platform>(
     t: &WriteTicket,
     prefix: Option<u64>,
     need: u64,
+    policy: Policy,
 ) -> DurableReceipt
 where
     P::Queue: Send,
 {
     match (prefix, state) {
         (Some(through), Some(state)) => {
-            crate::region::sync_tail(store, state, through, need, need != u64::MAX)
+            let by = Backed {
+                need,
+                synced: need != u64::MAX,
+                policy,
+            };
+            crate::region::sync_tail(store, state, through, by)
         }
-        _ => store.receipt_for(t, need),
+        _ => store.receipt_for(t, need, &policy),
     }
 }
 

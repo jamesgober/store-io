@@ -19,11 +19,12 @@ use crate::exec::{
     Lane, LaneGuard, Next, Pumped, Ran, Source, clear_stale, pump, run, thread_hint,
 };
 use crate::frontier::{AppendFrontier, Reservation};
+use crate::health::Backed;
 use crate::mapped::Mapped;
 use crate::receipt::{DurableReceipt, WriteTicket};
 use crate::scan::ScanItem;
 use crate::settle::settle_read;
-use crate::store::{LiveRegion, Store, flush_data, flushed};
+use crate::store::{LiveRegion, Policy, Store, flush_data, flushed};
 
 /// Spare buffers a [`Stream`] keeps in flight for one large write.
 const SPARES: usize = 8;
@@ -780,43 +781,38 @@ where
         ))
     }
 
-    /// The domain barrier. Returns the flush it waited for: on a
-    /// flush-required device every write completed before the call is durable
-    /// once it returns; on a power-safe device writes were durable at
-    /// completion and no flush is issued (`u64::MAX`). Only the thread that
-    /// leads the flush uses a queue: the store's flush lane, which no one
-    /// else uses, so a leader never waits for a queue that a follower holds
-    /// (D-070). Followers wait holding nothing.
-    pub(crate) fn barrier(&self) -> Result<u64, Error> {
-        if !self.inner.policy.flush {
-            self.inner.observer.add(Counter::Barriers, 1);
-            return match self.inner.domain.poisoned() {
-                Some(first) => Err(Error::Poisoned { first }),
-                None => Ok(u64::MAX),
-            };
-        }
-        let need = self.inner.domain.ticket();
-        self.barrier_to(need)?;
-        Ok(need)
-    }
-
     /// The barrier for a sync on `r`: a data flush when the store needs one
-    /// or the region forces it (D-102). Returns the flush waited for and
-    /// whether a flush backs it.
+    /// or the region forces it (D-102). On a flush-required device every
+    /// write completed before the call is durable once it returns; on a
+    /// power-safe device writes were durable at completion and no flush is
+    /// issued (`u64::MAX`), while its health is known to be good. Only the
+    /// thread that leads the flush uses a queue: the store's flush lane,
+    /// which no one else uses, so a leader never waits for a queue that a
+    /// follower holds (D-070). Followers wait holding nothing. Returns what
+    /// the writes rest on.
     ///
     /// A commit that entered at `entry` ([`Self::write_entry`]) is timed for
     /// auto-tuning from there; `None` times it from the barrier.
-    pub(crate) fn barrier_for(
-        &self,
-        r: &LiveRegion,
-        entry: Option<u64>,
-    ) -> Result<(u64, bool), Error> {
-        if !self.inner.policy.flush && !r.forced() {
-            return self.barrier().map(|need| (need, false));
+    pub(crate) fn barrier_for(&self, r: &LiveRegion, entry: Option<u64>) -> Result<Backed, Error> {
+        let policy = self.backing()?;
+        if !policy.flush && !r.forced() {
+            self.inner.observer.add(Counter::Barriers, 1);
+            return match self.inner.domain.poisoned() {
+                Some(first) => Err(Error::Poisoned { first }),
+                None => Ok(Backed {
+                    need: u64::MAX,
+                    synced: false,
+                    policy,
+                }),
+            };
         }
         let need = self.inner.domain.ticket();
         self.barrier_to_classed_from(need, IoClass::Commit, entry)?;
-        Ok((need, true))
+        Ok(Backed {
+            need,
+            synced: true,
+            policy,
+        })
     }
 
     /// The entry of a commit to `r` that writes and then waits for its
@@ -903,47 +899,50 @@ where
         }
     }
 
-    /// A receipt for `r`, backed by flush `need` and, for append regions, a
+    /// A receipt for `r`, backed as `by` says and, for append regions, a
     /// durable prefix ending at `through`.
     pub(crate) fn receipt(
         &self,
         r: &LiveRegion,
         start: u64,
         through: u64,
-        need: u64,
         prefix: bool,
-        synced: bool,
+        by: Backed,
     ) -> DurableReceipt {
         DurableReceipt {
             volume: self.inner.volume,
             region: r.id,
             generation: r.generation,
-            class: self.inner.policy.class,
-            label: self.inner.policy.label,
+            class: by.policy.class,
+            label: by.policy.label,
             start,
             through,
             // Never untorn: a write may be several device writes (pieces of
             // one larger than a buffer, or across runs, spec §11), each
             // durable or not on its own.
             untorn: false,
-            need,
+            need: by.need,
             prefix,
-            synced,
+            synced: by.synced,
             epoch: self.inner.epoch,
             append: r.kind == RegionKind::Append,
         }
     }
 
     /// A receipt for exactly a ticket's range, backed by flush `need`
-    /// (`u64::MAX` on a power-safe store, where writes are durable at
-    /// completion).
-    pub(crate) fn receipt_for(&self, t: &WriteTicket, need: u64) -> DurableReceipt {
+    /// (`u64::MAX` where writes are durable at completion) under `policy`.
+    pub(crate) fn receipt_for(
+        &self,
+        t: &WriteTicket,
+        need: u64,
+        policy: &Policy,
+    ) -> DurableReceipt {
         DurableReceipt {
             volume: t.volume,
             region: t.region,
             generation: t.generation,
-            class: self.inner.policy.class,
-            label: self.inner.policy.label,
+            class: policy.class,
+            label: policy.label,
             start: t.start,
             through: t.end,
             // As in `receipt`: never untorn.

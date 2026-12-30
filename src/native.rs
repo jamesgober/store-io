@@ -11,11 +11,11 @@ use crate::submit::{IoBuf, Rejected, SubmitterConfig, WriteMode};
 use crate::{
     BatchError, ClassDecision, CommitHold, CopyCheck, CopyOptions, CopyReport, DirectoryReceipt,
     DomainStats, DurabilityClass, DurableReceipt, Each, ExportError, ExportOptions, ExportReport,
-    ExportSink, FileSinkOptions, FileSourceOptions, FirstCause, ImportError, ImportOptions,
-    ImportReport, ImportSource, IoPath, NativePlatform, Outstanding, Probe, QosReport, RegionEntry,
-    RegionId, RegionOptions, RegionPos, Repair, SetStats, ShadowOptions, SpaceReport, StoreOptions,
-    StoreReport, StoreSinkOptions, StreamOptions, SwapOptions, SwapReport, UnavailableRegion,
-    UnshareReport, VerifyOptions, VolumeId, WriteTicket,
+    ExportSink, FileSinkOptions, FileSourceOptions, FirstCause, HealthReport, ImportError,
+    ImportOptions, ImportReport, ImportSource, IoPath, NativePlatform, Outstanding, Probe,
+    QosReport, RegionEntry, RegionId, RegionOptions, RegionPos, Repair, SetStats, ShadowOptions,
+    SpaceReport, StoreOptions, StoreReport, StoreSinkOptions, StreamOptions, SwapOptions,
+    SwapReport, UnavailableRegion, UnshareReport, VerifyOptions, VolumeId, WriteTicket,
 };
 
 /// The native platform on the kernel interface `tier` asks for (only
@@ -516,6 +516,21 @@ impl Store {
     #[must_use]
     pub fn poisoned(&self) -> Option<FirstCause> {
         self.0.poisoned()
+    }
+
+    /// Asks the drive for its health now, and says what is known.
+    ///
+    /// A store classed `PowerSafe` rests on the drive's word that the
+    /// backup of its cache works. While the store is open the drive is
+    /// asked again by durable writes, at least ten seconds apart; this asks
+    /// at once and waits for the answer, however long the drive takes. If
+    /// the backup has failed, and the store was opened without
+    /// [`Trust`](crate::Trust) for such a drive, the store takes no more
+    /// writes from here on; it goes on reading. Of any other store nothing
+    /// is asked: [`HealthState::NotNeeded`](crate::HealthState::NotNeeded).
+    #[must_use]
+    pub fn health(&self) -> HealthReport {
+        self.0.health()
     }
 
     /// Event counters and sampled per-stage latencies since this handle was
@@ -1021,6 +1036,16 @@ impl Directory {
     #[must_use]
     pub fn class(&self) -> Option<DurabilityClass> {
         self.0.class()
+    }
+
+    /// Asks the drive for its health now, and says what is known, as
+    /// [`Store::health`] does for a store. A change asks for it too, at
+    /// most every ten seconds. Before the first `replace` has probed the
+    /// device nothing is asked
+    /// ([`HealthState::NotNeeded`](crate::HealthState::NotNeeded)).
+    #[must_use]
+    pub fn health(&self) -> HealthReport {
+        self.0.health()
     }
 
     /// The class decision (evidence, reasons, label), once probed.

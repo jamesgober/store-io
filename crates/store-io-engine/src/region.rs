@@ -13,6 +13,7 @@ use store_io_platform::Platform;
 
 use crate::batch::{AppendBatch, PageBatch};
 use crate::gate::Pass;
+use crate::health::Backed;
 use crate::io::{ctx, ctx_range, not_written};
 use crate::lifecycle::retired_error;
 use crate::mapped::Mapped;
@@ -20,7 +21,7 @@ use crate::options::RegionOptions;
 use crate::receipt::{DurableReceipt, RegionPos, WriteTicket};
 use crate::scan::{ScanItem, ScanSummary};
 use crate::settle::{Wrote, settle_pumped};
-use crate::store::{LiveRegion, Store};
+use crate::store::{LiveRegion, Policy, Store};
 
 pub use crate::slot_handle::Slot;
 
@@ -221,20 +222,47 @@ pub(crate) fn sync_tail<P: Platform>(
     store: &Store<P>,
     state: &LiveRegion,
     snapshot: u64,
-    need: u64,
-    synced: bool,
+    by: Backed,
 ) -> DurableReceipt
 where
     P::Queue: Send,
 {
     if let Some(f) = state.frontier.as_ref() {
-        if synced {
+        if by.synced {
             f.publish_synced(snapshot);
         } else {
             f.publish_durable(snapshot);
         }
     }
-    store.receipt(state, 0, snapshot, need, true, synced)
+    store.receipt(state, 0, snapshot, true, by)
+}
+
+/// The receipt for an append region already durable through `end` under
+/// `policy`, without a flush; `None` where it is not. Where a power-safe
+/// store flushes all the same (a region that forces it, D-102, or a drive
+/// whose health is not known) only what a data flush made durable counts.
+pub(crate) fn already_durable<P: Platform>(
+    store: &Store<P>,
+    state: &LiveRegion,
+    end: u64,
+    policy: Policy,
+) -> Option<DurableReceipt>
+where
+    P::Queue: Send,
+{
+    let f = state.frontier.as_ref()?;
+    let synced = policy.flush || state.forced();
+    let durable = if synced && !store.inner.policy.flush {
+        f.synced()
+    } else {
+        f.durable()
+    };
+    let by = Backed {
+        need: 0,
+        synced,
+        policy,
+    };
+    (durable >= end).then(|| store.receipt(state, 0, durable, true, by))
 }
 
 /// Why a log whose append position is not known is refused: it may be an
@@ -479,18 +507,14 @@ where
         if ticket.generation != self.state.generation {
             return Err(not_written(NotWrittenCause::StaleGeneration, c));
         }
-        // Already durable: no barrier. A forced region on a power-safe store
-        // counts only what a data flush made durable (D-102).
-        let flushes = s.inner.policy.flush;
-        let synced = flushes || self.state.forced();
-        let durable = if synced && !flushes {
-            f.synced()
-        } else {
-            f.durable()
-        };
-        if durable >= ticket.end {
-            s.inner.domain.count_already_durable();
-            return Ok(s.receipt(&self.state, 0, durable, 0, true, synced));
+        // Already durable: no barrier. The health is asked for only then: a
+        // write still to complete rests on what is known after it.
+        if f.durable() >= ticket.end {
+            let policy = s.backing()?;
+            if let Some(r) = already_durable(s, &self.state, ticket.end, policy) {
+                s.inner.domain.count_already_durable();
+                return Ok(r);
+            }
         }
         let domain = &s.inner.domain;
         if !f.wait_completed(ticket.end, || domain.poisoned().is_some()) {
@@ -500,8 +524,8 @@ where
         }
         // Snapshot the completed prefix BEFORE the barrier takes its ticket.
         let through = f.completed();
-        let (need, synced) = s.barrier_for(&self.state, entry)?;
-        Ok(sync_tail(s, &self.state, through, need, synced))
+        let by = s.barrier_for(&self.state, entry)?;
+        Ok(sync_tail(s, &self.state, through, by))
     }
 
     /// Appends `data` and makes it durable before returning.
@@ -1078,8 +1102,8 @@ where
             .gate
             .check()
             .map_err(|why| retired_error(why, &self.state))?;
-        let (need, synced) = s.barrier_for(&self.state, entry)?;
-        Ok(s.receipt(&self.state, ticket.start, ticket.end, need, false, synced))
+        let by = s.barrier_for(&self.state, entry)?;
+        Ok(s.receipt(&self.state, ticket.start, ticket.end, false, by))
     }
 
     /// Writes whole blocks at `pos` and makes them durable before returning.

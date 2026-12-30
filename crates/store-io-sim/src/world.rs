@@ -509,6 +509,13 @@ pub struct World {
     reads_completed: u64,
     misaligned_reads: u64,
     clock_ns: u64,
+    /// What the machine slept, beside `clock_ns` ([`World::sleep`]).
+    pub(crate) asleep_ns: u64,
+    /// Each device's health.
+    pub(crate) health: Vec<crate::health::DriveHealth>,
+    pub(crate) looks: u64,
+    /// The hook every look runs first ([`World::set_look_probe`]).
+    pub(crate) look_probe: SubmitProbe,
     waits: u64,
     /// `Queue::reap` calls still to complete nothing ([`World::hold_reaps`]).
     held_reaps: u64,
@@ -606,6 +613,10 @@ impl World {
             placement: BTreeMap::new(),
             opens: 0,
             lost_through: vec![0; cfg.devices()],
+            health: vec![crate::health::DriveHealth::default(); cfg.devices()],
+            looks: 0,
+            look_probe: SubmitProbe::default(),
+            asleep_ns: 0,
             cfg,
             files: BTreeMap::new(),
             next_file: 1,
@@ -698,6 +709,7 @@ impl World {
         w.submit_probe = SubmitProbe::default();
         w.release_probe = SubmitProbe::default();
         w.lock_probe = SubmitProbe::default();
+        w.look_probe = SubmitProbe::default();
         w.step_probe = StepProbe::default();
         w
     }
@@ -1703,7 +1715,7 @@ impl World {
             self.fail_flush(u64::MAX, file);
             return Err(EIO);
         }
-        if self.cfg.faults.lying_flush {
+        if self.cfg.faults.lying_flush || self.flush_is_empty(self.device_of(file)) {
             return Ok(());
         }
         self.settle_shares(file);
@@ -1729,6 +1741,9 @@ impl World {
         data: &[u8],
         dsync: bool,
     ) -> Result<usize, OsError> {
+        // Before this write counts: whether it comes after the last one that
+        // the drive's backup keeps.
+        let gone = self.backup_gone(self.device_of(file));
         self.writes_completed += 1;
         self.dsync_writes += u64::from(dsync);
         let n = self.writes_completed;
@@ -1810,9 +1825,10 @@ impl World {
             self.break_shares(file, offset, moved_end, dsync);
         }
         // (A write that broke sharing just now left such a change.)
-        let durable_now = dsync
-            || (self.device_config(file).kind == DeviceKind::PowerSafe
-                && !self.sharing_unsettled(file, offset, moved_end));
+        let durable_now = !gone
+            && (dsync
+                || (self.device_config(file).kind == DeviceKind::PowerSafe
+                    && !self.sharing_unsettled(file, offset, moved_end)));
         let f = self.files.get_mut(&file).ok_or(EBADF)?;
         let end = usize::try_from(target)
             .ok()
@@ -1940,7 +1956,7 @@ impl World {
             });
             return Err(EIO);
         }
-        if !self.cfg.faults.lying_flush {
+        if !self.cfg.faults.lying_flush && !self.flush_is_empty(self.device_of(file)) {
             self.persist_through(cover, file);
             if let Some(f) = self.files.get_mut(&file) {
                 f.durable_len = f.visible.len() as u64;

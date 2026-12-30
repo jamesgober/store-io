@@ -53,7 +53,9 @@ use store_io_platform::{FileMode, FileName, IoOp, Platform, QueueConfig, RawResu
 
 use crate::dirmode::{HandleCache, Lookup, folded, key_of};
 use crate::exec::{QueueSet, Ran, run};
+use crate::health::{Health, HealthReport, backup_failed, sleep_now};
 use crate::io::{not_written, zero_tail};
+use crate::store::{in_doubt, policy_of};
 
 /// Block granularity of directory-mode transfers.
 const BLOCK: u64 = 4096;
@@ -431,6 +433,9 @@ pub struct Directory<P: Platform> {
     dir: P::Dir,
     trust: Trust,
     decision: OnceLock<ClassDecision>,
+    /// The drive's health, once probed as `PowerSafe`; set before
+    /// `decision`.
+    health: OnceLock<Health>,
     poisoned: OnceLock<FirstCause>,
     pool: BufPool,
     queue: QueueSet<P::Queue>,
@@ -501,6 +506,7 @@ impl<P: Platform> Directory<P> {
             dir,
             trust: opts.trust.clone(),
             decision: OnceLock::new(),
+            health: OnceLock::new(),
             poisoned: OnceLock::new(),
             pool,
             queue: QueueSet::new(vec![queue], 8),
@@ -675,24 +681,76 @@ impl<P: Platform> Directory<P> {
         self.decision.get()
     }
 
-    /// What a change that just became durable is durable at.
-    fn receipt(&self) -> DirectoryReceipt {
-        let known = self.decision.get();
-        DirectoryReceipt {
-            class: known.map(|d| d.class),
-            label: known.map(|d| d.label),
+    /// What a change that just became durable is durable at. `Poisoned`
+    /// once the drive has reported its backup failed and the trust does not
+    /// carry such a drive: the handle changes nothing more.
+    fn receipt(&self) -> Result<DirectoryReceipt, Error> {
+        let known = self.decision.get().map(|d| (d.class, d.label));
+        let known = match self.health.get() {
+            None => known,
+            // Every change ends with flushes, whatever its class.
+            Some(h) => match h.now(Vec::new) {
+                Some(p) => Some((p.class, p.label)),
+                None => return Err(self.stop_for_backup()),
+            },
+        };
+        Ok(DirectoryReceipt {
+            class: known.map(|(c, _)| c),
+            label: known.map(|(_, l)| l),
+        })
+    }
+
+    /// [`Self::receipt`] for a change just made, which is in place whatever
+    /// the drive says of itself.
+    fn receipt_of_change(&self) -> Result<DirectoryReceipt, Error> {
+        self.receipt().map_err(|e| in_doubt(e, None))
+    }
+
+    #[cold]
+    fn stop_for_backup(&self) -> Error {
+        Error::Poisoned {
+            first: self.poisoned.get_or_init(backup_failed).clone(),
         }
+    }
+
+    /// Asks the drive for its health now, and says what is known, as
+    /// [`Store::health`](crate::Store::health) does for a store. A change
+    /// asks for it too, at most every ten seconds. Before the first
+    /// `replace` has probed the device nothing is asked
+    /// ([`HealthState::NotNeeded`](crate::HealthState::NotNeeded)).
+    #[must_use]
+    pub fn health(&self) -> HealthReport {
+        let Some(health) = self.health.get() else {
+            return HealthReport::not_needed();
+        };
+        let report = health.report(Vec::new);
+        if health.peek().is_none() {
+            let _said_by_the_report = self.stop_for_backup();
+        }
+        report
     }
 
     /// Probes the device with `file` the first time, and refuses unsafe or
     /// unverified devices as the trust settings require.
     fn admit(&self, file: &P::File) -> Result<(), Error> {
         if self.decision.get().is_none() {
+            let looked = sleep_now(&self.platform);
             let ev = self
                 .platform
                 .probe(&self.dir, file)
                 .map_err(|raw| io(Op::Probe, raw))?;
-            let _first = self.decision.set(decide(&ev, &self.trust));
+            let decision = decide(&ev, &self.trust);
+            if decision.class == DurabilityClass::PowerSafe {
+                let _first = self.health.set(Health::new(
+                    &self.platform,
+                    (&self.dir, file),
+                    &ev,
+                    &self.trust,
+                    policy_of(&decision),
+                    looked,
+                ));
+            }
+            let _first = self.decision.set(decision);
         }
         match self.decision.get() {
             Some(d) => crate::store::refuse(d),
@@ -835,7 +893,7 @@ impl<P: Platform> Directory<P> {
         self.platform
             .sync_dir(&self.dir)
             .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))?;
-        Ok(self.receipt())
+        self.receipt_of_change()
     }
 
     /// Replaces many files with one directory flush: every new file written
@@ -926,7 +984,7 @@ impl<P: Platform> Directory<P> {
             keys.push(key);
         }
         if items.is_empty() {
-            return Ok(self.receipt());
+            return self.receipt().map_err(BatchError::before);
         }
         let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);
         self.writable().map_err(BatchError::before)?;
@@ -1014,7 +1072,7 @@ impl<P: Platform> Directory<P> {
             (Err(e), _) => Err(e),
         };
         flushed
-            .map(|()| self.receipt())
+            .and_then(|()| self.receipt_of_change())
             .map_err(|error| BatchError { error, renamed })
     }
 
@@ -1315,7 +1373,7 @@ impl<P: Platform> Directory<P> {
         self.platform
             .sync_dir(&self.dir)
             .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))?;
-        Ok(self.receipt())
+        self.receipt_of_change()
     }
 
     /// Flushes the directory: every create, rename and unlink in it so far
@@ -1325,12 +1383,13 @@ impl<P: Platform> Directory<P> {
     ///
     /// `Unsupported(DirectoryFlush)` or `Io(SyncDir)` when the directory
     /// cannot be flushed; `DurabilityUnknown` (the handle is poisoned);
-    /// `Poisoned`.
+    /// `Poisoned` (also when the drive reports that its power-loss backup
+    /// has failed: [`Self::health`]).
     pub fn sync(&self) -> Result<DirectoryReceipt, Error> {
         self.writable()?;
         self.platform
             .sync_dir(&self.dir)
             .map_err(|raw| self.poison(Op::SyncDir, Some(raw)))?;
-        Ok(self.receipt())
+        self.receipt()
     }
 }

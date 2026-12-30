@@ -744,6 +744,70 @@ pub trait Queue {
 /// ([`Platform::clock`]): nanoseconds, never decreasing.
 pub type Clock = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
 
+/// What one look at the health of the drives under a file found
+/// ([`HealthReader::look`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HealthLook {
+    /// Whether the backup that keeps a drive's cache through a power loss
+    /// has failed: `Yes` if any drive says so, `No` only if every one was
+    /// read whole and says it has not.
+    pub backup_failed: store_io_core::evidence::Tri,
+    /// Where the backup has failed: whether the drive reports a volatile
+    /// write cache now, so that a flush means something to it. `Yes` only if
+    /// every drive whose backup failed does.
+    pub cache_present: store_io_core::evidence::Tri,
+}
+
+impl HealthLook {
+    /// What the drives said.
+    #[must_use]
+    pub const fn new(
+        backup_failed: store_io_core::evidence::Tri,
+        cache_present: store_io_core::evidence::Tri,
+    ) -> Self {
+        Self {
+            backup_failed,
+            cache_present,
+        }
+    }
+
+    /// This look and that at another drive under the same file, as one: a
+    /// file is as safe as the worst of them.
+    #[must_use]
+    pub const fn join(self, other: Self) -> Self {
+        use store_io_core::evidence::Tri::{No, Unknown, Yes};
+        match (self.backup_failed, other.backup_failed) {
+            (Yes, Yes) => Self {
+                backup_failed: Yes,
+                cache_present: match (self.cache_present, other.cache_present) {
+                    (No, _) | (_, No) => No,
+                    (Unknown, _) | (_, Unknown) => Unknown,
+                    (Yes, Yes) => Yes,
+                },
+            },
+            (Yes, _) => self,
+            (_, Yes) => other,
+            (Unknown, _) => self,
+            _ => other,
+        }
+    }
+}
+
+/// Reads the health of the drives under one file
+/// ([`Platform::health_reader`]), as often as it is asked: from the drives
+/// each time, nothing kept.
+pub trait HealthReader: Send {
+    /// One look. It may take milliseconds, and a drive that does not answer
+    /// may keep it for good: the engine calls it on a thread of its own.
+    ///
+    /// # Errors
+    ///
+    /// The raw error if a drive could not be asked; it says nothing about
+    /// the drive.
+    fn look(&mut self) -> RawResult<HealthLook>;
+}
+
 /// A platform backend.
 pub trait Platform: Send + Sync + 'static {
     /// Open file handle (closed on drop).
@@ -991,6 +1055,15 @@ pub trait Platform: Send + Sync + 'static {
     /// such clock: every commit then reads the fine one. The same rules as
     /// [`Self::clock`] apply.
     fn coarse_clock(&self) -> Option<Clock> {
+        None
+    }
+
+    /// A clock in nanoseconds that goes on while the machine sleeps, unlike
+    /// [`Self::clock`], which may stop then: the age of a look at a drive's
+    /// health is read from it. The rules of [`Self::clock`] apply; a
+    /// resolution of milliseconds is enough. `None` (the default) where the
+    /// backend has none: a look then counts as too old at once.
+    fn sleep_clock(&self) -> Option<Clock> {
         None
     }
 
@@ -1268,6 +1341,24 @@ pub trait Platform: Send + Sync + 'static {
     /// returned with `missing` set.
     fn probe(&self, dir: &Self::Dir, file: &Self::File) -> RawResult<Evidence>;
 
+    /// What reads the health of the drives `file` lives on, again and again
+    /// while a store is open; it keeps open what it asks. A system may ask
+    /// for the right to it at every look (Linux does: `CAP_SYS_ADMIN`).
+    /// `None` (the default) where this backend cannot ask: a store classed
+    /// `PowerSafe` then gives `FlushRequired` receipts, with flushes, once
+    /// its look at open is too old.
+    ///
+    /// # Errors
+    ///
+    /// The raw error if a drive could not be opened.
+    fn health_reader(
+        &self,
+        _dir: &Self::Dir,
+        _file: &Self::File,
+    ) -> RawResult<Option<Box<dyn HealthReader>>> {
+        Ok(None)
+    }
+
     /// The physical devices `file` lives on: the identity part of
     /// [`Self::probe`] alone, with no flush and no device query that could
     /// send one. Never fails: what cannot be read makes the identity
@@ -1300,6 +1391,46 @@ pub trait Platform: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Over every pair of drives: a failed backup is told whatever the other
+    /// says, `No` only when both say so, and a cache counts as reported only
+    /// where every drive whose backup failed reports one.
+    #[test]
+    fn test_looks_at_several_drives_join_to_the_worst() {
+        use store_io_core::evidence::Tri::{self, No, Unknown, Yes};
+        const ALL: [Tri; 3] = [Yes, No, Unknown];
+        let looks = ALL.map(|f| ALL.map(|c| HealthLook::new(f, c)));
+        for a in looks.iter().flatten() {
+            for b in looks.iter().flatten() {
+                let j = a.join(*b);
+                let backups = [a.backup_failed, b.backup_failed];
+                let want = if backups.contains(&Yes) {
+                    Yes
+                } else if backups.contains(&Unknown) {
+                    Unknown
+                } else {
+                    No
+                };
+                assert_eq!(j.backup_failed, want, "{a:?} {b:?}");
+                if want == Yes {
+                    let caches: Vec<Tri> = [a, b]
+                        .iter()
+                        .filter(|l| l.backup_failed == Yes)
+                        .map(|l| l.cache_present)
+                        .collect();
+                    let want = if caches.contains(&No) {
+                        No
+                    } else if caches.contains(&Unknown) {
+                        Unknown
+                    } else {
+                        Yes
+                    };
+                    assert_eq!(j.cache_present, want, "{a:?} {b:?}");
+                    assert_eq!(b.join(*a), j);
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_queue_config_builders_set_their_fields() {

@@ -30,7 +30,7 @@ pub struct SimPlatform {
     world: Arc<Mutex<World>>,
 }
 
-fn lock(w: &Mutex<World>) -> MutexGuard<'_, World> {
+pub(crate) fn lock(w: &Mutex<World>) -> MutexGuard<'_, World> {
     // A panic while holding the lock is a test failure already; keep going so
     // the failure is reported by the test, not hidden behind a poison error.
     w.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -810,6 +810,22 @@ impl Platform for SimPlatform {
         Arc::new(move || lock(&world).clock_ns())
     }
 
+    fn sleep_clock(&self) -> Option<store_io_platform::Clock> {
+        Some(crate::health::sleep_clock(&self.world))
+    }
+
+    fn health_reader(
+        &self,
+        _dir: &SimDir,
+        file: &SimFile,
+    ) -> RawResult<Option<Box<dyn store_io_platform::HealthReader>>> {
+        let device = lock(&self.world).device_of(file.id);
+        Ok(Some(Box::new(crate::health::Reader {
+            world: Arc::clone(&self.world),
+            device,
+        })))
+    }
+
     fn identity_scope(&self) -> u64 {
         lock(&self.world).id()
     }
@@ -1059,7 +1075,7 @@ impl Platform for SimPlatform {
         } else {
             OsCacheMode::WriteBack
         };
-        ev.device.backup_failed = Tri::No;
+        w.tell_health(w.device_of(file.id), &mut ev);
         ev.device.logical_block = w.config().logical_block;
         ev.device.physical_block = w.config().logical_block;
         ev.device.max_transfer = 1 << 20;

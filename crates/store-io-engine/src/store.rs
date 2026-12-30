@@ -537,7 +537,8 @@ pub(crate) struct Policy {
     /// Write with `dsync` (durable at completion): power-safe stores.
     pub(crate) dsync: bool,
     /// Barriers issue a device flush: every class except power-safe (where
-    /// only regions forcing data sync flush, D-102).
+    /// only regions forcing data sync flush, D-102, and every region while
+    /// the drive's health is not known: [`Inner::backing`]).
     pub(crate) flush: bool,
 }
 
@@ -700,7 +701,11 @@ pub(crate) struct Inner<P: Platform> {
     pub(crate) _lock: P::Lock,
     pub(crate) volume: VolumeId,
     pub(crate) layout: Layout,
+    /// As decided at open. What a write that has completed rests on now is
+    /// [`Inner::backing`].
     pub(crate) policy: Policy,
+    /// The drive's health: of a writable `PowerSafe` store.
+    pub(crate) health: Option<crate::health::Health>,
     pub(crate) domain: Domain,
     /// The store's device group (PLANNING R5.4); the domain stamps its
     /// commit activity.

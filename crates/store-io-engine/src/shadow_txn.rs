@@ -53,7 +53,7 @@ use crate::shadow_map::{by_map, patch, unwritten};
 use crate::shadow_region::{ShadowRegion, ShadowSnapshot};
 use crate::shadow_state::{self, Refusal, ShadowState};
 use crate::slots::NextSlot;
-use crate::store::{LiveRegion, durable_write_fated};
+use crate::store::{LiveRegion, WriteFate, durable_write_fated};
 
 /// What a commit made durable: the version it committed and its receipt
 /// (a dependent write may name it).
@@ -446,7 +446,14 @@ where
                 &inner.domain,
             )
         };
-        let (written, need) = match written {
+        // What the root rests on is asked once it is written: a failure
+        // then leaves its fate unknown, as the barrier's own.
+        let written = written.and_then(|(w, need)| {
+            s.slot_backing(s.inner.policy.flush.then_some(need))
+                .map(|by| (w, by))
+                .map_err(WriteFate::Unknown)
+        });
+        let (written, by) = match written {
             Ok(w) => w,
             Err(fate) => {
                 // Issued, its fate unknown (the write itself, or the
@@ -483,14 +490,9 @@ where
             inner.end_txn();
         }
         drop(header);
-        let (need, synced) = if s.inner.policy.flush {
-            (need, true)
-        } else {
-            (u64::MAX, false)
-        };
         Ok(ShadowCommit {
             version: plan.version,
-            receipt: s.receipt(&r, 0, g.data_len(), need, false, synced),
+            receipt: s.receipt(&r, 0, g.data_len(), false, by),
         })
     }
 

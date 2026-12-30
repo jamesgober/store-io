@@ -126,8 +126,12 @@ where
             }
             Some((_, _, forced)) => forced,
         };
-        let receipt = self.store.receipt_for(ticket, 0);
-        let flush = inner.policy.flush || forced;
+        let policy = self
+            .store
+            .backing()
+            .map_err(|error| Rejected { error, buf: None })?;
+        let receipt = self.store.receipt_for(ticket, 0, &policy);
+        let flush = policy.flush || forced;
         self.start_barrier(Kind::Sync(receipt), ticket.need, flush, tag)
             .map_err(refuse)
     }
@@ -149,8 +153,13 @@ where
         }
         let inner = &self.store.inner;
         let need = inner.domain.ticket();
-        // On a power-safe store, a flush only if a region forces data sync.
-        let flush = inner.policy.flush
+        // On a power-safe store, a flush only if a region forces data sync
+        // or the drive's health is not known.
+        let policy = self
+            .store
+            .backing()
+            .map_err(|error| Rejected { error, buf: None })?;
+        let flush = policy.flush
             || inner
                 .regions
                 .lock()

@@ -363,7 +363,7 @@ where
             &inner.pool,
             &inner.layout,
             inner.volume,
-            &inner.policy,
+            &inner.metadata_policy(),
             &inner.domain,
             meta,
             p,

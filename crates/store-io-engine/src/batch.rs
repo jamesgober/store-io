@@ -463,8 +463,8 @@ where
         // barrier below.
         let _span = settle_pumped(s, state, Wrote::Page { start, end }, outcome)?;
         drop(lane);
-        let (need, synced) = s.barrier_for(state, entry)?;
-        Ok(s.receipt(state, start, end, need, false, synced))
+        let by = s.barrier_for(state, entry)?;
+        Ok(s.receipt(state, start, end, false, by))
     }
 }
 

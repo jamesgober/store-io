@@ -9,10 +9,11 @@ use store_io_format::meta::{REGION_META_LEN, RegionMeta, RegionState as Lifecycl
 use store_io_format::slot::HEADER_LEN;
 use store_io_platform::Platform;
 
+use crate::health::Backed;
 use crate::io::ctx;
 use crate::receipt::DurableReceipt;
 use crate::slots::{PairAt, PairRead, plan_next};
-use crate::store::{LiveRegion, Store, durable_slot};
+use crate::store::{LiveRegion, Store, durable_slot, in_doubt};
 
 /// A small object (a manifest, a superblock) committed atomically: after any
 /// crash it reads back as exactly the old or exactly the new version.
@@ -170,6 +171,14 @@ where
             &policy,
             &s.inner.domain,
         )
+        .and_then(|written| {
+            // What it rests on is asked once it is written; the object may
+            // be on the media, whatever fails from here.
+            let by = s
+                .slot_backing(flushed.then_some(0))
+                .map_err(|e| in_doubt(e, None))?;
+            Ok((written, by))
+        })
         .inspect_err(|e| {
             if matches!(e, Error::DurabilityUnknown { .. }) {
                 // The new object may be the one the next open finds.
@@ -177,11 +186,18 @@ where
             }
             s.wake_frontiers();
         })?;
+        let (written, by) = written;
         *header = written;
         // The commit took the place of the copy in doubt.
         self.state.footing.set_doubt(false);
         // A slot has no tickets: its receipt covers the commit alone.
-        let mut receipt = s.receipt(&self.state, 0, data.len() as u64, 0, false, flushed);
+        let mut receipt = s.receipt(
+            &self.state,
+            0,
+            data.len() as u64,
+            false,
+            Backed { need: 0, ..by },
+        );
         if let Some(g) = store_io_core::id::Generation::from_raw(generation) {
             receipt.generation = g;
         }

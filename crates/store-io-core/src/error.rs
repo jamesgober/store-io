@@ -17,7 +17,7 @@
 
 use core::fmt;
 
-use crate::class::{MissingSet, ReasonSet};
+use crate::class::{MissingSet, Reason, ReasonSet};
 use crate::id::RegionId;
 
 /// Raw operating-system error code, kept exactly as the OS reported it. A
@@ -386,13 +386,31 @@ pub struct FirstCause {
     pub op: Option<Op>,
     /// The raw error, if any.
     pub raw: Option<OsError>,
+    /// What the drive itself reported, if that is why:
+    /// [`Reason::BackupFailed`] when its power-loss backup failed while the
+    /// store was open (no operation failed then).
+    pub reason: Option<Reason>,
 }
 
 impl FirstCause {
     /// The failed operation and its raw error, as far as each is known.
     #[must_use]
     pub const fn new(op: Option<Op>, raw: Option<OsError>) -> Self {
-        Self { op, raw }
+        Self {
+            op,
+            raw,
+            reason: None,
+        }
+    }
+
+    /// What the drive reported about itself.
+    #[must_use]
+    pub const fn reported(reason: Reason) -> Self {
+        Self {
+            op: None,
+            raw: None,
+            reason: Some(reason),
+        }
     }
 }
 
@@ -657,6 +675,15 @@ impl fmt::Display for Error {
                 }
                 f.write_str("; durability unknown, device domain poisoned; reopen and recover")
             }
+            Self::Poisoned {
+                first:
+                    FirstCause {
+                        reason: Some(Reason::BackupFailed),
+                        ..
+                    },
+            } => f.write_str(
+                "the drive reports that its power-loss backup has failed: nothing more is written; reading still works; copy or export the store to another drive before any power cut",
+            ),
             Self::Poisoned { first } => {
                 f.write_str("device domain poisoned by an earlier failure")?;
                 if let Some(op) = first.op {

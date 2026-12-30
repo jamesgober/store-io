@@ -149,6 +149,9 @@ pub use store_io_engine::{
 };
 /// A read stream's items and options ([`ReadStream`]).
 pub use store_io_engine::{Chunk, StreamOptions};
+/// The health of the drive under a store or directory ([`Store::health`],
+/// [`Directory::health`]).
+pub use store_io_engine::{DurableEnd, HealthReport, HealthState, HealthUnread};
 /// Export through a caller's sink (`Store::export`, `Store::export_with`):
 /// its options, the header and each region's info a sink is told, the
 /// sink's trait and errors, and the report.

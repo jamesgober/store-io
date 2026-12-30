@@ -519,7 +519,7 @@ where
                 &inner.pool,
                 &inner.layout,
                 inner.volume,
-                &inner.policy,
+                &inner.metadata_policy(),
                 &inner.domain,
                 &mut meta,
                 pl.page,
@@ -620,7 +620,7 @@ where
             at,
             &blank,
             &next,
-            &inner.policy,
+            &inner.metadata_policy(),
             &inner.domain,
         )
         .inspect_err(|_| self.wake_frontiers())
@@ -712,7 +712,7 @@ where
             &inner.pool,
             at,
             &next(SlotIndex::A, 1, 0, &payload_a),
-            &inner.policy,
+            &inner.metadata_policy(),
             &inner.domain,
         )?;
         let crc_a = crc_of(&wa)?;
@@ -722,7 +722,7 @@ where
             &inner.pool,
             at,
             &next(SlotIndex::B, 2, crc_a, &payload_b),
-            &inner.policy,
+            &inner.metadata_policy(),
             &inner.domain,
         )?;
         let crc_b = crc_of(&wb)?;

@@ -48,6 +48,7 @@ mod force;
 pub mod frontier;
 mod gate;
 mod grow2;
+mod health;
 mod import;
 mod io;
 mod layout;
@@ -126,6 +127,7 @@ pub use export::{
 pub use file_sink::{FileSink, FileSinkOptions, REGIONS_INFO, file_sink};
 pub use file_source::{FileSource, FileSourceOptions, file_source};
 pub use flusher::SubmitterWaker;
+pub use health::{DurableEnd, HealthReport, HealthState, HealthUnread};
 pub use import::{ImportError, ImportOptions, ImportReport, import};
 pub use multi::{Each, EachIntoIter, EachIter, MAX_SET_STORES, SetStats, StoreSet};
 pub use numa::{NodePlacement, NumaPolicy, NumaReport};

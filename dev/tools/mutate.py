@@ -1059,7 +1059,12 @@ M = [
  # directory's own); at most 65,536 pool classes
  ('crates/store-io-engine/src/directory.rs', '        let _owner = self.change_lock()?;\n        // One a crash', '        let _owner = self.change_lock().ok();\n        // One a crash'),
  ('crates/store-io-engine/src/directory.rs', '        if let Some(first) = self.poisoned.get() {\n            drop(file);', '        if let Some(first) = self.poisoned.get().filter(|_| false) {\n            drop(file);'),
- ('crates/store-io-engine/src/directory.rs', 'let too_long = name.len() > NAME_MAX;', 'let too_long = name.len() > NAME_MAX.max(255);'),
+ # (A name too long is refused twice: by its own length, and since a ready
+ # name exists by the temporary and the ready name every call builds.)
+ Joint([('crates/store-io-engine/src/directory.rs', 'let too_long = name.len() > NAME_MAX;', 'let too_long = name.len() > NAME_MAX.max(255);'),
+        ('crates/store-io-engine/src/directory.rs', 'temp: name_of(&format!("{name}{TEMP_SUFFIX}"))?,', 'temp: name_of(&format!("{name}{TEMP_SUFFIX}")).or_else(|_| name_of(name))?,'),
+        ('crates/store-io-engine/src/directory.rs', 'ready: name_of(&format!("{name}{READY_MARK}{}", code(name)))?,', 'ready: name_of(&format!("{name}{READY_MARK}{}", code(name))).or_else(|_| name_of(name))?,')],
+       ENGINE),
  ('crates/store-io-engine/src/directory.rs', 'let alias = short_name_shaped(name) || device_name(name);', 'let alias = (short_name_shaped(name) && false) || device_name(name);'),
  ('crates/store-io-engine/src/directory.rs', 'let alias = short_name_shaped(name) || device_name(name);', 'let alias = short_name_shaped(name) || (device_name(name) && false);'),
  ('crates/store-io-engine/src/dirmode.rs', "    let round: String = c.to_lowercase().flat_map(char::to_uppercase).collect();", "    let round: String = c.to_lowercase().collect();"),
@@ -1584,7 +1589,7 @@ M = [
  ("crates/store-io-engine/src/lifecycle2.rs", '                    None => Ok(()),\n                    first => Err(crate', '                    None if matches!(e, Error::NotWritten { .. }) => Ok(()),\n                    first => Err(crate', ["-p", "store-io-engine", "--test", "abandoned"]),
  ("crates/store-io-engine/src/lifecycle.rs", '                    None => Ok(()),\n                    first => Err(crate', '                    None => Err(e),\n                    first => Err(crate', ["-p", "store-io-engine", "--test", "abandoned"]),
  # A header pair with an unknown ro_compat bit: its region served read-only.
- ('crates/store-io-engine/src/open2.rs', '                    c.decoded = Some((view.header.region_generation, info.writable()));', '                    c.decoded = Some((view.header.region_generation, true));', ["-p", "store-io-engine", "--test", "format2_regions"]),
+ ('crates/store-io-engine/src/open2.rs', '                    c.decoded = Some((view.header.region_generation, info.writable()));', '                    c.decoded = Some((view.header.region_generation, info.writable() || true));', ["-p", "store-io-engine", "--test", "format2_regions"]),
  # (No entry for plan_next's unknown-ro_compat refusal, slots.rs: every
  # caller is refused first, the region served read-only, a store with
  # such a page or volume record opened read-only; a backstop.)
@@ -3651,7 +3656,10 @@ def platform_of(f, pkgs):
         return "linux"
     if f.startswith("crates/store-io-posix/src/mac/"):
         return "darwin"
-    if f.startswith("crates/store-io-win/") or "test_a_file_held_without" in pkgs or "test_a_read_only" in pkgs:
+    # (The native suite's `cut_` tests: a replace cut between NTFS's two steps
+    # of a rename, compiled for Windows.)
+    if f.startswith("crates/store-io-win/") or any(
+            k in ("test_a_file_held_without", "test_a_read_only", "cut_") for k in pkgs):
         return "win32"
     # The POSIX backend's sources compile only there, whichever package's
     # tests an entry runs (a native suite of the root crate, say).

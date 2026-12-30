@@ -1,7 +1,7 @@
 name: Try
 
-# This branch only: page batches (gate G13a's workload) of 0.9.0 and of this
-# tree by turns, on several machines at once.
+# This branch only: what a commit of many pages asks of the system, counted,
+# for store-io, fsys and plain writes, on both memory-backed devices.
 on:
   push:
     branches: [try-rust-1101]
@@ -10,8 +10,8 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  pages:
-    name: Page batches by turns (${{ matrix.n }})
+  count:
+    name: Count (${{ matrix.n }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -20,87 +20,28 @@ jobs:
         n: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
-      - name: Both harnesses
+      - name: Probe and tools
         run: |
           set -eux
-          git worktree add ../old v0.9.0
-          cargo build --release --manifest-path harness/Cargo.toml
-          cargo build --release --manifest-path ../old/harness/Cargo.toml
-      - name: A memory-backed device with a write-back cache
-        run: |
-          set -eux
-          bash dev/tools/apt-install.sh --update fio
-          # null_blk (memory-backed, volatile cache) where the kernel ships
-          # it; the runner's Azure kernel does not, so else a loop device
-          # over a file on tmpfs: memory-backed too, and flush-required
-          # (loop reports a write-back cache when its backing file can be
-          # fsynced), with flushes that cost nothing.
-          if sudo modprobe null_blk nr_devices=1 gb=6 bs=4096 memory_backed=1 cache_size=1024 queue_mode=2 irqmode=0 completion_nsec=0; then
-            DEV=/dev/nullb0
-          else
-            sudo truncate -s 6G /dev/shm/gates.img
-            DEV=$(sudo losetup --show -f -b 4096 /dev/shm/gates.img)
-          fi
-          Q=/sys/block/$(basename "$DEV")/queue/write_cache
-          cat "$Q"
-          grep -qx "write back" "$Q"
-          # 6 GiB: caller-batch points hold two regions of up to 2 GiB at
-          # once; no reserve, and no lazy init writing during measurements.
-          sudo mkfs.ext4 -q -m 0 -b 4096 -E lazy_itable_init=0,lazy_journal_init=0 "$DEV"
-          sudo mkdir -p /mnt/gates
-          sudo mount "$DEV" /mnt/gates
-          sudo chown "$(id -u):$(id -g)" /mnt/gates
-          uname -r
-          findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/gates
-          df -h /dev/shm /mnt/gates
-      - name: Measure
+          cargo build --release --manifest-path harness/Cargo.toml --example batchprobe
+          bash dev/tools/apt-install.sh --update fio strace
+      - name: Count and compare
         run: |
           set -eu
-          echo "RESULT device $(findmnt -no SOURCE /mnt/gates)"
-          echo "RESULT cpu $(lscpu | grep 'Model name' | tr -s ' ')"
-          one() {
-            mkdir -p "$RUNNER_TEMP/r/$2-$3"
-            "$1/harness/target/release/store-io-harness" page-batch --secs 3 --tier uring --settle 0 \
-              --dir /mnt/gates --out "$RUNNER_TEMP/r/$2-$3" > "$RUNNER_TEMP/r/$2-$3.log" 2>&1 \
-              || { tail -30 "$RUNNER_TEMP/r/$2-$3.log"; exit 1; }
+          echo "RESULT cpu $(lscpu | grep 'Model name' | tr -s ' ') cpus $(nproc) kernel $(uname -r)"
+          sudo mkdir -p /mnt/p
+          on() { # device
+            sudo mkfs.ext4 -q -m 0 -b 4096 -E lazy_itable_init=0,lazy_journal_init=0 "$1"
+            sudo mount "$1" /mnt/p
+            echo "RESULT device $1 $(cat "/sys/block/$(basename "$1")/queue/write_cache") nr_requests $(cat "/sys/block/$(basename "$1")/queue/nr_requests") scheduler $(cat "/sys/block/$(basename "$1")/queue/scheduler")"
+            sudo python3 probe/count.py "$PWD/harness/target/release/examples/batchprobe" /mnt/p "$(basename "$1")"
+            sudo bash probe/turns.sh /mnt/p "$(basename "$1")"
+            sudo umount /mnt/p
           }
-          for i in 1 3 5 7; do
-            one ../old old $i; one . new $i; one . new $((i+1)); one ../old old $((i+1))
-          done
-          python3 - "$RUNNER_TEMP/r" <<'P'
-          import glob, json, statistics as st, sys
-          R = range(1, 9)
-          # v[case, metric][who][system] = the eight rounds' values, in order
-          v = {}
-          for who in ("old", "new"):
-              for i in R:
-                  f, = glob.glob(f"{sys.argv[1]}/{who}-{i}/*.json")
-                  w = json.load(open(f))["workloads"][0]
-                  if w["anomalies"]: print("RATIO ANOMALY", who, i, w["anomalies"])
-                  for p in w["points"]:
-                      if p["system"] == "raw" and "QD-N" in p["variant"]: continue
-                      for m in ("p50_us", "p99_us", "pages_per_s"):
-                          v.setdefault((p["params"]["n"], m), {}).setdefault(who, {}).setdefault(p["system"], []).append(p["metrics"][m])
-          for (n, m), by in sorted(v.items()):
-              if any(y is None for q in by.values() for x in q.values() for y in x):
-                  print(f"RATIO {n} {m} not judged: a round has too few samples")
-                  continue
-              for who in by:
-                  assert all(len(x) == 8 for x in by[who].values()), {k: len(x) for k, x in by[who].items()}
-              up = m == "pages_per_s"
-              # Above 1: the new one is slower.
-              slow = [(o / w if up else w / o) for o, w in zip(by["old"]["store-io"], by["new"]["store-io"])]
-              print(f"RATIO {n} {m} new/old median {st.median(slow):.4f} rounds " + " ".join(f"{x:.3f}" for x in slow))
-              for who in ("old", "new"):
-                  s, r, f = (by[who][k] for k in ("store-io", "raw", "fsys"))
-                  gain = [(a / b if up else b / a) for a, b in zip(s, f)]
-                  def three(i):
-                      a, b = st.median(s[i:i+3]), st.median(f[i:i+3])
-                      return a / b if up else b / a
-                  print(f"RATIO {n} {m} {who} vs fsys median {st.median(gain):.3f} lowest-of-3s {min(map(three, range(6))):.3f} rounds " + " ".join(f"{x:.2f}" for x in gain))
-                  for k, x in (("store-io", s), ("raw", r), ("fsys", f)):
-                      print(f"VALUE {n} {m} {who} {k} " + " ".join(f"{y:.1f}" for y in x))
-          P
+          sudo truncate -s 3G /dev/shm/p.img
+          DEV=$(sudo losetup --show -f -b 4096 /dev/shm/p.img)
+          on "$DEV"
+          sudo losetup -d "$DEV"; sudo rm /dev/shm/p.img
+          sudo modprobe null_blk nr_devices=1 gb=3 bs=4096 memory_backed=1 cache_size=1024 queue_mode=2 irqmode=0 completion_nsec=0
+          on /dev/nullb0

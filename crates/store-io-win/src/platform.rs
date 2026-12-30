@@ -162,6 +162,22 @@ impl Platform for WinPlatform {
         std::sync::Arc::new(sys::monotonic_ns)
     }
 
+    /// `GetTickCount64`, which counts the time the machine sleeps or
+    /// hibernates.
+    fn sleep_clock(&self) -> Option<store_io_platform::Clock> {
+        Some(std::sync::Arc::new(|| {
+            sys::tick_count_ms().saturating_mul(1_000_000)
+        }))
+    }
+
+    fn health_reader(
+        &self,
+        _dir: &WinDir,
+        file: &WinFile,
+    ) -> RawResult<Option<Box<dyn store_io_platform::HealthReader>>> {
+        probe::health::reader(file)
+    }
+
     fn io_path(&self) -> store_io_platform::IoPath {
         store_io_platform::IoPath::new(
             store_io_platform::IoInterface::Iocp,

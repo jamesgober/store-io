@@ -7,11 +7,12 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 
 use store_io_core::class::{Missing, MissingSet};
 use store_io_core::evidence::{AtomicFields, Bus, OsCacheMode, Privilege, StackLayer, Tri};
+use store_io_platform::RawResult;
 
 use crate::sys;
 
@@ -815,14 +816,7 @@ pub(crate) fn nvme_facts(leaf: &LeafFacts) -> NvmeFacts {
         }
         return f;
     }
-    let mut candidates = vec![format!("/dev/{}", leaf.name)];
-    if let Some(c) = &leaf.ctrl {
-        candidates.push(format!("/dev/{c}"));
-    }
-    let node = candidates
-        .iter()
-        .find_map(|p| fs::OpenOptions::new().read(true).open(p).ok());
-    let Some(node) = node else {
+    let Ok(node) = nvme_node(leaf) else {
         for m in all {
             f.missing.insert(m);
         }
@@ -831,16 +825,7 @@ pub(crate) fn nvme_facts(leaf: &LeafFacts) -> NvmeFacts {
     let fd = node.as_raw_fd();
     let mut data = vec![0u8; NVME_IDENTIFY_LEN];
 
-    let mut cmd = sys::NvmeAdminCmd {
-        opcode: NVME_ADMIN_IDENTIFY,
-        nsid: 0,
-        cdw10: 1,
-        ..sys::NvmeAdminCmd::default()
-    };
-    match sys::nvme_admin(fd, &mut cmd, &mut data)
-        .ok()
-        .and_then(|()| parse_id_ctrl(&data))
-    {
+    match nvme_controller(fd) {
         Some(c) => {
             f.cache_present = if c.vwc & 1 != 0 { Tri::Yes } else { Tri::No };
             if c.vwc & 1 == 0 {
@@ -900,6 +885,47 @@ pub(crate) fn nvme_facts(leaf: &LeafFacts) -> NvmeFacts {
         }
     }
 
+    match nvme_backup_failed(fd) {
+        Ok(failed) if failed != Tri::Unknown => {
+            f.backup_failed = failed;
+            f.privilege = Privilege::Full;
+        }
+        _ => f.missing.insert(Missing::Smart),
+    }
+    f
+}
+
+/// The device node of an NVMe leaf, its namespace's or its controller's,
+/// whichever opens.
+pub(crate) fn nvme_node(leaf: &LeafFacts) -> std::io::Result<fs::File> {
+    let open = |name: &str| {
+        fs::OpenOptions::new()
+            .read(true)
+            .open(format!("/dev/{name}"))
+    };
+    open(&leaf.name).or_else(|e| match &leaf.ctrl {
+        Some(c) => open(c).map_err(|_| e),
+        None => Err(e),
+    })
+}
+
+/// Identify Controller, asked of the drive.
+pub(crate) fn nvme_controller(fd: RawFd) -> Option<IdCtrl> {
+    let mut data = vec![0u8; NVME_IDENTIFY_LEN];
+    let mut cmd = sys::NvmeAdminCmd {
+        opcode: NVME_ADMIN_IDENTIFY,
+        nsid: 0,
+        cdw10: 1,
+        ..sys::NvmeAdminCmd::default()
+    };
+    sys::nvme_admin(fd, &mut cmd, &mut data).ok()?;
+    parse_id_ctrl(&data)
+}
+
+/// Whether the health log says that the backup of the volatile memory has
+/// failed (critical warning, bit 4). Get Log Page needs `CAP_SYS_ADMIN` at
+/// each call, whoever opened the node.
+pub(crate) fn nvme_backup_failed(fd: RawFd) -> RawResult<Tri> {
     let mut smart = vec![0u8; NVME_SMART_LEN];
     let mut cmd = sys::NvmeAdminCmd {
         opcode: NVME_ADMIN_GET_LOG_PAGE,
@@ -907,17 +933,18 @@ pub(crate) fn nvme_facts(leaf: &LeafFacts) -> NvmeFacts {
         cdw10: ((NVME_SMART_LEN as u32 / 4 - 1) << 16) | NVME_LOG_SMART,
         ..sys::NvmeAdminCmd::default()
     };
-    match sys::nvme_admin(fd, &mut cmd, &mut smart)
-        .ok()
-        .and_then(|()| parse_smart(&smart))
-    {
-        Some(cw) => {
-            f.backup_failed = if cw & 0x10 != 0 { Tri::Yes } else { Tri::No };
-            f.privilege = Privilege::Full;
-        }
-        None => f.missing.insert(Missing::Smart),
+    sys::nvme_admin(fd, &mut cmd, &mut smart)?;
+    Ok(backup_failed_in(&smart))
+}
+
+/// What a health log says of the backup of the volatile memory: critical
+/// warning, bit 4 alone. `Unknown` for a log that is not whole.
+fn backup_failed_in(log: &[u8]) -> Tri {
+    match parse_smart(log) {
+        Some(cw) if cw & 0x10 != 0 => Tri::Yes,
+        Some(_) => Tri::No,
+        None => Tri::Unknown,
     }
-    f
 }
 
 /// Identify Controller fields the probe uses.
@@ -1733,5 +1760,12 @@ pub(crate) mod tests {
         assert!(parse_id_ns(&b[..100]).is_none());
         assert!(parse_smart(&[0x10; NVME_SMART_LEN]).is_some_and(|cw| cw & 0x10 != 0));
         assert!(parse_smart(&[0; 511]).is_none());
+        for cw in 0..=u8::MAX {
+            let mut log = [0xFF; NVME_SMART_LEN];
+            log[0] = cw;
+            let want = if cw & 0x10 == 0 { Tri::No } else { Tri::Yes };
+            assert_eq!(backup_failed_in(&log), want, "{cw:#x}");
+            assert_eq!(backup_failed_in(&log[..511]), Tri::Unknown);
+        }
     }
 }

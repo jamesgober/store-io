@@ -351,10 +351,21 @@ pub(crate) fn set_affinity(cpus: &[usize]) -> RawResult<()> {
 /// clock source has one (TSC, arch timer), a system call otherwise. 0 if the
 /// call fails (it cannot for a valid clock id and pointer).
 pub(crate) fn monotonic_ns() -> u64 {
+    clock_ns(libc::CLOCK_MONOTONIC)
+}
+
+/// `clock_gettime(CLOCK_BOOTTIME)` in nanoseconds: [`monotonic_ns`] and the
+/// time the machine was suspended (Linux 2.6.39).
+pub(crate) fn boot_ns() -> u64 {
+    clock_ns(libc::CLOCK_BOOTTIME)
+}
+
+/// `clock_gettime(id)` in nanoseconds, 0 if the call fails.
+fn clock_ns(id: libc::clockid_t) -> u64 {
     let mut ts = MaybeUninit::<libc::timespec>::zeroed();
     // SAFETY: clock_gettime(2) writes one `struct timespec` through the
     // pointer, which is valid and exclusively borrowed for the call.
-    let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr()) };
+    let rc = unsafe { libc::clock_gettime(id, ts.as_mut_ptr()) };
     if rc != 0 {
         return 0;
     }

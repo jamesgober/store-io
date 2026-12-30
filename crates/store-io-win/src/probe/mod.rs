@@ -8,6 +8,7 @@
 //! flush. Whatever cannot be read stays `Unknown` and is listed in
 //! `Evidence::missing`. This module never decides a class.
 
+pub(crate) mod health;
 pub(crate) mod nvme;
 pub(crate) mod storage;
 pub(crate) mod volume;
@@ -96,9 +97,7 @@ pub(crate) fn probe(dir: &WinDir, file: &WinFile) -> RawResult<Evidence> {
     // went through), its path's root only when the handle cannot name one (a
     // network file): the path the handle has now, never the one the
     // directory was opened by, which may lead elsewhere since.
-    let mount_root = sys::volume_guid_root(file.handle())
-        .ok()
-        .or_else(|| sys::volume_mount_root(&sys::final_path(file.handle()).ok()?).ok());
+    let mount_root = mount_root(file);
     // Where neither names one (a driver the mount manager does not know, a
     // share whose upper folders are closed to the user), the path the
     // directory was opened by still tells a share or a RAM disk. It may lead
@@ -122,28 +121,78 @@ pub(crate) fn probe(dir: &WinDir, file: &WinFile) -> RawResult<Evidence> {
             .as_deref()
             .map_or_else(DeviceIdentity::unknown, |root| identity(root, file))
     };
-    let disk = mount_root.as_deref().and_then(disk_number);
-    let drive = disk.and_then(|n| sys::open_device(&storage::physical_drive_name(n), 0).ok());
-    match drive {
-        Some(d) => probe_drive(&d, &mut ev),
-        None => {
-            for m in [
-                Missing::Identify,
-                Missing::Smart,
-                Missing::CachePresence,
-                Missing::CacheEnabled,
-                Missing::OsCacheMode,
-                Missing::AtomicFields,
-            ] {
-                ev.missing.insert(m);
+    match mount_root.as_deref().and_then(disks_under) {
+        // A volume holds what it acknowledged on every disk of it: the
+        // weakest decides.
+        Some((disks, all)) => {
+            let mut disks = disks.into_iter();
+            match disks.next().and_then(open_drive) {
+                Some(d) => probe_drive(&d, &mut ev),
+                None => nothing_read(&mut ev),
+            }
+            for n in disks {
+                let other = open_drive(n).map(|d| {
+                    let mut o = Evidence::unknown(PlatformKind::Windows);
+                    o.fs.dio_offset_align = ev.fs.dio_offset_align;
+                    probe_drive(&d, &mut o);
+                    o
+                });
+                health::weaken(&mut ev, other);
+            }
+            if !all {
+                health::weaken(&mut ev, None);
             }
         }
+        None => nothing_read(&mut ev),
     }
     if ev.device.logical_block == 0 {
         ev.device.logical_block = storage_logical;
         ev.device.physical_block = storage_physical;
     }
     Ok(ev)
+}
+
+/// The root of the volume a file is on.
+fn mount_root(file: &WinFile) -> Option<Vec<u16>> {
+    sys::volume_guid_root(file.handle())
+        .ok()
+        .or_else(|| sys::volume_mount_root(&sys::final_path(file.handle()).ok()?).ok())
+}
+
+fn open_drive(number: u32) -> Option<Handle> {
+    sys::open_device(&storage::physical_drive_name(number), 0).ok()
+}
+
+/// No disk was found under the store: every device fact is missing.
+fn nothing_read(ev: &mut Evidence) {
+    for m in [
+        Missing::Identify,
+        Missing::Smart,
+        Missing::CachePresence,
+        Missing::CacheEnabled,
+        Missing::OsCacheMode,
+        Missing::AtomicFields,
+    ] {
+        ev.missing.insert(m);
+    }
+}
+
+/// Every disk under a mount root, the one its volume's device number names
+/// first, and whether these are all of them. Where the extents cannot be
+/// listed, a volume that has a device number is on that one disk alone (a
+/// volume over several has none).
+fn disks_under(root: &[u16]) -> Option<(Vec<u32>, bool)> {
+    let first = disk_number(root);
+    match volume_disks(root) {
+        Some((mut disks, all)) => {
+            if let Some(n) = first {
+                disks.retain(|&d| d != n);
+                disks.insert(0, n);
+            }
+            (!disks.is_empty()).then_some((disks, all))
+        }
+        None => first.map(|n| (vec![n], true)),
+    }
 }
 
 /// The physical drive number behind a mount root, via the volume's device
@@ -252,19 +301,10 @@ fn identity_in(root: &[u16]) -> DeviceIdentity {
             let nvme_bus = desc
                 .as_ref()
                 .is_some_and(|d| storage::bus_from_code(d.bus) == Bus::Nvme);
-            let controller = drive.as_ref().filter(|_| nvme_bus).and_then(|d| {
-                controller_of(number, desc.as_ref(), || {
-                    nvme(
-                        d,
-                        NvmeQuery::Identify {
-                            cns: storage::NVME_CNS_CONTROLLER,
-                            nsid: 0,
-                        },
-                        4096,
-                    )
-                    .and_then(|(data, _)| nvme::parse_identify_controller(&data))
-                })
-            });
+            let controller = drive
+                .as_ref()
+                .filter(|_| nvme_bus)
+                .and_then(|d| controller_of(number, desc.as_ref(), || nvme_controller(d)));
             Disk {
                 number,
                 desc,
@@ -507,16 +547,34 @@ fn query(drive: &Handle, id: i32, out_len: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// One NVMe protocol-specific query; returns the protocol payload and the
-/// completion dword 0.
+/// The drive's NVMe Identify Controller, asked of it each time.
+fn nvme_controller(drive: &Handle) -> Option<nvme::IdentifyController> {
+    let (data, _) = nvme(
+        drive,
+        NvmeQuery::Identify {
+            cns: storage::NVME_CNS_CONTROLLER,
+            nsid: 0,
+        },
+        4096,
+    )?;
+    nvme::parse_identify_controller(&data)
+}
+
+/// [`nvme_query`] where it does not matter why there is no answer.
 fn nvme(drive: &Handle, q: NvmeQuery, data_len: u32) -> Option<(Vec<u8>, u32)> {
+    nvme_query(drive, q, data_len).ok().flatten()
+}
+
+/// One NVMe protocol-specific query; returns the protocol payload and the
+/// completion dword 0, `None` for an answer that holds neither.
+fn nvme_query(drive: &Handle, q: NvmeQuery, data_len: u32) -> RawResult<Option<(Vec<u8>, u32)>> {
     let mut buf = storage::nvme_query(StorageDeviceProtocolSpecificProperty, q, data_len);
     let input = buf.clone();
-    let n = sys::ioctl(drive, IOCTL_STORAGE_QUERY_PROPERTY, &input, &mut buf).ok()?;
+    let n = sys::ioctl(drive, IOCTL_STORAGE_QUERY_PROPERTY, &input, &mut buf)?;
     buf.truncate(n.min(buf.len()));
-    let dword0 = storage::protocol_dword0(&buf)?;
-    let data = storage::protocol_data(&buf)?.to_vec();
-    Some((data, dword0))
+    Ok(storage::protocol_dword0(&buf)
+        .zip(storage::protocol_data(&buf))
+        .map(|(dword0, data)| (data.to_vec(), dword0)))
 }
 
 fn probe_drive(drive: &Handle, ev: &mut Evidence) {
@@ -639,16 +697,7 @@ fn probe_nvme(drive: &Handle, ev: &mut Evidence) {
     let mut smart_ok = false;
     let d = &mut ev.device;
 
-    match nvme(
-        drive,
-        NvmeQuery::Identify {
-            cns: storage::NVME_CNS_CONTROLLER,
-            nsid: 0,
-        },
-        4096,
-    )
-    .and_then(|(data, _)| nvme::parse_identify_controller(&data))
-    {
+    match nvme_controller(drive) {
         Some(c) => {
             identify_ok = true;
             // The device's own report overrides the class driver's view.
@@ -725,20 +774,12 @@ fn probe_nvme(drive: &Handle, ev: &mut Evidence) {
         }
     }
 
-    match nvme(
-        drive,
-        NvmeQuery::LogPage {
-            lid: storage::NVME_LOG_HEALTH,
-        },
-        512,
-    )
-    .and_then(|(data, _)| nvme::parse_health_critical_warning(&data))
-    {
-        Some(cw) => {
+    match health::backup_failed(drive) {
+        Ok(failed) if failed != Tri::Unknown => {
             smart_ok = true;
-            d.backup_failed = if cw & 0x10 != 0 { Tri::Yes } else { Tri::No };
+            d.backup_failed = failed;
         }
-        None => ev.missing.insert(Missing::Smart),
+        _ => ev.missing.insert(Missing::Smart),
     }
 
     if identify_ok && smart_ok {

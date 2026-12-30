@@ -1271,10 +1271,16 @@ fn wait_overlapped(h: &Handle, ov: &mut OVERLAPPED) -> RawResult<u32> {
 /// used, so concurrent overlapped operations on the same handle do not
 /// confuse the wait). Returns the number of bytes written to `out`.
 ///
+/// `code` uses buffered I/O (its lowest two bits are 0, `METHOD_BUFFERED`):
+/// Windows copies both buffers, so neither needs an alignment. A code of
+/// another method hands the driver the caller's memory, which would have to
+/// be aligned as the driver wants it.
+///
 /// # Errors
 ///
 /// The Win32 error.
 pub fn ioctl(h: &Handle, code: u32, input: &[u8], out: &mut [u8]) -> RawResult<usize> {
+    debug_assert_eq!(code & 3, 0, "not a buffered control code: {code:#x}");
     let ev = event()?;
     let mut ov = OVERLAPPED {
         hEvent: ev.raw(),
@@ -1723,6 +1729,65 @@ mod tests {
 
     /// Node 0 exists on every machine: a thread restricted to its
     /// processors keeps running; a node that does not exist is refused.
+    /// Every control code named in this crate's sources uses buffered I/O,
+    /// so no buffer handed to [`ioctl`] needs an alignment; one added later
+    /// has to be listed here.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_every_control_code_is_buffered() {
+        use windows_sys::Win32::Storage::FileSystem::IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS;
+        use windows_sys::Win32::System::Ioctl::*;
+        let known = [
+            ("FSCTL_SET_SPARSE", FSCTL_SET_SPARSE),
+            ("FSCTL_SET_ZERO_DATA", FSCTL_SET_ZERO_DATA),
+            ("FSCTL_FILE_LEVEL_TRIM", FSCTL_FILE_LEVEL_TRIM),
+            ("FSCTL_QUERY_FILE_REGIONS", FSCTL_QUERY_FILE_REGIONS),
+            ("FSCTL_GET_NTFS_VOLUME_DATA", FSCTL_GET_NTFS_VOLUME_DATA),
+            ("FSCTL_GET_REFS_VOLUME_DATA", FSCTL_GET_REFS_VOLUME_DATA),
+            ("FSCTL_SET_REPARSE_POINT", FSCTL_SET_REPARSE_POINT),
+            (
+                "IOCTL_DISK_GET_DRIVE_GEOMETRY_EX",
+                IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
+            ),
+            (
+                "IOCTL_STORAGE_GET_DEVICE_NUMBER",
+                IOCTL_STORAGE_GET_DEVICE_NUMBER,
+            ),
+            ("IOCTL_STORAGE_QUERY_PROPERTY", IOCTL_STORAGE_QUERY_PROPERTY),
+            (
+                "IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS",
+                IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+            ),
+        ];
+        for (name, code) in known {
+            assert_eq!(code & 3, 0, "{name} is not METHOD_BUFFERED");
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut dirs = vec![src];
+        let mut seen = 0;
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                    if word.starts_with("FSCTL_") || word.starts_with("IOCTL_") {
+                        seen += 1;
+                        assert!(
+                            word.ends_with('_') || known.iter().any(|(n, _)| *n == word),
+                            "{word} in {} is not listed here",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+        assert!(seen > known.len(), "read nothing");
+    }
+
     #[test]
     fn test_a_thread_is_restricted_to_node_zero() {
         let r = std::thread::spawn(|| (set_thread_node(0), set_thread_node(65_000)))

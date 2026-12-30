@@ -8,6 +8,7 @@
 
 pub(crate) mod block;
 pub(crate) mod fs;
+pub(crate) mod health;
 pub(crate) mod identity;
 pub(crate) mod members;
 pub(crate) mod virt;
@@ -92,6 +93,25 @@ pub(crate) fn probe(dir: &PosixDir, file: &PosixFile) -> RawResult<Evidence> {
         ev.missing.insert(Missing::PageCache);
     }
     Ok(ev)
+}
+
+/// The walks from every device `file`'s data or its file system's journal
+/// lies on, as [`probe`] judges them.
+fn walks_under(dir: &PosixDir, file: &PosixFile) -> RawResult<Vec<Option<block::StackWalk>>> {
+    let fd = file.raw();
+    let st = sys::fstat(fd)?;
+    let sx = sys::statx(fd, sys::STATX_PROBE_MASK).ok();
+    let bdev = file.is_block_device();
+    let dev = device_number(&st, sx.as_ref(), bdev);
+    let mut devices = vec![Some(dev).filter(|d| d.0 != 0)];
+    if !bdev {
+        let mut not_kept = Evidence::unknown(PlatformKind::Linux);
+        devices.extend(filesystem(dir, fd, dev, sx.as_ref(), &mut not_kept));
+    }
+    Ok(devices
+        .into_iter()
+        .map(|d| d.and_then(|(major, minor)| block::walk(major, minor)))
+        .collect())
 }
 
 /// The physical devices `file` lives on (the probe's identity part alone:

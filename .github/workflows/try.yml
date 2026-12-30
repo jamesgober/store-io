@@ -1,37 +1,73 @@
 name: Try
 
-# This branch only: the tree on an arm64 Mac.
+# This branch only: page batches (gate G13a's workload) of 0.9.0 and of this
+# tree by turns, on several machines at once.
 on:
   push:
     branches: [try-rust-1101]
 
 env:
   CARGO_TERM_COLOR: never
-  RUSTFLAGS: "-D warnings"
 
 jobs:
-  mac-arm64:
-    name: Test (macos-latest / stable)
-    runs-on: macos-latest
-    timeout-minutes: 90
-    env:
-      RUSTUP_TOOLCHAIN: stable
-      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
-      CARGO_PROFILE_DEV_LTO: "off"
-      CARGO_PROFILE_DEV_DEBUG: "0"
+  pages:
+    name: Page batches by turns (${{ matrix.n }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
-      - run: uname -m; sw_vers; rustc -V
-      - name: Test (default features)
-        run: cargo test --workspace
-      - name: Test (all features)
-        run: cargo test --workspace --all-features
-      - name: Test (simulator inline)
-        run: cargo test -p store-io-engine -p store-io-sim -p store-io
-        env:
-          STORE_IO_SIM_INLINE: "1"
-      - name: Power-cut rig (simulated cuts)
-        run: cargo test --release --manifest-path rig/Cargo.toml
-      - name: Idle store is silent (60 s)
-        run: cargo test --test idle -- --ignored --test-threads=1 --nocapture
+      - name: Both harnesses
+        run: |
+          set -eux
+          git worktree add ../old v0.9.0
+          cargo build --release --manifest-path harness/Cargo.toml
+          cargo build --release --manifest-path ../old/harness/Cargo.toml
+      - name: The gates' device
+        run: |
+          set -eux
+          sudo truncate -s 6G /dev/shm/gates.img
+          DEV=$(sudo losetup --show -f -b 4096 /dev/shm/gates.img)
+          grep -qx "write back" "/sys/block/$(basename "$DEV")/queue/write_cache"
+          sudo mkfs.ext4 -q -m 0 -b 4096 -E lazy_itable_init=0,lazy_journal_init=0 "$DEV"
+          sudo mkdir -p /mnt/gates
+          sudo mount "$DEV" /mnt/gates
+          sudo chown "$(id -u):$(id -g)" /mnt/gates
+      - name: Measure
+        run: |
+          set -eu
+          echo "RESULT cpu $(lscpu | grep 'Model name' | tr -s ' ')"
+          one() {
+            mkdir -p "$RUNNER_TEMP/r/$2-$3"
+            "$1/harness/target/release/store-io-harness" page-batch --secs 3 --tier uring --settle 0 \
+              --dir /mnt/gates --out "$RUNNER_TEMP/r/$2-$3" > "$RUNNER_TEMP/r/$2-$3.log" 2>&1 \
+              || { tail -30 "$RUNNER_TEMP/r/$2-$3.log"; exit 1; }
+          }
+          for i in 1 3 5 7; do
+            one ../old old $i; one . new $i; one . new $((i+1)); one ../old old $((i+1))
+          done
+          python3 - "$RUNNER_TEMP/r" <<'P'
+          import glob, json, statistics as st, sys
+          v = {}
+          for who in ("old", "new"):
+              for i in range(1, 9):
+                  f, = glob.glob(f"{sys.argv[1]}/{who}-{i}/*.json")
+                  for c in json.load(open(f))["workloads"][0]["comparisons"]:
+                      v.setdefault((c["case"].split()[0], c["metric"]), {}).setdefault(who, []).append((c["store_io"], c["raw"], c["fsys"], c["better"]))
+          for (n, m), by in v.items():
+              for who, r in by.items():
+                  gain = [s / f if b == "higher" else f / s for s, _, f, b in r]
+                  three = [st.median(x[2] for x in r[i:i+3]) / st.median(x[0] for x in r[i:i+3]) for i in range(6)]
+                  if r[0][3] == "higher": three = [1 / t for t in three]
+                  print(f"RESULT {n:>3} {m:<14} {who} vs fsys: " + " ".join(f"{g:.2f}" for g in gain)
+                        + f" | median {st.median(gain):.2f} | lowest median of 3 {min(three):.2f}"
+                        + " | store-io " + " ".join(f"{x[0]:.0f}" for x in r)
+                        + " | raw " + " ".join(f"{x[1]:.0f}" for x in r)
+                        + " | fsys " + " ".join(f"{x[2]:.0f}" for x in r))
+          P

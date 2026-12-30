@@ -186,19 +186,18 @@ fn test_an_open_directory_stays_where_it_was_opened() {
         assert!(!p.dir_is_empty(&dir).unwrap());
 
         // Made, renamed over a name, renamed to a free one, removed.
-        if skipped(
+        let legacy = skipped(
             &["refs-2022"],
-            "no rename over an open file (POSIX semantics)",
-        ) {
-            continue;
-        }
+            "no rename over an open file (POSIX semantics): over a closed one",
+        );
+        let found = (!legacy).then_some(found);
         let made = p.create_file(&dir, &name("temp")).unwrap();
         assert_eq!(p.file_identity(&made).unwrap().volume, id.volume);
         p.rename_replace(&dir, &name("temp"), &name("before"), &made)
             .unwrap();
         p.rename_noreplace(&dir, &name("before"), &name("after"), &made)
             .unwrap();
-        assert!(!dir.used_legacy_rename());
+        assert_eq!(dir.used_legacy_rename(), legacy);
         let third = p.create_file(&dir, &name("third")).unwrap();
         assert_eq!(
             p.rename_noreplace(&dir, &name("third"), &name("after"), &third)

@@ -354,6 +354,21 @@ fn test_two_files_in_one_directory_share_a_device_and_differ_as_files() {
     assert!(fx.p.path_identity(&fx.dir, &name("none.sio")).is_err());
 }
 
+/// `STORE_IO_TEST_FS` names the file system the tests are on: a wrong name
+/// would skip what can be tested.
+#[test]
+fn test_the_file_system_named_is_the_one_here() {
+    let fx = fixture("named");
+    let f = fx.p.create_file(&fx.dir, &name("g.sio")).unwrap();
+    let kind = fx.p.probe(&fx.dir, &f).unwrap().fs.kind;
+    match test_fs().as_str() {
+        "" => {}
+        "refs-2022" | "refs-2025" => assert_eq!(kind, FsKind::Refs),
+        "exfat" => assert_eq!(kind, FsKind::Fat),
+        other => panic!("no such name: {other}"),
+    }
+}
+
 #[test]
 fn test_probe_reports_windows_evidence() {
     if skipped(&["exfat"], "the evidence is that of NTFS and ReFS") {

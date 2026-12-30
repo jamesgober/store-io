@@ -121,21 +121,32 @@ fn test_the_native_backend_renames_across_directories() {
 }
 
 /// Scenarios that rename over an open file.
-const REPLACES_OPEN: [&str; 2] = [
-    "rename replaces, unlink removes, the directory syncs",
-    "file identity follows the file, and one directory is one device",
+const REPLACES_OPEN: [(&str, &str); 2] = [
+    (
+        "rename replaces, unlink removes, the directory syncs",
+        "rename_replace: Win32 error 5",
+    ),
+    (
+        "file identity follows the file, and one directory is one device",
+        "rename_replace: Win32 error 5",
+    ),
 ];
 
 /// Those and the one that releases a range.
-const REPLACES_OPEN_OR_RELEASES: [&str; 3] = [
-    "rename replaces, unlink removes, the directory syncs",
-    "file identity follows the file, and one directory is one device",
-    "a released range keeps the file's size",
+const REPLACES_OPEN_OR_RELEASES: [(&str, &str); 3] = [
+    REPLACES_OPEN[0],
+    REPLACES_OPEN[1],
+    (
+        "a released range keeps the file's size",
+        "release: Win32 error 1",
+    ),
 ];
 
 /// The one that first reads a file after it was replaced.
-const READS_REPLACED: [&str; 1] =
-    ["a rename across directories replaces the name and keeps the replaced file's readers"];
+const READS_REPLACED: [(&str, &str); 1] = [(
+    "a rename across directories replaces the name and keeps the replaced file's readers",
+    "read at 0 refused: Some(OsError { code: 2, source: Win32 })",
+)];
 
 fn conforms(platform: &NativePlatform, label: &str) {
     conforms_as(platform, label, store_io_platform::Owner::Shared);
@@ -170,10 +181,11 @@ fn conforms_with(
         .parallel(parallel)
         .run();
     let _cleanup = std::fs::remove_dir_all(&root);
-    // What the file system named by `STORE_IO_TEST_FS` cannot do; the last
+    // What the file system named by `STORE_IO_TEST_FS` cannot do, with the
+    // failure it must have, no other and none missing; the last
     // is a file whose reading begins after it was replaced (dev/TODO.md).
     let fs = test_fs();
-    let known: &[&str] = match fs.as_str() {
+    let known: &[(&str, &str)] = match fs.as_str() {
         "refs-2022" => &REPLACES_OPEN,
         "exfat" => &REPLACES_OPEN_OR_RELEASES,
         "refs-2025" => &READS_REPLACED,
@@ -184,8 +196,11 @@ fn conforms_with(
         .iter()
         .filter(|o| o.failure.is_some())
         .collect();
-    let all = failed.iter().all(|o| known.contains(&o.name));
-    assert!(all, "{label}:\n{report}");
+    let as_known = |o: &&store_io_conformance::Outcome| {
+        known.contains(&(o.name, o.failure.as_deref().unwrap_or("")))
+    };
+    let same = failed.len() == known.len() && failed.iter().all(as_known);
+    assert!(same, "{label}:\n{report}");
     for o in &failed {
         eprintln!("SKIPPED on {fs}: conformance, {}: {:?}", o.name, o.failure);
     }

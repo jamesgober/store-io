@@ -1607,7 +1607,7 @@ impl Unpin for store_io::StoreOptions
 impl Unpin for store_io::StoreReport
 impl Unpin for store_io::StoreSet
 impl Unpin for store_io::StoreSetIter<'a>
-impl Unpin for store_io::StoreSink<P> where P: core::marker::Unpin, <P as store_io_platform::Platform>::Dir: core::marker::Unpin, <P as store_io_platform::Platform>::File: core::marker::Unpin, <P as store_io_platform::Platform>::Lock: core::marker::Unpin
+impl Unpin for store_io::StoreSink<P> where P: core::marker::Unpin, <P as store_io_platform::Platform>::File: core::marker::Unpin, <P as store_io_platform::Platform>::Lock: core::marker::Unpin
 impl Unpin for store_io::StoreSinkOptions
 impl Unpin for store_io::StreamOptions
 impl Unpin for store_io::StreamRange<'a, P>

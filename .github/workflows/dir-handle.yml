@@ -73,7 +73,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory C:\mounted | Out-Null
-          mountvol C:\mounted (mountvol N: /L).Trim()
+          mountvol C:\mounted (mountvol N:\ /L).Trim()
           if ($LASTEXITCODE) { throw 'mountvol' }
           New-Item -ItemType Directory C:\mounted\t | Out-Null
           $env:TMP = 'C:\mounted\t'; $env:TEMP = 'C:\mounted\t'

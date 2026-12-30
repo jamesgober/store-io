@@ -100,8 +100,9 @@ pub struct ClassDecision {
     /// The label every receipt minted under this decision carries.
     pub label: ReceiptLabel,
     /// Why the class is not power-safe, why it was refused, or why no
-    /// certificate counts ([`Reason::CertificateDiffers`], which a
-    /// power-safe store can carry too).
+    /// certificate counts ([`Reason::CertificateDiffers`]). That one a
+    /// power-safe store can carry too, and [`Reason::SyncedFolder`], which
+    /// is about the folder and says nothing of the drive.
     pub reasons: ReasonSet,
     /// Evidence that could not be obtained.
     pub missing: MissingSet,
@@ -134,10 +135,17 @@ impl ClassDecision {
 /// whether flushes reach the device, which could refuse the store and so
 /// leave it never unshared.
 ///
+/// A folder that a cloud program syncs leaves the class as it is, for that
+/// is what the drive does; [`Reason::SyncedFolder`] is among the reasons.
+///
 /// [`FsFacts::shared`]: crate::evidence::FsFacts::shared
 #[must_use]
 pub fn decide(ev: &Evidence, trust: &Trust) -> ClassDecision {
-    decide_by(ev, trust, CERTIFICATES)
+    let mut d = decide_by(ev, trust, CERTIFICATES);
+    if matches!(ev.fs.sync, SyncProgram::Found(_)) {
+        d.reasons.insert(Reason::SyncedFolder);
+    }
+    d
 }
 
 /// [`decide`] with `list` for the certificates.
@@ -328,9 +336,6 @@ fn unsafe_reasons(ev: &Evidence) -> ReasonSet {
     }
     if fs.sync_disabled {
         r.insert(Reason::SyncDisabled);
-    }
-    if matches!(fs.sync, SyncProgram::Found(_)) {
-        r.insert(Reason::SyncedFolder);
     }
     if fs.transformed {
         r.insert(Reason::InodeFlags);
@@ -700,30 +705,33 @@ mod tests {
         }
     }
 
-    /// A folder that a cloud program syncs is refused on the best of drives;
-    /// not found or not known changes nothing.
+    /// A folder that a cloud program syncs changes nothing in what the drive
+    /// gives, on the best of drives and on one that is refused: it is a
+    /// reason in the report. Not found or not known is none.
     #[test]
-    fn test_a_synced_folder_is_unsafe() {
-        let good = decide(&plp_linux(), &Trust::default());
-        assert_eq!(good.class, DurabilityClass::PowerSafe);
-        for sync in [SyncProgram::NotKnown, SyncProgram::NoneFound] {
-            let mut ev = plp_linux();
-            ev.fs.sync = sync;
-            assert_eq!(decide(&ev, &Trust::default()), good);
-        }
-        for name in [None, Some("Some Drive".to_owned())] {
-            let mut ev = plp_linux();
-            ev.fs.sync = SyncProgram::Found(name);
-            let d = decide(&ev, &Trust::default());
-            assert_eq!(d.class, DurabilityClass::Unsafe);
-            assert!(d.reasons.contains(Reason::SyncedFolder));
-            assert!(!d.durable_open.proceeds());
-            // An operator's word on the drive says nothing of the folder.
-            let attested = Trust::default().with_attestation(CertId(1));
-            assert!(!decide(&ev, &attested).durable_open.proceeds());
-            let d = decide(&ev, &Trust::default().with_override_refusal(true));
-            assert!(d.durable_open.proceeds());
-            assert!(matches!(d.label, ReceiptLabel::Overridden(_)));
+    fn test_a_synced_folder_is_named_and_refuses_nothing() {
+        let mut bad = plp_linux();
+        bad.fs.no_barrier = true;
+        for (ev, class) in [
+            (plp_linux(), DurabilityClass::PowerSafe),
+            (bad, DurabilityClass::Unsafe),
+        ] {
+            let alone = decide(&ev, &Trust::default());
+            assert_eq!(alone.class, class);
+            assert!(!alone.reasons.contains(Reason::SyncedFolder));
+            for sync in [SyncProgram::NotKnown, SyncProgram::NoneFound] {
+                let mut ev = ev.clone();
+                ev.fs.sync = sync;
+                assert_eq!(decide(&ev, &Trust::default()), alone);
+            }
+            for name in [None, Some("Some Drive".to_owned())] {
+                let mut ev = ev.clone();
+                ev.fs.sync = SyncProgram::Found(name);
+                let mut d = decide(&ev, &Trust::default());
+                assert!(d.reasons.contains(Reason::SyncedFolder));
+                d.reasons = alone.reasons;
+                assert_eq!(d, alone);
+            }
         }
     }
 

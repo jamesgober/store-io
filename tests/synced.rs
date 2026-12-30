@@ -1,5 +1,5 @@
-//! A store in a folder that a cloud program syncs (Windows): refused for
-//! writing, readable, and copied out of it. The folder is made a sync root
+//! A store in a folder that a cloud program syncs (Windows): it opens, its
+//! report names the folder, and it is copied out. The folder is made a sync root
 //! of our own with Windows' interface for such programs (`cfapi.h`), which
 //! changes the machine's settings: run on a CI machine, by name.
 
@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 use store_io::evidence::SyncProgram;
-use store_io::{
-    CertId, CopyOptions, DurabilityClass, Error, Reason, Store, StoreOptions, Trust, copy_store,
-};
+use store_io::{CertId, CopyOptions, Reason, Store, StoreOptions, Trust, copy_store};
 use windows_sys::Win32::Storage::CloudFilters as cf;
 
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
@@ -93,7 +91,7 @@ fn sync_of(dir: &Path) -> SyncProgram {
 
 #[test]
 #[ignore = "registers a sync root on the machine: CI runs it by name"]
-fn test_a_store_in_a_synced_folder_is_refused_and_can_be_copied_out() {
+fn test_a_store_in_a_synced_folder_says_so_and_can_be_copied_out() {
     let base = std::env::temp_dir().join(format!("store-io-synced-{}", std::process::id()));
     let _gone = std::fs::remove_dir_all(&base);
     let (root, out) = (SyncRoot(base.join("synced")), base.join("out"));
@@ -109,27 +107,22 @@ fn test_a_store_in_a_synced_folder_is_refused_and_can_be_copied_out() {
     root.register();
     let named = SyncProgram::Found(Some("store-io's own test".to_owned()));
     assert_eq!(sync_of(&at), named);
-    let refused = |r: Result<Store, Error>| match r {
-        Err(e @ Error::UnsafeDevice { .. }) => {
-            let text = e.to_string();
-            assert!(text.contains("cloud program"), "{text}");
-        }
-        other => panic!("not refused: {other:?}"),
+    // It opens and is written to, a new one too; each says where it is.
+    let class = |s: &Store| {
+        let d = &s.report().decision;
+        assert!(d.reasons.contains(Reason::SyncedFolder));
+        let text = s.report().to_string();
+        assert!(text.contains("a cloud program"), "{text}");
+        d.class
     };
-    refused(Store::open_with(&at, vouched()));
-    std::fs::create_dir_all(&below).unwrap();
-    refused(Store::create(&below, vouched()));
-
-    // Allowed by name, it says so in every receipt.
-    let mut o = StoreOptions::default();
-    o.trust = Trust::default().with_override_refusal(true);
-    let s = Store::open_with(&at, o).unwrap();
-    let d = &s.report().decision;
-    assert_eq!(d.class, DurabilityClass::Unsafe);
-    assert!(d.reasons.contains(Reason::SyncedFolder));
-    let r = s.slot("m").unwrap().commit(b"kept too").unwrap();
-    assert!(!r.label().is_backed(), "{r:?}");
+    let s = Store::open_with(&at, vouched()).unwrap();
+    let there = class(&s);
+    let _receipt = s.slot("m").unwrap().commit(b"kept too").unwrap();
     drop(s);
+    std::fs::create_dir_all(&below).unwrap();
+    assert_eq!(class(&Store::create(&below, vouched()).unwrap()), there);
+    let p = store_io::probe(&at).unwrap();
+    assert!(p.decision.reasons.contains(Reason::SyncedFolder));
 
     // The way out.
     let mut c = CopyOptions::default();
@@ -137,6 +130,9 @@ fn test_a_store_in_a_synced_folder_is_refused_and_can_be_copied_out() {
     let _report = copy_store(&at, &out, c).unwrap();
     assert_eq!(sync_of(&out), SyncProgram::NoneFound);
     let s = Store::open_with(&out, vouched()).unwrap();
+    // The same drive, the same class.
+    assert_eq!(s.report().decision.class, there);
+    assert!(!s.report().decision.reasons.contains(Reason::SyncedFolder));
     assert_eq!(s.slot("m").unwrap().read().unwrap().unwrap(), b"kept too");
     drop((s, root));
     std::fs::remove_dir_all(&base).unwrap();

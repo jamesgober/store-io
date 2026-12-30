@@ -3753,7 +3753,7 @@ M += [
     ('crates/store-io-engine/src/copy.rs', '        target.abandon(&platform);\n', '', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
     ('crates/store-io-engine/src/target.rs', '            let _left_for_the_next = platform.unlink(&self.dir, &self.temp);\n', '', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
     # A folder that a cloud program syncs (A16).
-    ('crates/store-io-core/src/decide.rs', '        r.insert(Reason::SyncedFolder);\n', '', DECIDE),
+    ('crates/store-io-core/src/decide.rs', '        d.reasons.insert(Reason::SyncedFolder);\n', '', DECIDE),
     # A store that stops while it writes its own headers, and what waits.
     ('crates/store-io-engine/src/restore.rs', '        let _closed = self.store.close_clean()?;', '        let _closed = self.store.close_clean();', HEALTH_E),
     ('crates/store-io-engine/src/v2.rs', '        let _policy = self.backing()?;\n', '', HEALTH_E),

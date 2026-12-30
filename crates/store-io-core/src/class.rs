@@ -188,7 +188,7 @@ flag_enum! {
         MountUnread = 24,
         /// this drive model has a power-cut certificate, but none covers this firmware, capacity, block format, file system and stack, or one of them could not be read
         CertificateDiffers = 25,
-        /// a cloud program syncs this folder and may remove, replace or copy the file while it is in use (to move a store out, open it read-only and copy it to another folder)
+        /// a cloud program syncs this folder and may remove, replace or copy the file while it is in use: keep the store elsewhere (copy_store takes it to another folder)
         SyncedFolder = 26,
     }
 }

@@ -57,14 +57,14 @@
 
 ### Changed
 
-- **Windows: a store in a folder that a cloud program syncs is refused for
-  writing.** Such a program (OneDrive, for one) may take the file's content
-  off the drive, replace it, or copy it half written. The class is `Unsafe`
-  with the new reason `SyncedFolder`, for a `Directory` too. A store that is
-  there already opens read-only, and `copy_store` takes it to another
-  folder; with refused drives allowed it opens for writing as before. Only
-  programs that register the folder with Windows are found. The report has
-  a new line, `sync program`, and `Evidence::fs` a new field, `sync`.
+- **Windows: the report names a folder that a cloud program syncs.** Such a
+  program (OneDrive, for one) may take the store's file off the drive,
+  replace it, or copy it half written: keep a store elsewhere. The report
+  and `store-io probe` give the new reason `SyncedFolder`; the class stays
+  what the drive gives, and nothing is refused. (0.9.4 will refuse to make a
+  new store there; one that is there will still open.) Only programs that
+  register the folder with Windows are found. The report has a new line,
+  `sync program`, and `Evidence::fs` a new field, `sync`.
 - **A store stops writing when the drive's power-loss backup fails while it
   is open.** This is about stores classed `PowerSafe`. Durable writes have
   the drive's health read again, at most every ten seconds, and do not wait

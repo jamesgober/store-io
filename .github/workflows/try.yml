@@ -29,19 +29,37 @@ jobs:
           git worktree add ../old v0.9.0
           cargo build --release --manifest-path harness/Cargo.toml
           cargo build --release --manifest-path ../old/harness/Cargo.toml
-      - name: The gates' device
+      - name: A memory-backed device with a write-back cache
         run: |
           set -eux
-          sudo truncate -s 6G /dev/shm/gates.img
-          DEV=$(sudo losetup --show -f -b 4096 /dev/shm/gates.img)
-          grep -qx "write back" "/sys/block/$(basename "$DEV")/queue/write_cache"
+          bash dev/tools/apt-install.sh --update fio
+          # null_blk (memory-backed, volatile cache) where the kernel ships
+          # it; the runner's Azure kernel does not, so else a loop device
+          # over a file on tmpfs: memory-backed too, and flush-required
+          # (loop reports a write-back cache when its backing file can be
+          # fsynced), with flushes that cost nothing.
+          if sudo modprobe null_blk nr_devices=1 gb=6 bs=4096 memory_backed=1 cache_size=1024 queue_mode=2 irqmode=0 completion_nsec=0; then
+            DEV=/dev/nullb0
+          else
+            sudo truncate -s 6G /dev/shm/gates.img
+            DEV=$(sudo losetup --show -f -b 4096 /dev/shm/gates.img)
+          fi
+          Q=/sys/block/$(basename "$DEV")/queue/write_cache
+          cat "$Q"
+          grep -qx "write back" "$Q"
+          # 6 GiB: caller-batch points hold two regions of up to 2 GiB at
+          # once; no reserve, and no lazy init writing during measurements.
           sudo mkfs.ext4 -q -m 0 -b 4096 -E lazy_itable_init=0,lazy_journal_init=0 "$DEV"
           sudo mkdir -p /mnt/gates
           sudo mount "$DEV" /mnt/gates
           sudo chown "$(id -u):$(id -g)" /mnt/gates
+          uname -r
+          findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/gates
+          df -h /dev/shm /mnt/gates
       - name: Measure
         run: |
           set -eu
+          echo "RESULT device $(findmnt -no SOURCE /mnt/gates)"
           echo "RESULT cpu $(lscpu | grep 'Model name' | tr -s ' ')"
           one() {
             mkdir -p "$RUNNER_TEMP/r/$2-$3"
@@ -86,30 +104,3 @@ jobs:
                   for k, x in (("store-io", s), ("raw", r), ("fsys", f)):
                       print(f"VALUE {n} {m} {who} {k} " + " ".join(f"{y:.1f}" for y in x))
           P
-
-  reports:
-    name: Page batches in the two gate reports
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - name: Print them
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          for run in 52746147559 52772978254; do
-            gh run download "$run" -R "$GITHUB_REPOSITORY" -n gates-report -D "$run"
-            python3 - "$run" <<'P'
-          import glob, json, sys
-          for f in sorted(glob.glob(sys.argv[1] + "/**/*.json", recursive=True)):
-              d = json.load(open(f))
-              for w in d.get("workloads", []):
-                  for p in w.get("points", []):
-                      if "PageBatch" in p["variant"] or "N writes" in p["variant"] or "write_at x N" in p["variant"]:
-                          m = p["metrics"]
-                          print("REPORT", sys.argv[1], w["key"], p["system"], p["params"].get("n"), *(f"{k}={m.get(k)}" for k in ("p50_us", "p99_us", "p999_us", "pages_per_s", "samples")))
-          P
-          done

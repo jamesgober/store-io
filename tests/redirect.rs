@@ -16,6 +16,8 @@ use store_io::{
     SwapOptions, Trust, copy_store, file_sink, swap_into,
 };
 
+include!("include/volume.rs");
+
 struct Folders(PathBuf);
 
 impl Folders {
@@ -139,6 +141,9 @@ fn trust(dir: &Path) -> Trust {
 
 #[test]
 fn test_a_directory_goes_on_where_it_was_opened() {
+    if skipped(&["exfat"], "no junctions") {
+        return;
+    }
     // Turned after a first change (its lock file open by then) and before
     // any.
     for first in [true, false] {
@@ -171,6 +176,9 @@ fn test_a_directory_goes_on_where_it_was_opened() {
 
 #[test]
 fn test_an_export_ends_in_the_folder_it_was_begun_in() {
+    if skipped(&["exfat"], "no junctions") {
+        return;
+    }
     let f = Folders::new();
     let from = f.0.join("store");
     let opts = StoreOptions::default().with_trust(trust(&f.0));
@@ -189,6 +197,9 @@ fn test_an_export_ends_in_the_folder_it_was_begun_in() {
 /// made.
 #[test]
 fn test_a_copy_ends_in_the_folder_it_was_begun_in() {
+    if skipped(&["exfat"], "no junctions") {
+        return;
+    }
     // Once the copy's lock is there the path may be looked up once more, for
     // the new store; once that store's file is there, never.
     for (mark, must) in [("store.sio.copying", true), ("store.sio.copy-lock", false)] {
@@ -224,6 +235,12 @@ fn test_a_copy_ends_in_the_folder_it_was_begun_in() {
 /// other left as it was.
 #[test]
 fn test_a_swap_ends_in_the_folders_it_was_begun_in() {
+    if skipped(
+        &["refs-2022", "exfat"],
+        "no swap: no rename over an open file (POSIX semantics)",
+    ) {
+        return;
+    }
     let has = |dir: &Path, region: &str| {
         let store = Store::open_readonly(dir).unwrap();
         store.page_region(region).is_ok()

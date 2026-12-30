@@ -15,6 +15,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use store_io_platform::{FileMode, FileName, Platform};
 use store_io_win::{WinDir, WinPlatform};
 
+mod volume;
+use volume::skipped;
+
 const ERROR_FILE_NOT_FOUND: i32 = 2;
 const ERROR_INVALID_NAME: i32 = 123;
 const ERROR_ALREADY_EXISTS: i32 = 183;
@@ -150,6 +153,9 @@ fn ways() -> Vec<Redirect> {
 /// opened has it all, the other nothing.
 #[test]
 fn test_an_open_directory_stays_where_it_was_opened() {
+    if skipped(&["exfat"], "no junctions") {
+        return;
+    }
     for r in ways() {
         let p = WinPlatform::new();
         std::fs::write(r.two.join("d").join("theirs"), b"2").unwrap();
@@ -180,6 +186,12 @@ fn test_an_open_directory_stays_where_it_was_opened() {
         assert!(!p.dir_is_empty(&dir).unwrap());
 
         // Made, renamed over a name, renamed to a free one, removed.
+        if skipped(
+            &["refs-2022"],
+            "no rename over an open file (POSIX semantics)",
+        ) {
+            continue;
+        }
         let made = p.create_file(&dir, &name("temp")).unwrap();
         assert_eq!(p.file_identity(&made).unwrap().volume, id.volume);
         p.rename_replace(&dir, &name("temp"), &name("before"), &made)
@@ -209,6 +221,9 @@ fn test_an_open_directory_stays_where_it_was_opened() {
 /// The path turned between the write of a temporary file and its rename.
 #[test]
 fn test_a_path_turned_between_write_and_rename_changes_nothing() {
+    if skipped(&["exfat"], "no junctions") {
+        return;
+    }
     for r in ways() {
         let p = WinPlatform::new();
         let dir = p.open_dir(&r.path(), false).unwrap();
@@ -230,6 +245,12 @@ fn test_a_path_turned_between_write_and_rename_changes_nothing() {
             b"theirs"
         );
         // From another directory into this one, as a swap does it.
+        if skipped(
+            &["refs-2022"],
+            "no rename over an open file (POSIX semantics)",
+        ) {
+            continue;
+        }
         let from = r.base.join("from");
         let from = WinPlatform::new().open_dir(&from, true).unwrap();
         let moved = p.create_file(&from, &name("copy")).unwrap();
@@ -248,6 +269,9 @@ fn test_a_path_turned_between_write_and_rename_changes_nothing() {
 /// The free space is the opened directory's volume's.
 #[test]
 fn test_free_space_is_asked_of_the_directory_opened() {
+    if skipped(&["exfat"], "no junctions") {
+        return;
+    }
     let Some(other) = std::env::var_os("STORE_IO_TEST_DIR2").map(PathBuf::from) else {
         return;
     };
@@ -273,6 +297,9 @@ fn test_free_space_is_asked_of_the_directory_opened() {
 /// would take it as it is.
 #[test]
 fn test_a_name_that_win32_would_rewrite_is_refused() {
+    if skipped(&["exfat"], "no junctions") {
+        return;
+    }
     let r = Redirect::new(None, None);
     let p = WinPlatform::new();
     let dir = p.open_dir(&r.path(), false).unwrap();

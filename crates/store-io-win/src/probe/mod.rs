@@ -8,6 +8,7 @@
 //! flush. Whatever cannot be read stays `Unknown` and is listed in
 //! `Evidence::missing`. This module never decides a class.
 
+mod disks;
 pub(crate) mod nvme;
 pub(crate) mod storage;
 pub(crate) mod volume;
@@ -122,28 +123,71 @@ pub(crate) fn probe(dir: &WinDir, file: &WinFile) -> RawResult<Evidence> {
             .as_deref()
             .map_or_else(DeviceIdentity::unknown, |root| identity(root, file))
     };
-    let disk = mount_root.as_deref().and_then(disk_number);
-    let drive = disk.and_then(|n| sys::open_device(&storage::physical_drive_name(n), 0).ok());
-    match drive {
-        Some(d) => probe_drive(&d, &mut ev),
-        None => {
-            for m in [
-                Missing::Identify,
-                Missing::Smart,
-                Missing::CachePresence,
-                Missing::CacheEnabled,
-                Missing::OsCacheMode,
-                Missing::AtomicFields,
-            ] {
-                ev.missing.insert(m);
+    match mount_root.as_deref().and_then(disks_under) {
+        // A volume holds what it acknowledged on every disk of it: the
+        // weakest decides.
+        Some((disks, all)) => {
+            let mut disks = disks.into_iter();
+            match disks.next().and_then(open_drive) {
+                Some(d) => probe_drive(&d, &mut ev),
+                None => nothing_read(&mut ev),
+            }
+            for n in disks {
+                let other = open_drive(n).map(|d| {
+                    let mut o = Evidence::unknown(PlatformKind::Windows);
+                    o.fs.dio_offset_align = ev.fs.dio_offset_align;
+                    probe_drive(&d, &mut o);
+                    o
+                });
+                disks::weaken(&mut ev, other);
+            }
+            if !all {
+                disks::weaken(&mut ev, None);
             }
         }
+        None => nothing_read(&mut ev),
     }
     if ev.device.logical_block == 0 {
         ev.device.logical_block = storage_logical;
         ev.device.physical_block = storage_physical;
     }
     Ok(ev)
+}
+
+fn open_drive(number: u32) -> Option<Handle> {
+    sys::open_device(&storage::physical_drive_name(number), 0).ok()
+}
+
+/// No disk was found under the store: every device fact is missing.
+fn nothing_read(ev: &mut Evidence) {
+    for m in [
+        Missing::Identify,
+        Missing::Smart,
+        Missing::CachePresence,
+        Missing::CacheEnabled,
+        Missing::OsCacheMode,
+        Missing::AtomicFields,
+    ] {
+        ev.missing.insert(m);
+    }
+}
+
+/// Every disk under a mount root, the one its volume's device number names
+/// first, and whether these are all of them. Where the extents cannot be
+/// listed, a volume that has a device number is on that one disk alone (a
+/// volume over several has none).
+fn disks_under(root: &[u16]) -> Option<(Vec<u32>, bool)> {
+    let first = disk_number(root);
+    match volume_disks(root) {
+        Some((mut disks, all)) => {
+            if let Some(n) = first {
+                disks.retain(|&d| d != n);
+                disks.insert(0, n);
+            }
+            (!disks.is_empty()).then_some((disks, all))
+        }
+        None => first.map(|n| (vec![n], true)),
+    }
 }
 
 /// The physical drive number behind a mount root, via the volume's device

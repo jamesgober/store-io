@@ -12,7 +12,6 @@ const fn store_io::Error::unverified(missing: store_io::MissingSet, reasons: sto
 const fn store_io::ErrorContext::new(region: core::option::Option<store_io::RegionId>, range: core::option::Option<store_io::ByteRange>) -> Self
 const fn store_io::FillPattern::is_zeros(self: Self) -> bool
 const fn store_io::FirstCause::new(op: core::option::Option<store_io::Op>, raw: core::option::Option<store_io::OsError>) -> Self
-const fn store_io::FirstCause::reported(reason: store_io::Reason) -> Self
 const fn store_io::Generation::from_raw(raw: u64) -> core::option::Option<Self>
 const fn store_io::Generation::get(self: Self) -> u64
 const fn store_io::Generation::next(self: Self) -> core::option::Option<Self>

@@ -403,7 +403,8 @@ impl FirstCause {
         }
     }
 
-    /// What the drive reported about itself.
+    /// What the drive reported about itself (made by a store's own check).
+    #[doc(hidden)]
     #[must_use]
     pub const fn reported(reason: Reason) -> Self {
         Self {

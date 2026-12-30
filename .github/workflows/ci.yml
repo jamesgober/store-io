@@ -834,6 +834,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Compare the API with dev/api.txt
         run: python3 dev/tools/api_names.py --toolchain nightly-2026-05-12
+      - name: No timer, no environment variable, no shortcut
+        run: python3 dev/tools/rules.py
 
   security:
     name: Security (audit + deny + vet)

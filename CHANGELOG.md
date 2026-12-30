@@ -22,9 +22,8 @@
   checked, and its receipt named the class of the first. It said durable
   for a change that nothing had flushed. Even a drive that store-io refuses
   when opened directly, such as an exFAT one, was written to in this way,
-  with a receipt. Now every file is found, made,
-  renamed and removed through the handle of the folder that was opened, as
-  on Linux and macOS.
+  with a receipt. Now every file is found, made, renamed and removed through
+  the handle of the folder that was opened, as on Linux and macOS.
 
 ### Changed
 

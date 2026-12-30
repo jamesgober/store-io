@@ -1,7 +1,8 @@
 //! Filesystem facts: volume name and flags, `FILE_STORAGE_INFO`, file
 //! attributes and drive type.
 
-use store_io_core::evidence::{FsKind, Tri};
+use store_io_core::error::OsError;
+use store_io_core::evidence::{FsKind, SyncProgram, Tri};
 
 use crate::bytes::Reader;
 
@@ -129,9 +130,46 @@ pub(crate) fn attribute_facts(attrs: u32) -> AttributeFacts {
     }
 }
 
+/// What Windows said of the folder's sync root: the provider's name in
+/// UTF-16 (up to its first zero), `None` where there is no sync root, or the
+/// error of a call that said nothing.
+pub(crate) fn sync_program(said: Result<Option<Vec<u16>>, OsError>) -> SyncProgram {
+    match said {
+        Err(_) => SyncProgram::NotKnown,
+        Ok(None) => SyncProgram::NoneFound,
+        Ok(Some(name)) => {
+            // The program chose the name: for a line of a report, no
+            // control characters.
+            let name: String = char::decode_utf16(name.into_iter().take_while(|&u| u != 0))
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .filter(|c| !c.is_control())
+                .collect();
+            SyncProgram::Found((!name.is_empty()).then_some(name))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_what_is_said_of_a_sync_root() {
+        let wide = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        let found = |s: &str| SyncProgram::Found(Some(s.to_owned()));
+        let said = |s: &str| sync_program(Ok(Some(wide(s))));
+        assert_eq!(said("One\0rest"), found("One"));
+        assert_eq!(said("A\nB\u{1b}[2J"), found("AB[2J"));
+        assert_eq!(said(""), SyncProgram::Found(None));
+        assert_eq!(said("\0x"), SyncProgram::Found(None));
+        assert_eq!(sync_program(Ok(Some(vec![0xD800]))), found("\u{fffd}"));
+        assert_eq!(sync_program(Ok(None)), SyncProgram::NoneFound);
+        let failed = OsError {
+            code: 5,
+            source: store_io_core::error::OsErrorSource::Win32,
+        };
+        assert_eq!(sync_program(Err(failed)), SyncProgram::NotKnown);
+    }
 
     /// The path a directory was opened by is asked only where the volume has
     /// no answer of its own, and never makes the class better.

@@ -163,6 +163,11 @@ jobs:
             $file = Join-Path $env:RUNNER_TEMP "$v.vhdx"
             if (Test-Path $file) { Dismount-DiskImage -ImagePath $file | Out-Null }
           }
+      # It makes a folder of the runner a sync root, as a cloud program does.
+      - name: A store in a synced folder (Windows)
+        if: matrix.os == 'windows-latest' && matrix.rust == 'stable'
+        timeout-minutes: 10
+        run: cargo test --all-features --test synced -- --ignored --nocapture
       # 512 MiB of writes in flight at each of four kills: once, on stable.
       - name: Killed owner's lock waits for its writes
         if: runner.os == 'Windows' && matrix.rust == 'stable'

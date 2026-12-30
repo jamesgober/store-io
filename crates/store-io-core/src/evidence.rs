@@ -277,6 +277,34 @@ pub struct FsFacts {
     /// `None` when it could not be read. Device pacing's key of last resort
     /// (PLANNING R5.4).
     pub device: Option<u64>,
+    /// Whether a cloud program syncs the store's folder.
+    pub sync: SyncProgram,
+}
+
+/// Whether a program that keeps a folder in step with a server
+/// ([`FsFacts::sync`]) was found on the store's folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SyncProgram {
+    /// Nobody could be asked, or the answer said nothing.
+    #[default]
+    NotKnown,
+    /// The system knows of none. A program that does not tell the system
+    /// that it syncs a folder is not seen.
+    NoneFound,
+    /// The folder is synced, by the program named if the system names it.
+    Found(Option<String>),
+}
+
+impl core::fmt::Display for SyncProgram {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NotKnown => f.write_str("not known"),
+            Self::NoneFound => f.write_str("none found"),
+            Self::Found(None) => f.write_str("found, not named"),
+            Self::Found(Some(name)) => f.write_str(name),
+        }
+    }
 }
 
 /// One layer of the storage stack between the filesystem and the device.

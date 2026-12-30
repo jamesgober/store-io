@@ -3704,6 +3704,13 @@ M += [
     # One error for a folder turned while it is open; the folder is looked at.
     ('crates/store-io-win/src/dir.rs', '                Err(turned) if may_be.map(sys::win32).contains(&e) => turned,', '                Err(turned) if may_be.is_empty() => turned,', ["-p", "store-io-win", "--lib", "dir::"]),
     ('crates/store-io-win/src/dir.rs', '                Err(turned) if may_be.map(sys::win32).contains(&e) => turned,', '                Err(turned) if e.code != 0 => turned,\n                _ if may_be.map(sys::win32).contains(&e) => sys::win32(ERROR_REPARSE_POINT_ENCOUNTERED),', ["-p", "store-io-win", "--lib", "dir::"]),
+    # A folder that a cloud program syncs (A16).
+    ('crates/store-io-core/src/decide.rs', '        r.insert(Reason::SyncedFolder);\n', '', DECIDE),
+    ('crates/store-io-win/src/probe/volume.rs', '        Ok(None) => SyncProgram::NoneFound,', '        Ok(None) => SyncProgram::NotKnown,', ["-p", "store-io-win", "--lib", "probe::volume"]),
+    ('crates/store-io-win/src/probe/volume.rs', '        Err(_) => SyncProgram::NotKnown,', '        Err(_) => SyncProgram::NoneFound,', ["-p", "store-io-win", "--lib", "probe::volume"]),
+    ('crates/store-io-win/src/probe/volume.rs', '                .filter(|c| !c.is_control())\n', '', ["-p", "store-io-win", "--lib", "probe::volume"]),
+    ('crates/store-io-win/src/probe/volume.rs', 'char::decode_utf16(name.into_iter().take_while(|&u| u != 0))', 'char::decode_utf16(name)', ["-p", "store-io-win", "--lib", "probe::volume"]),
+    ('crates/store-io-win/src/sys.rs', '        Some(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) => Ok(None),', '        Some(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) if hr > 0 => Ok(None),', ["-p", "store-io-win", "--lib", "dir::"]),
 ]
 
 def kill_stuck_tests():

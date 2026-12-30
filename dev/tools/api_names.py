@@ -91,6 +91,7 @@ FIXED = {
     "store_io::submit::Done::Read": HELD,
     "store_io::submit::Done::Synced": ONE,
     "store_io::submit::Done::Written": ONE,
+    "store_io::evidence::SyncProgram::Found": ONE,
 }
 # The crate's own types over an engine type: each forwards every method.
 WRAPS = {

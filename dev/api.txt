@@ -100,6 +100,7 @@ enum store_io::evidence::PlatformKind  (can grow)
 enum store_io::evidence::Privilege  (can grow)
 enum store_io::evidence::SharedExtents  (can grow)
 enum store_io::evidence::StackLayer  (can grow)
+enum store_io::evidence::SyncProgram  (can grow)
 enum store_io::evidence::Tri
 enum store_io::observe::Counter  (can grow)
 enum store_io::observe::Stage  (can grow)
@@ -584,6 +585,7 @@ impl Clone for store_io::evidence::PlatformKind
 impl Clone for store_io::evidence::Privilege
 impl Clone for store_io::evidence::SharedExtents
 impl Clone for store_io::evidence::StackLayer
+impl Clone for store_io::evidence::SyncProgram
 impl Clone for store_io::evidence::Timings
 impl Clone for store_io::evidence::Tri
 impl Clone for store_io::observe::Counter
@@ -789,6 +791,7 @@ impl Debug for store_io::evidence::PlatformKind
 impl Debug for store_io::evidence::Privilege
 impl Debug for store_io::evidence::SharedExtents
 impl Debug for store_io::evidence::StackLayer
+impl Debug for store_io::evidence::SyncProgram
 impl Debug for store_io::evidence::Timings
 impl Debug for store_io::evidence::Tri
 impl Debug for store_io::observe::Counter
@@ -843,6 +846,7 @@ impl Default for store_io::evidence::FsKind
 impl Default for store_io::evidence::OsCacheMode
 impl Default for store_io::evidence::Privilege
 impl Default for store_io::evidence::SharedExtents
+impl Default for store_io::evidence::SyncProgram
 impl Default for store_io::evidence::Timings
 impl Default for store_io::evidence::Tri
 impl Default for store_io::observe::Histogram
@@ -881,6 +885,7 @@ impl Display for store_io::StoreReport
 impl Display for store_io::Unavailable
 impl Display for store_io::UnavailableRegion
 impl Display for store_io::VolumeId
+impl Display for store_io::evidence::SyncProgram
 impl DoubleEndedIterator for store_io::EachIntoIter<T>
 impl DoubleEndedIterator for store_io::EachIter<'_, T>
 impl DoubleEndedIterator for store_io::StoreSetIter<'_>
@@ -998,6 +1003,7 @@ impl Eq for store_io::evidence::PlatformKind
 impl Eq for store_io::evidence::Privilege
 impl Eq for store_io::evidence::SharedExtents
 impl Eq for store_io::evidence::StackLayer
+impl Eq for store_io::evidence::SyncProgram
 impl Eq for store_io::evidence::Timings
 impl Eq for store_io::evidence::Tri
 impl Eq for store_io::observe::Counter
@@ -1163,6 +1169,7 @@ impl PartialEq for store_io::evidence::PlatformKind
 impl PartialEq for store_io::evidence::Privilege
 impl PartialEq for store_io::evidence::SharedExtents
 impl PartialEq for store_io::evidence::StackLayer
+impl PartialEq for store_io::evidence::SyncProgram
 impl PartialEq for store_io::evidence::Timings
 impl PartialEq for store_io::evidence::Tri
 impl PartialEq for store_io::observe::Counter
@@ -1316,6 +1323,7 @@ impl Send for store_io::evidence::PlatformKind
 impl Send for store_io::evidence::Privilege
 impl Send for store_io::evidence::SharedExtents
 impl Send for store_io::evidence::StackLayer
+impl Send for store_io::evidence::SyncProgram
 impl Send for store_io::evidence::Timings
 impl Send for store_io::evidence::Tri
 impl Send for store_io::observe::Counter
@@ -1470,6 +1478,7 @@ impl Sync for store_io::evidence::PlatformKind
 impl Sync for store_io::evidence::Privilege
 impl Sync for store_io::evidence::SharedExtents
 impl Sync for store_io::evidence::StackLayer
+impl Sync for store_io::evidence::SyncProgram
 impl Sync for store_io::evidence::Timings
 impl Sync for store_io::evidence::Tri
 impl Sync for store_io::observe::Counter
@@ -1629,6 +1638,7 @@ impl Unpin for store_io::evidence::PlatformKind
 impl Unpin for store_io::evidence::Privilege
 impl Unpin for store_io::evidence::SharedExtents
 impl Unpin for store_io::evidence::StackLayer
+impl Unpin for store_io::evidence::SyncProgram
 impl Unpin for store_io::evidence::Timings
 impl Unpin for store_io::evidence::Tri
 impl Unpin for store_io::observe::Counter
@@ -1975,6 +1985,7 @@ store_io::Reason::ParityWriteHole
 store_io::Reason::RemoteTarget
 store_io::Reason::StoragePool
 store_io::Reason::SyncDisabled
+store_io::Reason::SyncedFolder
 store_io::Reason::UntrustedBus
 store_io::Reason::UserPowerProtection
 store_io::Reason::WeakErrorMode
@@ -2187,6 +2198,7 @@ store_io::evidence::FsFacts.kind: store_io::evidence::FsKind
 store_io::evidence::FsFacts.no_barrier: bool
 store_io::evidence::FsFacts.os_atomic_unit: u32
 store_io::evidence::FsFacts.shared: store_io::evidence::SharedExtents
+store_io::evidence::FsFacts.sync: store_io::evidence::SyncProgram
 store_io::evidence::FsFacts.sync_disabled: bool
 store_io::evidence::FsFacts.transformed: bool
 store_io::evidence::FsFacts.weak_error_mode: bool
@@ -2243,6 +2255,9 @@ store_io::evidence::StackLayer::Thin
 store_io::evidence::StackLayer::VirtualDisk
 store_io::evidence::StackLayer::WriteBackCache
 store_io::evidence::StackLayer::WriteBehind
+store_io::evidence::SyncProgram::Found(core::option::Option<alloc::string::String>)
+store_io::evidence::SyncProgram::NoneFound
+store_io::evidence::SyncProgram::NotKnown
 store_io::evidence::Timings.flush_blocks_writes_pct: core::option::Option<u32>
 store_io::evidence::Timings.flush_idle_ns: core::option::Option<u64>
 store_io::evidence::Timings.flush_loaded_ns: core::option::Option<u64>

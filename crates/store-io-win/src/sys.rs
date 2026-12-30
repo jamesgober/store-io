@@ -25,13 +25,13 @@ use windows_sys::Wdk::Storage::FileSystem::{
 };
 use windows_sys::Wdk::System::SystemServices::{FILE_FS_FULL_SIZE_INFORMATION, RtlGetVersion};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING, ERROR_FILE_EXISTS,
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_IO_PENDING,
-    ERROR_REPARSE_POINT_ENCOUNTERED, FALSE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
-    OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError, STATUS_DELETE_PENDING,
-    STATUS_FILE_DELETED, STATUS_FILE_IS_A_DIRECTORY, STATUS_INVALID_PARAMETER,
-    STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_COLLISION,
-    STATUS_REPARSE_POINT_ENCOUNTERED, TRUE, UNICODE_STRING,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT, ERROR_DELETE_PENDING,
+    ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER,
+    ERROR_IO_PENDING, ERROR_REPARSE_POINT_ENCOUNTERED, FALSE, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
+    STATUS_DELETE_PENDING, STATUS_FILE_DELETED, STATUS_FILE_IS_A_DIRECTORY,
+    STATUS_INVALID_PARAMETER, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE,
+    STATUS_OBJECT_NAME_COLLISION, STATUS_REPARSE_POINT_ENCOUNTERED, TRUE, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
@@ -50,6 +50,9 @@ use windows_sys::Win32::System::IO::{
     CancelIoEx, CreateIoCompletionPort, DeviceIoControl, GetOverlappedResult,
     GetQueuedCompletionStatusEx, IO_STATUS_BLOCK, OVERLAPPED, OVERLAPPED_ENTRY,
     PostQueuedCompletionStatus,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::SystemInformation::{GetSystemFirmwareTable, OSVERSIONINFOW};
 use windows_sys::Win32::System::SystemServices::FLUSH_FLAGS_FILE_DATA_SYNC_ONLY;
@@ -910,6 +913,89 @@ pub fn final_path(h: &Handle) -> RawResult<PathBuf> {
     final_name(h, VOLUME_NAME_DOS).map(PathBuf::from)
 }
 
+/// `CfGetSyncRootInfoByHandle`: the handle, the class of the answer, where
+/// it goes, how long that is, and how long the answer was.
+type AskSyncRoot = unsafe extern "system" fn(HANDLE, i32, *mut c_void, u32, *mut u32) -> i32;
+
+/// That function of `cldapi.dll`, looked up once: Windows has the library
+/// since version 1709 (some editions leave it out), so nothing is linked to
+/// it.
+fn ask_sync_root() -> RawResult<AskSyncRoot> {
+    static ASK: std::sync::OnceLock<RawResult<AskSyncRoot>> = std::sync::OnceLock::new();
+    *ASK.get_or_init(|| {
+        // SAFETY: a null-terminated name; the library is taken from the
+        // system's own directory alone, and is never unloaded.
+        let lib = unsafe {
+            LoadLibraryExW(
+                windows_sys::w!("cldapi.dll"),
+                ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        if lib.is_null() {
+            return Err(last_error());
+        }
+        // SAFETY: an open library and a null-terminated name.
+        let found = unsafe { GetProcAddress(lib, windows_sys::s!("CfGetSyncRootInfoByHandle")) };
+        let Some(f) = found else {
+            return Err(last_error());
+        };
+        // SAFETY: the function of that name has this signature
+        // (`cfapi.h`), and its library stays loaded.
+        Ok(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, AskSyncRoot>(f) })
+    })
+}
+
+/// The name (UTF-16, zero-filled) of the program that syncs the folder `dir`
+/// is open on (by a handle that waits for its calls), or one above it;
+/// `None` where Windows knows of none.
+///
+/// # Errors
+///
+/// The Win32 error: this Windows or the file system cannot say.
+pub fn sync_root(dir: &Handle) -> RawResult<Option<Vec<u16>>> {
+    /// `CF_SYNC_ROOT_INFO_PROVIDER`.
+    const PROVIDER: i32 = 2;
+    /// `CF_SYNC_ROOT_PROVIDER_INFO`: a status, then the program's name and
+    /// its version, 256 UTF-16 units each.
+    const NAME: std::ops::Range<usize> = 2..2 + 256;
+    let ask = ask_sync_root()?;
+    let mut buf = [0u32; 1 + 256];
+    let mut len = 0u32;
+    // SAFETY: `buf` is writable for the length passed (1028 bytes, the size
+    // of the structure) and `len` for its answer.
+    let hr = unsafe {
+        ask(
+            dir.raw(),
+            PROVIDER,
+            buf.as_mut_ptr().cast(),
+            size_of_val(&buf) as u32,
+            &raw mut len,
+        )
+    };
+    match sync_root_error(hr) {
+        None => {
+            let units = buf.iter().flat_map(|w| [*w as u16, (*w >> 16) as u16]);
+            Ok(Some(units.skip(NAME.start).take(NAME.len()).collect()))
+        }
+        Some(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) => Ok(None),
+        Some(code) => Err(win32(code)),
+    }
+}
+
+/// The Win32 error in an `HRESULT` that is a failure; one that holds none is
+/// kept whole.
+const fn sync_root_error(hr: i32) -> Option<u32> {
+    let bits = hr as u32;
+    if hr >= 0 {
+        None
+    } else if bits >> 16 == 0x8007 {
+        Some(bits & 0xFFFF)
+    } else {
+        Some(bits)
+    }
+}
+
 /// `GetFinalPathNameByHandleW`, the volume named as `volume` asks.
 fn final_name(h: &Handle, volume: u32) -> RawResult<String> {
     let mut buf = vec![0u16; 1024];
@@ -1755,8 +1841,6 @@ pub fn is_unsupported(e: OsError) -> bool {
 #[cfg(test)]
 mod tests {
 
-    /// Node 0 exists on every machine: a thread restricted to its
-    /// processors keeps running; a node that does not exist is refused.
     /// Every control code named in this crate's sources uses buffered I/O,
     /// so no buffer handed to [`ioctl`] needs an alignment; one added later
     /// has to be listed here.
@@ -1816,6 +1900,8 @@ mod tests {
         assert!(seen > known.len(), "read nothing");
     }
 
+    /// Node 0 exists on every machine: a thread restricted to its
+    /// processors keeps running; a node that does not exist is refused.
     #[test]
     fn test_a_thread_is_restricted_to_node_zero() {
         let r = std::thread::spawn(|| (set_thread_node(0), set_thread_node(65_000)))

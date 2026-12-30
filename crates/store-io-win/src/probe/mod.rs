@@ -77,6 +77,10 @@ pub(crate) fn probe(dir: &WinDir, file: &WinFile) -> RawResult<Evidence> {
         Err(_) => ev.missing.insert(Missing::InodeFlags),
     }
 
+    // Asked of the folder: its handle waits for its calls, the file's
+    // (overlapped) does not.
+    ev.fs.sync = volume::sync_program(sys::sync_root(dir.handle()));
+
     let mut storage_logical = 0u32;
     let mut storage_physical = 0u32;
     match sys::file_info_bytes(file.handle(), FileStorageInfo, 28)

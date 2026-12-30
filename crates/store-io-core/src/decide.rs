@@ -33,7 +33,9 @@
 
 use crate::certificate::{CERTIFICATES, Certificate, Match, find};
 use crate::class::{CertId, DurabilityClass, Missing, MissingSet, Reason, ReasonSet, ReceiptLabel};
-use crate::evidence::{Bus, Evidence, FsKind, OsCacheMode, PlatformKind, StackLayer, Tri};
+use crate::evidence::{
+    Bus, Evidence, FsKind, OsCacheMode, PlatformKind, StackLayer, SyncProgram, Tri,
+};
 
 /// Caller-supplied trust inputs. Every field is an explicit, reported choice.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -326,6 +328,9 @@ fn unsafe_reasons(ev: &Evidence) -> ReasonSet {
     }
     if fs.sync_disabled {
         r.insert(Reason::SyncDisabled);
+    }
+    if matches!(fs.sync, SyncProgram::Found(_)) {
+        r.insert(Reason::SyncedFolder);
     }
     if fs.transformed {
         r.insert(Reason::InodeFlags);
@@ -692,6 +697,33 @@ mod tests {
             assert_eq!(d.class, DurabilityClass::Unverified, "{reason:?}");
             assert!(d.reasons.contains(reason), "{reason:?}");
             assert!(!d.reasons.contains(Reason::Hypervisor), "{reason:?}");
+        }
+    }
+
+    /// A folder that a cloud program syncs is refused on the best of drives;
+    /// not found or not known changes nothing.
+    #[test]
+    fn test_a_synced_folder_is_unsafe() {
+        let good = decide(&plp_linux(), &Trust::default());
+        assert_eq!(good.class, DurabilityClass::PowerSafe);
+        for sync in [SyncProgram::NotKnown, SyncProgram::NoneFound] {
+            let mut ev = plp_linux();
+            ev.fs.sync = sync;
+            assert_eq!(decide(&ev, &Trust::default()), good);
+        }
+        for name in [None, Some("Some Drive".to_owned())] {
+            let mut ev = plp_linux();
+            ev.fs.sync = SyncProgram::Found(name);
+            let d = decide(&ev, &Trust::default());
+            assert_eq!(d.class, DurabilityClass::Unsafe);
+            assert!(d.reasons.contains(Reason::SyncedFolder));
+            assert!(!d.durable_open.proceeds());
+            // An operator's word on the drive says nothing of the folder.
+            let attested = Trust::default().with_attestation(CertId(1));
+            assert!(!decide(&ev, &attested).durable_open.proceeds());
+            let d = decide(&ev, &Trust::default().with_override_refusal(true));
+            assert!(d.durable_open.proceeds());
+            assert!(matches!(d.label, ReceiptLabel::Overridden(_)));
         }
     }
 

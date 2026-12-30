@@ -697,7 +697,7 @@ A method added to one of them later has a default, so your implementation keeps 
 | `missing: MissingSet` | What could not be obtained. |
 | `timings: Timings` | Not filled by any platform yet (all `None`); advisory, never part of the decision: `flush_idle_ns`, `flush_loaded_ns`, `fua_extra_ns`, `flush_blocks_writes_pct`. |
 | `device: DeviceFacts` | `model`, `firmware`, `capacity` (bytes, if known), `bus` (`Bus`), `internal`; the cache: `cache_present`, `cache_enabled`, `os_cache_mode`, `os_flush_supported`, `user_power_protection` (Windows' "turn off write-cache buffer flushing"), `backup_failed`, `fua_supported`; sizes in bytes: `logical_block`, `physical_block`, `optimal_write`, `max_transfer`; `atomic` (`AtomicFields`: NVMe's `awupf`, `nsabp`, `nawupf`, `nabspf`, `nabo`, raw); `numa_node`, `multi_controller`, `identity`, `members`. |
-| `fs: FsFacts` | `kind` (`FsKind`); what weakens it: `data_journal`, `no_barrier`, `sync_disabled`, `weak_error_mode`, `transformed` (compressed, or encrypted in software); `cow`, `shared`; what it supports: `direct_io`, `full_flush` (macOS), `dir_flush`; `os_atomic_unit`, `dio_mem_align`, `dio_offset_align` in bytes; `device`. |
+| `fs: FsFacts` | `kind` (`FsKind`); what weakens it: `data_journal`, `no_barrier`, `sync_disabled`, `weak_error_mode`, `transformed` (compressed, or encrypted in software); `cow`, `shared`; `sync` (`SyncProgram`: whether a cloud program syncs the folder); what it supports: `direct_io`, `full_flush` (macOS), `dir_flush`; `os_atomic_unit`, `dio_mem_align`, `dio_offset_align` in bytes; `device`. |
 
 ---
 

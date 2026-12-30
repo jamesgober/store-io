@@ -837,6 +837,22 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    /// Windows is asked for real; a folder that is synced needs a machine
+    /// set up for it (`tests/synced.rs` of the facade).
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_no_program_syncs_this_folder() {
+        let dir = WinDir::open(&std::env::temp_dir(), false).unwrap();
+        let said = sys::sync_root(dir.handle());
+        if skipped(
+            &["refs-2022", "refs-2025", "exfat"],
+            "not known whether it says",
+        ) {
+            return;
+        }
+        assert_eq!(said, Ok(None));
+    }
+
     /// Files of a directory that is deleted while it is open are gone.
     #[test]
     #[allow(clippy::unwrap_used)]

@@ -130,7 +130,7 @@ pub mod observe {
 pub mod evidence {
     pub use store_io_core::evidence::{
         AtomicFields, Bus, DeviceFacts, Evidence, FsFacts, FsKind, Hypervisor, OsCacheMode,
-        PlatformKind, Privilege, SharedExtents, StackLayer, Timings, Tri,
+        PlatformKind, Privilege, SharedExtents, StackLayer, SyncProgram, Timings, Tri,
     };
     pub use store_io_core::identity::{DeviceId, DeviceIdentity, DeviceNode};
 }

@@ -105,6 +105,7 @@ Everything runs unprivileged. The physical drive is opened with desired access 0
 | Direct I/O honoured, copy-on-write | Known for NTFS only (yes, and no) |
 | Directory flush supported | One real `FlushFileBuffers` on the store directory |
 | Compressed, encrypted, sparse, cloud placeholder | The file's attributes (`FileAttributeTagInfo`) |
+| A folder that a cloud program syncs | `CfGetSyncRootInfoByHandle` on the store's directory, from `cldapi.dll`, loaded when first asked; where the library or the answer is missing, not known |
 | Logical sector, atomicity, alignment | `FileStorageInfo` (`FILE_STORAGE_INFO`) |
 | Network share or RAM disk | The drive type of the volume (by its GUID path, else its mount point) |
 | Disks behind the volume | `IOCTL_STORAGE_GET_DEVICE_NUMBER`, and every extent from `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` |

@@ -91,7 +91,7 @@ pages.write_durable(at, &page_bytes)?;         // whole blocks only
 pages.read(at, &mut buf)?;
 ```
 
-**Do not write 4096 into your code.** A store takes its block size from the device when it is created and keeps it: 4 KiB on most devices, up to 64 KiB on one that asks for more, such as 8 KiB. A page write that is not made of whole blocks fails with `NotWritten(Misaligned)` before anything is written. Ask the region, as above; `store.report()` says it too.
+**Do not write 4096 into your code.** A store takes its block size from the device when it is created and keeps it: 4 KiB on most devices, more on one that asks for it (8 KiB, for example), 64 KiB at most. A page write that is not made of whole blocks fails with `NotWritten(Misaligned)` before anything is written. Ask the region, as above; `store.report()` says it too.
 
 A position belongs to one region and one generation of it: passing it to another region, or after a recycle, fails before any I/O.
 

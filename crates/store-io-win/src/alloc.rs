@@ -35,8 +35,8 @@ pub(crate) fn allocate(file: &WinFile, len: u64) -> RawResult<()> {
         return Ok(());
     }
     let rec = signed.to_le_bytes();
-    sys::set_file_info(file.handle(), FileAllocationInfo, &rec)?;
-    sys::set_file_info(file.handle(), FileEndOfFileInfo, &rec)
+    sys::set_file_info(file.handle(), FileAllocationInfo, rec)?;
+    sys::set_file_info(file.handle(), FileEndOfFileInfo, rec)
 }
 
 /// Allocates `[offset, offset + len)` inside the file. A plain NTFS file
@@ -73,7 +73,7 @@ pub(crate) fn set_len(file: &WinFile, len: u64) -> RawResult<()> {
     let Ok(signed) = i64::try_from(len) else {
         return Err(sys::win32(ERROR_INVALID_PARAMETER));
     };
-    sys::set_file_info(file.handle(), FileEndOfFileInfo, &signed.to_le_bytes())
+    sys::set_file_info(file.handle(), FileEndOfFileInfo, signed.to_le_bytes())
 }
 
 /// Current end of file.

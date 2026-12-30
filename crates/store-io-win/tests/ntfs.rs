@@ -147,7 +147,9 @@ fn test_create_exclusive_allocate_write_read_flush_rename_sync() {
     drop(b);
     fx.p.rename_replace(&fx.dir, &name("a.sio"), &name("b.sio"), &f)
         .unwrap();
-    assert!(!fx.dir.used_legacy_rename());
+    // ReFS of Server 2022 and exFAT have no rename with POSIX semantics.
+    let legacy = ["refs-2022", "exfat"].contains(&test_fs().as_str());
+    assert_eq!(fx.dir.used_legacy_rename(), legacy);
     fx.p.sync_dir(&fx.dir).unwrap();
     assert_eq!(
         fx.p.open_file(&fx.dir, &name("a.sio"), FileMode::ReadOnly)
@@ -412,6 +414,9 @@ fn test_release_range_zero_data_and_range_state() {
     };
     let said = (written.valid_data, never.valid_data);
     assert_eq!(said, valid, "{written:?} {never:?}");
+    if skipped(&["exfat"], "a range cannot be released") {
+        return;
+    }
 
     fx.p.release_range(&f, 0, 8 * BLOCK as u64, ReleaseHow::Deallocate)
         .unwrap();

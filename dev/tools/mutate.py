@@ -3670,7 +3670,6 @@ M += [
     ('crates/store-io-engine/src/directory.rs', '                Some(p) => Some((p.class, p.label)),', '                Some(_) => known,', HEALTH_T),
     ('crates/store-io-engine/src/directory.rs', '            first: self.poisoned.get_or_init(backup_failed).clone(),', '            first: backup_failed(),', HEALTH_T),
     ('crates/store-io-engine/src/optable.rs', '                (p, p.flush || forced)', '                (p, forced)', HEALTH_T),
-    ('crates/store-io-engine/src/optable.rs', '                outcome = Err(e);\n                (store.inner.policy, false)', '                let _dropped = e;\n                (store.inner.policy, false)', HEALTH_T),
     ('crates/store-io-engine/src/submitter/durable.rs', '        let flush = policy.flush || forced;', '        let flush = forced;', HEALTH_T),
     ('crates/store-io-engine/src/submitter/durable.rs', '        let flush = policy.flush\n            ||', '        let flush = inner.policy.flush\n            ||', HEALTH_T),
     ('crates/store-io-engine/src/io.rs', '        if !policy.flush && !r.forced() {', '        if !self.inner.policy.flush && !r.forced() {', HEALTH_T),

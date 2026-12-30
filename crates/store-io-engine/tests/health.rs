@@ -269,6 +269,54 @@ fn test_a_failed_backup_stops_every_way() {
     }
 }
 
+/// Asking stops the store too, before any write meets the failure.
+#[test]
+fn test_asking_finds_the_failure_and_stops_the_store() {
+    let p = sim();
+    let s = create(&p, Trust::default());
+    let wal = log(&s);
+    fail_backup(&p);
+    let _t = wal.append(&[1; B]).unwrap();
+    assert!(s.poisoned().is_none());
+    assert_eq!(s.health().state, HealthState::BackupFailed);
+    let first = s.poisoned().unwrap();
+    assert_eq!(first.reason, Some(Reason::BackupFailed));
+    stopped(wal.append(&[2; B]));
+}
+
+/// A look that no write waited for finds the failure, and the next to write
+/// is the store itself, for a new region: refused, and the region is not
+/// there, now or in the file.
+#[test]
+fn test_a_failed_backup_stops_the_stores_own_writes() {
+    let p = sim();
+    let s = create(&p, Trust::default());
+    let wal = log(&s);
+    fail_backup(&p);
+    pass(&p, DUE);
+    // Starts the look, and goes on under the last one.
+    match wal.append_durable(&[1; B]) {
+        Ok((_, r)) => power_safe(&r),
+        Err(e) => return stopped(Err::<(), _>(e)),
+    }
+    for n in 0..100 {
+        let name = format!("r{n}");
+        let made = s.provision_append_region(&name, B as u64);
+        if made.is_err() {
+            stopped(made);
+            stopped(wal.append(&[2; B]));
+            assert!(s.append_region(&name).is_err());
+            drop((wal, s));
+            let s = Store::open_readonly(p, Path::new("/s"), StoreOptions::default()).unwrap();
+            assert!(s.append_region("log").is_ok());
+            assert!(s.append_region(&name).is_err());
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the look's answer stopped nothing");
+}
+
 /// A power-safe drive under a system that passes flushes on to it (Windows
 /// does; Linux sends none to a drive that reports no volatile cache, as the
 /// simulator's own evidence says).

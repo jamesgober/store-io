@@ -40,7 +40,8 @@
   up to the compiler. Seen in an unoptimized build with Rust 1.85. In such a
   build `swap_into` would fail too, after the new store is in place. Making
   or growing a store, a `replace` or an export to files could fail in the
-  same way. (Neither was seen.) The bytes are always aligned now.
+  same way. (Neither was seen.) The bytes are always aligned now: repeat a
+  call that failed so.
 
 ### Changed
 

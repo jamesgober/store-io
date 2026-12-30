@@ -11,6 +11,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: a copy, an import or an export into a new store looked its
+  target's path up twice. A link in the path turned to another folder
+  between the two made the call fail, and could leave `store.sio.copying` in
+  the other folder. The path is now looked up once, and the store ends in the
+  folder the call began in.
+
 ## [0.9.3] - 2026-12-31
 
 ### Added

@@ -83,6 +83,7 @@ where
     ) -> Result<Self, Error> {
         let dir = platform
             .open_dir(path, false)
+            .map(Arc::new)
             .map_err(|e| not_found_or(Op::Open, e, Named::Store))?;
         let name = container_name()?;
         // A read-only open needs no write rights (a read-only mount, a
@@ -407,7 +408,7 @@ where
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn assemble(
         platform: P,
-        dir: P::Dir,
+        dir: Arc<P::Dir>,
         file: P::File,
         lock: P::Lock,
         volume: VolumeId,

@@ -697,7 +697,9 @@ pub(crate) struct Inner<P: Platform> {
     pub(crate) flusher: std::sync::OnceLock<Option<crate::flusher::Flusher<P>>>,
     pub(crate) platform: P,
     /// The store directory, held open for directory syncs.
-    pub(crate) dir: P::Dir,
+    /// Shared with the call that builds the store, if one does (a copy, an
+    /// import): the path is looked up once.
+    pub(crate) dir: Arc<P::Dir>,
     pub(crate) file: P::File,
     /// Flush slots 1.. (D-124): a handle each, opened on the container
     /// beside `file` (slot 0's). Empty with one slot.

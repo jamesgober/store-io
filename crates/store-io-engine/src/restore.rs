@@ -11,7 +11,7 @@
 //! its object, an empty one included.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::sync::Arc;
 
 use store_io_core::error::{Error, ErrorContext, NotWrittenCause, Op, ReserveTag};
 use store_io_format::meta::RegionKind;
@@ -82,7 +82,6 @@ where
     /// next copy or import); as `Store::create`.
     pub(crate) fn create(
         platform: &P,
-        dir: &Path,
         target: &TargetDir<P>,
         header: &ExportHeader,
         opts: &StoreOptions,
@@ -106,7 +105,7 @@ where
         target_opts.region_capacity = target_opts.region_capacity.max(header.region_count);
         let store = Store::create_as(
             platform.clone(),
-            dir,
+            Arc::clone(&target.dir),
             target_opts,
             &target.temp,
             Creator::Call(call),

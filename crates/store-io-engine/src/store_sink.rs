@@ -60,7 +60,7 @@
 
 use std::cell::RefCell;
 use std::marker::PhantomData;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use store_io_buf::{BufPool, IoBuf, PoolConfig};
@@ -158,7 +158,6 @@ where
     P::Queue: Send,
 {
     platform: P,
-    dir: PathBuf,
     opts: StoreSinkOptions,
     state: State,
     /// The export's call, found at `begin` (one of the sink's own when
@@ -250,7 +249,6 @@ where
         let target = TargetDir::open(&platform, dir)?;
         Ok(Self {
             platform,
-            dir: dir.to_path_buf(),
             opts,
             state: State::Fresh,
             call: None,
@@ -410,14 +408,7 @@ where
         let Some(target) = self.target.as_ref() else {
             return Err(invalid());
         };
-        let restore = Restore::create(
-            &self.platform,
-            &self.dir,
-            target,
-            header,
-            &self.opts.store,
-            &call,
-        )?;
+        let restore = Restore::create(&self.platform, target, header, &self.opts.store, &call)?;
         let store = &restore.store;
         let ev = &store.inner.report.evidence;
         let block = header.block_size;

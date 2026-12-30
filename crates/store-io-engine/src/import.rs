@@ -223,7 +223,7 @@ where
     check_header(&header)?;
     let target = TargetDir::open(platform, dir)?;
     {
-        let mut dst = Restore::create(platform, dir, &target, &header, &opts.store, call)?;
+        let mut dst = Restore::create(platform, &target, &header, &opts.store, call)?;
         for i in 0..header.region_count {
             report.index = Some(i);
             report.region = None;

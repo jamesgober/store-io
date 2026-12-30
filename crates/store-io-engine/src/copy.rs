@@ -43,6 +43,7 @@
 
 use std::ops::ControlFlow;
 use std::path::Path;
+use std::sync::Arc;
 
 use store_io_core::error::{Error, ErrorContext, NotWrittenCause, Op};
 use store_io_core::id::RegionId;
@@ -757,7 +758,7 @@ where
         // as background I/O, paced by its device's commits.
         let dst = Store::create_named(
             platform.clone(),
-            to,
+            Arc::clone(&target.dir),
             target_opts,
             &target.temp,
             store_io_core::IoClass::Background,
@@ -1722,7 +1723,9 @@ mod tests {
     fn background(p: &SimPlatform, dir: &str) -> Store<SimPlatform> {
         Store::create_named(
             p.clone(),
-            Path::new(dir),
+            std::sync::Arc::new(
+                store_io_platform::Platform::open_dir(p, Path::new(dir), true).unwrap(),
+            ),
             StoreOptions::default(),
             &container_name().unwrap(),
             IoClass::Background,

@@ -39,7 +39,8 @@ jobs:
       - name: Rounds
         shell: bash
         run: |
-          set -uo pipefail
+          # The runner starts this with -e: a stopped watch's 143 would end it.
+          set +e -uo pipefail
           lscpu | grep 'Model name'
           load=tests; [ ${{ matrix.n }} -le 6 ] || load=plain
           rounds=0 stalls=0 end=$((SECONDS + 4500))

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs a command that must end within <seconds>. If it does not, prints what
 # every one of its threads waits for (kernel and user stack), the disk's
-# requests in flight and whether the disk still answers, ends it and fails
-# with 124: a hang explains itself instead of running into the job's limit.
+# requests in flight, whether it completes any and still answers, ends it
+# and fails with 124: a hang explains itself instead of running into the
+# job's limit.
 # Needs root for the kernel stacks; user stacks need gdb.
 #
 # Usage: run-limited.sh <seconds> <block device name> <directory on it> <command...>
@@ -40,13 +41,23 @@ stacks() {
   done
 }
 
+# What the disk has completed: requests, merges, sectors and time of its
+# reads and writes.
+completed() { awk '{ print $1, $2, $3, $4, $5, $6, $7, $8 }' "/sys/block/$disk/stat"; }
+in_flight() { awk '{ print $1 + $2 }' "/sys/block/$disk/inflight"; }
+
 echo "HANG: not done after $limit s: $*"
 stacks
+before=$(completed)
 sleep 10
 stacks
+# The kernel counts a request in flight once it has been handed over, so a
+# request a program lost is not among them: this line is about the disk.
+n=$(in_flight)
+if [ "$n" -gt 0 ] && [ "$before" = "$(completed)" ]; then
+  echo "DISK STANDS STILL: $n requests in flight and none completed in 10 s"
+fi
 echo "--- does the disk answer?"
-timeout 20 dd if="/dev/$disk" of=/dev/null bs=4096 count=1 iflag=direct 2>&1 \
-  || echo "NO: a direct read of $disk"
 if timeout 20 sh -c "echo x > '$dir/alive' && sync '$dir/alive'"; then
   echo "yes: a new file was written and synced"
 else

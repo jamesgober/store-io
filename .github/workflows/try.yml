@@ -54,20 +54,62 @@ jobs:
           done
           python3 - "$RUNNER_TEMP/r" <<'P'
           import glob, json, statistics as st, sys
+          R = range(1, 9)
+          # v[case, metric][who][system] = the eight rounds' values, in order
           v = {}
           for who in ("old", "new"):
-              for i in range(1, 9):
+              for i in R:
                   f, = glob.glob(f"{sys.argv[1]}/{who}-{i}/*.json")
-                  for c in json.load(open(f))["workloads"][0]["comparisons"]:
-                      v.setdefault((c["case"].split()[0], c["metric"]), {}).setdefault(who, []).append((c["store_io"], c["raw"], c["fsys"], c["better"]))
-          for (n, m), by in v.items():
-              for who, r in by.items():
-                  gain = [s / f if b == "higher" else f / s for s, _, f, b in r]
-                  three = [st.median(x[2] for x in r[i:i+3]) / st.median(x[0] for x in r[i:i+3]) for i in range(6)]
-                  if r[0][3] == "higher": three = [1 / t for t in three]
-                  print(f"RESULT {n:>3} {m:<14} {who} vs fsys: " + " ".join(f"{g:.2f}" for g in gain)
-                        + f" | median {st.median(gain):.2f} | lowest median of 3 {min(three):.2f}"
-                        + " | store-io " + " ".join(f"{x[0]:.0f}" for x in r)
-                        + " | raw " + " ".join(f"{x[1]:.0f}" for x in r)
-                        + " | fsys " + " ".join(f"{x[2]:.0f}" for x in r))
+                  w = json.load(open(f))["workloads"][0]
+                  if w["anomalies"]: print("RATIO ANOMALY", who, i, w["anomalies"])
+                  for p in w["points"]:
+                      if p["system"] == "raw" and "QD-N" in p["variant"]: continue
+                      for m in ("p50_us", "p99_us", "pages_per_s"):
+                          v.setdefault((p["params"]["n"], m), {}).setdefault(who, {}).setdefault(p["system"], []).append(p["metrics"][m])
+          for (n, m), by in sorted(v.items()):
+              if any(y is None for q in by.values() for x in q.values() for y in x):
+                  print(f"RATIO {n} {m} not judged: a round has too few samples")
+                  continue
+              for who in by:
+                  assert all(len(x) == 8 for x in by[who].values()), {k: len(x) for k, x in by[who].items()}
+              up = m == "pages_per_s"
+              # Above 1: the new one is slower.
+              slow = [(o / w if up else w / o) for o, w in zip(by["old"]["store-io"], by["new"]["store-io"])]
+              print(f"RATIO {n} {m} new/old median {st.median(slow):.4f} rounds " + " ".join(f"{x:.3f}" for x in slow))
+              for who in ("old", "new"):
+                  s, r, f = (by[who][k] for k in ("store-io", "raw", "fsys"))
+                  gain = [(a / b if up else b / a) for a, b in zip(s, f)]
+                  def three(i):
+                      a, b = st.median(s[i:i+3]), st.median(f[i:i+3])
+                      return a / b if up else b / a
+                  print(f"RATIO {n} {m} {who} vs fsys median {st.median(gain):.3f} lowest-of-3s {min(map(three, range(6))):.3f} rounds " + " ".join(f"{x:.2f}" for x in gain))
+                  for k, x in (("store-io", s), ("raw", r), ("fsys", f)):
+                      print(f"VALUE {n} {m} {who} {k} " + " ".join(f"{y:.1f}" for y in x))
           P
+
+  reports:
+    name: Page batches in the two gate reports
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Print them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          for run in 52746147559 52772978254; do
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n gates-report -D "$run"
+            python3 - "$run" <<'P'
+          import glob, json, sys
+          for f in sorted(glob.glob(sys.argv[1] + "/**/*.json", recursive=True)):
+              d = json.load(open(f))
+              for w in d.get("workloads", []):
+                  for p in w.get("points", []):
+                      if "PageBatch" in p["variant"] or "N writes" in p["variant"] or "write_at x N" in p["variant"]:
+                          m = p["metrics"]
+                          print("REPORT", sys.argv[1], w["key"], p["system"], p["params"].get("n"), *(f"{k}={m.get(k)}" for k in ("p50_us", "p99_us", "p999_us", "pages_per_s", "samples")))
+          P
+          done

@@ -21,6 +21,13 @@
   elsewhere meanwhile, a receipt may not cover what is done next. In
   0.3.0 to 0.9.0. A store that is already open is not affected, nor are
   Linux and macOS.
+- **A `PowerSafe` drive whose power-loss backup fails while a store is open
+  is not noticed** (`docs/DURABILITY.md`, section 11). The drive's health is
+  read when the store is opened. After a failure receipts still say
+  `PowerSafe`, and no setting of store-io helps: such a drive need not act
+  on a flush. Opened again, the store is refused on Linux, but on Windows it
+  opens as `FlushRequired`. In 0.3.0 to 0.9.0. Watch the drive's health with
+  its own tool; when the backup has failed, stop writing and move the data.
 
 ## [0.9.0] - 2026-12-30
 

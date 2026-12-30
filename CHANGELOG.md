@@ -33,8 +33,7 @@
 - **A store stops writing when the drive's power-loss backup fails while it
   is open.** This is about stores classed `PowerSafe`. Durable writes have
   the drive's health read again, at most every ten seconds, and do not wait
-  for it; only the first after a minute without a good answer does, for two
-  seconds at most. When the backup has
+  for it; only the first after a minute without a good answer does. When the backup has
   failed, writes fail with an error that names the reason `BackupFailed`,
   and reads go on; with an attestation, or with refused drives allowed, the
   store goes on writing, with flushes. When the health cannot be read for a

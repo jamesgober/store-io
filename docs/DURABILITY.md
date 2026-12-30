@@ -290,7 +290,7 @@ A store classed `PowerSafe` leaves out flushes because the drive says that it ke
 
 - **When.** A durable write, a barrier or a commit that finds the last answer ten seconds old has the drive asked again, on a thread of its own, and does not wait for it. A store that writes nothing asks nothing. `Store::health()` asks at once and waits.
 - **The backup works:** nothing changes.
-- **No good answer for a minute** (the drive cannot be asked, it fails, or it does not answer): writes are flushed and receipts say `FlushRequired`, until an answer is good again. The first durable write after a pause of a minute or more waits for an answer, two seconds at most. The machine's sleep counts.
+- **No good answer for a minute** (the drive cannot be asked, it fails, or it does not answer): writes are flushed and receipts say `FlushRequired`, until an answer is good again. The first durable write after a pause of a minute or more waits for the answer, usually about a millisecond; if the drive does not give one, as long as the system takes to give it up. Other writes meanwhile do not wait: they flush. The machine's sleep counts.
 - **The backup has failed:** the store takes no more writes. The first call that meets it, and every later write and barrier, fails with an error whose cause names the reason `BackupFailed`; reads go on. A store opened with an attestation or with refused drives allowed goes on writing, with flushes and with receipts that say so.
 
 What this does not give:

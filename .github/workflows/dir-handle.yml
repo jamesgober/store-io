@@ -48,7 +48,28 @@ jobs:
             diskpart /s $at
             if (-not (Test-Path "$($v[0]):\")) { throw "no drive $($v[0])" }
           }
+      - name: With few rights, 0.9.0 and this tree
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path limited/Cargo.toml
+          if ($LASTEXITCODE) { throw 'build' }
+          $p = 'limited\target\release\limited.exe'
+          $bad = 0
+          $n = 0
+          foreach ($v in @(@('NTFS', 'N'), @('ReFS', 'R'))) {
+            foreach ($r in @('(OI)(CI)M', '(RD,WD,RA,S)', '(RD,WD,AD,RA,S)', '(OI)(CI)RX')) {
+              foreach ($t in @('', 'traverse')) {
+                $n++
+                $a = @($v[0], "$($v[1]):\few$n", $r)
+                if ($t) { $a += $t }
+                & $p @a
+                if ($LASTEXITCODE) { $bad++ }
+              }
+            }
+          }
+          if ($bad) { throw "$bad did not run to the end" }
       - name: Before and after
+        if: always()
         shell: bash
         run: |
           git fetch -q --depth 1 origin dev:refs/remotes/origin/dev

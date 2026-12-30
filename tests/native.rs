@@ -1166,6 +1166,12 @@ fn cached_read_racing(tag: &str, remove: bool) {
 
 #[test]
 fn test_a_cached_read_racing_a_replace_returns_one_file_whole() {
+    if skipped(
+        &["refs-2022", "exfat"],
+        "no rename over an open file (POSIX semantics)",
+    ) {
+        return;
+    }
     cached_read_racing("dirrace-replace", false);
 }
 

@@ -133,7 +133,7 @@ Exit criteria (dispositions recorded 2026-10-19, at the v0.4.0 release):
 - [x] The v0.3 gates moved here (recorded 2026-10-12):
   - Linux barrier within + 2 us of the raw primitive: met (G2 in CI: p50 34.7 against 33.5 us, p99 46.7 against 45.0 us; measured in two consecutive windows, to be re-measured alternated as G1 is, `dev/TODO.md`);
   - N x `append` + one `sync_through` on Windows at least 20% better than fsys, or at the device floor: met (G13b, the dev box: 12 of 12 points at the floor; a later noisy run's one exception measured at the floor when rerun);
-  - Linux page batches at least 20% better than fsys, or at the device floor: met (G13a in CI: 7 of 8 at least 20% better, 1 at the floor);
+  - Linux page batches at least 20% better than fsys, or at the device floor: met in CI, on memory-backed devices only (G13a: 7 of 8 at least 20% better and 1 at the floor on a loop device over tmpfs in 0.4; 8 of 8 on null_blk since, but for two runs that missed one point each and passed when rerun). The floor there is raw writes one at a time, which a batch beats easily. **Open:** large batches on other devices. On a loop device over tmpfs, 256 pages reached 0.91x to 1.52x fsys's pages/s, by processor (2026-12-30, `dev/TODO.md`), and no real drive has been measured on bare metal;
   - Windows concurrent writers at 1, 2 and 4 at least 20% better than fsys, or at the device floor: met (G13c, the dev box: 1 better, 5 at the floor).
 
 ---

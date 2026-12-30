@@ -559,8 +559,8 @@ jobs:
         run: |
           set -eux
           bash dev/tools/apt-install.sh --update fio
-          # null_blk (memory-backed, volatile cache) where the kernel ships
-          # it; the runner's Azure kernel does not, so else a loop device
+          # null_blk (memory-backed, volatile cache) where the kernel has
+          # it, as the runner's does (2026-12-30); else a loop device
           # over a file on tmpfs: memory-backed too, and flush-required
           # (loop reports a write-back cache when its backing file can be
           # fsynced), with flushes that cost nothing.

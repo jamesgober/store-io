@@ -979,6 +979,28 @@ fn test_an_old_receipt_covers_no_write_made_while_the_health_is_unknown() {
     assert!(old.covers(&plain(6)));
 }
 
+/// Nor for one made once the failure is known, with the last good look still
+/// fresh, where the store may go on.
+#[test]
+fn test_an_old_receipt_covers_no_write_made_after_the_failure() {
+    let p = passing_flushes();
+    let s = full(&p, Trust::default());
+    let pages = s.page_region("pages").unwrap();
+    let plain = || pages.write(pages.pos(0).unwrap(), &[4; B]).unwrap();
+    let old = pages.write_durable(pages.pos(0).unwrap(), &[1; B]).unwrap();
+    power_safe(&old);
+    p.with_world(|w| w.drive_health(0).reports_cache = true);
+    fail_backup(&p);
+    let _breaks_it = plain();
+    assert_eq!(s.health().state, HealthState::BackupFailed);
+    assert!(s.poisoned().is_none());
+    let t = plain();
+    assert!(!old.covers(&t));
+    let new = pages.sync_through(&t).unwrap();
+    flushed(&new);
+    assert!(new.covers(&t));
+}
+
 /// Looks that hang from here on, until what is returned is dropped.
 fn hang(p: &SimPlatform) -> std::sync::mpsc::Sender<()> {
     let (hold, held) = channel::<()>();

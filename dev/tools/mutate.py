@@ -3688,7 +3688,7 @@ M += [
     ('crates/store-io-engine/src/grow2.rs', '&inner.metadata_policy(),', '&crate::health::Rests::on(inner.policy),', HEALTH_T),
     ('crates/store-io-engine/src/shadow_accept.rs', '&inner.metadata_policy(),', '&crate::health::Rests::on(inner.policy),', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '.map(|now| now.flush).ok_or_else(backup_failed),', '.map_or(Ok(false), |now| Ok(now.flush)),', HEALTH_T),
-    ('crates/store-io-engine/src/health.rs', '        if waits && now.saturating_sub(st.heard) >= STALE_NS && self.stale(now) {\n', '        if now.saturating_sub(st.heard) >= STALE_NS && self.stale(now) {\n', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '        if waits && now.saturating_sub(st.heard) >= STALE_NS && self.stale(now) {\n', '        if (waits || true) && now.saturating_sub(st.heard) >= STALE_NS && self.stale(now) {\n', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '            .map(|p| Policy { seen, ..p })', '            .map(|p| Policy { seen: seen.min(0), ..p })', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', 'self.unbacked.fetch_add(1, Ordering::AcqRel) + 1', 'self.unbacked.fetch_add(1, Ordering::AcqRel)', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '        self.due.load(Ordering::Acquire) != 0 && !self.stale((self.clock)())', '        !self.stale((self.clock)())', HEALTH_T),

@@ -111,13 +111,6 @@ jobs:
           done; done
           for d in N R X; do echo "== panics after on $d"; grep -A4 'panicked at' after-$d.txt | cut -c1-300 | head -120 || true; grep -iE '^fail ' after-$d.txt || true; done
           for d in R X; do echo "== skipped after on $d"; grep -h SKIPPED after-$d.txt | sort | uniq -c || true; done
-          unset STORE_IO_TEST_FS
-          for w in before after; do
-            if [ $w = before ]; then git checkout -q origin/dev -- crates/store-io-win/src; else git checkout -q HEAD -- crates/store-io-win; fi
-            for d in R X; do for i in 1 2 3 4 5 6; do
-              TMP="$d:\\t" TEMP="$d:\\t" cargo test --all-features --test native cached_read_racing_a_remove 2>&1 | grep -E '^test .*(ok|FAILED)$' | sed "s/^/race $w $d /" || true
-            done; done
-          done
           ! grep -E '^test .*FAILED$|^error' after-N.txt after-R.txt after-X.txt
 
   test:

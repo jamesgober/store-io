@@ -362,9 +362,10 @@ fn open_or_make(path: &Path, parent: &Path, name: &OsStr) -> RawResult<Handle> {
     // Whoever makes a directory may use it through that handle whatever its
     // rights say, and through its parent's handle a name has no limit but
     // its own. A directory that no later open by the path gets (its rights
-    // refuse, or Win32 finds the path too long) must not be handed out.
+    // refuse, Win32 finds the path too long, or the path leads elsewhere by
+    // now) must not be handed out.
     if made {
-        if let Err(e) = open_dir_handle(path) {
+        if let Err(e) = opens_again(path, &handle) {
             let _removed = remove_made(&parent, name, &handle);
             return Err(e);
         }
@@ -377,6 +378,16 @@ fn open_or_make(path: &Path, parent: &Path, name: &OsStr) -> RawResult<Handle> {
             Err(e)
         }
         _ => Ok(handle),
+    }
+}
+
+/// Whether `path` opens as a directory, and as the one `h` is open on.
+fn opens_again(path: &Path, h: &Handle) -> RawResult<()> {
+    let found = open_dir_handle(path)?;
+    if sys::file_id(&found)? == sys::file_id(h)? {
+        Ok(())
+    } else {
+        Err(sys::win32(ERROR_CANT_ACCESS_FILE))
     }
 }
 
@@ -590,6 +601,11 @@ mod tests {
         let other = open_dir_handle(&two.join(name)).unwrap();
         assert!(remove_made(&parent, name, &other).is_err());
         assert!(one.join(name).is_dir());
+        // The path leads to that other one now: what was made is not what a
+        // later open gets.
+        let elsewhere = opens_again(&link.join(name), &made);
+        assert_eq!(elsewhere, Err(sys::win32(ERROR_CANT_ACCESS_FILE)));
+        assert_eq!(opens_again(&one.join(name), &made), Ok(()));
         drop((found, other));
         remove_made(&parent, name, &made).unwrap();
         drop(made);

@@ -356,7 +356,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Install virtme-ng
         run: |
-          bash dev/tools/apt-install.sh --update qemu-system-x86 virtiofsd udev busybox-static
+          bash dev/tools/apt-install.sh --update qemu-system-x86 virtiofsd udev busybox-static gdb
           pipx install virtme-ng
       - name: Build the tests on the host
         run: |

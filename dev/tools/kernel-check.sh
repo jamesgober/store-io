@@ -35,6 +35,8 @@ findmnt -no SOURCE,FSTYPE,OPTIONS /tmp/sio
 export STORE_IO_TEST_DIR=/tmp/sio HOME=/tmp/sio TMPDIR=/tmp/sio
 if [ "$expect" = 1 ]; then export STORE_IO_EXPECT_URING=1; fi
 cd "$repo"
-cargo test --offline --features engine --test conformance --test native -- --nocapture
-cargo test --offline -p store-io-posix --lib --tests
+# Each takes under a minute; one that hangs says why.
+limited() { bash dev/tools/run-limited.sh 300 "$(basename "$disk")" /tmp/sio "$@"; }
+limited cargo test --offline --features engine --test conformance --test native -- --nocapture
+limited cargo test --offline -p store-io-posix --lib --tests
 echo "kernel $(uname -r): all passed"

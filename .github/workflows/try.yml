@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-2022]
+        os: [windows-2022, windows-2025]
     env:
       CARGO_INCREMENTAL: "0"
     steps:
@@ -30,44 +30,55 @@ jobs:
           function Run-Diskpart($text) {
             $at = Join-Path $env:RUNNER_TEMP 'dp.txt'
             Set-Content -Path $at -Value $text
-            $out = diskpart /s $at
-            $out | Write-Host
-            if ($LASTEXITCODE) { Write-Host "diskpart: $LASTEXITCODE" }
+            (diskpart /s $at) | Where-Object { $_ -and $_ -notmatch 'Microsoft|Copyright|On computer|percent' } | Write-Host
           }
-          $n = @{}
-          foreach ($d in 'a', 'b') {
-            $file = Join-Path $env:RUNNER_TEMP "$d.vhdx"
-            Run-Diskpart "create vdisk file=`"$file`" maximum=2048 type=expandable`nselect vdisk file=`"$file`"`nattach vdisk"
-            Start-Sleep 3
-            $n[$d] = (Get-DiskImage -ImagePath $file).Number
-          }
-          Write-Host "disks $($n['a']) $($n['b'])"
-          # Disk b alone: "turn off write-cache buffer flushing".
-          $dev = Get-CimInstance Win32_DiskDrive | Where-Object Index -eq $n['b']
-          Write-Host $dev.PNPDeviceID
-          $key = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($dev.PNPDeviceID)\Device Parameters\Disk"
-          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
-          New-ItemProperty -Path $key -Name UserWriteCacheSetting -Value 1 -PropertyType DWord -Force | Out-Null
-          New-ItemProperty -Path $key -Name CacheIsPowerProtected -Value 1 -PropertyType DWord -Force | Out-Null
-          pnputil /restart-device "$($dev.PNPDeviceID)"
-          Start-Sleep 5
-          foreach ($d in 'a', 'b') { $n[$d] = (Get-DiskImage -ImagePath (Join-Path $env:RUNNER_TEMP "$d.vhdx")).Number }
-          Write-Host "disks $($n['a']) $($n['b'])"
-          $a = $n['a']; $b = $n['b']
-          foreach ($d in $a, $b) { Run-Diskpart "select disk $d`nonline disk noerr`nattributes disk clear readonly noerr`nconvert gpt noerr`nconvert dynamic" }
-          Run-Diskpart "create volume simple size=200 disk=$a`nformat fs=ntfs quick`nassign letter=J"
-          Run-Diskpart "create volume simple size=200 disk=$b`nformat fs=ntfs quick`nassign letter=K"
-          Run-Diskpart "create volume stripe size=200 disk=$a,$b`nformat fs=ntfs quick`nassign letter=L"
-          Run-Diskpart "create volume simple size=200 disk=$a`nextend size=200 disk=$b`nformat fs=ntfs quick`nassign letter=M"
-          Run-Diskpart "create volume mirror size=200 disk=$a,$b`nformat fs=ntfs quick`nassign letter=O"
-          Run-Diskpart "list disk`nlist volume"
-          foreach ($v in 'J', 'K', 'L', 'M', 'O') {
-            if (-not (Test-Path "${v}:\")) { Write-Host "== $v missing"; continue }
-            New-Item -ItemType Directory "${v}:\t" | Out-Null
-            foreach ($t in 'old', 'new') {
-              Write-Host "== $v $t"
-              & (Join-Path $env:RUNNER_TEMP "$t\debug\store-io.exe") probe "${v}:\t" 2>&1 | Write-Host
-              Write-Host "exit $LASTEXITCODE"
+          function Try-Pair($name, $a, $b, $letters) {
+            Write-Host "#### ${name}: disks $a $b"
+            Get-Disk -Number $a, $b | Format-List Number, FriendlyName, BusType, PartitionStyle, IsOffline | Out-String | Write-Host
+            $dev = Get-CimInstance Win32_DiskDrive | Where-Object Index -eq $b
+            $key = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($dev.PNPDeviceID)\Device Parameters\Disk"
+            if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+            New-ItemProperty -Path $key -Name UserWriteCacheSetting -Value 1 -PropertyType DWord -Force | Out-Null
+            New-ItemProperty -Path $key -Name CacheIsPowerProtected -Value 1 -PropertyType DWord -Force | Out-Null
+            pnputil /restart-device "$($dev.PNPDeviceID)" | Write-Host
+            Start-Sleep 5
+            foreach ($d in $a, $b) { Run-Diskpart "select disk $d`nonline disk noerr`nattributes disk clear readonly noerr`nclean`nconvert mbr noerr`nconvert dynamic" }
+            Run-Diskpart "create volume simple size=200 disk=$b`nformat fs=ntfs quick`nassign letter=$($letters[0])"
+            Run-Diskpart "create volume stripe size=200 disk=$a,$b`nformat fs=ntfs quick`nassign letter=$($letters[1])"
+            Run-Diskpart "create volume simple size=200 disk=$a`nextend size=200 disk=$b`nformat fs=ntfs quick`nassign letter=$($letters[2])"
+            Run-Diskpart "create volume mirror size=200 disk=$a,$b`nformat fs=ntfs quick`nassign letter=$($letters[3])"
+            Run-Diskpart "list disk`nlist volume"
+            foreach ($v in $letters) {
+              if (-not (Test-Path "${v}:\")) { Write-Host "== $v missing"; continue }
+              New-Item -ItemType Directory "${v}:\t" | Out-Null
+              foreach ($t in 'old', 'new') {
+                Write-Host "== $name $v $t"
+                & (Join-Path $env:RUNNER_TEMP "$t\debug\store-io.exe") probe "${v}:\t" 2>&1 | Write-Host
+                Write-Host "exit $LASTEXITCODE"
+              }
             }
           }
+          $n = @()
+          foreach ($d in 'a', 'b') {
+            $file = Join-Path $env:RUNNER_TEMP "$d.vhd"
+            Run-Diskpart "create vdisk file=`"$file`" maximum=2048 type=fixed`nselect vdisk file=`"$file`"`nattach vdisk"
+            Start-Sleep 3
+            $n += (Get-DiskImage -ImagePath $file).Number
+          }
+          Try-Pair 'vhd' $n[0] $n[1] @('J', 'K', 'L', 'M')
+          Install-WindowsFeature FS-iSCSITarget-Server | Out-String | Write-Host
+          Start-Service MSiSCSI
+          $before = (Get-Disk).Number
+          New-IscsiServerTarget -TargetName t1 -InitiatorIds @('IPAddress:127.0.0.1') | Out-Null
+          foreach ($d in 'c', 'd') {
+            $file = Join-Path $env:RUNNER_TEMP "$d.vhdx"
+            New-IscsiVirtualDisk -Path $file -SizeBytes 2GB | Out-Null
+            Add-IscsiVirtualDiskTargetMapping -TargetName t1 -Path $file
+          }
+          New-IscsiTargetPortal -TargetPortalAddress 127.0.0.1 | Out-Null
+          Get-IscsiTarget | Connect-IscsiTarget | Out-Null
+          Start-Sleep 8
+          $n = @((Get-Disk).Number | Where-Object { $_ -notin $before } | Sort-Object)
+          Write-Host "iscsi disks: $n"
+          if ($n.Count -eq 2) { Try-Pair 'iscsi' $n[0] $n[1] @('P', 'Q', 'T', 'U') }
           exit 0

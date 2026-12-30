@@ -357,9 +357,11 @@ fn open_or_make(path: &Path, parent: &Path, name: &OsStr) -> RawResult<Handle> {
     // Whoever makes a directory may use it through that handle whatever its
     // rights say, and through its parent's handle a name has no limit but
     // its own. A directory that no later open by the path gets (its rights
-    // refuse, Win32 finds the path too long, or the path leads elsewhere by
-    // now) must not be handed out, whoever made it.
-    if let Err(e) = opens_again(path, &handle) {
+    // refuse, or Win32 finds the path too long) must not be handed out,
+    // whoever made it; nor one just made that the path does not lead to by
+    // now. (One that was there needs no file id for this: a share may have
+    // none.)
+    if let Err(e) = opens_again(path, made.then_some(&handle)) {
         if made {
             let _removed = remove_made(&parent, name, &handle);
         }
@@ -376,13 +378,14 @@ fn open_or_make(path: &Path, parent: &Path, name: &OsStr) -> RawResult<Handle> {
     }
 }
 
-/// Whether `path` opens as a directory, and as the one `h` is open on.
-fn opens_again(path: &Path, h: &Handle) -> RawResult<()> {
+/// Whether `path` opens as a directory, and as the one `made` is open on.
+fn opens_again(path: &Path, made: Option<&Handle>) -> RawResult<()> {
     let found = open_dir_handle(path)?;
-    if sys::file_id(&found)? == sys::file_id(h)? {
-        Ok(())
-    } else {
-        Err(sys::win32(ERROR_CANT_ACCESS_FILE))
+    match made {
+        Some(h) if sys::file_id(&found)? != sys::file_id(h)? => {
+            Err(sys::win32(ERROR_CANT_ACCESS_FILE))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -626,9 +629,10 @@ mod tests {
         assert!(one.join(name).is_dir());
         // The path leads to that other one now: what was made is not what a
         // later open gets.
-        let elsewhere = opens_again(&link.join(name), &made);
+        let elsewhere = opens_again(&link.join(name), Some(&made));
         assert_eq!(elsewhere, Err(sys::win32(ERROR_CANT_ACCESS_FILE)));
-        assert_eq!(opens_again(&one.join(name), &made), Ok(()));
+        assert_eq!(opens_again(&link.join(name), None), Ok(()));
+        assert_eq!(opens_again(&one.join(name), Some(&made)), Ok(()));
         drop((found, other));
         remove_made(&parent, name, &made).unwrap();
         drop(made);
@@ -646,6 +650,10 @@ mod tests {
         // refuses it.
         let junction = WinDir::open(&link, true).err();
         assert_eq!(junction, Some(sys::win32(ERROR_CANT_ACCESS_FILE)));
+        let above = open_parent(&base).unwrap();
+        let junction = open_or_make_in(&above, OsStr::new("link")).err();
+        assert_eq!(junction, Some(sys::win32(ERROR_CANT_ACCESS_FILE)));
+        drop(above);
         for n in ["", "a\\b", "a:b"] {
             let refused = open_or_make_in(&parent, OsStr::new(n)).map(drop);
             assert_eq!(refused, Err(sys::win32(ERROR_INVALID_NAME)), "{n:?}");
@@ -664,7 +672,8 @@ mod tests {
         let _gone = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let used = base.as_os_str().len() + 1;
-        for total in [239, 240, 247, 248, 259, 260, 300] {
+        // A name has 255 characters at most.
+        for total in [239, 240, 247, 248, 259, 260, 300.min(used + 255)] {
             let long = base.join("d".repeat(total - used));
             let made = WinDir::open(&long, true).map(drop);
             let there = std::fs::read_dir(&base).unwrap().count();

@@ -31,7 +31,8 @@
   the three looked the path up again, so with the path redirected in between
   another parent could be flushed than the one that has the new folder. A
   folder just made that cannot be opened again by its path (its rights
-  refuse the one who made it) is removed again; before, it was left behind.
+  refuse the one who made it) is removed again, if they may delete it;
+  before, it was left behind.
 
 ### Changed
 
@@ -45,8 +46,8 @@
 
 ### Added
 
-- `FileName::is_device_name`: whether a name is one Windows keeps for a
-  device.
+- `store-io-platform`: `FileName::is_device_name`, whether a name is one
+  Windows keeps for a device.
 
 ### Documentation
 

@@ -20,14 +20,29 @@
   `subst` drive or a mount point on that path was pointed elsewhere
   meanwhile, a change went to the other folder, whose device had not been
   checked, and its receipt named the class of the first. It said durable
-  for a change that nothing had flushed. Now every file is found, made,
-  renamed and removed through the handle of the folder that was opened, as
-  on Linux and macOS.
+  for a change that nothing had flushed. Even a drive that store-io refuses
+  when opened directly, such as an exFAT one, was written to in this way,
+  with a receipt. Now every file is found, made, renamed and removed through
+  the handle of the folder that was opened, as on Linux and macOS.
+- Windows: a folder made by `Directory::open_with_options` or a new store is
+  made, opened and flushed through the handle of its parent. Before, each of
+  the three looked the path up again, so with the path redirected in between
+  another parent could be flushed than the one that has the new folder.
 
 ### Changed
 
 - Windows: a `Directory` whose path is redirected while it is open goes on
   in the folder it opened. Open it again to work in the other.
+- Windows: the backend makes no file with a device name (`NUL`, `COM1`,
+  `nul.txt`) or a trailing dot or space, nor renames one to such a name.
+  `Directory` refused these names already; new is that programs that use the
+  `Platform` trait themselves get the refusal too. A file that has a device
+  name can still be opened and removed there.
+
+### Added
+
+- `FileName::is_device_name`: whether a name is one Windows keeps for a
+  device.
 
 ### Documentation
 

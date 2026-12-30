@@ -321,6 +321,22 @@ let opts = StoreOptions::default()
 
 Use an override for development on virtual machines, CI runners and laptops, never for data you cannot lose.
 
+**A `PowerSafe` drive is asked again.** Such a drive keeps its cache through a power cut with capacitors, and those can fail while a store is open. The store has the drive's health read again as it writes. When the backup has failed, writes fail with an error whose `first.reason` is `Some(Reason::BackupFailed)`; reads go on. Then copy or export the store to another drive, before anything cuts the power. To ask yourself, say from a monitor:
+
+```rust
+use store_io::HealthState;
+
+let health = store.health();
+if health.state == HealthState::BackupFailed {
+    // What each append region holds up to here was durable while the backup worked.
+    for region in &health.durable {
+        println!("region {:?}: safe through {}", region.region, region.end);
+    }
+}
+```
+
+[Durability](./DURABILITY.md), section 11, says what this covers and what it does not.
+
 **Shared blocks.** A reflink copy of a store (`cp --reflink`, a backup tool's clone) shares the container's blocks with the copy, and an overwrite of a shared block allocates a new one: it is not durable the moment the write completes, even on a power-safe device. A writable open reads the container's extent map where the file system can share blocks (XFS on Linux) and reports it as `StoreReport::shared()`; sharing found, or a map it cannot read whole, opens the store at `FlushRequired` at most. `Store::unshare` gives the container blocks of its own (it allocates, so it can run out of space; a piece it unshares has its holes allocated too, and where the map cannot be read that is every piece), and the next open decides the class again:
 
 ```rust

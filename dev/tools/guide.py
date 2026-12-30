@@ -29,6 +29,7 @@ GUIDE = [
     ("let store = Store::open(", "end_of_valid: u64"),
     ('println!("{}", store.report());', "store: Store"),
     ("let opts = StoreOptions::default()", ""),
+    ("let health = store.health();", "store: Store"),
     ("if store.report().shared() ==", "store: Store"),
     ("let mut r = store.reserve_for(", "store: Store"),
     ("let opts = StoreOptions::default().with_numa(", ""),

@@ -242,6 +242,22 @@ fn guide_14() -> Tried {
 #[rustfmt::skip]
 fn guide_15(store: Store) -> Tried {
     // guide 15
+    use store_io::HealthState;
+
+    let health = store.health();
+    if health.state == HealthState::BackupFailed {
+        // What each append region holds up to here was durable while the backup worked.
+        for region in &health.durable {
+            println!("region {:?}: safe through {}", region.region, region.end);
+        }
+    }
+    // end
+    Ok(())
+}
+
+#[rustfmt::skip]
+fn guide_16(store: Store) -> Tried {
+    // guide 16
     use store_io::SharedExtents;
 
     if store.report().shared() == SharedExtents::Yes {
@@ -255,8 +271,8 @@ fn guide_15(store: Store) -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_16(store: Store) -> Tried {
-    // guide 16
+fn guide_17(store: Store) -> Tried {
+    // guide 17
     let mut r = store.reserve_for(TENANT_42, 1 << 30)?; // checks the tag's cap; grows the container now
     let wal = r.provision_append_region("t42-wal", 256 << 20)?;  // cannot run out of space
     // end
@@ -264,8 +280,8 @@ fn guide_16(store: Store) -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_17() -> Tried {
-    // guide 17
+fn guide_18() -> Tried {
+    // guide 18
     use store_io::{NumaPolicy, Store, StoreOptions};
 
     let opts = StoreOptions::default().with_numa(NumaPolicy::DeviceNode);
@@ -276,8 +292,8 @@ fn guide_17() -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_18(store: Store, pages: PageRegion, dirty_pages: Vec<Page>) -> Tried {
-    // guide 18
+fn guide_19(store: Store, pages: PageRegion, dirty_pages: Vec<Page>) -> Tried {
+    // guide 19
     use store_io::submit::{Done, SubmitterConfig, WriteMode};
 
     const DEPTH: usize = 32;
@@ -311,8 +327,8 @@ fn guide_18(store: Store, pages: PageRegion, dirty_pages: Vec<Page>) -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_19() -> Tried {
-    // guide 19
+fn guide_20() -> Tried {
+    // guide 20
     use store_io::CopyOptions;
 
     let report = store_io::copy_store("data/orders", "data/orders-2", CopyOptions::default())?;
@@ -322,8 +338,8 @@ fn guide_19() -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_20() -> Tried {
-    // guide 20
+fn guide_21() -> Tried {
+    // guide 21
     use store_io::{CheckLimit, VerifyOptions};
 
     let check = store_io::verify_copy("data/orders", "data/orders-2", VerifyOptions::default())?;
@@ -353,8 +369,8 @@ fn guide_20() -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_21() -> Tried {
-    // guide 21
+fn guide_22() -> Tried {
+    // guide 22
     use store_io::{CopyOptions, ShareBlocks};
 
     let opts = CopyOptions::default().with_share(ShareBlocks::Prefer);
@@ -365,8 +381,8 @@ fn guide_21() -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_22(store: Store) -> Tried {
-    // guide 22
+fn guide_23(store: Store) -> Tried {
+    // guide 23
     for u in store.unavailable_regions() {
         println!("{u}"); // its name, id, kind and why; shadow regions too
         // Only one whose data you decided is gone. `NotWritten(Overlap)` names
@@ -380,8 +396,8 @@ fn guide_22(store: Store) -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_23(store: Store) -> Tried {
-    // guide 23
+fn guide_24(store: Store) -> Tried {
+    // guide 24
     let stale = store.report().metadata.stale_pages.clone();
     store.accept_page_rollback(&stale)?;
     // Unfrozen, unless a page is lost (then: copy the store).
@@ -391,8 +407,8 @@ fn guide_23(store: Store) -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_24() -> Tried {
-    // guide 24
+fn guide_25() -> Tried {
+    // guide 25
     use store_io::CopyOptions;
 
     let report = store_io::copy_store(
@@ -405,8 +421,8 @@ fn guide_24() -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_25(values: AppendRegion, index: AppendRegion) -> Tried {
-    // guide 25
+fn guide_26(values: AppendRegion, index: AppendRegion) -> Tried {
+    // guide 26
     let (_at, value) = values.append_durable(b"the value")?; // a prefix receipt
     let t = index.append_after(&[value], b"key -> value")?;
     index.sync_through(&t)?;
@@ -415,8 +431,8 @@ fn guide_25(values: AppendRegion, index: AppendRegion) -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_26(data_store: Store, index_store: Store, data: AppendRegion, index: AppendRegion, value: &[u8], entry: &[u8]) -> Tried {
-    // guide 26
+fn guide_27(data_store: Store, index_store: Store, data: AppendRegion, index: AppendRegion, value: &[u8], entry: &[u8]) -> Tried {
+    // guide 27
     let set = StoreSet::new([data_store.clone(), index_store.clone()])?;
     let t1 = data.append(value)?;
     let t2 = index.append(entry)?;
@@ -426,8 +442,8 @@ fn guide_26(data_store: Store, index_store: Store, data: AppendRegion, index: Ap
 }
 
 #[rustfmt::skip]
-fn guide_27(set: StoreSet, values: AppendRegion, index: AppendRegion) -> Tried {
-    // guide 27
+fn guide_28(set: StoreSet, values: AppendRegion, index: AppendRegion) -> Tried {
+    // guide 28
     let (_at, value) = values.append_durable(b"the value")?;   // store A
     let t = set.append_after(&index, &[value], b"key -> value")?; // index on store B
     // end
@@ -435,8 +451,8 @@ fn guide_27(set: StoreSet, values: AppendRegion, index: AppendRegion) -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_28(set: StoreSet, log_a: AppendRegion, log_b: AppendRegion, record: &[u8]) -> Tried {
-    // guide 28
+fn guide_29(set: StoreSet, log_a: AppendRegion, log_b: AppendRegion, record: &[u8]) -> Tried {
+    // guide 29
     let copies = set.ditto(&[&log_a, &log_b], record)?;      // one result per copy
     let written: Vec<&WriteTicket> = copies.iter().filter_map(|c| c.as_ref().ok()).collect();
     let receipts = set.barrier_each(&written)?;
@@ -445,8 +461,8 @@ fn guide_28(set: StoreSet, log_a: AppendRegion, log_b: AppendRegion, record: &[u
 }
 
 #[rustfmt::skip]
-fn guide_29(store: Store, page_a: Vec<u8>, page_b: Vec<u8>, log_pos: u64) -> Tried {
-    // guide 29
+fn guide_30(store: Store, page_a: Vec<u8>, page_b: Vec<u8>, log_pos: u64) -> Tried {
+    // guide 30
     let region = store.provision_shadow_region("index", 10_000)?; // 10,000 pages of the block size
 
     let mut t = region.begin()?;
@@ -463,8 +479,8 @@ fn guide_29(store: Store, page_a: Vec<u8>, page_b: Vec<u8>, log_pos: u64) -> Tri
 }
 
 #[rustfmt::skip]
-fn guide_30(store: Store) -> Tried {
-    // guide 30
+fn guide_31(store: Store) -> Tried {
+    // guide 31
     let hold = store.commit_hold(); // background work on this device stays paced
     // ... transactions ...
     drop(hold);                     // idle: background work may run at full depth
@@ -474,8 +490,8 @@ fn guide_30(store: Store) -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_31(store: Store) -> Tried {
-    // guide 31
+fn guide_32(store: Store) -> Tried {
+    // guide 32
     let pages = store.page_region("pages")?;
     for chunk in pages.read_stream(0..pages.size())? {
         let chunk = chunk?;                 // a range the device cannot read is one error item
@@ -486,8 +502,8 @@ fn guide_31(store: Store) -> Tried {
 }
 
 #[rustfmt::skip]
-fn guide_32() -> Tried {
-    // guide 32
+fn guide_33() -> Tried {
+    // guide 33
     let store = store_io::Store::open("data/orders")?;
     let mut sink = store_io::file_sink("backup/orders", store_io::FileSinkOptions::default())?;
     let report = store.export(&mut sink).map_err(|e| e.error)?;

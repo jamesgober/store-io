@@ -77,6 +77,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'mountvol' }
           New-Item -ItemType Directory C:\mounted\t | Out-Null
           $env:TMP = 'C:\mounted\t'; $env:TEMP = 'C:\mounted\t'
+          $env:STORE_IO_TEST_DIR2 = 'R:\'
           cargo test -p store-io-win --no-fail-fast -- --test-threads=1
           $a = $LASTEXITCODE
           cargo test --all-features --test redirect --test conformance --test native --no-fail-fast -- --test-threads=1
@@ -89,6 +90,8 @@ jobs:
           run() {
             for d in N R X; do
               mkdir -p "$d:/t"
+              export STORE_IO_TEST_DIR2='N:\'
+              if [ $d = N ]; then export STORE_IO_TEST_DIR2='R:\'; fi
               TMP="$d:\\t" TEMP="$d:\\t" cargo test -p store-io-win --no-fail-fast -- --test-threads=1 > "$1-$d.txt" 2>&1 || true
               TMP="$d:\\t" TEMP="$d:\\t" cargo test --all-features --test conformance --test redirect --test native --no-fail-fast -- --test-threads=1 >> "$1-$d.txt" 2>&1 || true
             done
@@ -101,7 +104,13 @@ jobs:
             grep -E '^test .*FAILED$' $w-$d.txt | sort || true
             grep -E '^error' $w-$d.txt | sort | uniq -c | head -5 || true
           done; done
-          for d in N R X; do echo "== panics after on $d"; grep -A4 'panicked at' after-$d.txt | cut -c1-300 | head -120 || true; done
+          for d in N R X; do echo "== panics after on $d"; grep -A4 'panicked at' after-$d.txt | cut -c1-300 | head -120 || true; grep -iE '^fail ' after-$d.txt || true; done
+          for w in before after; do
+            if [ $w = before ]; then git checkout -q origin/dev -- crates/store-io-win/src; else git checkout -q HEAD -- crates/store-io-win; fi
+            for d in R X; do for i in 1 2 3 4 5 6; do
+              TMP="$d:\\t" TEMP="$d:\\t" cargo test --all-features --test native cached_read_racing_a_remove 2>&1 | grep -E '^test .*(ok|FAILED)$' | sed "s/^/race $w $d /" || true
+            done; done
+          done
 
   test:
     name: ${{ matrix.what }} (${{ matrix.os }}, ${{ matrix.rust }})
@@ -150,11 +159,31 @@ jobs:
       - name: The tests of redirected folders
         if: matrix.what == 'suite'
         shell: bash
-        run: cargo test -p store-io-win --test redirect -- --test-threads=1 --nocapture && cargo test --test redirect
+        run: cargo test -p store-io-win --test redirect -- --test-threads=1 && cargo test --all-features --test redirect
       - name: The whole suite
         if: matrix.what == 'suite'
         shell: bash
         run: cargo test --workspace --all-features --no-fail-fast
+      - name: What Windows itself does with a folder made a junction (always stops at a panic)
+        if: ${{ !cancelled() && matrix.what == 'suite' }}
+        shell: bash
+        run: |
+          python - <<'E'
+          p = 'crates/store-io-win/src/dir.rs'
+          t = open(p, encoding='utf-8').read()
+          a = '        let there = || -> Vec<_> {'
+          assert t.count(a) == 1
+          t = t.replace(a, """        let opened = sys::opened_then_checked(dir.handle(), "other", true);
+                  let how = sys::RenameHow::Flags(FILE_RENAME_FLAG_POSIX_SEMANTICS);
+                  let raw = sys::rename_at(moved.handle(), how, dir.handle(), "raw");
+                  let list = |d: &Path| -> Vec<_> { std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()).collect() };
+                  if !base.as_os_str().is_empty() { panic!("SEEN open without the attribute {opened:?}, raw rename {raw:?}, target {:?}, from {:?}", list(&two), list(&three)); }
+          """ + a)
+          open(p, 'w', encoding='utf-8', newline='').write(t)
+          E
+          cargo test -p store-io-win --lib made_a_junction 2>&1 | grep -E 'SEEN|^error' -A6 | tee seen.txt || true
+          git checkout -q HEAD -- crates/store-io-win/src
+          grep -q SEEN seen.txt
       - name: The same tests on the code before the fix (each must fail)
         if: matrix.what != 'suite'
         shell: bash
@@ -165,6 +194,10 @@ jobs:
           cargo test --test redirect --no-fail-fast >> before.txt 2>&1 || true
           grep -E "^test |test result|panicked|error" before.txt
           git checkout -q HEAD -- crates/store-io-win/src
+      - name: The tests the faults run in pass without them
+        if: matrix.what != 'suite'
+        shell: bash
+        run: cargo test -p store-io-win --no-fail-fast && cargo test --all-features --test redirect
       - name: Planted faults (each must be caught)
         if: matrix.what != 'suite'
         shell: bash

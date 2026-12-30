@@ -11,6 +11,17 @@
 
 ## [Unreleased]
 
+### Documentation
+
+- **Windows: do not redirect the path of a folder while it is open**
+  (`docs/PLATFORMS.md`, section 3, known limitations). A `Directory`, an
+  export to files, the last steps of a store copy and `swap_into` find
+  files by the folder's path but flush the folder opened first. If a
+  junction, a `subst` drive or a mount point on that path is pointed
+  elsewhere meanwhile, a receipt may not cover what is done next. In
+  0.3.0 to 0.9.0. A store that is already open is not affected, nor are
+  Linux and macOS.
+
 ## [0.9.0] - 2026-12-30
 
 ### Changed

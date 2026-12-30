@@ -107,7 +107,7 @@ Everything runs unprivileged. The physical drive is opened with desired access 0
 | Compressed, encrypted, sparse, cloud placeholder | The file's attributes (`FileAttributeTagInfo`) |
 | Logical sector, atomicity, alignment | `FileStorageInfo` (`FILE_STORAGE_INFO`) |
 | Network share or RAM disk | The drive type of the volume (by its GUID path, else its mount point) |
-| Disk behind the volume | `IOCTL_STORAGE_GET_DEVICE_NUMBER`, else the first extent from `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` |
+| Disks behind the volume | `IOCTL_STORAGE_GET_DEVICE_NUMBER`, and every extent from `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` |
 | Flush support, user power protection, cache type and state, FUA | `StorageDeviceWriteCacheProperty` |
 | Logical and physical sector | `StorageAccessAlignmentProperty` |
 | Bus, largest transfer | `StorageAdapterProperty`, `StorageDeviceProperty` |
@@ -120,6 +120,8 @@ Everything runs unprivileged. The physical drive is opened with desired access 0
 | Hypervisor | The disk's model string and bus (a virtual-disk model or bus) |
 
 How the evidence maps: the OS is taken to pass flushes when the class driver reports flush support and user power protection is off. "Turn off write-cache buffer flushing" (user power protection) or no flush support makes the device `Unsafe`. On NVMe, the device's own Identify data overrides the class driver's view of the cache. The hypervisor is judged from the disk, not the CPU: Windows runs under Hyper-V as the root partition whenever virtualisation-based security is on, so a CPU hypervisor bit would misreport most physical Windows 11 machines.
+
+A volume on several disks (spanned, striped or mirrored) is as durable as the weakest of them: every disk is asked, a cache, a failed backup or a dropped flush of any counts, and a disk that cannot be asked leaves the volume `Unverified` at best. No atomic unit is claimed for it, and the model and firmware are named only where the disks share them. In 0.3.0 to 0.9.1 only the first disk was asked. A storage space is one disk to Windows, which does not say here what lies under it.
 
 The write-cache property query makes the class driver send one device cache flush, so probing is not free of I/O.
 

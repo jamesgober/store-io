@@ -11,6 +11,23 @@
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-30
+
+### Fixed
+
+- **Windows: a volume on several disks was judged by its first disk alone.**
+  In 0.3.0 to 0.9.1 a store or a `Directory` on a spanned, striped or
+  mirrored volume of dynamic disks took the flush support, the write cache,
+  the bus and the health of the first disk for all of them. It was accepted
+  though another disk drops flushes ("Turn off Windows write-cache buffer
+  flushing"), where acknowledged writes can be lost in a power cut, or is of
+  a kind store-io does not trust by itself; and it could be called
+  `PowerSafe` though another disk has a volatile cache. Now every disk is
+  asked and the weakest decides, so such a store can be refused for writing;
+  a disk that cannot be asked leaves the volume `Unverified`. Volumes on one
+  disk, RAID controllers' volumes and Storage Spaces are not concerned.
+  Found by reading the code, not seen on a real volume.
+
 ## [0.9.1] - 2026-12-30
 
 ### Fixed
@@ -3997,7 +4014,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/jamesgober/store-io/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/jamesgober/store-io/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/jamesgober/store-io/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/jamesgober/store-io/compare/v0.8.0...v0.8.1

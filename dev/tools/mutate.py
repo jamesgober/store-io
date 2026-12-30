@@ -3282,14 +3282,16 @@ M = [
  ('crates/store-io-win/src/dir.rs', ' == sys::win32(ERROR_FILE_NOT_FOUND) => {\n            return Err(sys::win32(ERROR_PATH_NOT_FOUND));', ' == sys::win32(ERROR_FILE_NOT_FOUND) => {\n            return Err(e);', WIN_LIB),
  # No fault for `OBJ_DONT_REPARSE` and the removal in `nt_open_then_check`: NTFS
  # refuses an open through a turned folder by itself (Server 2022 and 2025), so
- # neither changes what a test there sees.
+ # neither changes what a test there sees. None for `rename_into`'s look after
+ # the rename either: no test turns the directory during the call.
  ('crates/store-io-win/src/sys.rs', '    if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {\n        Ok(())', '    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != u32::MAX {\n        Ok(())', WIN_LIB),
  ('crates/store-io-win/src/dir.rs', "    if n.ends_with(['.', ' ']) || name.is_device_name() {", "    if n.ends_with(['.', ' ']) {", WIN_LIB),
  ('crates/store-io-win/src/dir.rs', "    if n.ends_with(['.', ' ']) || name.is_device_name() {", "    if name.is_device_name() {", WIN_LIB),
  ('crates/store-io-win/src/dir.rs', '            let _allowed = new_name(name)?;', '            let _allowed = new_name(name);', WIN_LIB),
  ('crates/store-io-win/src/probe/volume.rs', '    own.filter(|&t| t > DRIVE_NO_ROOT_DIR)\n        .or_else(opened_by)', '    opened_by()\n        .or(own)', WIN_LIB),
  ('crates/store-io-win/src/probe/volume.rs', '    own.filter(|&t| t > DRIVE_NO_ROOT_DIR)', '    own.filter(|_| true)', WIN_LIB),
- ('crates/store-io-win/src/dir.rs', '    if made {\n        if let Err(e) = opens_again(path, &handle) {', '    if made && path.as_os_str().is_empty() {\n        if let Err(e) = opens_again(path, &handle) {', WIN_LIB),
+ ('crates/store-io-win/src/dir.rs', '    if let Err(e) = opens_again(path, &handle) {', '    if let Some(Err(e)) = made.then(|| opens_again(path, &handle)) {', WIN_LIB),
+ ('crates/store-io-win/src/dir.rs', '    if let Err(e) = opens_again(path, &handle) {', '    if let Some(Err(e)) = (!made).then(|| opens_again(path, &handle)) {', WIN_LIB),
  ('crates/store-io-win/src/dir.rs', '    if sys::file_id(&found)? == sys::file_id(h)? {', '    if sys::file_id(&found).is_ok() && sys::file_id(h).is_ok() {', WIN_LIB),
  ('crates/store-io-win/src/dir.rs', '            return Some(Err(e));\n        }', '            let _turned = e;\n        }', WIN_LIB),
  ('crates/store-io-win/src/dir.rs', '        return Ok((h, true));', '        return Ok((h, false));', WIN_LIB),

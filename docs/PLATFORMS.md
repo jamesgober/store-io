@@ -149,7 +149,7 @@ The write-cache property query makes the class driver send one device cache flus
 - **Released space is not returned to the file system.** A release trims the region's data extents in place (`FSCTL_FILE_LEVEL_TRIM`, a hint the device may ignore). It never deallocates: that would make the container a sparse file for good, and a sparse file may allocate on overwrite, which costs the store its power-safe class. The space stays allocated in the container with undefined contents, and any later region it fits reuses it ([the format](./FORMAT.md), section 17).
 - **Page cache, unwritten and shared extents are unknown** (`PageCache` always missing).
 - **Direct I/O and copy-on-write are known only on NTFS.** ReFS is `Unverified` (`FsUnqualified`); FAT and exFAT are `Unsafe`.
-- **Paths.** Files are opened by full path under the store directory. Reparse points are refused for the store directory itself and the file, not for the directories above it.
+- **Paths.** The store directory is opened by its path, the files through its handle. Reparse points are refused for the store directory itself and the file, not for the directories above it.
 - **Legacy fallbacks** for rename and delete are recorded on the directory handle but not shown in the device report.
 
 Source: [`crates/store-io-win/src/`](../crates/store-io-win/src/) (`lib.rs`, `file.rs`, `dir.rs`, `queue.rs`, `lock.rs`, `alloc.rs`, `sys.rs`, `probe/`), [`crates/store-io-win/tests/ntfs.rs`](../crates/store-io-win/tests/ntfs.rs), [`crates/store-io-win/tests/kill.rs`](../crates/store-io-win/tests/kill.rs), [`dev/TODO.md`](../dev/TODO.md)

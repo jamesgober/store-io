@@ -17,7 +17,8 @@ use store_io_core::error::OsError;
 use store_io_platform::{FileMode, FileName, RawResult};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANT_ACCESS_FILE, ERROR_DIRECTORY,
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND, ERROR_WRITE_PROTECT,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND,
+    ERROR_REPARSE_POINT_ENCOUNTERED, ERROR_WRITE_PROTECT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY,
@@ -248,7 +249,13 @@ impl WinDir {
         }
         match new_name(to).and_then(|to| sys::rename_at(file.handle(), how, &self.handle, to)) {
             Err(e) if sys::is_unsupported(e) => None,
-            r => Some(r.and_then(|()| sys::not_turned(&self.handle))),
+            // Whatever the second look fails with, the file has moved: never
+            // an error that is read as a refusal of the rename. (No test
+            // turns the directory during the call.)
+            r => Some(r.and_then(|()| {
+                sys::not_turned(&self.handle)
+                    .map_err(|_| sys::win32(ERROR_REPARSE_POINT_ENCOUNTERED))
+            })),
         }
     }
 
@@ -351,12 +358,12 @@ fn open_or_make(path: &Path, parent: &Path, name: &OsStr) -> RawResult<Handle> {
     // rights say, and through its parent's handle a name has no limit but
     // its own. A directory that no later open by the path gets (its rights
     // refuse, Win32 finds the path too long, or the path leads elsewhere by
-    // now) must not be handed out.
-    if made {
-        if let Err(e) = opens_again(path, &handle) {
+    // now) must not be handed out, whoever made it.
+    if let Err(e) = opens_again(path, &handle) {
+        if made {
             let _removed = remove_made(&parent, name, &handle);
-            return Err(e);
         }
+        return Err(e);
     }
     match sys::flush_file_buffers(&parent) {
         Err(e) if made || !stays_unflushed(e) => {
@@ -466,9 +473,7 @@ fn plain_directory(h: Handle) -> RawResult<Handle> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::Foundation::{
-        ERROR_BAD_PATHNAME, ERROR_CANT_RESOLVE_FILENAME, ERROR_REPARSE_POINT_ENCOUNTERED,
-    };
+    use windows_sys::Win32::Foundation::{ERROR_BAD_PATHNAME, ERROR_CANT_RESOLVE_FILENAME};
 
     /// The file system `STORE_IO_TEST_FS` says the tests run on (`refs-2022`,
     /// `refs-2025`, `exfat`); nothing on NTFS, where every test runs.
@@ -669,7 +674,18 @@ mod tests {
                     drop(WinDir::open(&long, false).unwrap());
                     std::fs::remove_dir_all(&long).unwrap();
                 }
-                Err(e) => assert_eq!(there, 0, "{total}: {e:?}"),
+                Err(e) => {
+                    assert_eq!(there, 0, "{total}: {e:?}");
+                    // Nor is one that is there already, made by other means.
+                    let parent = open_parent(&base).unwrap();
+                    let name = long.file_name().unwrap();
+                    let (other, _made) = open_or_make_in(&parent, name).unwrap();
+                    let existing = WinDir::open(&long, true).map(drop);
+                    assert_eq!(existing, WinDir::open(&long, false).map(drop), "{total}");
+                    assert!(existing.is_err(), "{total}");
+                    assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1);
+                    remove_made(&parent, name, &other).unwrap();
+                }
             }
             assert!(made.is_ok() || total >= 248, "{total}: {made:?}");
         }

@@ -27,7 +27,9 @@
 - Windows: a folder made by `Directory::open_with` or for a new store is
   made, opened and flushed through the handle of its parent. Before, each of
   the three looked the path up again, so with the path redirected in between
-  another parent could be flushed than the one that has the new folder.
+  another parent could be flushed than the one that has the new folder. A
+  folder just made that cannot be opened again by its path (its rights
+  refuse the one who made it) is removed again; before, it was left behind.
 
 ### Changed
 

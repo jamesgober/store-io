@@ -1122,6 +1122,9 @@ fn cached_read_racing(tag: &str, remove: bool) {
     let d = std::sync::Arc::new(
         Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap(),
     );
+    // Known on ReFS and exFAT, dev/TODO.md: `Io` where the file is gone.
+    let gone =
+        |e: &Error| !test_fs().is_empty() && matches!(e, Error::Io { raw, .. } if raw.code == 2);
     let len = 12 << 20;
     for round in 0..8u8 {
         let (old, new) = (vec![2 * round + 1; len], vec![2 * round + 2; len]);
@@ -1150,6 +1153,7 @@ fn cached_read_racing(tag: &str, remove: bool) {
                 b.len()
             ),
             Err(Error::NotFound { .. }) => assert!(remove, "round {round}"),
+            Err(e) if gone(&e) => {}
             Err(e) => panic!("round {round}: {e:?}"),
         }
         match d.read("m") {
@@ -1170,12 +1174,6 @@ fn test_a_cached_read_racing_a_replace_returns_one_file_whole() {
 /// backend reports as gone, never as a refusal.
 #[test]
 fn test_a_cached_read_racing_a_remove_returns_the_file_whole_or_not_found() {
-    if skipped(
-        &["refs-2022", "refs-2025", "exfat"],
-        "known, dev/TODO.md: the read says `Io` where the file is gone",
-    ) {
-        return;
-    }
     cached_read_racing("dirrace-remove", true);
 }
 
@@ -1510,14 +1508,16 @@ fn test_a_swap_cut_between_its_steps_is_told_and_finished() {
 #[cfg(windows)]
 #[test]
 fn test_a_file_held_without_delete_sharing_is_busy_not_unknown() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use store_io_core::error::NotWrittenCause::{AccessDenied, NameBusy};
     if skipped(
-        &["refs-2022", "exfat"],
-        "a rename over an open file is denied, whoever holds it",
+        &["exfat"],
+        "what a refusal left is known on NTFS and ReFS only",
     ) {
         return;
     }
-    use std::os::windows::fs::OpenOptionsExt;
-    use store_io_core::error::NotWrittenCause::NameBusy;
+    // ReFS of Server 2022 denies a rename over an open file, whoever has it.
+    let why = [NameBusy, AccessDenied][usize::from(test_fs() == "refs-2022")];
     let t = TempDir::new("dirheld");
     let (opts, _) = options_for(t.path());
     let d = Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap();
@@ -1529,22 +1529,16 @@ fn test_a_file_held_without_delete_sharing_is_busy_not_unknown() {
             .share_mode(share)
             .open(t.path().join("m"))
             .unwrap();
-        for r in [d.replace("m", b"new"), d.remove("m")] {
+        for (r, why) in [(d.replace("m", b"new"), why), (d.remove("m"), NameBusy)] {
             assert!(
-                matches!(
-                    r,
-                    Err(Error::NotWritten {
-                        cause: NameBusy,
-                        ..
-                    })
-                ),
+                matches!(&r, Err(Error::NotWritten { cause, .. }) if *cause == why),
                 "{r:?}"
             );
         }
         let e = d
             .replace_batch(&[("a", b"1"), ("m", b"2"), ("z", b"3")])
             .unwrap_err();
-        assert_eq!(e.error, Error::partly_applied(1, NameBusy));
+        assert_eq!(e.error, Error::partly_applied(1, why));
         assert_eq!(std::fs::read(t.path().join("m")).unwrap(), b"old");
         assert!(!t.path().join("m.sio-tmp").exists() && !t.path().join("z").exists());
         drop(holder);

@@ -271,6 +271,7 @@ INLINE_ENV = {"STORE_IO_SIM_INLINE": "1"}
 IDENT = ["-p", "store-io-core", "--lib", "identity::"]
 STORE_T = ["-p", "store-io-engine", "--test", "store"]
 LINUX_ID = ["-p", "store-io-posix", "--lib", "probe::identity::"]
+WIN_DISKS_T = ["-p", "store-io-win", "--lib", "probe::disks"]
 WIN_ID = ["-p", "store-io-win", "--lib", "probe::identity_tests"]
 BUF_LIB = ["-p", "store-io-buf", "--lib"]
 POSIX_LINUX_T = ["-p", "store-io-posix", "--test", "linux"]
@@ -3589,6 +3590,17 @@ M += [
  ('crates/store-io-win/src/platform.rs', '    fn replaces_in_steps(&self) -> bool {\n        true', '    fn replaces_in_steps(&self) -> bool {\n        false', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
  ('crates/store-io-win/src/dir.rs', '                if name.contains(part) {', '                if !name.contains(part) {', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
  ('crates/store-io-win/src/dir.rs', '            ControlFlow::Continue(())\n        })?;\n        Ok(found)', '            ControlFlow::Break(())\n        })?;\n        Ok(found)', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
+    # A volume on several disks: the weakest decides.
+    ('crates/store-io-win/src/probe/disks.rs', '    if standing(&o) < standing(d) {', '    if standing(&o) > standing(d) {', WIN_DISKS_T),
+    ('crates/store-io-win/src/probe/disks.rs', '        std::mem::swap(&mut d.cache_enabled, &mut o.cache_enabled);\n', '', WIN_DISKS_T),
+    ('crates/store-io-win/src/probe/disks.rs', '    d.backup_failed = any(d.backup_failed, o.backup_failed);\n', '', WIN_DISKS_T),
+    ('crates/store-io-win/src/probe/disks.rs', '    d.os_flush_supported = all(d.os_flush_supported, o.os_flush_supported);\n', '', WIN_DISKS_T),
+    ('crates/store-io-win/src/probe/disks.rs', '    d.user_power_protection = any(d.user_power_protection, o.user_power_protection);\n', '', WIN_DISKS_T),
+    ('crates/store-io-win/src/probe/disks.rs', '        std::mem::swap(&mut d.os_cache_mode, &mut o.os_cache_mode);\n', '', WIN_DISKS_T),
+    ('crates/store-io-win/src/probe/disks.rs', '    if bus_rank(o.bus) < bus_rank(d.bus) {', '    if bus_rank(o.bus) > bus_rank(d.bus) {', WIN_DISKS_T),
+    ('crates/store-io-win/src/probe/disks.rs', '    if d.model != o.model {', '    if false {', WIN_DISKS_T),
+    ('crates/store-io-win/src/probe/disks.rs', '        (0, n) | (n, 0) => n,\n', '', WIN_DISKS_T),
+    ('crates/store-io-win/src/probe/disks.rs', '    d.atomic = Default::default();\n', '', WIN_DISKS_T),
  ('crates/store-io-engine/src/lifecycle2.rs', '        let used = r.footing.in_doubt()', '        let used = false', ["-p", "store-io-engine", "--test", "older_log"]),
  ('crates/store-io-engine/src/lifecycle2.rs', '        r.footing.set_doubt(false);\n', '', ["-p", "store-io-engine", "--test", "older_log"]),
  ('crates/store-io-engine/src/lifecycle2.rs', '        if !r.footing.in_doubt() {\n            return Ok(());\n        }\n', '', ["-p", "store-io-engine", "--test", "older_log"]),
@@ -3704,16 +3716,6 @@ M += [
     ('crates/store-io-engine/src/store.rs', '.with_reason(reason),', '.with_reason(reason.filter(|_| false)),', HEALTH_T),
     ('crates/store-io-engine/src/optable.rs', 'Some(store.backing_at_once().map(|p| {', 'Some(store.backing().map(|p| {', HEALTH_T),
     ('crates/store-io-win/src/probe/health.rs', '        Some(cw) if cw & 0x10 != 0 => Tri::Yes,', '        Some(cw) if cw & 0x18 != 0 => Tri::Yes,', WIN_HEALTH_T),
-    ('crates/store-io-win/src/probe/health.rs', '    if standing(&o) < standing(d) {', '    if standing(&o) > standing(d) {', WIN_HEALTH_T),
-    ('crates/store-io-win/src/probe/health.rs', '        std::mem::swap(&mut d.cache_enabled, &mut o.cache_enabled);\n', '', WIN_HEALTH_T),
-    ('crates/store-io-win/src/probe/health.rs', '    d.backup_failed = any(d.backup_failed, o.backup_failed);\n', '', WIN_HEALTH_T),
-    ('crates/store-io-win/src/probe/health.rs', '    d.os_flush_supported = all(d.os_flush_supported, o.os_flush_supported);\n', '', WIN_HEALTH_T),
-    ('crates/store-io-win/src/probe/health.rs', '    d.user_power_protection = any(d.user_power_protection, o.user_power_protection);\n', '', WIN_HEALTH_T),
-    ('crates/store-io-win/src/probe/health.rs', '        std::mem::swap(&mut d.os_cache_mode, &mut o.os_cache_mode);\n', '', WIN_HEALTH_T),
-    ('crates/store-io-win/src/probe/health.rs', '    if bus_rank(o.bus) < bus_rank(d.bus) {', '    if bus_rank(o.bus) > bus_rank(d.bus) {', WIN_HEALTH_T),
-    ('crates/store-io-win/src/probe/health.rs', '    if d.model != o.model {', '    if false {', WIN_HEALTH_T),
-    ('crates/store-io-win/src/probe/health.rs', '        (0, n) | (n, 0) => n,\n', '', WIN_HEALTH_T),
-    ('crates/store-io-win/src/probe/health.rs', '    d.atomic = Default::default();\n', '', WIN_HEALTH_T),
     ('crates/store-io-posix/src/probe/block.rs', '        Some(cw) if cw & 0x10 != 0 => Tri::Yes,', '        Some(cw) if cw & 0x18 != 0 => Tri::Yes,', ["-p", "store-io-posix", "--lib", "probe::"]),
     ('crates/store-io-sim/src/health.rs', '                .is_some_and(|n| self.writes() >= n)', '                .is_some_and(|n| self.writes() > n)', HEALTH_T),
     ('crates/store-io-sim/src/health.rs', '        self.backup_gone(d) && !self.health[d].reports_cache\n', '        let _ = d;\n        false\n', HEALTH_T),

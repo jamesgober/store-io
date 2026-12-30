@@ -222,6 +222,8 @@ Everything in [`dev/TODO.md`](./TODO.md) that needs hardware: power-cut rig (the
 
 **0.9.1** (`docs/release/v0.9.1.md`): on Windows a folder is worked through its own handle, so a path redirected meanwhile changes nothing.
 
+**0.9.2** (`docs/release/v0.9.2.md`): on Windows every disk under a volume is asked, and the weakest decides.
+
 Exit criteria:
 - [ ] Rig logs published with the release.
 - [ ] The power-safe gates measured on a power-loss-protected drive.

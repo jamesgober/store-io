@@ -8,6 +8,7 @@
 //! flush. Whatever cannot be read stays `Unknown` and is listed in
 //! `Evidence::missing`. This module never decides a class.
 
+mod disks;
 pub(crate) mod health;
 pub(crate) mod nvme;
 pub(crate) mod storage;
@@ -141,10 +142,10 @@ pub(crate) fn probe(dir: &WinDir, file: &WinFile) -> RawResult<Evidence> {
                     probe_drive(&d, &mut o);
                     o
                 });
-                health::weaken(&mut ev, other);
+                disks::weaken(&mut ev, other);
             }
             if !all {
-                health::weaken(&mut ev, None);
+                disks::weaken(&mut ev, None);
             }
         }
         None => nothing_read(&mut ev),

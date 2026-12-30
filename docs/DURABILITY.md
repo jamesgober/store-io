@@ -63,7 +63,7 @@ The decision is a pure function of the evidence and the caller's trust inputs (s
 6. **FlushRequired**, if the operating system is known to pass flushes to the device: on Windows, the class driver reports flush support; on Linux, the block queue's cache mode is `write back`; on macOS, the full-flush primitive is supported (on an internal device: step 2).
 7. Otherwise **Unverified**, with reason `CacheStateUnknown` (an attestation lifts it as in step 2).
 
-A store over several disks is decided on its weakest member ([Platforms](./PLATFORMS.md), Linux).
+A store over several disks is decided on its weakest member ([Platforms](./PLATFORMS.md): Linux; Windows since 0.9.2).
 
 Missing evidence never raises the class: a fact that cannot be read stays unknown, and every rule needs a known fact to promote. A device that reports a volatile cache, under an OS that passes flushes, on a file system whose options and flags were read, is therefore `FlushRequired` however much else is missing, and a device whose cache state cannot be read at all is `Unverified`.
 

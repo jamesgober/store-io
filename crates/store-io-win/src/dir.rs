@@ -509,6 +509,8 @@ mod tests {
         sys::set_file_info(&held, FileDispositionInfo, &[1u8]).unwrap();
         let pending = Some(sys::win32(ERROR_DELETE_PENDING));
         assert_eq!(sys::create_directory(&sub).err(), pending);
+        let gone = Some(sys::win32(ERROR_FILE_NOT_FOUND));
+        assert_eq!(WinDir::open(&sub, false).err(), gone);
         assert_eq!(WinDir::open(&sub, true).err(), pending);
         drop((held, dir));
         std::fs::remove_dir_all(&base).unwrap();

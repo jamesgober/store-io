@@ -135,7 +135,8 @@ fn way(s: &S, i: usize, round: u8) -> (&'static str, Said) {
         }
         4 => ("slot", said(s.slot("slot").unwrap().commit(&[round; 100]))),
         5 => {
-            let mut txn = s.shadow_region("tree").unwrap().begin().unwrap();
+            let tree = s.shadow_region("tree").unwrap();
+            let mut txn = tree.begin().unwrap();
             txn.write(0, &block).unwrap();
             ("shadow", said(txn.commit(b"root").map(|c| c.receipt)))
         }
@@ -820,11 +821,15 @@ fn test_a_change_is_refused_where_the_failure_is_found_first() {
     for root in [false, true] {
         let p = sim();
         let s = full(&p, Trust::default());
+        // A page of its own, so that the commit has more than its root to
+        // write.
+        let tree = s.shadow_region("tree").unwrap();
+        let mut txn = tree.begin().unwrap();
+        txn.write(0, &vec![7; tree.page_size()]).unwrap();
         fail_backup(&p);
         pass(&p, STALE);
         let writes = p.with_world(|w| w.writes());
         stopped(if root {
-            let txn = s.shadow_region("tree").unwrap().begin().unwrap();
             txn.commit(b"root").map(drop)
         } else {
             s.slot("slot").unwrap().commit(b"new").map(drop)
@@ -984,15 +989,18 @@ fn test_a_store_stopped_during_its_own_writes_says_what_may_have_changed() {
         let _kept = wal.append_durable(&[7; B]).unwrap();
         (p, s, wal)
     };
-    for (name, _, write) in OWN {
-        // A growth fills space that no table names before it changes
-        // anything.
-        if name == "growth" {
-            continue;
-        }
+    // Not the growth: it fills space that no table names before it changes
+    // anything.
+    for name in [
+        "recycle",
+        "recycle_older",
+        "release",
+        "accept_older",
+        "accept_rollback",
+    ] {
         let steps = {
             let (p, s, _wal) = setup();
-            format2_util::count_steps(&p, || write(&s)).1
+            format2_util::count_steps(&p, || tried(&s, name).unwrap()).1
         };
         let (mut refused, mut doubtful) = (0, 0);
         for at in 1..=steps {
@@ -1016,16 +1024,18 @@ fn test_a_store_stopped_during_its_own_writes_says_what_may_have_changed() {
             }
         }
         // Two header writes: the second refused is in doubt.
-        if name.starts_with("accept") {
+        if name.starts_with("accept") || name == "recycle_older" {
             assert!(doubtful > 0, "{name}: {refused} refused of {steps}");
         }
     }
 }
 
-/// The write of `OWN` called `name`, its error kept.
+/// The write of `OWN` called `name`, or the recycle of the region that rests
+/// on an older header, its error kept.
 fn tried(s: &S, name: &str) -> Result<(), Error> {
     match name {
         "recycle" => s.append_region("log")?.recycle().map(drop),
+        "recycle_older" => s.page_region("pages")?.recycle().map(drop),
         "release" => s.append_region("log")?.release(),
         "accept_older" => s.page_region("pages")?.accept_older(),
         "accept_rollback" => s.shadow_region("tree")?.accept_rollback().map(drop),

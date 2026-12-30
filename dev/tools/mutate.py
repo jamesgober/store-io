@@ -3747,12 +3747,12 @@ M += [
     ('crates/store-io-engine/src/health.rs', '        st.reader = slot.lock().unwrap_or_else(PoisonError::into_inner).take();\n', '', HEALTH_T),
     ('crates/store-io-engine/src/frontier.rs', '        let _moved = self\n            .synced\n            .compare_exchange(tail, new, Ordering::SeqCst, Ordering::SeqCst);', '        let _moved = self.synced.fetch_max(new, Ordering::SeqCst);', HEALTH_E),
     # Several drives: each is asked, and the worst answer counts.
-    ('crates/store-io-platform/src/lib.rs', '                Err(e) => unread = unread.or(Some(e)),', '                Err(e) => return Err(e),', ["-p", "store-io-platform", "--lib"]),
+    ('crates/store-io-platform/src/lib.rs', '                Err(e) => unread = unread.or(Some(e)),', '                Err(e) => {\n                    unread = unread.or(Some(e));\n                    break;\n                }', ["-p", "store-io-platform", "--lib"]),
     ('crates/store-io-platform/src/lib.rs', '                Err(e) => unread = unread.or(Some(e)),', '                Err(e) => unread = Some(e),', ["-p", "store-io-platform", "--lib"]),
     ('crates/store-io-platform/src/lib.rs', '            (Some(a), _) if a.backup_failed == Tri::Yes => Ok(a),\n', '', ["-p", "store-io-platform", "--lib"]),
     ('crates/store-io-platform/src/lib.rs', '            (_, Some(e)) => Err(e),\n            (all, None)', '            (None, Some(e)) => Err(e),\n            (all, _)', ["-p", "store-io-platform", "--lib"]),
     # A copy that does not fit gives its room back.
-    ('crates/store-io-engine/src/copy.rs', '        target.abandon(&platform);\n', '', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
+    ('crates/store-io-engine/src/copy.rs', '        target.abandon(&platform);\n', '        if false {\n            target.abandon(&platform);\n        }\n', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
     ('crates/store-io-engine/src/target.rs', '            let _left_for_the_next = platform.unlink(&self.dir, &self.temp);\n', '', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
     # A folder that a cloud program syncs (A16).
     ('crates/store-io-core/src/decide.rs', '        d.reasons.insert(Reason::SyncedFolder);\n', '', DECIDE),

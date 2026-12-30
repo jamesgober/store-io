@@ -1,7 +1,8 @@
 name: Try
 
 # This branch only: what a commit of many pages asks of the system, counted,
-# for store-io, fsys and plain writes, on both memory-backed devices.
+# for store-io, fsys and plain writes, on both memory-backed devices; and the
+# 5.15 guest's tests until one hangs.
 on:
   push:
     branches: [try-rust-1101]
@@ -44,3 +45,51 @@ jobs:
           sudo losetup -d "$DEV"; sudo rm /dev/shm/p.img
           sudo modprobe null_blk nr_devices=1 gb=3 bs=4096 memory_backed=1 cache_size=1024 queue_mode=2 irqmode=0 completion_nsec=0
           on /dev/nullb0
+
+  # Fresh guests running every test (1 to 3), or one guest running the two
+  # tests that stood still, side by side (4 to 6).
+  hang:
+    name: Hang (${{ matrix.n }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6]
+    env:
+      RUSTFLAGS: -D warnings
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install virtme-ng
+        run: |
+          bash dev/tools/apt-install.sh --update qemu-system-x86 virtiofsd udev busybox-static gdb
+          pipx install virtme-ng
+      - name: Build the tests on the host
+        run: cargo test --features engine --test native --no-run
+      - name: Until one hangs
+        shell: bash
+        run: |
+          set -uo pipefail
+          lscpu | grep 'Model name'
+          if [ ${{ matrix.n }} -le 3 ]; then secs=1; else secs=3000; fi
+          filter=()
+          [ $secs = 1 ] || filter=(test_a_foreign_container_never test_a_replace_racing_a_remove)
+          boots=0
+          while [ $SECONDS -lt 3000 ]; do
+            boots=$((boots + 1))
+            rm -f "$RUNNER_TEMP/disk.img"; truncate -s 4G "$RUNNER_TEMP/disk.img"
+            timeout 3500 vng -r v5.15.150 --user root --memory 4G --cpus 2 -D "$RUNNER_TEMP/disk.img" \
+              --overlay-rwdir "$PWD" --overlay-rwdir "$HOME/.cargo" --overlay-rwdir "$HOME/.rustup" \
+              -- bash "$PWD/probe/hang.sh" "$PWD" "$HOME" 4294967296 $secs "${filter[@]}" \
+              2>&1 | tee "$RUNNER_TEMP/vm.log"
+            if grep -q "^HANG" "$RUNNER_TEMP/vm.log"; then echo "RESULT hang in boot $boots"; exit 1; fi
+            if ! grep -q "RESULT no hang" "$RUNNER_TEMP/vm.log"; then echo "RESULT the guest ended otherwise in boot $boots"; exit 1; fi
+          done
+          echo "RESULT no hang in $boots boots"

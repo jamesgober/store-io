@@ -79,7 +79,7 @@ jobs:
           $env:TMP = 'C:\mounted\t'; $env:TEMP = 'C:\mounted\t'
           cargo test -p store-io-win --no-fail-fast -- --test-threads=1
           $a = $LASTEXITCODE
-          cargo test --test redirect --test conformance --test native --no-fail-fast -- --test-threads=1
+          cargo test --all-features --test redirect --test conformance --test native --no-fail-fast -- --test-threads=1
           if ($a -or $LASTEXITCODE) { throw 'tests' }
       - name: Before and after
         if: always()
@@ -90,7 +90,7 @@ jobs:
             for d in N R X; do
               mkdir -p "$d:/t"
               TMP="$d:\\t" TEMP="$d:\\t" cargo test -p store-io-win --no-fail-fast -- --test-threads=1 > "$1-$d.txt" 2>&1 || true
-              TMP="$d:\\t" TEMP="$d:\\t" cargo test --test conformance --test redirect --test native --no-fail-fast -- --test-threads=1 >> "$1-$d.txt" 2>&1 || true
+              TMP="$d:\\t" TEMP="$d:\\t" cargo test --all-features --test conformance --test redirect --test native --no-fail-fast -- --test-threads=1 >> "$1-$d.txt" 2>&1 || true
             done
           }
           run after

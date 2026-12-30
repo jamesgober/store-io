@@ -96,8 +96,15 @@ pub struct WinFile {
 }
 
 impl WinFile {
-    /// Opens or creates `path` for unbuffered overlapped I/O.
-    pub(crate) fn open(path: &Path, mode: FileMode, create: bool) -> RawResult<Self> {
+    /// Opens or creates a file for unbuffered overlapped I/O through
+    /// `open`, given `CreateFileW`'s access, disposition and flags. `path`
+    /// names the file; it is not looked up.
+    pub(crate) fn open_with(
+        mode: FileMode,
+        create: bool,
+        path: PathBuf,
+        open: impl FnOnce(u32, u32, u32) -> RawResult<Handle>,
+    ) -> RawResult<Self> {
         let access = match mode {
             FileMode::ReadWrite => GENERIC_READ | GENERIC_WRITE | DELETE,
             FileMode::ReadOnly => GENERIC_READ,
@@ -107,7 +114,7 @@ impl WinFile {
             | FILE_FLAG_NO_BUFFERING
             | FILE_FLAG_OVERLAPPED
             | FILE_FLAG_OPEN_REPARSE_POINT;
-        let handle = sys::create_file(path, access, sys::SHARE_ALL, disposition, flags)?;
+        let handle = open(access, disposition, flags)?;
         let (attrs, _tag) = sys::attribute_tag(&handle)?;
         if attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
             // A symlink, junction or directory where a plain file was named.
@@ -136,7 +143,7 @@ impl WinFile {
                 id: NEXT_FILE_ID.fetch_add(1, Ordering::Relaxed),
                 writable: mode == FileMode::ReadWrite,
                 flush_mode,
-                path: path.to_path_buf(),
+                path,
                 queues: Mutex::new(Vec::new()),
             }),
         })
@@ -154,7 +161,8 @@ impl WinFile {
         self.inner.writable
     }
 
-    /// The path the file was opened by.
+    /// The file's path when its directory was opened: it may lead elsewhere
+    /// by now.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.inner.path

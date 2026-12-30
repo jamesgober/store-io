@@ -621,9 +621,10 @@ mod tests {
         let base = std::env::temp_dir().join(format!("sio-win-queues-{}", std::process::id()));
         let _gone = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
+        let dir = crate::dir::WinDir::open(&base, false).unwrap();
         let open = |n: usize| {
-            let path = base.join(format!("f{n}"));
-            WinFile::open(&path, store_io_platform::FileMode::ReadWrite, true).unwrap()
+            let name = store_io_platform::FileName::new(&format!("f{n}")).unwrap();
+            dir.create_file(&name).unwrap()
         };
         let mut a = WinQueue::new(QueueConfig::default()).unwrap();
         let mut b = WinQueue::new(QueueConfig::default()).unwrap();

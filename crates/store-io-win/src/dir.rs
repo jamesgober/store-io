@@ -1,9 +1,13 @@
 //! Directory handles: creation, exclusive file creation, rename by handle,
 //! POSIX delete and directory flush.
+//!
+//! A directory's path is looked up once, when it is opened. Every file is
+//! found through the directory's handle from then on: a junction, a `subst`
+//! drive or a mount point on the path may be pointed elsewhere meanwhile,
+//! and what is done there would be neither flushed here nor on the device
+//! that was probed.
 
-use core::mem::offset_of;
 use core::ops::ControlFlow;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -12,22 +16,21 @@ use store_io_core::error::OsError;
 use store_io_platform::{FileMode, FileName, RawResult};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANT_ACCESS_FILE, ERROR_DIRECTORY,
-    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_WRITE_PROTECT, INVALID_HANDLE_VALUE,
+    ERROR_FILE_NOT_FOUND, ERROR_WRITE_PROTECT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
-    FileDispositionInfo, FileDispositionInfoEx, FileRenameInfo, FileRenameInfoEx, FindClose,
-    FindFirstFileW, FindNextFileW, GetDiskFreeSpaceExW, OPEN_EXISTING, WIN32_FIND_DATAW,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FileDispositionInfo,
+    FileDispositionInfoEx, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::WindowsProgramming::{
     FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
 };
 
 use crate::file::WinFile;
-use crate::sys::{self, Handle};
+use crate::sys::{self, Handle, RenameHow};
 
 /// An open directory (`FILE_FLAG_BACKUP_SEMANTICS`, add-file access so
 /// `FlushFileBuffers` is accepted).
@@ -84,21 +87,23 @@ impl WinDir {
         })
     }
 
-    /// The absolute directory path.
+    /// The absolute path the directory was opened by. It may lead elsewhere
+    /// by now; the handle does not.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// Whether a rename on this directory had to fall back from
-    /// `FileRenameInfoEx(POSIX_SEMANTICS)` to legacy `FileRenameInfo`
+    /// `FileRenameInformationEx` with POSIX semantics to the legacy class
     /// (which fails when the target has open handles). Reported, never silent.
     #[must_use]
     pub fn used_legacy_rename(&self) -> bool {
         self.legacy_rename.load(Ordering::Relaxed)
     }
 
-    /// Whether an unlink had to fall back from POSIX delete to `DeleteFileW`.
+    /// Whether an unlink had to fall back from POSIX delete to the legacy
+    /// disposition.
     #[must_use]
     pub fn used_legacy_delete(&self) -> bool {
         self.legacy_delete.load(Ordering::Relaxed)
@@ -108,36 +113,16 @@ impl WinDir {
         &self.handle
     }
 
-    /// Bytes the caller may still write to the volume holding the directory
-    /// (`GetDiskFreeSpaceExW`'s `lpFreeBytesAvailableToCaller`: its quota
-    /// counted).
+    /// Bytes the caller may still write to the volume holding the directory,
+    /// its quota counted.
     pub(crate) fn free_space(&self) -> RawResult<u64> {
-        // With a trailing separator (a UNC share's root needs one).
-        let mut dir = self.path.clone();
-        dir.push("");
-        let path = sys::wide(&dir);
-        let mut avail = 0u64;
-        // SAFETY: GetDiskFreeSpaceExW: `path` is NUL-terminated UTF-16 that
-        // outlives the call; `avail` is writable; the other outputs are
-        // optional and passed null.
-        let ok = unsafe {
-            GetDiskFreeSpaceExW(
-                path.as_ptr(),
-                &raw mut avail,
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-            )
-        };
-        if ok == 0 {
-            return Err(sys::last_error());
-        }
-        Ok(avail)
+        sys::free_space(&self.handle)
     }
 
     /// Whether the directory holds no entry (`.` and `..` aside).
     pub(crate) fn is_empty(&self) -> RawResult<bool> {
         let mut empty = true;
-        self.each_name(OsStr::new("*"), |_| {
+        self.each_name("*", |_| {
             empty = false;
             ControlFlow::Break(())
         })?;
@@ -147,8 +132,8 @@ impl WinDir {
     /// The names that contain `part` (plain ASCII, no wildcard).
     pub(crate) fn names_containing(&self, part: &str) -> RawResult<Vec<FileName>> {
         let mut found = Vec::new();
-        self.each_name(OsStr::new(&format!("*{part}*")), |name| {
-            // The pattern matches short names (`X~1.SIO`) too.
+        self.each_name(&format!("*{part}*"), |name| {
+            // The pattern may match in another case.
             if let Ok(name) = String::from_utf16(name) {
                 if name.contains(part) {
                     found.extend(FileName::new(&name).ok());
@@ -159,57 +144,24 @@ impl WinDir {
         Ok(found)
     }
 
-    /// Hands `each` the names that match `pattern`, `.` and `..` aside,
-    /// listed by the directory's path (`FindFirstFileW`).
+    /// Hands `each` the names that match `pattern`, `.` and `..` aside.
     fn each_name(
         &self,
-        pattern: &OsStr,
+        pattern: &str,
         mut each: impl FnMut(&[u16]) -> ControlFlow<()>,
     ) -> RawResult<()> {
-        let pattern = sys::wide(&self.path.join(pattern));
-        let mut data = core::mem::MaybeUninit::<WIN32_FIND_DATAW>::zeroed();
-        // SAFETY: FindFirstFileW: `pattern` is NUL-terminated UTF-16 that
-        // outlives the call; `data` is writable memory of the structure.
-        let find = unsafe { FindFirstFileW(pattern.as_ptr(), data.as_mut_ptr()) };
-        if find == INVALID_HANDLE_VALUE {
-            let e = sys::last_error();
-            // No match at all: not even `.` (a volume's root has none).
-            return if e.code == ERROR_FILE_NOT_FOUND as i32 {
-                Ok(())
+        const DOT: u16 = b'.' as u16;
+        sys::names_at(&self.handle, pattern, |name| {
+            if name == [DOT] || name == [DOT, DOT] {
+                ControlFlow::Continue(())
             } else {
-                Err(e)
-            };
-        }
-        let result = loop {
-            // SAFETY: the find call above, or FindNextFileW below, succeeded
-            // and filled `data`.
-            let d = unsafe { data.assume_init_ref() };
-            let len = d
-                .cFileName
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(d.cFileName.len());
-            let name = &d.cFileName[..len];
-            let own = name == [u16::from(b'.')] || name == [u16::from(b'.'), u16::from(b'.')];
-            if !own && each(name).is_break() {
-                break Ok(());
+                each(name)
             }
-            // SAFETY: FindNextFileW on the open search handle `find`, with
-            // `data` writable.
-            if unsafe { FindNextFileW(find, data.as_mut_ptr()) } == 0 {
-                let e = sys::last_error();
-                break if e.code == ERROR_NO_MORE_FILES as i32 {
-                    Ok(())
-                } else {
-                    Err(e)
-                };
-            }
-        };
-        // SAFETY: FindClose on the search handle opened above, once.
-        let _closed = unsafe { FindClose(find) };
-        result
+        })
     }
 
+    /// What `name`'s path was when the directory was opened: to name the
+    /// file, never to open it.
     pub(crate) fn child(&self, name: &FileName) -> PathBuf {
         self.path.join(name.as_str())
     }
@@ -218,10 +170,10 @@ impl WinDir {
     /// through a handle with attribute access only, every share mode, and
     /// no reparse point followed (the container is a plain file).
     pub(crate) fn child_id(&self, name: &FileName) -> RawResult<(u64, [u8; 16])> {
-        let h = sys::create_file(
-            &self.child(name),
+        let h = sys::open_at(
+            &self.handle,
+            name.as_str(),
             FILE_READ_ATTRIBUTES,
-            sys::SHARE_ALL,
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
         )?;
@@ -229,28 +181,44 @@ impl WinDir {
     }
 
     pub(crate) fn create_file(&self, name: &FileName) -> RawResult<WinFile> {
-        WinFile::open(&self.child(name), FileMode::ReadWrite, true)
+        self.open_as(name, FileMode::ReadWrite, true)
     }
 
     pub(crate) fn open_file(&self, name: &FileName, mode: FileMode) -> RawResult<WinFile> {
-        WinFile::open(&self.child(name), mode, false)
+        self.open_as(name, mode, false)
+    }
+
+    fn open_as(&self, name: &FileName, mode: FileMode, create: bool) -> RawResult<WinFile> {
+        WinFile::open_with(
+            mode,
+            create,
+            self.child(name),
+            |access, disposition, flags| {
+                sys::open_at(&self.handle, name.as_str(), access, disposition, flags)
+            },
+        )
     }
 
     /// Renames the open `file` over `to` in this directory.
     pub(crate) fn rename_replace(&self, to: &FileName, file: &WinFile) -> RawResult<()> {
-        let target = self.child(to);
-        let ex = rename_record(
-            &target,
-            FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS,
-        );
-        match sys::set_file_info(file.handle(), FileRenameInfoEx, &ex) {
-            Ok(()) => Ok(()),
+        self.rename(to, file, true)
+    }
+
+    /// Renames the open `file` to `to` in this directory: with POSIX
+    /// semantics, else the legacy rename. Where the file system refuses
+    /// both, nothing was renamed.
+    fn rename(&self, to: &FileName, file: &WinFile, replace: bool) -> RawResult<()> {
+        let mut flags = FILE_RENAME_FLAG_POSIX_SEMANTICS;
+        if replace {
+            flags |= FILE_RENAME_FLAG_REPLACE_IF_EXISTS;
+        }
+        let rename = |how| sys::rename_at(file.handle(), how, &self.handle, to.as_str());
+        match rename(RenameHow::Flags(flags)) {
             Err(e) if sys::is_unsupported(e) => {
                 self.legacy_rename.store(true, Ordering::Relaxed);
-                let legacy = rename_record(&target, 1);
-                sys::set_file_info(file.handle(), FileRenameInfo, &legacy)
+                rename(RenameHow::Legacy { replace })
             }
-            Err(e) => Err(e),
+            r => r,
         }
     }
 
@@ -261,23 +229,7 @@ impl WinDir {
     /// is being deleted), so the second is reported as the first
     /// ([`name_taken`]).
     pub(crate) fn rename_noreplace(&self, to: &FileName, file: &WinFile) -> RawResult<()> {
-        self.rename_to_free(to, file).map_err(name_taken)
-    }
-
-    /// [`Self::rename_noreplace`]'s rename, its refusal as Windows gives it.
-    fn rename_to_free(&self, to: &FileName, file: &WinFile) -> RawResult<()> {
-        let target = self.child(to);
-        let ex = rename_record(&target, FILE_RENAME_FLAG_POSIX_SEMANTICS);
-        match sys::set_file_info(file.handle(), FileRenameInfoEx, &ex) {
-            Ok(()) => Ok(()),
-            Err(e) if sys::is_unsupported(e) => {
-                self.legacy_rename.store(true, Ordering::Relaxed);
-                // ReplaceIfExists FALSE.
-                let legacy = rename_record(&target, 0);
-                sys::set_file_info(file.handle(), FileRenameInfo, &legacy)
-            }
-            Err(e) => Err(e),
-        }
+        self.rename(to, file, false).map_err(name_taken)
     }
 
     /// Renames the open `file` over `to` in this directory, from wherever
@@ -285,11 +237,9 @@ impl WinDir {
     /// replaced file keep working): `None` where the volume has none (the
     /// legacy rename fails while the replaced file is open).
     pub(crate) fn rename_into(&self, to: &FileName, file: &WinFile) -> Option<RawResult<()>> {
-        let ex = rename_record(
-            &self.child(to),
-            FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS,
-        );
-        match sys::set_file_info(file.handle(), FileRenameInfoEx, &ex) {
+        let how =
+            RenameHow::Flags(FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS);
+        match sys::rename_at(file.handle(), how, &self.handle, to.as_str()) {
             Err(e) if sys::is_unsupported(e) => None,
             r => Some(r),
         }
@@ -297,11 +247,10 @@ impl WinDir {
 
     /// Removes `name` with POSIX semantics (open handles keep working).
     pub(crate) fn unlink(&self, name: &FileName) -> RawResult<()> {
-        let path = self.child(name);
-        let h = sys::create_file(
-            &path,
+        let h = sys::open_at(
+            &self.handle,
+            name.as_str(),
             DELETE | FILE_READ_ATTRIBUTES,
-            sys::SHARE_ALL,
             OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT,
         )?;
@@ -314,24 +263,18 @@ impl WinDir {
         if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(sys::win32(ERROR_CANT_ACCESS_FILE));
         }
-        self.delete_through(h, &path)
+        self.delete_through(&h)
     }
 
-    /// Deletes the file `h` (opened with delete access at `path`) with
-    /// POSIX semantics, else the legacy disposition, else `DeleteFileW`.
-    /// A file deleted through another handle since `h` was opened is `Ok`.
-    fn delete_through(&self, h: Handle, path: &Path) -> RawResult<()> {
+    /// Deletes the file `h` (opened with delete access) with POSIX
+    /// semantics, else the legacy disposition. A file deleted through
+    /// another handle since `h` was opened is `Ok`.
+    fn delete_through(&self, h: &Handle) -> RawResult<()> {
         let flags: u32 = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
-        let deleted = match sys::set_file_info(&h, FileDispositionInfoEx, &flags.to_le_bytes()) {
+        let deleted = match sys::set_file_info(h, FileDispositionInfoEx, &flags.to_le_bytes()) {
             Err(e) if sys::is_unsupported(e) => {
                 self.legacy_delete.store(true, Ordering::Relaxed);
-                match sys::set_file_info(&h, FileDispositionInfo, &[1u8]) {
-                    Err(e) if !deleted_meanwhile(e) => {
-                        drop(h);
-                        return sys::delete_file(path);
-                    }
-                    r => r,
-                }
+                sys::set_file_info(h, FileDispositionInfo, &[1u8])
             }
             r => r,
         };
@@ -430,46 +373,9 @@ fn open_dir_handle(path: &Path) -> RawResult<Handle> {
     Ok(h)
 }
 
-/// A `FILE_RENAME_INFO` record with a full target path, laid out by hand
-/// because the structure ends in a flexible array.
-fn rename_record(target: &Path, flags_or_replace: u32) -> Vec<u8> {
-    let name = sys::wide(target);
-    let name_bytes = (name.len() - 1) * 2;
-    let name_off = offset_of!(FILE_RENAME_INFO, FileName);
-    let mut rec = vec![0u8; name_off + name_bytes + 2];
-    // The first field is a union of ReplaceIfExists (BOOLEAN) and Flags
-    // (u32); writing the u32 covers both readings.
-    rec[..4].copy_from_slice(&flags_or_replace.to_le_bytes());
-    let len_off = offset_of!(FILE_RENAME_INFO, FileNameLength);
-    rec[len_off..len_off + 4].copy_from_slice(&(name_bytes as u32).to_le_bytes());
-    for (i, ch) in name.iter().enumerate() {
-        let at = name_off + i * 2;
-        rec[at..at + 2].copy_from_slice(&ch.to_le_bytes());
-    }
-    rec
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_rename_record_layout_matches_the_c_structure() {
-        let rec = rename_record(Path::new("C:\\x\\y"), 3);
-        let name_off = offset_of!(FILE_RENAME_INFO, FileName);
-        assert_eq!(&rec[..4], &3u32.to_le_bytes());
-        let root_off = offset_of!(FILE_RENAME_INFO, RootDirectory);
-        assert!(
-            rec[root_off..root_off + size_of::<usize>()]
-                .iter()
-                .all(|&b| b == 0)
-        );
-        let len_off = offset_of!(FILE_RENAME_INFO, FileNameLength);
-        assert_eq!(&rec[len_off..len_off + 4], &(6u32 * 2).to_le_bytes());
-        assert_eq!(rec.len(), name_off + 12 + 2);
-        assert_eq!(&rec[name_off..name_off + 2], &(b'C' as u16).to_le_bytes());
-        assert_eq!(&rec[rec.len() - 2..], &[0, 0]);
-    }
 
     /// A file of `dir` held delete-pending (a legacy delete, the name kept
     /// until the returned handle closes), and what each by-name operation
@@ -514,7 +420,6 @@ mod tests {
         }
         assert_eq!(dir.child_id(&n).err(), Some(gone));
         assert_eq!(dir.unlink(&n).err(), Some(gone));
-        assert_eq!(sys::delete_file(&dir.child(&n)).err(), Some(gone));
         let pending = sys::win32(ERROR_DELETE_PENDING);
         assert_eq!(dir.create_file(&n).err(), Some(pending));
         // A rename over the name cannot take it until the last handle
@@ -691,7 +596,7 @@ mod tests {
         drop(first);
         assert_eq!(delete(&second), Err(sys::win32(ERROR_FILE_NOT_FOUND)));
         // A remove through such a handle is done: the other went first.
-        dir.delete_through(second, &dir.child(&n)).unwrap();
+        dir.delete_through(&second).unwrap();
         // So is one whose file a rename replaced meanwhile; the name keeps
         // the file renamed over it.
         drop(dir.create_file(&n).unwrap());
@@ -700,7 +605,8 @@ mod tests {
         dir.rename_replace(&n, &t).unwrap();
         let replaced = sys::file_id(t.handle()).unwrap();
         drop(t);
-        dir.delete_through(held, &dir.child(&n)).unwrap();
+        dir.delete_through(&held).unwrap();
+        drop(held);
         assert_eq!(dir.child_id(&n).unwrap().1, replaced.1);
         drop(dir);
         std::fs::remove_dir_all(&base).unwrap();

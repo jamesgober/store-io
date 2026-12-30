@@ -273,6 +273,7 @@ WIN_ID = ["-p", "store-io-win", "--lib", "probe::identity_tests"]
 BUF_LIB = ["-p", "store-io-buf", "--lib"]
 POSIX_LINUX_T = ["-p", "store-io-posix", "--test", "linux"]
 WIN_NTFS_T = ["-p", "store-io-win", "--test", "ntfs"]
+WIN_REDIRECT_T = ["-p", "store-io-win", "--test", "redirect"]
 ROOT_CONFORMANCE = ["-p", "store-io", "--features", "engine", "--test", "conformance"]
 QOS_SRC = "crates/store-io-engine/src/qos.rs"
 QOS_T = ["-p", "store-io-engine", "--lib", "qos::"]
@@ -2185,8 +2186,8 @@ M = [
  ("crates/store-io-posix/src/posix.rs", '        if name != c"." && name != c".." {', '        if name != c"." {', CONF_NATIVE_T),
  ("crates/store-io-posix/src/posix.rs", '            break if raw.code == 0 { Ok(true) } else { Err(raw) };', '            break if raw.code == 0 { Ok(false) } else { Err(raw) };', CONF_NATIVE_T),
  ("crates/store-io-posix/src/posix.rs", '    Ok(st.f_bavail.saturating_mul(st.f_frsize))', '    Ok(st.f_bavail.saturating_mul(st.f_frsize).min(0))', CONF_NATIVE_T),
- ('crates/store-io-win/src/dir.rs', "            let own = name == [u16::from(b'.')] || name == [u16::from(b'.'), u16::from(b'.')];", "            let own = name == [u16::from(b'.')];", CONF_NATIVE_T),
- ("crates/store-io-win/src/dir.rs", '        Ok(avail)\n    }', '        Ok(avail.min(0))\n    }', CONF_NATIVE_T),
+ ('crates/store-io-win/src/dir.rs', '            if name == [DOT] || name == [DOT, DOT] {', '            if name == [DOT] {', CONF_NATIVE_T),
+ ('crates/store-io-win/src/sys.rs', '        .saturating_mul(u64::from(v.SectorsPerAllocationUnit))', '        .saturating_mul(u64::from(v.SectorsPerAllocationUnit).min(0))', CONF_NATIVE_T),
  ("crates/store-io-sim/src/world.rs", '            .flat_map(|d| d.entries.values().chain(d.durable.values()))', '            .flat_map(|d| d.entries.values().chain(d.durable.values().filter(|_| false)))', SIM_MODEL_T),
  ("crates/store-io-sim/src/world.rs", '        let Some(cap) = self.cfg.faults.capacity else {\n            return u64::MAX;', '        let Some(cap) = self.cfg.faults.capacity else {\n            return 0;', SIM_MODEL_T),
  (EXPORT_SRC, '        if RegionName::new(&self.name).is_err() || self.generation == 0 {', '        if RegionName::new(&self.name).is_err() && false || self.generation == 0 {', EXPORT_T),
@@ -2775,7 +2776,7 @@ M = [
  ("crates/store-io-posix/src/posix.rs", 'libc::renameat(from_dir, from.as_ptr(), to_dir, to.as_ptr())', 'libc::renameat(to_dir, from.as_ptr(), from_dir, to.as_ptr())', ROOT_CONFORMANCE),
  ("crates/store-io-posix/src/lib.rs", '            Some(from_dir.rename_across(from, to_dir, to))', '            Some(from_dir.rename_across(from, to_dir, to)).filter(|_| false)', ROOT_CONFORMANCE),
  ("crates/store-io-posix/src/mac/platform.rs", '        Some(from_dir.rename_across(from, to_dir, to))', '        Some(from_dir.rename_across(from, to_dir, to)).filter(|_| false)', ROOT_CONFORMANCE),
- ("crates/store-io-win/src/dir.rs", '            FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS,\n        );\n        match sys::set_file_info(file.handle(), FileRenameInfoEx, &ex) {\n            Err(e) if sys::is_unsupported(e) => None,', '            FILE_RENAME_FLAG_POSIX_SEMANTICS,\n        );\n        match sys::set_file_info(file.handle(), FileRenameInfoEx, &ex) {\n            Err(e) if sys::is_unsupported(e) => None,', ROOT_CONFORMANCE),
+ ('crates/store-io-win/src/dir.rs', '            RenameHow::Flags(FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS);', '            RenameHow::Flags(FILE_RENAME_FLAG_POSIX_SEMANTICS);', CONF_NATIVE_T),
  ("crates/store-io-win/src/platform.rs", '        to_dir.rename_into(to, file)', '        to_dir.rename_into(to, file).filter(|_| false)', ROOT_CONFORMANCE),
  ("crates/store-io-sim/src/world.rs", '        if self.files.get(&id).ok_or(ENOENT)?.device != to_device {', '        if self.files.get(&id).ok_or(ENOENT)?.device != to_device && false {', SIM_MODEL_T),
  ("crates/store-io-sim/src/world.rs", '        if self.lookup(to_dir, to) == Ok(id) {', '        if false && self.lookup(to_dir, to) == Ok(id) {', SIM_MODEL_T),
@@ -3253,8 +3254,19 @@ M = [
  ('crates/store-io-win/src/sys.rs', '    code == ERROR_ACCESS_DENIED && status == STATUS_DELETE_PENDING', '    code == ERROR_ACCESS_DENIED && status != 0', WIN_LIB),
  ('crates/store-io-win/src/sys.rs', '    } else if disposition == OPEN_EXISTING {', '    } else if disposition != OPEN_EXISTING {', WIN_LIB),
  ('crates/store-io-win/src/sys.rs', '    unsafe { (GetLastError(), RtlGetLastNtStatus()) }', '    unsafe { (GetLastError(), RtlGetLastNtStatus() & 0) }', WIN_LIB),
- ('crates/store-io-win/src/sys.rs', '    .map_err(|(code, status)| win32(open_error(code, status, disposition)))', '    .map_err(|(code, status)| win32(open_error(code, status, disposition + 1)))', WIN_LIB),
- ('crates/store-io-win/src/sys.rs', '    .map_err(|(code, status)| win32(open_error(code, status, OPEN_EXISTING)))', '    .map_err(|(code, status)| win32(open_error(code, status, OPEN_EXISTING + 1)))', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '\n    .map_err(|(code, status)| win32(open_error(code, status, disposition)))', '\n    .map_err(|(code, status)| win32(open_error(code, status, disposition + 1)))', WIN_LIB),
+ ('crates/store-io-win/src/sys.rs', '        .map_err(|(code, status)| win32(open_error(code, status, disposition)))', '        .map_err(|(code, status)| win32(open_error(code, status, disposition + 1)))', WIN_LIB),
+ # A directory's files through its handle, never its path (0.9.1)
+ ('crates/store-io-win/src/dir.rs', '                sys::open_at(&self.handle, name.as_str(), access, disposition, flags)', '                sys::create_file(&self.child(name), access, sys::SHARE_ALL, disposition, flags)', WIN_REDIRECT_T),
+ ('crates/store-io-win/src/dir.rs', '        let h = sys::open_at(\n            &self.handle,\n            name.as_str(),\n            FILE_READ_ATTRIBUTES,', '        let h = sys::create_file(\n            &self.child(name),\n            FILE_READ_ATTRIBUTES,\n            sys::SHARE_ALL,', WIN_REDIRECT_T),
+ ('crates/store-io-win/src/dir.rs', '        let h = sys::open_at(\n            &self.handle,\n            name.as_str(),\n            DELETE | FILE_READ_ATTRIBUTES,', '        let h = sys::create_file(\n            &self.child(name),\n            DELETE | FILE_READ_ATTRIBUTES,\n            sys::SHARE_ALL,', WIN_REDIRECT_T),
+ ('crates/store-io-win/src/dir.rs', '        sys::names_at(&self.handle, pattern, |name| {', '        sys::names_at(&open_dir_handle(&self.path)?, pattern, |name| {', WIN_REDIRECT_T),
+ ('crates/store-io-win/src/dir.rs', '        match sys::rename_at(file.handle(), how, &self.handle, to.as_str()) {', '        match sys::rename_at(file.handle(), how, &open_dir_handle(&self.path).ok()?, to.as_str()) {', WIN_REDIRECT_T),
+ ('crates/store-io-win/src/dir.rs', '        let rename = |how| sys::rename_at(file.handle(), how, &self.handle, to.as_str());', '        let turned = open_dir_handle(&self.path)?;\n        let rename = |how| sys::rename_at(file.handle(), how, &turned, to.as_str());', WIN_REDIRECT_T),
+ ('crates/store-io-win/src/dir.rs', '        if replace {\n            flags |=', '        if replace || true {\n            flags |=', WIN_REDIRECT_T),
+ ('crates/store-io-win/src/sys.rs', "        n if n.ends_with(['.', ' ']) || n.bytes()", '        n if n.bytes()', WIN_REDIRECT_T),
+ ('crates/store-io-win/src/sys.rs', '        STATUS_OBJECT_NAME_COLLISION => ERROR_FILE_EXISTS,\n', '', WIN_NTFS_T),
+ ('crates/store-io-win/src/sys.rs', '            STATUS_NO_MORE_FILES | STATUS_NO_SUCH_FILE => return Ok(()),', '            STATUS_NO_MORE_FILES => return Ok(()),', WIN_REDIRECT_T),
  ('crates/store-io-win/src/sys.rs', '    if delete_pending(code, status) {\n        ERROR_DELETE_PENDING', '    if delete_pending(code, status) && false {\n        ERROR_DELETE_PENDING', WIN_LIB),
  ('crates/store-io-win/src/sys.rs', '    } else if file_deleted(code, status) {', '    } else if file_deleted(code, status) && false {', WIN_LIB),
  ('crates/store-io-win/src/sys.rs', '    code == ERROR_ACCESS_DENIED && status == STATUS_FILE_DELETED', '    code != 0 && status == STATUS_FILE_DELETED', WIN_LIB),

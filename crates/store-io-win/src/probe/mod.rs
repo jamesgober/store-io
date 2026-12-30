@@ -93,11 +93,12 @@ pub(crate) fn probe(dir: &WinDir, file: &WinFile) -> RawResult<Evidence> {
     }
 
     // The file's own volume (from its handle, whatever junctions the path
-    // went through), the directory path's only when the handle cannot name
-    // one (a network file).
+    // went through), its path's root only when the handle cannot name one (a
+    // network file): the path the handle has now, never the one the
+    // directory was opened by, which may lead elsewhere since.
     let mount_root = sys::volume_guid_root(file.handle())
         .ok()
-        .or_else(|| sys::volume_mount_root(dir.path()).ok());
+        .or_else(|| sys::volume_mount_root(&sys::final_path(file.handle()).ok()?).ok());
     if let Some(root) = &mount_root {
         match volume::drive_class(sys::drive_type(root)) {
             volume::DriveClass::Network => ev.fs.kind = FsKind::Network,

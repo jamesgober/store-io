@@ -11,9 +11,27 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Windows: a receipt could be wrong when the path of an open folder was
+  redirected.** In 0.3.0 to 0.9.0 a `Directory`, an export to files, the
+  last steps of a store copy and `swap_into` looked each file up by the
+  folder's path, but flushed the folder opened first. When a junction, a
+  `subst` drive or a mount point on that path was pointed elsewhere
+  meanwhile, a change went to the other folder, whose device had not been
+  checked, and its receipt named the class of the first. It said durable
+  for a change that nothing had flushed. Now every file is found, made,
+  renamed and removed through the handle of the folder that was opened, as
+  on Linux and macOS.
+
+### Changed
+
+- Windows: a `Directory` whose path is redirected while it is open goes on
+  in the folder it opened. Open it again to work in the other.
+
 ### Documentation
 
-- **Windows: do not redirect the path of a folder while it is open**
+- **Windows: with 0.3.0 to 0.9.0, do not redirect the path of a folder while it is open**
   (`docs/PLATFORMS.md`, section 3, known limitations). A `Directory`, an
   export to files, the last steps of a store copy and `swap_into` find
   files by the folder's path but flush the folder opened first. If a

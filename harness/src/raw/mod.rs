@@ -17,11 +17,15 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod ring;
 #[cfg(windows)]
 mod win;
 
 #[cfg(target_os = "linux")]
 pub use linux::{RawFile, io_counters};
+#[cfg(target_os = "linux")]
+pub use ring::BatchRing;
 #[cfg(windows)]
 pub use win::{OverlappedFile, RawFile, io_counters};
 

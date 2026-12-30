@@ -9,6 +9,8 @@ pub mod fresh_files;
 pub mod gates;
 pub mod gates_extra;
 pub mod gates_g1;
+#[cfg(any(target_os = "linux", test))]
+pub mod gates_g13a;
 pub mod gates_g13b;
 pub mod gates_g15;
 pub mod gates_g17;

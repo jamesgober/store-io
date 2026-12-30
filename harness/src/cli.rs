@@ -19,6 +19,7 @@ COMMANDS:
     submitter      W6  N in flight from one thread, random 4 KiB, vs fio
     gates          the performance gate table (W1-W5, fio controls, extras;
                    G17 and G18 too with --devices, else NOT RUN)
+    g13a           Linux: G13a in alternated rounds, on the device of --dir
     g13b           Windows: G13b alone (N appends and one barrier beside the
                    raw primitive and fsys, in alternated rounds)
     multi-gates    the gates that need several devices (G17, G18), on --devices
@@ -76,6 +77,8 @@ pub enum Command {
     Submitter,
     /// The performance gates.
     Gates,
+    /// G13a in alternated rounds (Linux).
+    G13a,
     /// G13b alone (Windows).
     G13b,
     /// The gates that need several devices.
@@ -105,6 +108,7 @@ impl Command {
             Self::Sequential => "sequential",
             Self::Submitter => "submitter",
             Self::Gates => "gates",
+            Self::G13a => "g13a",
             Self::G13b => "g13b",
             Self::MultiGates => "multi-gates",
             Self::G19 => "g19",
@@ -125,6 +129,7 @@ impl Command {
             Self::Sequential,
             Self::Submitter,
             Self::Gates,
+            Self::G13a,
             Self::G13b,
             Self::MultiGates,
             Self::G19,
@@ -279,6 +284,9 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if a.command == Command::FreshFiles && !cfg!(windows) {
         return Err("`fresh-files` measures NTFS: Windows only".to_owned());
+    }
+    if a.command == Command::G13a && !cfg!(target_os = "linux") {
+        return Err("`g13a` is a Linux gate".to_owned());
     }
     if a.command == Command::G13b && !cfg!(windows) {
         return Err("`g13b` is a Windows gate".to_owned());

@@ -642,6 +642,11 @@ mod tests {
         assert_eq!(there, ["theirs"], "{all}");
         assert!(made.is_err() && found.is_err(), "{all}");
         assert!(id.is_err() && below.is_err() && removed.is_err(), "{all}");
+        // What a caller is told: `Io` with this code.
+        let refused = Some(sys::win32(
+            windows_sys::Win32::Foundation::ERROR_REPARSE_POINT_ENCOUNTERED,
+        ));
+        assert_eq!((made.err(), found.err()), (refused, refused), "{all}");
         assert!(!listed.is_ok_and(|n| n.contains(&name("theirs"))));
         // Without the attribute that says so, by the check after the open.
         assert!(sys::refuses_after_the_open(dir.handle(), "theirs"));

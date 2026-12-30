@@ -59,6 +59,18 @@ pub(crate) fn drive_class(drive_type: u32) -> DriveClass {
     }
 }
 
+/// The class by the volume's `own` drive type; where it has none, by that of
+/// the path the directory was opened by, which may lead elsewhere since.
+/// That path can only take trust away: a local drive found there is what an
+/// unknown one counts as.
+pub(crate) fn drive_class_or(
+    own: Option<u32>,
+    opened_by: impl FnOnce() -> Option<u32>,
+) -> DriveClass {
+    own.or_else(opened_by)
+        .map_or(DriveClass::Local, drive_class)
+}
+
 /// Whether a volume's file system is one known to check a rename's and a
 /// delete's sharing and access before it changes a name: NTFS or ReFS by
 /// name, its driver answering its own query (`own`), on a local disk
@@ -116,6 +128,22 @@ pub(crate) fn attribute_facts(attrs: u32) -> AttributeFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The path a directory was opened by is asked only where the volume has
+    /// no answer of its own, and never makes the class better.
+    #[test]
+    fn test_the_old_path_only_makes_the_class_worse() {
+        const FIXED: u32 = 3;
+        let class = |own, path| drive_class_or(own, || path);
+        for own in [FIXED, DRIVE_REMOTE, DRIVE_RAMDISK] {
+            for path in [None, Some(FIXED), Some(DRIVE_REMOTE), Some(DRIVE_RAMDISK)] {
+                assert_eq!(class(Some(own), path), drive_class(own), "{own} {path:?}");
+            }
+            assert_eq!(class(None, Some(own)), drive_class(own));
+        }
+        assert_eq!(class(None, Some(FIXED)), class(None, None));
+        assert_eq!(class(None, None), DriveClass::Local);
+    }
 
     #[test]
     fn test_only_a_local_ntfs_or_refs_checks_names_first() {

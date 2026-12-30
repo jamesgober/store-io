@@ -103,16 +103,16 @@ pub(crate) fn probe(dir: &WinDir, file: &WinFile) -> RawResult<Evidence> {
     // share whose upper folders are closed to the user), the path the
     // directory was opened by still tells a share or a RAM disk. It may lead
     // elsewhere by now, so it is asked nothing else.
-    let opened_by = match &mount_root {
-        None => sys::volume_mount_root(dir.opened_by()).ok(),
-        Some(_) => None,
+    let own = mount_root.as_deref().map(sys::drive_type);
+    let opened_by = || {
+        Some(sys::drive_type(
+            &sys::volume_mount_root(dir.opened_by()).ok()?,
+        ))
     };
-    if let Some(root) = mount_root.as_ref().or(opened_by.as_ref()) {
-        match volume::drive_class(sys::drive_type(root)) {
-            volume::DriveClass::Network => ev.fs.kind = FsKind::Network,
-            volume::DriveClass::Ram => ev.device.bus = Bus::Ram,
-            volume::DriveClass::Local => {}
-        }
+    match volume::drive_class_or(own, opened_by) {
+        volume::DriveClass::Network => ev.fs.kind = FsKind::Network,
+        volume::DriveClass::Ram => ev.device.bus = Bus::Ram,
+        volume::DriveClass::Local => {}
     }
 
     ev.device.identity = if ev.fs.kind == FsKind::Network {

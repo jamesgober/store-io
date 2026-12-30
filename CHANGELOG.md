@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-30
+
 ### Fixed
 
 - **Windows: a receipt could be wrong when the path of an open folder was
@@ -48,21 +50,14 @@
 
 ### Documentation
 
-- **Windows: with 0.3.0 to 0.9.0, do not redirect the path of a folder while it is open**
-  (`docs/PLATFORMS.md`, section 3, known limitations). A `Directory`, an
-  export to files, the last steps of a store copy and `swap_into` find
-  files by the folder's path but flush the folder opened first. If a
-  junction, a `subst` drive or a mount point on that path is pointed
-  elsewhere meanwhile, a receipt may not cover what is done next. In
-  0.3.0 to 0.9.0. A store that is already open is not affected, nor are
-  Linux and macOS.
 - **A `PowerSafe` drive whose power-loss backup fails while a store is open
   is not noticed** (`docs/DURABILITY.md`, section 11). The drive's health is
   read when the store is opened. After a failure receipts still say
   `PowerSafe`, and no setting of store-io helps: such a drive need not act
   on a flush. Opened again, the store is refused on Linux, but on Windows it
-  opens as `FlushRequired`. In 0.3.0 to 0.9.0. Watch the drive's health with
-  its own tool; when the backup has failed, stop writing and move the data.
+  opens as `FlushRequired`. This holds from 0.3.0 on, 0.9.1 included. Watch
+  the drive's health with its own tool; when the backup has failed, stop
+  writing and move the data.
 
 ## [0.9.0] - 2026-12-30
 
@@ -3990,7 +3985,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/jamesgober/store-io/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/jamesgober/store-io/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/jamesgober/store-io/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/jamesgober/store-io/compare/v0.7.1...v0.8.0

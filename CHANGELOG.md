@@ -11,8 +11,37 @@
 
 ## [Unreleased]
 
+### Added
+
+- `Store::health()` and `Directory::health()` ask the drive for its health
+  now and say what is known (`HealthReport`): whether its power-loss backup
+  works, when it last said so, why it did not answer, and how far each
+  append region was durable at the last good answer.
+
+### Fixed
+
+- **Windows: a volume on several disks was judged by its first disk alone.**
+  In 0.3.0 to 0.9.1 a store on a spanned, striped or mirrored volume took
+  the write cache, the flush support and the health of the first disk for
+  all of them. With a second disk of another kind it could be classed
+  `PowerSafe` and leave out flushes that disk needed. Now every disk is
+  asked, and the weakest decides; a disk that cannot be asked leaves the
+  volume `Unverified`. Found by reading the code, not seen on a volume.
+
 ### Changed
 
+- **A store stops writing when the drive's power-loss backup fails while it
+  is open.** This is about stores classed `PowerSafe`. Durable writes have
+  the drive's health read again, at most every ten seconds, and do not wait
+  for it; only the first after a minute without a good answer does, for two
+  seconds at most. When the backup has
+  failed, writes fail with an error that names the reason `BackupFailed`,
+  and reads go on; with an attestation, or with refused drives allowed, the
+  store goes on writing, with flushes. When the health cannot be read for a
+  minute, writes are flushed and receipts say `FlushRequired` until it can.
+  A process that opens a store as root on Linux and then gives up
+  `CAP_SYS_ADMIN` gets that. Before, the health was read only at open
+  (`docs/DURABILITY.md`, section 11, says what is still not covered).
 - **A drive whose power-loss backup has failed is refused when a store is
   opened, on every system.** A drive that reports no volatile write cache
   may do nothing on a flush, so a flush does not make up for a failed

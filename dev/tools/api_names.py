@@ -70,6 +70,8 @@ FIXED = {
     "store_io::Error::NotWritten": CTX,
     "store_io::Error::Poisoned": CTX,
     "store_io::Healed::Page": ONE,
+    "store_io::HealthUnread::CannotAsk": ONE,
+    "store_io::HealthUnread::Failed": ONE,
     "store_io::NodePlacement::Failed": HELD,
     "store_io::NodePlacement::Placed": HELD,
     "store_io::ReceiptLabel::Attested": ONE,

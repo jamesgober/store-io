@@ -12,7 +12,8 @@
 //!   after [`RETRY_NS`]; the last good look goes on counting.
 //! - No good look for [`STALE_NS`]: writes are durable as far as anyone
 //!   knows only after a flush, until a look is good again. The write that
-//!   comes first after such a pause waits for the look it starts.
+//!   comes first after such a pause waits for the look it starts, for
+//!   [`WAIT`] at most.
 //!
 //! The clock goes on while the machine sleeps.
 
@@ -35,6 +36,10 @@ pub(crate) const DUE_NS: u64 = 10_000_000_000;
 pub(crate) const STALE_NS: u64 = 60_000_000_000;
 /// The least time between two looks after one that failed.
 pub(crate) const RETRY_NS: u64 = 1_000_000_000;
+/// The longest a write waits for a look. An answer takes far less than this;
+/// a drive that does not give one may take a minute to be given up on by the
+/// system.
+pub(crate) const WAIT: Duration = Duration::from_secs(2);
 
 /// What a receipt made now may rest on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,9 +245,10 @@ impl Watch {
         // do not: they flush.
         if self.stale(now) {
             if let Some(look) = mine {
-                while st.ended < look {
-                    st = self.done.wait(st).unwrap_or_else(PoisonError::into_inner);
-                }
+                (st, _) = self
+                    .done
+                    .wait_timeout_while(st, WAIT, |st| st.ended < look)
+                    .unwrap_or_else(PoisonError::into_inner);
             }
         }
         match st.failed {
@@ -790,6 +796,24 @@ mod tests {
         d.after(8 * 3600 * S);
         d.says(Tri::Yes);
         assert_eq!(d.now(), Standing::Failed(Tri::No));
+    }
+
+    /// The first write after a pause waits no longer than [`WAIT`] for a
+    /// drive that does not answer, and the next ones not at all.
+    #[test]
+    fn test_a_write_gives_up_on_a_silent_drive() {
+        let d = drive();
+        d.after(STALE_NS);
+        let start = std::time::Instant::now();
+        assert_eq!(d.now(), Standing::Stale);
+        assert!(start.elapsed() >= WAIT);
+        d.asked.recv().unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(d.now(), Standing::Stale);
+        assert!(start.elapsed() < WAIT);
+        d.says(Tri::No);
+        d.settled();
+        assert_eq!(d.now(), Standing::Good);
     }
 
     /// A look that fails, or does not say, is no verdict: it is tried again

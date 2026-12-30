@@ -12,6 +12,7 @@ const fn store_io::Error::unverified(missing: store_io::MissingSet, reasons: sto
 const fn store_io::ErrorContext::new(region: core::option::Option<store_io::RegionId>, range: core::option::Option<store_io::ByteRange>) -> Self
 const fn store_io::FillPattern::is_zeros(self: Self) -> bool
 const fn store_io::FirstCause::new(op: core::option::Option<store_io::Op>, raw: core::option::Option<store_io::OsError>) -> Self
+const fn store_io::FirstCause::reported(reason: store_io::Reason) -> Self
 const fn store_io::Generation::from_raw(raw: u64) -> core::option::Option<Self>
 const fn store_io::Generation::get(self: Self) -> u64
 const fn store_io::Generation::next(self: Self) -> core::option::Option<Self>
@@ -65,6 +66,8 @@ enum store_io::DurableOpen  (can grow)
 enum store_io::Error  (can grow)
 enum store_io::FillPattern  (can grow)
 enum store_io::Healed  (can grow)
+enum store_io::HealthState  (can grow)
+enum store_io::HealthUnread  (can grow)
 enum store_io::IoClass  (can grow)
 enum store_io::IoInterface  (can grow)
 enum store_io::LinuxTier  (can grow)
@@ -158,6 +161,7 @@ fn store_io::CopyReport::losses(self: &Self) -> store_io::CopyLosses
 fn store_io::Directory::class(self: &Self) -> core::option::Option<store_io::DurabilityClass>
 fn store_io::Directory::decision(self: &Self) -> core::option::Option<&store_io::ClassDecision>
 fn store_io::Directory::forget(self: &Self, name: &str)
+fn store_io::Directory::health(self: &Self) -> store_io::HealthReport
 fn store_io::Directory::max_object(self: &Self) -> u64
 fn store_io::Directory::open(path: impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, store_io::Error>
 fn store_io::Directory::open_with(path: impl core::convert::AsRef<std::path::Path>, opts: store_io::DirectoryOptions) -> core::result::Result<Self, store_io::Error>
@@ -306,6 +310,7 @@ fn store_io::Store::export(self: &Self, sink: &mut dyn store_io::ExportSink) -> 
 fn store_io::Store::export_with(self: &Self, sink: &mut dyn store_io::ExportSink, opts: store_io::ExportOptions) -> core::result::Result<store_io::ExportReport, alloc::boxed::Box<store_io::ExportError>>
 fn store_io::Store::extent_of(self: &Self, data_size: u64) -> core::option::Option<u64>
 fn store_io::Store::frozen(self: &Self) -> bool
+fn store_io::Store::health(self: &Self) -> store_io::HealthReport
 fn store_io::Store::io_path(self: &Self) -> store_io::IoPath
 fn store_io::Store::observe(self: &Self) -> store_io::observe::Snapshot
 fn store_io::Store::oldest_outstanding(self: &Self) -> core::option::Option<store_io::Outstanding>
@@ -476,6 +481,7 @@ impl Clone for store_io::DirectoryOptions
 impl Clone for store_io::DirectoryReceipt
 impl Clone for store_io::DomainStats
 impl Clone for store_io::DurabilityClass
+impl Clone for store_io::DurableEnd
 impl Clone for store_io::DurableOpen
 impl Clone for store_io::DurableReceipt
 impl Clone for store_io::Each<T>
@@ -494,6 +500,9 @@ impl Clone for store_io::FillPattern
 impl Clone for store_io::FirstCause
 impl Clone for store_io::Generation
 impl Clone for store_io::Healed
+impl Clone for store_io::HealthReport
+impl Clone for store_io::HealthState
+impl Clone for store_io::HealthUnread
 impl Clone for store_io::ImportError
 impl Clone for store_io::ImportOptions
 impl Clone for store_io::ImportReport
@@ -591,11 +600,14 @@ impl Copy for store_io::CertId
 impl Copy for store_io::CopySide
 impl Copy for store_io::CorruptionKind
 impl Copy for store_io::DurabilityClass
+impl Copy for store_io::DurableEnd
 impl Copy for store_io::DurableOpen
 impl Copy for store_io::DurableReceipt
 impl Copy for store_io::FillPattern
 impl Copy for store_io::Generation
 impl Copy for store_io::Healed
+impl Copy for store_io::HealthState
+impl Copy for store_io::HealthUnread
 impl Copy for store_io::IoClass
 impl Copy for store_io::IoInterface
 impl Copy for store_io::LinuxTier
@@ -660,6 +672,7 @@ impl Debug for store_io::DirectoryOptions
 impl Debug for store_io::DirectoryReceipt
 impl Debug for store_io::DomainStats
 impl Debug for store_io::DurabilityClass
+impl Debug for store_io::DurableEnd
 impl Debug for store_io::DurableOpen
 impl Debug for store_io::DurableReceipt
 impl Debug for store_io::Each<T>
@@ -681,6 +694,9 @@ impl Debug for store_io::FillPattern
 impl Debug for store_io::FirstCause
 impl Debug for store_io::Generation
 impl Debug for store_io::Healed
+impl Debug for store_io::HealthReport
+impl Debug for store_io::HealthState
+impl Debug for store_io::HealthUnread
 impl Debug for store_io::ImportError
 impl Debug for store_io::ImportOptions
 impl Debug for store_io::ImportReport
@@ -897,6 +913,7 @@ impl Eq for store_io::DirectoryOptions
 impl Eq for store_io::DirectoryReceipt
 impl Eq for store_io::DomainStats
 impl Eq for store_io::DurabilityClass
+impl Eq for store_io::DurableEnd
 impl Eq for store_io::DurableOpen
 impl Eq for store_io::DurableReceipt
 impl Eq for store_io::Each<T>
@@ -910,6 +927,9 @@ impl Eq for store_io::FillPattern
 impl Eq for store_io::FirstCause
 impl Eq for store_io::Generation
 impl Eq for store_io::Healed
+impl Eq for store_io::HealthReport
+impl Eq for store_io::HealthState
+impl Eq for store_io::HealthUnread
 impl Eq for store_io::IoClass
 impl Eq for store_io::IoInterface
 impl Eq for store_io::IoPath
@@ -1058,6 +1078,7 @@ impl PartialEq for store_io::DirectoryOptions
 impl PartialEq for store_io::DirectoryReceipt
 impl PartialEq for store_io::DomainStats
 impl PartialEq for store_io::DurabilityClass
+impl PartialEq for store_io::DurableEnd
 impl PartialEq for store_io::DurableOpen
 impl PartialEq for store_io::DurableReceipt
 impl PartialEq for store_io::Each<T>
@@ -1071,6 +1092,9 @@ impl PartialEq for store_io::FillPattern
 impl PartialEq for store_io::FirstCause
 impl PartialEq for store_io::Generation
 impl PartialEq for store_io::Healed
+impl PartialEq for store_io::HealthReport
+impl PartialEq for store_io::HealthState
+impl PartialEq for store_io::HealthUnread
 impl PartialEq for store_io::IoClass
 impl PartialEq for store_io::IoInterface
 impl PartialEq for store_io::IoPath
@@ -1180,6 +1204,7 @@ impl Send for store_io::DirectoryOptions
 impl Send for store_io::DirectoryReceipt
 impl Send for store_io::DomainStats
 impl Send for store_io::DurabilityClass
+impl Send for store_io::DurableEnd
 impl Send for store_io::DurableOpen
 impl Send for store_io::DurableReceipt
 impl Send for store_io::Each<T> where T: core::marker::Send
@@ -1199,6 +1224,9 @@ impl Send for store_io::FillPattern
 impl Send for store_io::FirstCause
 impl Send for store_io::Generation
 impl Send for store_io::Healed
+impl Send for store_io::HealthReport
+impl Send for store_io::HealthState
+impl Send for store_io::HealthUnread
 impl Send for store_io::ImportError
 impl Send for store_io::ImportOptions
 impl Send for store_io::ImportReport
@@ -1330,6 +1358,7 @@ impl Sync for store_io::DirectoryOptions
 impl Sync for store_io::DirectoryReceipt
 impl Sync for store_io::DomainStats
 impl Sync for store_io::DurabilityClass
+impl Sync for store_io::DurableEnd
 impl Sync for store_io::DurableOpen
 impl Sync for store_io::DurableReceipt
 impl Sync for store_io::Each<T> where T: core::marker::Sync
@@ -1349,6 +1378,9 @@ impl Sync for store_io::FillPattern
 impl Sync for store_io::FirstCause
 impl Sync for store_io::Generation
 impl Sync for store_io::Healed
+impl Sync for store_io::HealthReport
+impl Sync for store_io::HealthState
+impl Sync for store_io::HealthUnread
 impl Sync for store_io::ImportError
 impl Sync for store_io::ImportOptions
 impl Sync for store_io::ImportReport
@@ -1480,6 +1512,7 @@ impl Unpin for store_io::DirectoryOptions
 impl Unpin for store_io::DirectoryReceipt
 impl Unpin for store_io::DomainStats
 impl Unpin for store_io::DurabilityClass
+impl Unpin for store_io::DurableEnd
 impl Unpin for store_io::DurableOpen
 impl Unpin for store_io::DurableReceipt
 impl Unpin for store_io::Each<T> where T: core::marker::Unpin
@@ -1501,6 +1534,9 @@ impl Unpin for store_io::FillPattern
 impl Unpin for store_io::FirstCause
 impl Unpin for store_io::Generation
 impl Unpin for store_io::Healed
+impl Unpin for store_io::HealthReport
+impl Unpin for store_io::HealthState
+impl Unpin for store_io::HealthUnread
 impl Unpin for store_io::ImportError
 impl Unpin for store_io::ImportOptions
 impl Unpin for store_io::ImportReport
@@ -1709,6 +1745,8 @@ store_io::DurabilityClass::FlushRequired
 store_io::DurabilityClass::PowerSafe
 store_io::DurabilityClass::Unsafe
 store_io::DurabilityClass::Unverified
+store_io::DurableEnd.end: u64
+store_io::DurableEnd.region: store_io::RegionId
 store_io::DurableOpen::Allowed
 store_io::DurableOpen::Overridden
 store_io::DurableOpen::RefusedUnsafe
@@ -1761,8 +1799,21 @@ store_io::FillPattern::KeyedV1
 store_io::FillPattern::Zeros
 store_io::FirstCause.op: core::option::Option<store_io::Op>
 store_io::FirstCause.raw: core::option::Option<store_io::OsError>
+store_io::FirstCause.reason: core::option::Option<store_io::Reason>
 store_io::Healed::Page(u32)
 store_io::Healed::VolumeRecord
+store_io::HealthReport.durable: alloc::vec::Vec<store_io::DurableEnd>
+store_io::HealthReport.last_good: core::option::Option<core::time::Duration>
+store_io::HealthReport.state: store_io::HealthState
+store_io::HealthReport.unread: core::option::Option<store_io::HealthUnread>
+store_io::HealthState::BackupFailed
+store_io::HealthState::Good
+store_io::HealthState::NotNeeded
+store_io::HealthState::Unknown
+store_io::HealthUnread::CannotAsk(core::option::Option<store_io::OsError>)
+store_io::HealthUnread::Failed(store_io::OsError)
+store_io::HealthUnread::NoThread
+store_io::HealthUnread::NotSaid
 store_io::ImportError.error: store_io::Error
 store_io::ImportError.report: store_io::ImportReport
 store_io::ImportError.source: core::option::Option<store_io::SinkError>
@@ -2249,6 +2300,7 @@ struct store_io::Directory
 struct store_io::DirectoryOptions  (can grow)
 struct store_io::DirectoryReceipt  (can grow)
 struct store_io::DomainStats  (can grow)
+struct store_io::DurableEnd  (can grow)
 struct store_io::DurableReceipt
 struct store_io::Each<T>
 struct store_io::EachIntoIter<T>
@@ -2266,6 +2318,7 @@ struct store_io::FileSource<P: store_io_platform::Platform>
 struct store_io::FileSourceOptions  (can grow)
 struct store_io::FirstCause  (can grow)
 struct store_io::Generation
+struct store_io::HealthReport  (can grow)
 struct store_io::ImportError  (can grow)
 struct store_io::ImportOptions  (can grow)
 struct store_io::ImportReport  (can grow)

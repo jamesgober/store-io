@@ -276,13 +276,31 @@ A receipt **does not** prove:
 - **More than the class.** `FlushRequired` relies on the device honouring flushes; `PowerSafe` relies on the device's power-loss protection as reported by its own evidence, or as shown by a power-cut certificate on store-io's list (none yet). An `Overridden` receipt proves only that the most conservative primitive was issued.
 - **That the bytes are correct.** In append regions, page regions and the files of a `Directory`, store-io does not frame or checksum caller data: an old or foreign page there is returned as it is (slots and shadow regions are checked, each in its way: [the guide, section 3](./GUIDE.md#3-append-regions-and-page-regions)). Your records need their own length and checksum, and the region generation if you recycle.
 - **That NTFS finds it after every power cut, on a drive with a volatile write cache.** In rebuilt states where such a cache kept a later write and lost an earlier one, acknowledged bytes, whole files, a `replace` and a `swap_into` were undone, though every flush had returned ([platforms](./PLATFORMS.md#3-windows), limitations: what was seen and what to do). The same goes for every `Ok`, `Directory`'s and `swap_into`'s included.
-- **That a drive's power-loss backup still works.** store-io reads a drive's health when it opens a store, not after. If the backup (the capacitors) of a `PowerSafe` drive fails while the store is open, the store goes on leaving out flushes and its receipts still say `PowerSafe`, though a power cut may now lose what they cover. This holds from 0.3.0 on, 0.9.1 included. Forcing data syncs is no way round it: for a drive that reports no volatile cache the NVMe standard gives a flush "no effect" (base specification 2.0d, section 7.1), and Linux sends it none. Opening the store again helps only in part: 0.9.1 refuses it on Linux, but on Windows opens it as `FlushRequired`, with `BackupFailed` among the reasons, and relies on those flushes. So watch the drive with its own tool (NVMe health log, critical warning bit 4). When it reports a failed backup, stop writing and move the data to another drive. Only a store whose report says `power-safe` is affected. This follows from the code and the standard; it has not been seen on a drive.
+- **That a drive's power-loss backup works at this moment.** A `PowerSafe` receipt says that the drive's health log, asked at most a minute before, showed the backup (the capacitors) working. What a store does when that changes, and what it cannot do, is below, under "While a `PowerSafe` store is open". Before 0.9.2 the health was read only when the store was opened, and receipts went on saying `PowerSafe` after a failure.
 - **That the bytes stay readable.** Later media errors are reported by reads and scans (`Corruption(MediaError)`, `ScanItem::Unreadable`), never hidden.
 - **Anything about writes it does not cover.** A write that completed but was not yet covered by a receipt may be lost, or, if it overwrote a page in place, found torn after a crash. Writes of other regions, other generations and other opens are outside its scope, even when the same flush happened to make them durable.
 - **That the write was untorn.** `untorn()` is `false` on every receipt today (section 12).
 - **That the region still exists.** After a recycle or a release, an old receipt still describes what was made durable then, but the region's later state is the caller's to track.
 
 Source: [`crates/store-io-engine/src/receipt.rs`](../crates/store-io-engine/src/receipt.rs), [`crates/store-io-core/src/class.rs`](../crates/store-io-core/src/class.rs), [`crates/store-io-engine/src/io.rs`](../crates/store-io-engine/src/io.rs) (`receipt`)
+
+### While a `PowerSafe` store is open
+
+A store classed `PowerSafe` leaves out flushes because the drive says that it keeps its cache through a power cut. Its health log says whether that still holds, so the store asks for it again while it is open. The same goes for a `Directory`. No other class rests on the drive's health, and nothing is asked for it.
+
+- **When.** A durable write, a barrier or a commit that finds the last answer ten seconds old has the drive asked again, on a thread of its own, and does not wait for it. A store that writes nothing asks nothing. `Store::health()` asks at once and waits.
+- **The backup works:** nothing changes.
+- **No good answer for a minute** (the drive cannot be asked, it fails, or it does not answer): writes are flushed and receipts say `FlushRequired`, until an answer is good again. The first durable write after a pause of a minute or more waits for an answer, two seconds at most. The machine's sleep counts.
+- **The backup has failed:** the store takes no more writes. The first call that meets it, and every later write and barrier, fails with an error whose cause names the reason `BackupFailed`; reads go on. A store opened with an attestation or with refused drives allowed goes on writing, with flushes and with receipts that say so.
+
+What this does not give:
+
+- **The time between two answers.** If the backup fails just after a good answer, receipts may say `PowerSafe` for up to a minute more, and a power cut then may lose what they cover. `HealthReport::durable` says how far each append region was durable when the last good answer was asked for: after a failure, copy what was acknowledged past that to another drive first.
+- **A flush that means something.** For a drive that reports no volatile cache the NVMe standard gives a flush "no effect" (base specification 2.0d, section 7.1), and Linux sends it none. So `FlushRequired` on such a drive, while its health cannot be read, says that the flushes were asked for, and no more than that if its backup has failed meanwhile. This is why a failed backup stops a store and does not merely turn flushes on.
+- **A right you gave up.** Linux checks the right to read the health log (`CAP_SYS_ADMIN`) at every request, not when the drive's device node is opened. A process that opens its store as root and then drops that right has a `FlushRequired` store a minute later, and `Store::health()` says why.
+- **Proof on a failed drive.** This follows the standard and is tested on the simulator; it has not been seen on a drive whose backup failed.
+
+Source: [`crates/store-io-engine/src/health.rs`](../crates/store-io-engine/src/health.rs)
 
 ### Shadow regions
 

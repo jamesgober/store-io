@@ -36,6 +36,14 @@
 //! otherwise). `FlushData` is synchronous and runs inside `submit`; its
 //! completion is queued on an internal ready list.
 //!
+//! ## A file gone from its directory
+//!
+//! The queue opens a file anew at its first use there (`ReOpenFile`). NTFS
+//! allows that for a file deleted or replaced meanwhile; ReFS and exFAT
+//! refuse it, though the file's own handle still reads. A read then goes
+//! through that handle, waited for inside `submit`. (A write does not: the
+//! file it would go to is nobody's.)
+//!
 //! ## Lifetime
 //!
 //! Buffers are never touched or released while the kernel owns them.
@@ -156,6 +164,9 @@ pub struct WinQueue {
     files: Vec<Option<FileEntry>>,
     kernel_pending: usize,
     draining: bool,
+    /// What the next opens of a file fail with.
+    #[cfg(test)]
+    refuses: Option<u32>,
 }
 
 impl WinQueue {
@@ -187,6 +198,8 @@ impl WinQueue {
             files: Vec::with_capacity(FILES_PER_QUEUE),
             kernel_pending: 0,
             draining: false,
+            #[cfg(test)]
+            refuses: None,
         })
     }
 
@@ -234,6 +247,10 @@ impl WinQueue {
         } else {
             GENERIC_READ
         };
+        #[cfg(test)]
+        if let Some(code) = self.refuses {
+            return Err(sys::win32(code));
+        }
         let handle = sys::reopen(
             file.handle(),
             access,
@@ -389,6 +406,25 @@ impl WinQueue {
         added
     }
 
+    /// A read of a file this queue cannot open for itself, because it is
+    /// gone from its directory: through the file's own handle, complete when
+    /// this returns.
+    fn read_gone(
+        &mut self,
+        file: &WinFile,
+        offset: u64,
+        buf: IoBuf,
+        tag: u64,
+    ) -> Result<(), Rejected> {
+        let idx = self.take_slot(tag, Kind::Read, Some(buf), usize::MAX, offset)?;
+        let result = match self.slots[idx].buf.as_mut() {
+            Some(b) => sys::read_waited(file.handle(), b.as_mut_slice(), offset),
+            None => Err(sys::win32(ERROR_INVALID_PARAMETER)),
+        };
+        self.finish(idx, result);
+        Ok(())
+    }
+
     fn reject(buf: Option<IoBuf>, code: u32) -> Rejected {
         Rejected {
             buf,
@@ -468,6 +504,9 @@ impl Queue for WinQueue {
                 };
                 let entry = match self.entry_for(file) {
                     Ok(e) => e,
+                    Err(raw) if store_io_core::errno::is_not_found(raw) => {
+                        return self.read_gone(file, offset, buf, tag);
+                    }
                     Err(raw) => {
                         return Err(Rejected {
                             buf: Some(buf),
@@ -612,6 +651,69 @@ mod tests {
         assert_eq!(q.wait(1, &mut out).unwrap(), 0);
         t.join().unwrap();
         q.kernel_pending = 0;
+    }
+
+    /// A file the queue may not open again because it is gone from its
+    /// directory is read through its own handle, to its end and past it; a
+    /// write to it, or a refusal for another reason, fails as it did.
+    #[test]
+    fn test_a_file_gone_from_its_directory_is_still_read() {
+        use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SHARING_VIOLATION};
+        let base = std::env::temp_dir().join(format!("sio-win-gone-{}", std::process::id()));
+        let _gone = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let bytes: Vec<u8> = (0..3 * 4096usize).map(|i| (i / 4096) as u8 + 1).collect();
+        std::fs::write(base.join("f"), &bytes).unwrap();
+        let dir = crate::dir::WinDir::open(&base, false).unwrap();
+        let name = store_io_platform::FileName::new("f").unwrap();
+        let file = dir
+            .open_file(&name, store_io_platform::FileMode::ReadWrite)
+            .unwrap();
+        let mut q = WinQueue::new(QueueConfig::default().with_depth(2)).unwrap();
+        let mut known = WinQueue::new(QueueConfig::default()).unwrap();
+        let pool =
+            store_io_buf::BufPool::new(&store_io_buf::PoolConfig::uniform(4096, 4096, 1 << 16, 8))
+                .unwrap();
+        q.refuses = Some(ERROR_FILE_NOT_FOUND);
+        std::fs::remove_file(base.join("f")).unwrap();
+        let mut out = CompletionBuf::with_capacity(4);
+        let mut read = |q: &mut WinQueue, offset: u64| {
+            let buf = pool.take(2 * 4096).unwrap();
+            let file = &file;
+            q.submit(IoOp::Read { file, offset, buf }, offset).unwrap();
+            assert_eq!(q.wait(1, &mut out).unwrap(), 1);
+            let c = out.drain().next().unwrap();
+            assert_eq!(c.tag, offset);
+            (c.result, c.buf.unwrap())
+        };
+        // As through a handle of a queue's own: what is there, less at the
+        // end, and the same past it.
+        for at in [0, 4096, 2 * 4096, 3 * 4096, 5 * 4096] {
+            let (own, a) = read(&mut q, at);
+            let (via, b) = read(&mut known, at);
+            assert_eq!(own, via, "at {at}");
+            if let Ok(n) = own {
+                let from = at as usize;
+                assert_eq!(a.as_slice()[..n], bytes[from..from + n]);
+                assert_eq!(b.as_slice()[..n], bytes[from..from + n]);
+            }
+        }
+        assert_eq!((q.in_flight(), q.open_files()), (0, 0));
+        let buf = pool.take(4096).unwrap();
+        let write = IoOp::Write {
+            file: &file,
+            offset: 0,
+            buf,
+            dsync: false,
+        };
+        let e = q.submit(write, 1).unwrap_err();
+        assert_eq!(e.raw, Some(sys::win32(ERROR_FILE_NOT_FOUND)));
+        q.refuses = Some(ERROR_SHARING_VIOLATION);
+        let (file, offset) = (&file, 0);
+        let buf = pool.take(4096).unwrap();
+        let e = q.submit(IoOp::Read { file, offset, buf }, 1).unwrap_err();
+        assert_eq!(e.raw, Some(sys::win32(ERROR_SHARING_VIOLATION)));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// A file loses a queue's handle when the queue drops, or needs the

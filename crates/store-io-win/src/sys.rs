@@ -1624,6 +1624,34 @@ pub unsafe fn read_file(h: &Handle, buf: *mut u8, len: u32, ov: &Overlapped) -> 
     issued(h, ok, ov.as_ptr())
 }
 
+/// Reads at `offset` through an overlapped handle that has no completion
+/// port, and waits (untimed) for the end.
+///
+/// # Errors
+///
+/// The Win32 error, `ERROR_HANDLE_EOF` at or past the end of the file.
+pub fn read_waited(h: &Handle, buf: &mut [u8], offset: u64) -> RawResult<usize> {
+    let len = u32::try_from(buf.len()).map_err(|_| win32(ERROR_INVALID_PARAMETER))?;
+    let ev = event()?;
+    let mut ov = OVERLAPPED {
+        hEvent: ev.raw(),
+        ..OVERLAPPED::default()
+    };
+    ov.Anonymous.Anonymous.Offset = offset as u32;
+    ov.Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
+    // SAFETY: `buf` is writable for `len` bytes and exclusively borrowed;
+    // it, `ov` and the event outlive the operation, whose end is waited for
+    // below; a null byte count is required for overlapped calls.
+    let ok = unsafe { ReadFile(h.raw(), buf.as_mut_ptr(), len, ptr::null_mut(), &mut ov) };
+    if ok == FALSE {
+        let e = last_error();
+        if e.code != ERROR_IO_PENDING as i32 {
+            return Err(e);
+        }
+    }
+    wait_overlapped(h, &mut ov).map(|n| n as usize)
+}
+
 /// The result of a completed overlapped operation (no wait): bytes or the
 /// Win32 error mapped from its NTSTATUS.
 ///

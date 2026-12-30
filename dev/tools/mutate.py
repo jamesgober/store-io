@@ -336,6 +336,7 @@ IO_SRC = "crates/store-io-engine/src/io.rs"
 SUB_SRC = "crates/store-io-engine/src/submitter/mod.rs"
 HEALTH_T = ["-p", "store-io-engine", "--lib", "--test", "health"]
 LOOK_T = ["-p", "store-io-platform", "--lib"]
+WIN_QUEUE_T = ["-p", "store-io-win", "--lib", "queue::"]
 WIN_HEALTH_T = ["-p", "store-io-win", "--lib", "probe::health"]
 MULTI_T = ["-p", "store-io-engine", "--test", "multi"]
 MULTI_CRASH = ["-p", "store-io-engine", "--test", "multi_crash"]
@@ -3699,6 +3700,10 @@ M += [
     ('crates/store-io-sim/src/health.rs', '                .is_some_and(|n| self.writes() >= n)', '                .is_some_and(|n| self.writes() > n)', HEALTH_T),
     ('crates/store-io-sim/src/health.rs', '        self.backup_gone(d) && !self.health[d].reports_cache\n', '        let _ = d;\n        false\n', HEALTH_T),
     ('crates/store-io-sim/src/health.rs', 'w.clock_ns().saturating_add(w.asleep_ns)', 'w.clock_ns()', HEALTH_T),
+    # A read of a file gone from its directory, where the queue may not open it again.
+    ('crates/store-io-win/src/queue.rs', '                    Err(raw) if store_io_core::errno::is_not_found(raw) => {\n                        return self.read_gone', '                    Err(raw) if raw.code != 0 => {\n                        return self.read_gone', WIN_QUEUE_T),
+    ('crates/store-io-win/src/queue.rs', '                    Err(raw) if store_io_core::errno::is_not_found(raw) => {\n                        return self.read_gone', '                    Err(raw) if raw.code == 0 => {\n                        return self.read_gone', WIN_QUEUE_T),
+    ('crates/store-io-win/src/sys.rs', '            ptr::null_mut(),\n            &mut ov,\n        )\n    };\n    if ok == FALSE {\n        let e = last_error();\n        if e.code != ERROR_IO_PENDING as i32 {\n            return Err(e);', '            ptr::null_mut(),\n            &mut ov,\n        )\n    };\n    if ok == FALSE {\n        let e = last_error();\n        if e.code != ERROR_IO_PENDING as i32 {\n            return Ok(0);', WIN_QUEUE_T),
 ]
 
 def kill_stuck_tests():

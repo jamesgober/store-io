@@ -142,12 +142,6 @@ const REPLACES_OPEN_OR_RELEASES: [(&str, &str); 3] = [
     ),
 ];
 
-/// The one that first reads a file after it was replaced.
-const READS_REPLACED: [(&str, &str); 1] = [(
-    "a rename across directories replaces the name and keeps the replaced file's readers",
-    "read at 0 refused: Some(OsError { code: 2, source: Win32 })",
-)];
-
 fn conforms(platform: &NativePlatform, label: &str) {
     conforms_as(platform, label, store_io_platform::Owner::Shared);
 }
@@ -182,13 +176,11 @@ fn conforms_with(
         .run();
     let _cleanup = std::fs::remove_dir_all(&root);
     // What the file system named by `STORE_IO_TEST_FS` cannot do, with the
-    // failure it must have, no other and none missing; the last
-    // is a file whose reading begins after it was replaced (dev/TODO.md).
+    // failure it must have, no other and none missing.
     let fs = test_fs();
     let known: &[(&str, &str)] = match fs.as_str() {
         "refs-2022" => &REPLACES_OPEN,
         "exfat" => &REPLACES_OPEN_OR_RELEASES,
-        "refs-2025" => &READS_REPLACED,
         _ => &[],
     };
     let failed: Vec<_> = report

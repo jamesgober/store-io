@@ -27,6 +27,10 @@
   `PowerSafe` and leave out flushes that disk needed. Now every disk is
   asked, and the weakest decides; a disk that cannot be asked leaves the
   volume `Unverified`. Found by reading the code, not seen on a volume.
+- Windows, ReFS and exFAT: a read that met a `remove` or `replace` of the
+  same file, or began after it on a file opened before, could fail with `Io`
+  and Windows error 2. It now gives the bytes of the file it opened, as on
+  NTFS. The same goes for a reader of a store that `swap_into` replaced.
 
 ### Changed
 

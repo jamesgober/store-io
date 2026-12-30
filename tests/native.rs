@@ -1122,9 +1122,6 @@ fn cached_read_racing(tag: &str, remove: bool) {
     let d = std::sync::Arc::new(
         Directory::open_with(t.path(), dir_opts(&opts).with_create(true)).unwrap(),
     );
-    // Known on ReFS and exFAT, dev/TODO.md: `Io` where the file is gone.
-    let gone =
-        |e: &Error| !test_fs().is_empty() && matches!(e, Error::Io { raw, .. } if raw.code == 2);
     let len = 12 << 20;
     for round in 0..8u8 {
         let (old, new) = (vec![2 * round + 1; len], vec![2 * round + 2; len]);
@@ -1153,7 +1150,6 @@ fn cached_read_racing(tag: &str, remove: bool) {
                 b.len()
             ),
             Err(Error::NotFound { .. }) => assert!(remove, "round {round}"),
-            Err(e) if gone(&e) => {}
             Err(e) => panic!("round {round}: {e:?}"),
         }
         match d.read("m") {

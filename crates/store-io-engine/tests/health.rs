@@ -336,11 +336,10 @@ fn test_a_failed_backup_stops_every_way() {
         // The way that meets it first: its write is made, and not durable.
         let (name, first) = way(&s, i, 9);
         match first {
-            // A slot's or a root's new version may be what the next open
-            // finds: never told as refused.
+            // (A shadow commit's pages meet it first: its root is not
+            // written.)
             Err(Error::Poisoned { first }) => {
                 assert_eq!(first.reason, Some(Reason::BackupFailed), "{name}");
-                assert!(!matches!(name, "slot" | "shadow"), "{name}");
             }
             Err(Error::DurabilityUnknown { .. }) => {
                 assert!(matches!(name, "slot" | "shadow"), "{name}");
@@ -368,6 +367,32 @@ fn test_a_failed_backup_stops_every_way() {
         assert_eq!(h.state, HealthState::BackupFailed);
         let text = s.append_region("log").unwrap().append(&[3; B]).unwrap_err();
         assert!(text.to_string().contains("backup has failed"), "{text}");
+    }
+}
+
+/// A slot's new version or a root that is written when the failure is met
+/// may be what the next open finds: told as unknown, never as refused.
+#[test]
+fn test_a_commit_written_when_the_failure_is_met_is_in_doubt() {
+    for root in [false, true] {
+        let p = sim();
+        let s = full(&p, Trust::default());
+        fail_backup(&p);
+        // A minute goes by while the block is on its way.
+        let world = p.clone();
+        p.with_world(|w| {
+            w.set_submit_probe(Some(Arc::new(move || pass(&world, STALE))));
+        });
+        let r = if root {
+            // No page to write: the root's write is the first.
+            let txn = s.shadow_region("tree").unwrap().begin().unwrap();
+            txn.commit(b"root").map(|c| c.receipt)
+        } else {
+            s.slot("slot").unwrap().commit(b"new")
+        };
+        p.with_world(|w| w.set_submit_probe(None));
+        assert!(matches!(r, Err(Error::DurabilityUnknown { .. })), "{r:?}");
+        stopped(s.append_region("log").unwrap().append(&[2; B]));
     }
 }
 

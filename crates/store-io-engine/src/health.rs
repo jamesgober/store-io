@@ -417,28 +417,12 @@ impl Health {
             // No clock that counts sleep: how old a look is, nobody knows.
             None => Watch::new(Arc::new(|| u64::MAX - 1), 0, Err(None)),
         };
-        let with = |backup, cache: Option<Tri>| {
-            let mut ev = ev.clone();
-            ev.device.backup_failed = backup;
-            ev.device.cache_present = cache.unwrap_or(ev.device.cache_present);
-            let d = decide(&ev, trust);
-            d.durable_open.proceeds().then(|| Policy {
-                // The writes go out as they did.
-                dsync: good.dsync,
-                ..policy_of(&d)
-            })
-        };
+        let (stale, failed) = without_a_good_look(ev, trust, good);
         Self {
             watch,
             good,
-            // Not knowing refuses nothing (DUR-04): what an open would
-            // refuse goes on with flushes, under the label it has.
-            stale: with(Tri::Unknown, None).unwrap_or(Policy {
-                class: DurabilityClass::FlushRequired,
-                flush: true,
-                ..good
-            }),
-            failed: [Tri::Yes, Tri::No, Tri::Unknown].map(|c| with(Tri::Yes, Some(c))),
+            stale,
+            failed,
         }
     }
 
@@ -468,6 +452,37 @@ impl Health {
         let standing = self.watch.look(durable);
         self.watch.report(standing)
     }
+}
+
+/// What writes rest on where `ev`, classed `PowerSafe` by `good`, says
+/// nothing of the backup any more, and where it says that it failed (by the
+/// cache, as [`Health::failed`]).
+fn without_a_good_look(
+    ev: &Evidence,
+    trust: &Trust,
+    good: Policy,
+) -> (Policy, [Option<Policy>; 3]) {
+    let with = |backup, cache: Option<Tri>| {
+        let mut ev = ev.clone();
+        ev.device.backup_failed = backup;
+        ev.device.cache_present = cache.unwrap_or(ev.device.cache_present);
+        let d = decide(&ev, trust);
+        d.durable_open.proceeds().then(|| Policy {
+            // The writes go out as they did.
+            dsync: good.dsync,
+            ..policy_of(&d)
+        })
+    };
+    // Not knowing refuses nothing (DUR-04): what an open would refuse goes
+    // on with flushes, under the label it has. (No `PowerSafe` evidence is
+    // refused so today; the tests go through all of it.)
+    let stale = with(Tri::Unknown, None).unwrap_or(Policy {
+        class: DurabilityClass::FlushRequired,
+        flush: true,
+        ..good
+    });
+    let failed = [Tri::Yes, Tri::No, Tri::Unknown].map(|c| with(Tri::Yes, Some(c)));
+    (stale, failed)
 }
 
 /// The platform's `sleep_clock` now, read before a probe (0 without one).
@@ -853,6 +868,71 @@ mod tests {
         assert_eq!(d.good_ago(), 0);
         d.says(Tri::Yes);
         assert_eq!(d.look(), Standing::Failed(Tri::No));
+    }
+
+    /// Whatever made a store `PowerSafe`, on every system and with every
+    /// trust: without a word of its health it flushes and says no more than
+    /// `FlushRequired`, and with a failed backup it flushes or stops.
+    #[test]
+    fn test_nothing_but_a_good_look_is_power_safe() {
+        use store_io_core::class::CertId;
+        use store_io_core::evidence::{Bus, FsKind, OsCacheMode, PlatformKind};
+        let trusts = [
+            Trust::default(),
+            Trust::default().with_override_refusal(true),
+            Trust::default().with_attestation(CertId(7)),
+        ];
+        let modes = [
+            OsCacheMode::WriteBack,
+            OsCacheMode::WriteThrough,
+            OsCacheMode::Unknown,
+        ];
+        let tri = [Tri::Yes, Tri::No, Tri::Unknown];
+        let mut found = 0;
+        for platform in [
+            PlatformKind::Linux,
+            PlatformKind::Windows,
+            PlatformKind::Sim,
+        ] {
+            for kind in [FsKind::Ext4, FsKind::Xfs, FsKind::Ntfs] {
+                for (mode, bus) in modes
+                    .iter()
+                    .flat_map(|m| [Bus::Nvme, Bus::Unknown, Bus::Sata].map(|b| (*m, b)))
+                {
+                    for (present, enabled, flush) in tri
+                        .iter()
+                        .flat_map(|p| tri.map(|e| (*p, e)))
+                        .flat_map(|(p, e)| tri.map(|f| (p, e, f)))
+                    {
+                        for trust in &trusts {
+                            let mut ev = Evidence::unknown(platform);
+                            ev.fs.kind = kind;
+                            ev.fs.direct_io = Tri::Yes;
+                            ev.fs.cow = Tri::No;
+                            ev.device.bus = bus;
+                            ev.device.os_cache_mode = mode;
+                            ev.device.cache_present = present;
+                            ev.device.cache_enabled = enabled;
+                            ev.device.os_flush_supported = flush;
+                            ev.device.backup_failed = Tri::No;
+                            let d = decide(&ev, trust);
+                            if d.class != DurabilityClass::PowerSafe {
+                                continue;
+                            }
+                            found += 1;
+                            let (stale, failed) = without_a_good_look(&ev, trust, policy_of(&d));
+                            assert!(stale.flush, "{ev:?}");
+                            assert!(stale.class != DurabilityClass::PowerSafe, "{ev:?}");
+                            for f in failed.into_iter().flatten() {
+                                assert!(f.flush, "{ev:?}");
+                                assert!(f.class != DurabilityClass::PowerSafe, "{ev:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found > 0, "no store is power-safe");
     }
 
     #[test]

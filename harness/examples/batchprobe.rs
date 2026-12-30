@@ -3,7 +3,14 @@
 //! READY and waits for a line; commits `commits` times; prints DONE with its
 //! times and waits for a line, so that a tracer sees only the commits.
 //!
-//! Usage: `batchprobe <dir> <store|fsys|raw> <n> <commits> [queue depth]`
+//! `ring` makes the writes store-io makes, on a ring of this program's own:
+//! direct, 64 in flight unless told otherwise, one `fdatasync` once all have
+//! completed. Its shapes differ in one thing each from `each`, which is how
+//! store-io does it: every write its own `io_uring_enter`, `NOWAIT`, a
+//! refused write made again alone.
+//!
+//! Usage: `batchprobe <dir> <store|fsys|raw|ring> <n> <commits> [depth]
+//! [each|group|group-block|group-defer]`
 
 #![allow(
     clippy::unwrap_used,
@@ -80,10 +87,21 @@ mod probe {
         let (n, count): (usize, usize) = (a[3].parse().unwrap(), a[4].parse().unwrap());
         let file = dir.join("probe.dat");
         if a[2] != "store" {
-            let f = std::fs::File::create(&file).unwrap();
-            let chunk = vec![1u8; 1 << 20];
+            // Direct, as the harness lays its files: a page left in the cache
+            // would refuse a direct NOWAIT write.
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .custom_flags(libc::O_DIRECT)
+                .open(&file)
+                .unwrap();
+            let chunk = vec![Page([1u8; PAGE]); 256];
             for i in 0..SPAN >> 20 {
-                f.write_all_at(&chunk, i << 20).unwrap();
+                // SAFETY: 256 pages are 1 MiB of plain bytes.
+                let bytes =
+                    unsafe { std::slice::from_raw_parts(chunk.as_ptr().cast::<u8>(), 1 << 20) };
+                f.write_all_at(bytes, i << 20).unwrap();
             }
             f.sync_all().unwrap();
         }
@@ -129,7 +147,214 @@ mod probe {
                     f.sync_data().unwrap();
                 });
             }
+            "ring" => {
+                let f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_DIRECT)
+                    .open(&file)
+                    .unwrap();
+                let (depth, shape) = (a[5].parse().unwrap(), a[6].as_str());
+                let mut r = ring::Ring::new(depth, shape == "group-defer");
+                commits(n, count, |at, pages| {
+                    let mut order: Vec<usize> = (0..at.len()).collect();
+                    order.sort_unstable_by_key(|k| at[*k]);
+                    let staged: Vec<Page> = pages.to_vec();
+                    r.commit(
+                        &f,
+                        at,
+                        &staged,
+                        &order,
+                        shape != "each",
+                        shape != "group-block",
+                    );
+                    f.sync_data().unwrap();
+                });
+                eprintln!("refused {}", r.refused);
+            }
             other => panic!("{other}"),
+        }
+    }
+
+    /// The least of io_uring that writes pages.
+    mod ring {
+        use std::fs::File;
+        use std::os::fd::AsRawFd as _;
+        use std::os::unix::fs::FileExt as _;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        use super::{PAGE, Page};
+
+        const SUBMIT_ALL: u32 = 1 << 7;
+        const SINGLE_ISSUER: u32 = 1 << 12;
+        const DEFER_TASKRUN: u32 = 1 << 13;
+        const GETEVENTS: u32 = 1;
+        const OP_WRITE: u8 = 23;
+
+        /// `struct io_uring_sqe`, as a write uses it.
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct Sqe {
+            opcode: u8,
+            flags: u8,
+            ioprio: u16,
+            fd: i32,
+            off: u64,
+            addr: u64,
+            len: u32,
+            rw_flags: i32,
+            user_data: u64,
+            rest: [u64; 3],
+        }
+
+        pub struct Ring {
+            fd: i32,
+            sq: *mut u8,
+            cq: *mut u8,
+            sqes: *mut Sqe,
+            p: [u32; 30],
+            depth: usize,
+            pub refused: u64,
+        }
+
+        impl Ring {
+            pub fn new(depth: usize, defer: bool) -> Self {
+                // struct io_uring_params: 10 words, then the offsets of the
+                // submission and the completion ring, 10 words each.
+                let mut p = [0u32; 30];
+                p[2] = SUBMIT_ALL
+                    | if defer {
+                        SINGLE_ISSUER | DEFER_TASKRUN
+                    } else {
+                        0
+                    };
+                let map = |fd: i32, len: usize, off: i64| {
+                    // SAFETY: a new shared mapping of the ring, checked.
+                    let m = unsafe {
+                        libc::mmap(
+                            std::ptr::null_mut(),
+                            len,
+                            libc::PROT_READ | libc::PROT_WRITE,
+                            libc::MAP_SHARED | libc::MAP_POPULATE,
+                            fd,
+                            off,
+                        )
+                    };
+                    assert!(m != libc::MAP_FAILED);
+                    m.cast::<u8>()
+                };
+                // SAFETY: `p` is as large as the kernel's structure (120).
+                let fd = unsafe {
+                    libc::syscall(
+                        libc::SYS_io_uring_setup,
+                        depth as libc::c_long,
+                        p.as_mut_ptr(),
+                    )
+                } as i32;
+                assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+                let (sq_n, cq_n) = (p[0] as usize, p[1] as usize);
+                Self {
+                    fd,
+                    sq: map(fd, p[16] as usize + sq_n * 4, 0),
+                    cq: map(fd, p[25] as usize + cq_n * 16, 0x0800_0000),
+                    sqes: map(fd, sq_n * 64, 0x1000_0000).cast(),
+                    p,
+                    depth,
+                    refused: 0,
+                }
+            }
+
+            fn word(base: *mut u8, off: u32) -> &'static AtomicU32 {
+                // SAFETY: an aligned word of a mapping that is never undone.
+                unsafe { &*base.add(off as usize).cast::<AtomicU32>() }
+            }
+
+            fn enter(&self, submit: u32, wait: u32) {
+                // SAFETY: a ring of this program; its buffers outlive it.
+                let r = unsafe {
+                    libc::syscall(
+                        libc::SYS_io_uring_enter,
+                        self.fd as libc::c_long,
+                        submit as libc::c_long,
+                        wait as libc::c_long,
+                        (if wait > 0 { GETEVENTS } else { 0 }) as libc::c_long,
+                        std::ptr::null::<u8>(),
+                        0 as libc::c_long,
+                    )
+                };
+                assert!(r == submit as libc::c_long, "{r}");
+            }
+
+            pub fn commit(
+                &mut self,
+                f: &File,
+                at: &[u64],
+                pages: &[Page],
+                order: &[usize],
+                group: bool,
+                nowait: bool,
+            ) {
+                let sq_tail = Self::word(self.sq, self.p[11]);
+                let sq_mask = Self::word(self.sq, self.p[12]).load(Ordering::Relaxed);
+                let cq_head = Self::word(self.cq, self.p[20]);
+                let cq_tail = Self::word(self.cq, self.p[21]);
+                let cq_mask = Self::word(self.cq, self.p[22]).load(Ordering::Relaxed);
+                let (mut next, mut flying, mut done) = (0, 0, 0);
+                while done < order.len() {
+                    let mut pushed = 0;
+                    while next < order.len() && flying < self.depth {
+                        let k = order[next];
+                        let tail = sq_tail.load(Ordering::Relaxed);
+                        let slot = tail & sq_mask;
+                        // SAFETY: a free entry (`flying` < depth) of ours.
+                        unsafe {
+                            self.sqes.add(slot as usize).write(Sqe {
+                                opcode: OP_WRITE,
+                                fd: f.as_raw_fd(),
+                                off: at[k],
+                                addr: pages[k].0.as_ptr() as u64,
+                                len: PAGE as u32,
+                                rw_flags: if nowait { libc::RWF_NOWAIT } else { 0 },
+                                user_data: k as u64,
+                                ..Sqe::default()
+                            });
+                        }
+                        Self::word(self.sq, self.p[16] + slot * 4).store(slot, Ordering::Relaxed);
+                        sq_tail.store(tail.wrapping_add(1), Ordering::Release);
+                        next += 1;
+                        flying += 1;
+                        if group {
+                            pushed += 1;
+                        } else {
+                            self.enter(1, 0);
+                        }
+                    }
+                    let mut head = cq_head.load(Ordering::Relaxed);
+                    if pushed > 0 || cq_tail.load(Ordering::Acquire) == head {
+                        self.enter(pushed, 1);
+                    }
+                    let end = cq_tail.load(Ordering::Acquire);
+                    while head != end {
+                        // SAFETY: an entry the kernel published: user data,
+                        // then the result.
+                        let (ud, res) = unsafe {
+                            let c = self
+                                .cq
+                                .add(self.p[25] as usize + (head & cq_mask) as usize * 16);
+                            (c.cast::<u64>().read(), c.add(8).cast::<i32>().read())
+                        };
+                        if res != PAGE as i32 {
+                            assert!(res == -libc::EAGAIN || res == -libc::EOPNOTSUPP, "{res}");
+                            self.refused += 1;
+                            f.write_all_at(&pages[ud as usize].0, at[ud as usize])
+                                .unwrap();
+                        }
+                        head = head.wrapping_add(1);
+                        flying -= 1;
+                        done += 1;
+                    }
+                    cq_head.store(head, Ordering::Release);
+                }
+            }
         }
     }
 }

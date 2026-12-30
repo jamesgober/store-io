@@ -13,7 +13,7 @@ jobs:
   count:
     name: Count (${{ matrix.n }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
@@ -25,7 +25,7 @@ jobs:
         run: |
           set -eux
           cargo build --release --manifest-path harness/Cargo.toml --example batchprobe
-          bash dev/tools/apt-install.sh --update fio strace
+          bash dev/tools/apt-install.sh --update strace
       - name: Count and compare
         run: |
           set -eu
@@ -36,7 +36,6 @@ jobs:
             sudo mount "$1" /mnt/p
             echo "RESULT device $1 $(cat "/sys/block/$(basename "$1")/queue/write_cache") nr_requests $(cat "/sys/block/$(basename "$1")/queue/nr_requests") scheduler $(cat "/sys/block/$(basename "$1")/queue/scheduler")"
             sudo python3 probe/count.py "$PWD/harness/target/release/examples/batchprobe" /mnt/p "$(basename "$1")"
-            sudo bash probe/turns.sh /mnt/p "$(basename "$1")"
             sudo umount /mnt/p
           }
           sudo truncate -s 3G /dev/shm/p.img

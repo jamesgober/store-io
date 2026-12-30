@@ -54,9 +54,33 @@ def run(args, commits, trace):
         out = dict(calls={k: round(v / commits, 2) for k, v in calls.most_common() if v >= commits / 10},
                    enter={f"submit {a} wait {b}": round(v / commits, 2) for (a, b), v in ent.most_common(12)})
     return out
-for n in ("16", "64", "256"):
-    for s in (["store"], ["store", "16"], ["store", "256"], ["fsys"], ["raw"]):
-        name = s[0] + (f"-qd{s[1]}" if len(s) > 1 else ""); args = [s[0], n, *s[1:]]
-        for r in range(3): print("COUNT", DEV, n, name, "plain", run(args, 400, False), flush=True)
-        print("COUNT", DEV, n, name, "strace", run(args, 50, True), flush=True)
+SHAPES = {"store": ["store"], "store-qd256": ["store", "256"], "fsys": ["fsys"], "raw": ["raw"],
+          "each-64": ["ring", "64", "each"], "group-64": ["ring", "64", "group"], "each-256": ["ring", "256", "each"],
+          "group-256": ["ring", "256", "group"], "group-block-64": ["ring", "64", "group-block"],
+          "group-defer-64": ["ring", "64", "group-defer"]}
+def timed(args, commits):
+    """The times alone, nothing traced."""
+    clean(); subprocess.run(["sync"], check=True)
+    p = subprocess.Popen([BIN, MNT, args[0], args[1], str(commits), *args[2:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "READY", p.stderr.read()
+    os.sync()
+    while any(int(x) for x in rd(f"/sys/block/{DEV}/inflight").split()): pass
+    p.stdin.write("\n"); p.stdin.flush(); done = p.stdout.readline().split()
+    _, err = p.communicate("\n"); assert p.returncode == 0, err
+    return float(done[2]), float(done[4]), re.sub(r"\D", "", err) or "0"
+SIZES = os.environ.get("SIZES", "1 16 64 256").split(); ROUNDS = int(os.environ.get("ROUNDS", "10")); K = int(os.environ.get("COMMITS", "400"))
+if "strace" not in os.environ.get("SKIP", ""):
+    for n in SIZES[1:]:
+        for name, s in SHAPES.items():
+            args = [s[0], n, *s[1:]]
+            print("COUNT", DEV, n, name, "plain", run(args, K, False), flush=True)
+            print("COUNT", DEV, n, name, "strace", run(args, 50, True), flush=True)
+names = list(SHAPES)
+for n in SIZES:
+    for r in range(ROUNDS):
+        # Every shape starts a round once; every other round runs backwards.
+        o = names[r % len(names):] + names[:r % len(names)]
+        for name in o[::-1] if r % 2 else o:
+            s = SHAPES[name]; a, b, c = timed([s[0], n, *s[1:]], K)
+            print("TIME", DEV, n, name, r, a, b, c, flush=True)
 clean()

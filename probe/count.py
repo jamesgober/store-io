@@ -57,7 +57,7 @@ def run(args, commits, trace):
 SHAPES = {"store": ["store"], "store-qd256": ["store", "256"], "fsys": ["fsys"], "raw": ["raw"],
           "each-64": ["ring", "64", "each"], "group-64": ["ring", "64", "group"], "each-256": ["ring", "256", "each"],
           "group-256": ["ring", "256", "group"], "group-block-64": ["ring", "64", "group-block"],
-          "group-defer-64": ["ring", "64", "group-defer"]}
+          "group-defer-64": ["ring", "64", "group-defer"], "all-64": ["ring", "64", "all"]}
 def timed(args, commits):
     """The times alone, nothing traced."""
     clean(); subprocess.run(["sync"], check=True)
@@ -67,7 +67,7 @@ def timed(args, commits):
     while any(int(x) for x in rd(f"/sys/block/{DEV}/inflight").split()): pass
     p.stdin.write("\n"); p.stdin.flush(); done = p.stdout.readline().split()
     _, err = p.communicate("\n"); assert p.returncode == 0, err
-    return float(done[2]), float(done[4]), re.sub(r"\D", "", err) or "0"
+    return float(done[2]), float(done[4]), int(done[6])
 SIZES = os.environ.get("SIZES", "1 16 64 256").split(); ROUNDS = int(os.environ.get("ROUNDS", "10")); K = int(os.environ.get("COMMITS", "400"))
 if "strace" not in os.environ.get("SKIP", ""):
     for n in SIZES[1:]:

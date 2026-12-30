@@ -10,7 +10,7 @@
 //! refused write made again alone.
 //!
 //! Usage: `batchprobe <dir> <store|fsys|raw|ring> <n> <commits> [depth]
-//! [each|group|group-block|group-defer]`
+//! [each|group|group-block|group-defer|all]`
 
 #![allow(
     clippy::unwrap_used,
@@ -24,6 +24,7 @@ mod probe {
     use std::io::Write as _;
     use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
     use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Instant;
 
     use store_io_engine::{Store, StoreOptions};
@@ -35,6 +36,14 @@ mod probe {
     #[repr(C, align(4096))]
     #[derive(Clone)]
     struct Page([u8; PAGE]);
+
+    /// Writes of the `ring` system that NOWAIT refused.
+    static REFUSED: AtomicU64 = AtomicU64::new(0);
+
+    /// Refused writes so far, store-io's (its own counter) and the ring's.
+    fn refused() -> u64 {
+        store_io_posix::io_uring_fallbacks() + REFUSED.load(Ordering::Relaxed)
+    }
 
     fn pause(what: &str) {
         println!("{what}");
@@ -49,9 +58,11 @@ mod probe {
         let mut mark = vec![usize::MAX; PAGES as usize];
         let mut at = Vec::with_capacity(n);
         let mut took = Vec::with_capacity(commits);
+        let mut before = 0;
         for c in 0..commits + 20 {
             if c == 20 {
                 pause("READY");
+                before = refused();
             }
             at.clear();
             while at.len() < n {
@@ -75,9 +86,10 @@ mod probe {
         }
         took.sort_by(f64::total_cmp);
         pause(&format!(
-            "DONE p50_us {:.1} p99_us {:.1}",
+            "DONE p50_us {:.1} p99_us {:.1} refused {}",
             took[took.len() / 2],
-            took[took.len() * 99 / 100]
+            took[took.len() * 99 / 100],
+            refused() - before
         ));
     }
 
@@ -154,7 +166,7 @@ mod probe {
                     .open(&file)
                     .unwrap();
                 let (depth, shape) = (a[5].parse().unwrap(), a[6].as_str());
-                let mut r = ring::Ring::new(depth, shape == "group-defer");
+                let mut r = ring::Ring::new(depth, matches!(shape, "group-defer" | "all"));
                 commits(n, count, |at, pages| {
                     let mut order: Vec<usize> = (0..at.len()).collect();
                     order.sort_unstable_by_key(|k| at[*k]);
@@ -165,11 +177,10 @@ mod probe {
                         &staged,
                         &order,
                         shape != "each",
-                        shape != "group-block",
+                        !matches!(shape, "group-block" | "all"),
                     );
                     f.sync_data().unwrap();
                 });
-                eprintln!("refused {}", r.refused);
             }
             other => panic!("{other}"),
         }
@@ -213,7 +224,6 @@ mod probe {
             sqes: *mut Sqe,
             p: [u32; 30],
             depth: usize,
-            pub refused: u64,
         }
 
         impl Ring {
@@ -259,7 +269,6 @@ mod probe {
                     sqes: map(fd, sq_n * 64, 0x1000_0000).cast(),
                     p,
                     depth,
-                    refused: 0,
                 }
             }
 
@@ -344,7 +353,7 @@ mod probe {
                         };
                         if res != PAGE as i32 {
                             assert!(res == -libc::EAGAIN || res == -libc::EOPNOTSUPP, "{res}");
-                            self.refused += 1;
+                            let _n = super::REFUSED.fetch_add(1, Ordering::Relaxed);
                             f.write_all_at(&pages[ud as usize].0, at[ud as usize])
                                 .unwrap();
                         }

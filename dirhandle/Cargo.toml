@@ -1,0 +1,25 @@
+# What Windows does with names looked up through an open folder's handle, and
+# what the published store-io 0.9.0 does when the path of an open folder is
+# redirected. Runs on a CI machine only (.github/workflows/dir-handle.yml).
+[package]
+name = "dirhandle"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+store-io = "=0.9.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }

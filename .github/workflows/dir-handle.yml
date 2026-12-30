@@ -1,0 +1,91 @@
+# On Windows, 0.3.0 to 0.9.0 find each file of an open `Directory` by the
+# folder's path, but flush the folder first opened. This shows it with the
+# published 0.9.0, and asks which calls work through the folder's handle
+# instead, on NTFS, ReFS and exFAT. Every disk made here is a virtual one of
+# the CI machine.
+name: Folder handles
+
+on:
+  push:
+    branches: ["dir-handle-*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  probe:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        working-directory: dirhandle
+        run: cargo build --release
+      - name: Virtual disks (NTFS, ReFS, exFAT)
+        shell: pwsh
+        run: |
+          $n = 0
+          foreach ($d in @(@('N', 'ntfs'), @('R', 'refs'), @('X', 'exfat'))) {
+            $n++
+            $file = Join-Path $env:RUNNER_TEMP "disk$n.vhdx"
+            $script = @"
+          create vdisk file="$file" maximum=8192 type=expandable
+          select vdisk file="$file"
+          attach vdisk
+          convert gpt
+          create partition primary
+          format fs=$($d[1]) quick label=$($d[1])
+          assign letter=$($d[0])
+          "@
+            $at = Join-Path $env:RUNNER_TEMP "disk$n.txt"
+            Set-Content -Path $at -Value $script
+            diskpart /s $at
+            if (-not (Test-Path "$($d[0]):\")) { throw "no drive $($d[0])" }
+          }
+          Get-Volume | Format-Table DriveLetter, FileSystemType, Size
+          [Environment]::OSVersion.Version
+      - name: The fault, with store-io 0.9.0
+        shell: pwsh
+        run: |
+          $p = 'dirhandle\target\release\dirhandle.exe'
+          New-Item -ItemType Directory C:\t | Out-Null
+          $bad = 0
+          foreach ($how in 'junction', 'subst') {
+            foreach ($to in 'C:\t', 'N:\t', 'R:\t', 'X:\t') {
+              $tag = "$how-" + $to[0]
+              & $p fault "C to $($to[0])" "C:\t\$tag-one" "$to\$tag-two" $how
+              if ($LASTEXITCODE) { $bad++ }
+            }
+          }
+          if ($bad) { throw "$bad did not run to the end" }
+      - name: Calls through a folder's handle
+        if: always()
+        shell: pwsh
+        run: |
+          $p = 'dirhandle\target\release\dirhandle.exe'
+          $bad = 0
+          foreach ($d in @(@('NTFS', 'N:\calls'), @('ReFS', 'R:\calls'), @('exFAT', 'X:\calls'), @('a share of this machine (NTFS)', '\\localhost\N$\share'))) {
+            & $p calls $d[0] $d[1]
+            if ($LASTEXITCODE) { $bad++ }
+            & $p calls $d[0] ($d[1] + '-traverse') traverse
+            if ($LASTEXITCODE) { $bad++ }
+          }
+          if ($bad) { throw "$bad did not run to the end" }
+      - name: Names at the edge
+        if: always()
+        shell: pwsh
+        run: |
+          $p = 'dirhandle\target\release\dirhandle.exe'
+          $bad = 0
+          foreach ($d in @(@('NTFS', 'N:\'), @('ReFS', 'R:\'), @('exFAT', 'X:\'))) {
+            & $p names $d[0] $d[1]
+            if ($LASTEXITCODE) { $bad++ }
+          }
+          if ($bad) { throw "$bad did not run to the end" }

@@ -86,7 +86,14 @@ const WAYS: usize = 8;
 
 /// The `i`-th way, with its name: what its receipt says, or its error.
 fn way(s: &S, i: usize, round: u8) -> (&'static str, Said) {
-    let said = |r: Result<DurableReceipt, Error>| r.map(|r| (r.class(), r.label()));
+    let said = |r: Result<DurableReceipt, Error>| {
+        r.map(|r| {
+            if r.class() == DurabilityClass::FlushRequired {
+                assert!(r.data_synced(), "{r:?}");
+            }
+            (r.class(), r.label())
+        })
+    };
     let block = [round; B];
     let wal = s.append_region("log").unwrap();
     let pages = s.page_region("pages").unwrap();
@@ -203,6 +210,98 @@ fn test_an_unread_health_flushes_every_way() {
     }
 }
 
+/// A barrier that comes once the health is unknown, for a write made before:
+/// each kind flushes, its receipt says so, and a power cut on a drive whose
+/// backup had failed takes nothing.
+#[test]
+fn test_barriers_flush_once_the_health_is_unknown() {
+    for way in 0..3 {
+        let p = passing_flushes();
+        let s = full(&p, Trust::default());
+        let pages = s.page_region("pages").unwrap();
+        p.with_world(|w| w.drive_health(0).reports_cache = true);
+        fail_backup(&p);
+        unreadable(&p, Some(5));
+        let t = pages.write(pages.pos(0).unwrap(), &[7; B]).unwrap();
+        pass(&p, STALE);
+        let before = flushes(&p);
+        let mut sub = s.submitter(SubmitterConfig::default()).unwrap();
+        let done = |sub: &mut store_io_engine::Submitter<SimPlatform>| {
+            sub.wait(1).unwrap().next().unwrap().outcome.unwrap()
+        };
+        match way {
+            0 => {
+                let set = StoreSet::new([s.clone()]).unwrap();
+                let mut each = set.barrier_each(&[&t]).unwrap().into_vec();
+                let r = each.remove(0).unwrap();
+                flushed(&r);
+                assert!(r.data_synced(), "{r:?}");
+            }
+            1 => {
+                sub.barrier(&t, 1).unwrap();
+                match done(&mut sub) {
+                    Done::Synced(r) => flushed(&r),
+                    other => panic!("{other:?}"),
+                }
+            }
+            _ => {
+                sub.barrier_all(1).unwrap();
+                assert!(matches!(done(&mut sub), Done::Flushed));
+            }
+        }
+        assert_eq!(flushes(&p), before + 1, "way {way}");
+        drop((sub, pages, s));
+        p.with_world(|w| w.crash(&CrashMode::LoseAll));
+        let s = Store::open_readonly(p, Path::new("/s"), StoreOptions::default()).unwrap();
+        let pages = s.page_region("pages").unwrap();
+        let mut buf = vec![0; B];
+        let _n = pages.read(pages.pos(0).unwrap(), &mut buf).unwrap();
+        assert_eq!(buf, [7; B], "way {way}: lost");
+    }
+}
+
+/// The store's own writes, while the health is not known: with a flush, so
+/// a region made then outlives a power cut on a drive whose backup had
+/// failed.
+#[test]
+fn test_a_region_made_while_the_health_is_unknown_is_flushed() {
+    let p = passing_flushes();
+    let s = create(&p, Trust::default());
+    let wal = log(&s);
+    p.with_world(|w| w.drive_health(0).reports_cache = true);
+    fail_backup(&p);
+    unreadable(&p, Some(5));
+    pass(&p, STALE);
+    let _new = s.provision_append_region("new", B as u64).unwrap();
+    drop((wal, s));
+    p.with_world(|w| w.crash(&CrashMode::LoseAll));
+    let s = Store::open_readonly(p, Path::new("/s"), StoreOptions::default()).unwrap();
+    assert!(s.append_region("new").is_ok(), "made, and lost");
+}
+
+/// What the simulator's drive does with a flush once its backup has failed:
+/// nothing where it reports no cache, its work where it does.
+#[test]
+fn test_a_flush_helps_only_where_the_drive_reports_its_cache() {
+    for reports in [false, true] {
+        let p = passing_flushes();
+        let s = create(&p, Trust::default().with_override_refusal(true));
+        let wal = log(&s);
+        p.with_world(|w| w.drive_health(0).reports_cache = reports);
+        fail_backup(&p);
+        pass(&p, STALE);
+        let before = flushes(&p);
+        let _r = wal.append_durable(&[1; B]).unwrap();
+        assert!(flushes(&p) > before);
+        drop((wal, s));
+        p.with_world(|w| w.crash(&CrashMode::LoseAll));
+        let s = Store::open_readonly(p, Path::new("/s"), StoreOptions::default()).unwrap();
+        let mut buf = vec![0; B];
+        let read = s.append_region("log").unwrap().read(0, &mut buf);
+        assert_eq!(read.is_ok() && buf == [1; B], reports);
+    }
+}
+
 /// An append acknowledged as `PowerSafe` (no flush) is not taken for flushed
 /// once the health is unknown.
 #[test]
@@ -237,8 +336,11 @@ fn test_a_failed_backup_stops_every_way() {
         // The way that meets it first: its write is made, and not durable.
         let (name, first) = way(&s, i, 9);
         match first {
+            // A slot's or a root's new version may be what the next open
+            // finds: never told as refused.
             Err(Error::Poisoned { first }) => {
                 assert_eq!(first.reason, Some(Reason::BackupFailed), "{name}");
+                assert!(!matches!(name, "slot" | "shadow"), "{name}");
             }
             Err(Error::DurabilityUnknown { .. }) => {
                 assert!(matches!(name, "slot" | "shadow"), "{name}");

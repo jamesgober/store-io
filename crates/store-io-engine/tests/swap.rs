@@ -14,17 +14,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use format2_util::*;
 use store_io_buf::{BufPool, PoolConfig};
+use store_io_core::class::Reason;
+use store_io_core::decide::Trust;
 use store_io_core::error::{
     Capability, CorruptionKind, Error, Named, NotWrittenCause, Op, OsError, OsErrorSource,
 };
 use store_io_engine::{
-    CONTAINER, COPY_LOCK, CopyOptions, CopyReport, SWAP_LOCK, SWAPPING, Store, SwapOptions,
-    SwapReport, copy_store, swap_into,
+    CONTAINER, COPY_LOCK, COPY_UNPROVED, CopyOptions, CopyReport, SWAP_LOCK, SWAPPING, Store,
+    SwapOptions, SwapReport, VerifyOptions, copy_store, swap_into, verify_copy,
 };
 use store_io_format::slot::FORMAT_1;
 use store_io_format::stamp::{self, Losses, OtherSlot, SourceStamp};
 use store_io_platform::{CompletionBuf, FileMode, FileName, IoOp, Platform, Queue, QueueConfig};
-use store_io_sim::{CrashMode, DeviceKind, SimConfig, SimPlatform};
+use store_io_sim::{CrashMode, DeviceKind, DriveHealth, SimConfig, SimPlatform};
 
 const B: u64 = 4096;
 /// The copy's directory (the source is in `DIR`).
@@ -682,10 +684,10 @@ fn test_a_swap_cut_between_the_steps_of_its_rename_is_told_and_finished() {
 
 /// A world as a swap cut between the steps of its rename leaves it: no store
 /// in `DIR`, the mark there, the copy in `TO`.
-fn between_steps(seed: u64) -> SimPlatform {
+fn between_steps(drive: SimConfig) -> SimPlatform {
     let p = SimPlatform::new(SimConfig {
         journaled_names: true,
-        ..SimConfig::volatile(seed)
+        ..drive
     });
     drop(source(&p));
     copy(&p);
@@ -700,7 +702,7 @@ fn between_steps(seed: u64) -> SimPlatform {
 /// told to remove it.
 #[test]
 fn test_an_unfinished_swap_takes_a_copy_written_to_since() {
-    let p = between_steps(8266);
+    let p = between_steps(SimConfig::volatile(8266));
     let s = Store::open(p.clone(), Path::new(TO), opts()).unwrap();
     let _receipt = s.slot("manifest").unwrap().commit(b"later").unwrap();
     drop(s);
@@ -713,13 +715,64 @@ fn test_an_unfinished_swap_takes_a_copy_written_to_since() {
     );
 }
 
+/// A drive whose power-loss backup has failed: a swap onto it and a check of
+/// a copy on it are refused before they change a name, as an open is, unless
+/// the caller vouches for the drive. A swap that a crash cut is finished
+/// there too, for its copy is the only store there is.
+#[test]
+fn test_a_failed_backup_is_asked_for_before_anything_changes() {
+    let backup_fails = |p: &SimPlatform| {
+        p.with_world(|w| {
+            let now = w.writes();
+            w.drive_health(0).backup_fails = Some(now);
+        });
+    };
+    let refused = |e: Error| match e {
+        Error::UnsafeDevice { reasons, .. } | Error::Unverified { reasons, .. } => {
+            assert!(reasons.contains(Reason::BackupFailed), "{reasons:?}");
+        }
+        e => panic!("{e:?}"),
+    };
+    let check = |p: &SimPlatform, trust: Trust| {
+        let mut o = VerifyOptions::default();
+        o.store.trust = trust;
+        verify_copy(p.clone(), Path::new(DIR), Path::new(TO), o)
+    };
+    let vouched = Trust::default().with_override_refusal(true);
+    for journaled_names in [false, true] {
+        let p = SimPlatform::new(SimConfig {
+            journaled_names,
+            ..SimConfig::power_safe(8271)
+        });
+        drop(source(&p));
+        copy(&p);
+        let st = stamp_in(&p);
+        backup_fails(&p);
+        refused(check(&p, Trust::default()).unwrap_err());
+        assert!(!has(&p, TO, COPY_UNPROVED), "the check changed nothing");
+        assert!(check(&p, vouched.clone()).unwrap().is_complete());
+        refused(swap(&p, None, false).unwrap_err());
+        assert_unmoved(&p, st.source_volume);
+        assert!(!has(&p, DIR, SWAPPING), "the swap changed nothing");
+        let o = SwapOptions::default().with_trust(vouched.clone());
+        let r = swap_into(p.clone(), Path::new(TO), Path::new(DIR), o).unwrap();
+        assert!(!r.resumed);
+        // To look, on a drive that is well again.
+        p.with_world(|w| *w.drive_health(0) = DriveHealth::default());
+        assert_swapped(&p, st.copy_volume);
+    }
+    let p = between_steps(SimConfig::power_safe(8272));
+    backup_fails(&p);
+    assert!(swap(&p, None, false).unwrap().resumed);
+}
+
 /// Another copy does not take the place, nor one given with another copy's
 /// report: the store that swap was of would be told to go. Nothing moves,
 /// and the right one is swapped in after.
 #[test]
 fn test_an_unfinished_swap_takes_no_other_copy() {
     const ELSEWHERE: &str = "/elsewhere";
-    let p = between_steps(8268);
+    let p = between_steps(SimConfig::volatile(8268));
     let new = |dir: &str| drop(Store::create(p.clone(), Path::new(dir), opts()).unwrap());
     new("/third");
     let report = copy_store(
@@ -756,7 +809,7 @@ fn test_an_unfinished_swap_takes_no_other_copy() {
 /// finishes.
 #[test]
 fn test_a_store_made_in_an_unfinished_swap_does_not_cost_the_copy() {
-    let p = between_steps(8271);
+    let p = between_steps(SimConfig::volatile(8271));
     let dir = Path::new(DIR);
     let mark = stamp_in(&p).encode().unwrap();
     let d = p.open_dir(dir, false).unwrap();

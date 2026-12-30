@@ -772,6 +772,29 @@ impl HealthLook {
         }
     }
 
+    /// One look at several drives under the same file, `each` one's own: every
+    /// drive is asked, and one that could not be read hides no other's failed
+    /// backup.
+    ///
+    /// # Errors
+    ///
+    /// The first drive's error, where none says that its backup has failed.
+    pub fn of_all(each: impl IntoIterator<Item = RawResult<Self>>) -> RawResult<Self> {
+        use store_io_core::evidence::Tri;
+        let (mut all, mut unread): (Option<Self>, _) = (None, None);
+        for one in each {
+            match one {
+                Ok(one) => all = Some(all.map_or(one, |a| a.join(one))),
+                Err(e) => unread = unread.or(Some(e)),
+            }
+        }
+        match (all, unread) {
+            (Some(a), _) if a.backup_failed == Tri::Yes => Ok(a),
+            (_, Some(e)) => Err(e),
+            (all, None) => Ok(all.unwrap_or(Self::new(Tri::Unknown, Tri::Unknown))),
+        }
+    }
+
     /// This look and that at another drive under the same file, as one: a
     /// file is as safe as the worst of them.
     #[must_use]
@@ -1391,6 +1414,42 @@ pub trait Platform: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every drive is asked, also after one that could not be read, and that
+    /// one hides no failed backup, before it or behind it; without one, its
+    /// error is told, the first of several.
+    #[test]
+    fn test_a_drive_that_cannot_be_read_hides_no_failed_backup() {
+        use store_io_core::evidence::Tri::{No, Unknown, Yes};
+        let error = |code| {
+            Err(OsError {
+                code,
+                source: store_io_core::error::OsErrorSource::Sim,
+            })
+        };
+        let says = |b, c| Ok(HealthLook::new(b, c));
+        let good = says(No, Unknown);
+        let failed = says(Yes, No);
+        let cases = [
+            (vec![failed, error(5)], failed),
+            (vec![error(5), failed], failed),
+            (vec![good, error(5), good, error(6), failed], failed),
+            (vec![failed, error(5), says(Yes, Yes)], failed),
+            (vec![good, error(5)], error(5)),
+            (vec![error(5), says(Unknown, Unknown), error(6)], error(5)),
+            (vec![good, good], good),
+            (vec![], says(Unknown, Unknown)),
+        ];
+        for (each, want) in cases {
+            let mut asked = 0;
+            let got = HealthLook::of_all(each.iter().map(|one| {
+                asked += 1;
+                *one
+            }));
+            assert_eq!(got, want, "{each:?}");
+            assert_eq!(asked, each.len(), "{each:?}");
+        }
+    }
 
     /// Over every pair of drives: a failed backup is told whatever the other
     /// says, `No` only when both say so, and a cache counts as reported only

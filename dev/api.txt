@@ -412,6 +412,7 @@ fn store_io::Submitter::write(self: &mut Self, region: &store_io::PageRegion<P>,
 fn store_io::Submitter::write_after(self: &mut Self, region: &store_io::PageRegion<P>, deps: &[store_io::DurableReceipt], pos: store_io::RegionPos, buf: store_io::submit::IoBuf, mode: store_io::submit::WriteMode, tag: u64) -> core::result::Result<(), store_io::submit::Rejected>
 fn store_io::SwapOptions::with_accept_losses(self: Self, accept: bool) -> Self
 fn store_io::SwapOptions::with_expect(self: Self, report: store_io::CopyReport) -> Self
+fn store_io::SwapOptions::with_trust(self: Self, trust: store_io::Trust) -> Self
 fn store_io::Unavailable::corruption_kind(self: &Self) -> store_io::CorruptionKind
 fn store_io::VerifyOptions::with_store(self: Self, store: store_io::StoreOptions) -> Self
 fn store_io::WriteTicket::end(self: &Self) -> u64
@@ -2102,6 +2103,7 @@ store_io::StoreReport.volume: store_io::VolumeId
 store_io::StoreSinkOptions.store: store_io::StoreOptions
 store_io::SwapOptions.accept_losses: bool
 store_io::SwapOptions.expect: core::option::Option<store_io::CopyReport>
+store_io::SwapOptions.trust: store_io::Trust
 store_io::SwapReport.losses: store_io::CopyLosses
 store_io::SwapReport.resumed: bool
 store_io::TagSpace.cap: core::option::Option<u64>

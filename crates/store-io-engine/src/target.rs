@@ -57,7 +57,7 @@ pub(crate) fn lock_file<P: Platform>(
 /// queue made, or it cannot be written, cut or flushed, or the directory
 /// synced; `DurabilityUnknown` for a short
 /// write; `NotWritten` (`PoolExhausted`, `QueueFull`, `Interrupted`) if its
-/// write was not made (the file created, empty).
+/// write was not made (the file is left one block long).
 pub(crate) fn write_small<P: Platform>(
     platform: &P,
     dir: &P::Dir,
@@ -267,6 +267,19 @@ impl<P: Platform> TargetDir<P> {
         bytes: &[u8],
     ) -> Result<(), Error> {
         write_small(platform, &self.dir, &self.stamp, pool, block, bytes)
+    }
+
+    /// Gives back the room of a temporary store that did not fit, best
+    /// effort: what stays, the next copy removes. In [`Self::open`]'s order,
+    /// so that a crash leaves no stamp alone.
+    pub(crate) fn abandon(&self, platform: &P) {
+        let stamp = match platform.unlink(&self.dir, &self.stamp) {
+            Ok(()) => platform.sync_dir(&self.dir).is_ok(),
+            Err(raw) => is_not_found(raw),
+        };
+        if stamp {
+            let _left_for_the_next = platform.unlink(&self.dir, &self.temp);
+        }
     }
 
     /// Renames the closed temporary store into place (never replacing one

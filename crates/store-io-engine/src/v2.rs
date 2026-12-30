@@ -1255,7 +1255,10 @@ pub(crate) struct Closed {
     pub(crate) owner_generation: u64,
 }
 
-impl<P: Platform> crate::Store<P> {
+impl<P: Platform> crate::Store<P>
+where
+    P::Queue: Send,
+{
     /// Format 2's clean close, written now and fallibly (`copy_store`'s
     /// source stamp, V8b): the drop's best-effort one leaves a store not
     /// closed cleanly unseen. Only for a writable, unpoisoned format-2
@@ -1269,7 +1272,8 @@ impl<P: Platform> crate::Store<P> {
     ///
     /// `NotWritten(NotReady)` (before any I/O) for a read-only or format-1
     /// store, one another handle shares, or one whose metadata lock is
-    /// poisoned; `Poisoned` for a poisoned one; the volume record write's
+    /// poisoned; `Poisoned` for a poisoned one, or one whose drive's backup
+    /// is found failed; the volume record write's
     /// error; and `Corruption(Metadata)` if no slot wins after it.
     pub(crate) fn close_clean(self) -> Result<Closed, Error> {
         use std::sync::atomic::Ordering;
@@ -1281,10 +1285,13 @@ impl<P: Platform> crate::Store<P> {
         if inner.read_only || std::sync::Arc::strong_count(inner) != 1 || inner.meta.is_poisoned() {
             return Err(not_ready());
         }
-        let mut meta = lock_meta(&inner.meta);
-        if meta.v2.is_none() {
+        if lock_meta(&inner.meta).v2.is_none() {
             return Err(not_ready());
         }
+        // The call that filled this store reports success after it: what its
+        // data rests on is asked now, as for any receipt.
+        let _policy = self.backing()?;
+        let mut meta = lock_meta(&inner.meta);
         // From here on the drop writes nothing: whatever this write leaves
         // is what the store is.
         inner.closed.store(true, Ordering::Release);

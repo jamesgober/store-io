@@ -117,9 +117,9 @@ where
                 meta_seq,
                 inner.owner_generation,
             ) {
-                // Not submitted: nothing changed, the region serves again.
-                // Submitted: the domain is poisoned (durability unknown).
-                if inner.domain.poisoned().is_none() {
+                // Not submitted (refused on a poisoned store too): nothing
+                // changed, the region serves again.
+                if !matches!(e, Error::DurabilityUnknown { .. }) {
                     r.gate.restore();
                 }
                 self.wake_frontiers();
@@ -250,8 +250,12 @@ where
         };
         match self.rewrite_header2(r, &mut header, committed, second) {
             Ok(_same) => Ok((generation, false)),
-            Err(e) if self.inner.domain.poisoned().is_some() => Err(e),
-            Err(_not_written) => Ok((generation, true)),
+            // The first write is durable, so a store poisoned before the
+            // second leaves the change made, or not wholly.
+            Err(e) => match self.inner.domain.poisoned() {
+                None => Ok((generation, true)),
+                first => Err(crate::store::in_doubt(e, first)),
+            },
         }
     }
 
@@ -283,7 +287,12 @@ where
             clear: COMPAT_OLDER,
             ..ready
         };
-        let _same = self.rewrite_header2(r, &mut header, committed, second)?;
+        let _same = self
+            .rewrite_header2(r, &mut header, committed, second)
+            .map_err(|e| match self.inner.domain.poisoned() {
+                None => e,
+                first => crate::store::in_doubt(e, first),
+            })?;
         r.footing.set_doubt(false);
         Ok(())
     }

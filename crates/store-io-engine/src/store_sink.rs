@@ -815,7 +815,7 @@ where
         let (Some(restore), Some(target)) = (self.restore.take(), self.target.as_ref()) else {
             return Err(invalid());
         };
-        // Closed here (the drop writes the clean-close record).
+        // Closed here, with its clean-close record.
         restore.close()?;
         // Into place: the rename is the restore's commit.
         target.commit(&self.platform)

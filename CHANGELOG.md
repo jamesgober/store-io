@@ -46,6 +46,14 @@
   that runs out of room after it began, and a swap or a copy that has no
   room for its small files. In each case nothing was lost and no handle
   poisoned, before and now.
+- **A call could wait for ever after a shadow region's write failed.** In
+  0.6.5 to 0.9.2 a durable append, a `sync_through` or an append without
+  room that waited for an earlier write of a `Submitter` went on waiting
+  when a shadow region's commit, release or accepted rollback failed
+  meanwhile and stopped the store, until somebody took the `Submitter`'s
+  completions. It now fails with `Poisoned`, as after any other failure.
+- A copy refused because the drive is full left its temporary store there
+  until the next copy into that directory. It is removed at once.
 
 ### Changed
 
@@ -70,6 +78,10 @@
   A process that opens a store as root on Linux and then gives up
   `CAP_SYS_ADMIN` gets that. Before, the health was read only at open
   (`docs/DURABILITY.md`, section 11, says what is still not covered).
+- An import, or an export into a store, whose very last write fails (the
+  record that the new store was closed cleanly) fails, and no store is put
+  in place. Before, the store was put in place with all its data, but
+  without that record.
 - Windows: using a `Directory` whose own folder was made a junction or a
   mount point while it was open fails with one Windows error, 4395, on
   every file system. Before, the number was the file system's own (1921, 161
@@ -83,6 +95,9 @@
   sends no flush, as before): a store on it opens read-only, or for writing
   with an attestation or with refused drives allowed. A drive that reports a
   volatile cache is judged by its flushes, as before.
+  `swap_into` and `verify_copy` ask the drive before their first change and
+  refuse it in the same way; the new `SwapOptions::trust`, and the `trust`
+  in `VerifyOptions::store`, allow it.
 
 ## [0.9.1] - 2026-12-30
 

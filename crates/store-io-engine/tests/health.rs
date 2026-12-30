@@ -12,13 +12,16 @@ use std::time::Duration;
 
 use store_io_core::class::{CertId, DurabilityClass, Reason, ReasonSet, ReceiptLabel};
 use store_io_core::decide::Trust;
-use store_io_core::error::Error;
+use store_io_core::error::{Error, NotWrittenCause, OsError, OsErrorSource};
 use store_io_core::evidence::OsCacheMode;
 use store_io_engine::completion::Done;
 use store_io_engine::{
-    AppendRegion, Directory, DirectoryOptions, DurableReceipt, HealthState, HealthUnread, Store,
-    StoreOptions, StoreSet, SubmitterConfig, WriteMode,
+    AppendRegion, Chunk, Directory, DirectoryOptions, DurableReceipt, ExportHeader, ExportSink,
+    FileSinkOptions, FileSourceOptions, HealthState, HealthUnread, ImportOptions, ImportSource,
+    RegionInfo, SinkError, Store, StoreOptions, StoreSet, StoreSinkOptions, SubmitterConfig,
+    WriteMode, file_sink, file_source, import, store_sink,
 };
+use store_io_platform::Platform;
 use store_io_sim::{CrashMode, DeviceKind, SimConfig, SimPlatform};
 
 const B: usize = 4096;
@@ -774,15 +777,104 @@ fn test_a_directory_goes_the_same_way() {
     assert_eq!(class(d.sync()), Some(DurabilityClass::FlushRequired));
     unreadable(&p, None);
     fail_backup(&p);
-    pass(&p, STALE);
-    // In place, and not known to be durable.
+    // A minute goes by while the file is written: in place, and not known to
+    // be durable.
+    let world = p.clone();
+    p.with_world(|w| {
+        w.set_submit_probe(Some(Arc::new(move || pass(&world, STALE))));
+    });
     let e = d.replace("a", b"3").unwrap_err();
-    assert!(matches!(e, Error::DurabilityUnknown { .. }), "{e:?}");
+    p.with_world(|w| w.set_submit_probe(None));
+    in_doubt_for_the_backup(&e);
     stopped(d.replace("a", b"4"));
     stopped(d.remove("a"));
     stopped(d.sync());
     assert_eq!(d.read("a").unwrap(), b"3");
     assert_eq!(d.health().state, HealthState::BackupFailed);
+}
+
+/// A failure found before a change begins refuses it: nothing is changed.
+#[test]
+fn test_a_change_is_refused_where_the_failure_is_found_first() {
+    type Change = fn(&Directory<SimPlatform>) -> Result<(), Error>;
+    let changes: [Change; 3] = [
+        |d| d.replace("a", b"2").map(drop),
+        |d| {
+            d.replace_batch(&[("a", b"2")])
+                .map(drop)
+                .map_err(Error::from)
+        },
+        |d| d.remove("a").map(drop),
+    ];
+    for change in changes {
+        let p = sim();
+        let mut opts = DirectoryOptions::default();
+        opts.create = true;
+        let d = Directory::open(p.clone(), Path::new("/d"), &opts).unwrap();
+        let _r = d.replace("a", b"1").unwrap();
+        fail_backup(&p);
+        pass(&p, STALE);
+        stopped(change(&d));
+        assert_eq!(d.read("a").unwrap(), b"1");
+    }
+    for root in [false, true] {
+        let p = sim();
+        let s = full(&p, Trust::default());
+        fail_backup(&p);
+        pass(&p, STALE);
+        let writes = p.with_world(|w| w.writes());
+        stopped(if root {
+            let txn = s.shadow_region("tree").unwrap().begin().unwrap();
+            txn.commit(b"root").map(drop)
+        } else {
+            s.slot("slot").unwrap().commit(b"new").map(drop)
+        });
+        assert_eq!(p.with_world(|w| w.writes()), writes, "root {root}");
+    }
+}
+
+/// A batch that stops at a busy name says that what it renamed before is
+/// durable: not on a drive whose backup is known to have failed.
+#[test]
+fn test_a_batch_that_stops_partway_asks_the_drive_too() {
+    for failed in [false, true] {
+        let p = sim();
+        p.with_world(|w| {
+            w.set_renames_by_name(false);
+            w.set_refusals_known(true);
+        });
+        let mut opts = DirectoryOptions::default();
+        opts.create = true;
+        let d = Directory::open(p.clone(), Path::new("/d"), &opts).unwrap();
+        let _r = d.replace_batch(&[("a", b"1"), ("b", b"1")]).unwrap();
+        if failed {
+            // Found while the batch is written.
+            fail_backup(&p);
+            let world = p.clone();
+            p.with_world(|w| {
+                w.set_submit_probe(Some(Arc::new(move || pass(&world, STALE))));
+            });
+        }
+        p.with_world(|w| {
+            let busy = OsError {
+                code: 303,
+                source: OsErrorSource::Win32,
+            };
+            let second = w.replace_renames() + 2;
+            w.set_fail_rename(Some((second, busy)));
+        });
+        let e = d.replace_batch(&[("a", b"2"), ("b", b"2")]).unwrap_err();
+        p.with_world(|w| w.set_submit_probe(None));
+        assert_eq!(e.renamed, 1, "{e:?}");
+        if failed {
+            in_doubt_for_the_backup(&e.error);
+            stopped(d.replace("a", b"3"));
+        } else {
+            assert_eq!(e.error, Error::partly_applied(1, NotWrittenCause::NameBusy),);
+        }
+        assert_eq!(d.read("a").unwrap(), b"2");
+        assert_eq!(d.read("b").unwrap(), b"1");
+    }
 }
 
 /// What a store writes of its own accord, each on a store made for it: its
@@ -824,22 +916,6 @@ const OWN: [Own; 5] = [
     ),
 ];
 
-/// Tears the one block that `change` writes.
-fn tear_what_changes(p: &SimPlatform, s: &S, change: impl FnOnce(&S)) {
-    let media = || format2_util::media_in(p, "/s");
-    let before = media();
-    change(s);
-    let after = media();
-    let changed: Vec<usize> = (0..before.len())
-        .step_by(B)
-        .filter(|&i| before[i..i + B] != after[i..i + B])
-        .collect();
-    assert_eq!(changed.len(), 1, "one header");
-    let mut block = after[changed[0]..changed[0] + B].to_vec();
-    block[100] ^= 1;
-    format2_util::put_in(p, "/s", changed[0] as u64, &block);
-}
-
 /// A store with a page region and a shadow region that both rest on an
 /// older header, on a drive that keeps its cache by flushes alone from the
 /// next write on.
@@ -850,11 +926,11 @@ fn older() -> (SimPlatform, S) {
         let txn = s.shadow_region("tree").unwrap().begin().unwrap();
         let _commit = txn.commit(root).unwrap();
     };
-    tear_what_changes(&p, &s, |s| {
+    format2_util::tear_what_changes(&p, "/s", &s, |s| {
         drop(s.page_region("pages").unwrap().recycle().unwrap());
     });
     tree(&s, b"one");
-    tear_what_changes(&p, &s, |s| tree(s, b"two"));
+    format2_util::tear_what_changes(&p, "/s", &s, |s| tree(s, b"two"));
     drop(s);
     let s = Store::open(p.clone(), Path::new("/s"), StoreOptions::default()).unwrap();
     p.with_world(|w| w.drive_health(0).reports_cache = true);
@@ -889,6 +965,225 @@ fn test_the_stores_own_writes_are_flushed_once_the_health_is_unknown() {
             p.with_world(|w| w.crash(&CrashMode::LoseAll));
             let s = Store::open_readonly(p, Path::new("/s"), StoreOptions::default()).unwrap();
             assert!(there(&s), "{name}, late {late}: done, and lost");
+        }
+    }
+}
+
+/// The store stopped before each step of its own writes: a refusal
+/// (`Poisoned`) changed nothing in the file, and the region still reads;
+/// a change begun is in doubt (`DurabilityUnknown`), never refused.
+#[test]
+fn test_a_store_stopped_during_its_own_writes_says_what_may_have_changed() {
+    let setup = || {
+        let (p, s) = older();
+        // The drive itself stays well: what is written is on the media.
+        unreadable(&p, None);
+        p.with_world(|w| *w.drive_health(0) = store_io_sim::DriveHealth::default());
+        let wal = s.append_region("log").unwrap();
+        assert_eq!(wal.resume_at(0).unwrap(), 0);
+        let _kept = wal.append_durable(&[7; B]).unwrap();
+        (p, s, wal)
+    };
+    for (name, _, write) in OWN {
+        // A growth fills space that no table names before it changes
+        // anything.
+        if name == "growth" {
+            continue;
+        }
+        let steps = {
+            let (p, s, _wal) = setup();
+            format2_util::count_steps(&p, || write(&s)).1
+        };
+        let (mut refused, mut doubtful) = (0, 0);
+        for at in 1..=steps {
+            let (p, s, wal) = setup();
+            let media = || format2_util::media_in(&p, "/s");
+            let before = media();
+            let r = format2_util::poison_before_step(&p, &s, at, || tried(&s, name));
+            match r {
+                Ok(()) => {}
+                Err(Error::Poisoned { .. }) => {
+                    refused += 1;
+                    assert!(before == media(), "{name}, step {at}: refused, and changed");
+                    let mut out = [0; B];
+                    assert_eq!(wal.read(0, &mut out).unwrap(), B, "{name}, step {at}");
+                    assert_eq!(out, [7; B], "{name}, step {at}");
+                    let pages = s.page_region("pages").unwrap();
+                    let _n = pages.read(pages.pos(0).unwrap(), &mut out).unwrap();
+                }
+                Err(Error::DurabilityUnknown { .. }) => doubtful += 1,
+                Err(e) => panic!("{name}, step {at}: {e:?}"),
+            }
+        }
+        // Two header writes: the second refused is in doubt.
+        if name.starts_with("accept") {
+            assert!(doubtful > 0, "{name}: {refused} refused of {steps}");
+        }
+    }
+}
+
+/// The write of `OWN` called `name`, its error kept.
+fn tried(s: &S, name: &str) -> Result<(), Error> {
+    match name {
+        "recycle" => s.append_region("log")?.recycle().map(drop),
+        "release" => s.append_region("log")?.release(),
+        "accept_older" => s.page_region("pages")?.accept_older(),
+        "accept_rollback" => s.shadow_region("tree")?.accept_rollback().map(drop),
+        other => panic!("{other}"),
+    }
+}
+
+/// Refused with its gate closed (the store stopped after the call began):
+/// the region opens again to reads, in both formats.
+#[test]
+fn test_a_recycle_or_release_refused_on_a_stopped_store_leaves_the_region_readable() {
+    for format in [1, 2] {
+        for release in [false, true] {
+            let p = sim();
+            let opts = StoreOptions::default().with_container_format(format);
+            let s = Store::create(p.clone(), Path::new("/s"), opts).unwrap();
+            let wal = s.provision_append_region("log", 1 << 20).unwrap();
+            let _kept = wal.append_durable(&[7; B]).unwrap();
+            fail_backup(&p);
+            pass(&p, DUE);
+            // Starts a look; its answer is met by a later write alone.
+            let _r = wal.append_durable(&[8; B]);
+            std::thread::sleep(Duration::from_millis(50));
+            let r = if release {
+                wal.clone().release()
+            } else {
+                wal.recycle().map(drop)
+            };
+            stopped(r);
+            let mut out = [0; B];
+            assert_eq!(wal.read(0, &mut out).unwrap(), B);
+            assert_eq!(out, [7; B], "format {format}, release {release}");
+        }
+    }
+}
+
+/// Passes every call on, the drive's backup failing before the `at`-th.
+struct FailsAt<T> {
+    to: T,
+    p: SimPlatform,
+    at: usize,
+    calls: usize,
+}
+
+impl<T> FailsAt<T> {
+    fn new(to: T, p: &SimPlatform, at: usize) -> Self {
+        let p = p.clone();
+        Self {
+            to,
+            p,
+            at,
+            calls: 0,
+        }
+    }
+
+    fn next(&mut self) -> &mut T {
+        self.calls += 1;
+        if self.calls == self.at {
+            fail_backup(&self.p);
+            pass(&self.p, STALE);
+        }
+        &mut self.to
+    }
+}
+
+impl<T: ImportSource> ImportSource for FailsAt<T> {
+    fn header(&mut self) -> Result<ExportHeader, SinkError> {
+        self.next().header()
+    }
+    fn next_region(&mut self) -> Result<Option<RegionInfo>, SinkError> {
+        self.next().next_region()
+    }
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, SinkError> {
+        self.next().read(buf)
+    }
+}
+
+impl<T: ExportSink> ExportSink for FailsAt<T> {
+    fn begin(&mut self, header: &ExportHeader) -> Result<(), SinkError> {
+        self.next().begin(header)
+    }
+    fn region(&mut self, info: &RegionInfo) -> Result<(), SinkError> {
+        self.next().region(info)
+    }
+    fn data(&mut self, chunk: Chunk) -> Result<(), SinkError> {
+        self.next().data(chunk)
+    }
+    fn settle(&mut self) -> Result<(), SinkError> {
+        self.next().settle()
+    }
+    fn end_region(&mut self) -> Result<(), SinkError> {
+        self.next().end_region()
+    }
+    fn finish(&mut self) -> Result<(), SinkError> {
+        self.next().finish()
+    }
+}
+
+/// A backup restored onto a drive whose own backup fails, at whichever step
+/// of the restore: the call says so, and no store is there under the name.
+/// With no slot in it (whose commit alone would have the drive asked) and
+/// with one.
+#[test]
+fn test_a_restore_ends_with_the_failure_it_met() {
+    // One restore, the failure at `at`: its result, and the steps it took.
+    let restore = |into: bool, slot: bool, at: usize| {
+        let p = sim();
+        let s = create(&p, Trust::default());
+        let _kept = log(&s).append_durable(&[7; B]).unwrap();
+        if slot {
+            let _kept = s.provision_slot("m").unwrap().commit(b"kept").unwrap();
+        }
+        let (r, steps) = if into {
+            let to = store_sink(p.clone(), Path::new("/to"), StoreSinkOptions::default());
+            let mut to = FailsAt::new(to.unwrap(), &p, at);
+            let r = s.export(&mut to).map(drop).map_err(|e| e.error);
+            (r, to.calls)
+        } else {
+            let out = Path::new("/out");
+            drop(p.open_dir(out, true).unwrap());
+            let mut files = file_sink(p.clone(), out, FileSinkOptions::default()).unwrap();
+            assert!(s.export(&mut files).unwrap().complete);
+            let from = file_source(p.clone(), out, FileSourceOptions::default()).unwrap();
+            let mut from = FailsAt::new(from, &p, at);
+            let to = Path::new("/to");
+            let r = import(p.clone(), to, &mut from, ImportOptions::default());
+            (r.map(drop).map_err(|e| e.error), from.calls)
+        };
+        let there = Store::open_readonly(p, Path::new("/to"), StoreOptions::default());
+        (r, steps, there)
+    };
+    for into in [false, true] {
+        for slot in [false, true] {
+            let (r, steps, there) = restore(into, slot, 0);
+            r.unwrap();
+            drop(there.unwrap());
+            assert!(steps > 3, "{steps}");
+            for at in 1..=steps {
+                let case = format!("into a store {into}, slot {slot}, step {at} of {steps}");
+                let (r, _, there) = restore(into, slot, at);
+                let e = match r {
+                    Err(e) => e,
+                    Ok(()) => panic!("{case}: restored"),
+                };
+                let reason = match &e {
+                    // Before the new store is made: refused as an open is.
+                    Error::UnsafeDevice { reasons, .. } | Error::Unverified { reasons, .. } => {
+                        reasons
+                            .contains(Reason::BackupFailed)
+                            .then_some(Reason::BackupFailed)
+                    }
+                    Error::Poisoned { first } => first.reason,
+                    Error::DurabilityUnknown { ctx, .. } => ctx.reason(),
+                    _ => None,
+                };
+                assert_eq!(reason, Some(Reason::BackupFailed), "{case}: {e:?}");
+                assert!(matches!(there, Err(Error::NotFound { .. })), "{case}");
+            }
         }
     }
 }
@@ -1052,4 +1347,364 @@ fn test_a_submitter_waits_for_no_look() {
         }
     }
     drop(hold);
+}
+
+/// Runs `f` on a thread; whether it ended within five seconds.
+fn ends<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std::sync::mpsc::Receiver<T> {
+    let (tell, told) = channel();
+    let _detached = std::thread::spawn(move || {
+        let _late = tell.send(f());
+    });
+    told
+}
+
+const SOON: Duration = Duration::from_secs(5);
+
+/// A look that no call has met has found the failure; the first to meet it
+/// is `write`. A call that waits for an append of a `Submitter` nobody reaps
+/// must end then.
+fn wakes_the_waiter(write: impl FnOnce(&S) -> Result<(), Error>) {
+    let (p, s) = older();
+    p.with_world(|w| {
+        w.drive_health(0).reports_cache = false;
+        w.drive_health(0).backup_fails = Some(u64::MAX);
+    });
+    unreadable(&p, None);
+    let _more = s.provision_page_region("more", 1 << 20).unwrap();
+    let wal = s.append_region("log").unwrap();
+    let _at = wal.resume_at(0).unwrap();
+    let mut sub = s.submitter(SubmitterConfig::default()).unwrap();
+    let buf = sub.take_buf(B).unwrap();
+    let _pos = sub.append(&wal, buf, WriteMode::Plain, 1).unwrap();
+    let (w2, t) = (wal.clone(), wal.append(&[2; B]).unwrap());
+    let waiter = ends(move || w2.sync_through(&t).map(drop));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(waiter.try_recv().is_err(), "it does not wait");
+    // The look runs beside this write and finds the failure.
+    let looks = p.with_world(|w| w.looks());
+    fail_backup(&p);
+    pass(&p, DUE);
+    let _r = s.slot("slot").unwrap().commit(b"x").unwrap();
+    while p.with_world(|w| w.looks()) == looks {
+        std::thread::yield_now();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(s.poisoned().is_none(), "met already");
+    assert!(write(&s).is_err());
+    assert!(s.poisoned().is_some());
+    let ended = waiter.recv_timeout(SOON);
+    // Let the waiter go before judging.
+    let _reaped = sub.wait(1).map(|c| c.count());
+    assert!(ended.is_ok(), "still waiting on a poisoned store");
+    stopped(ended.unwrap());
+}
+
+#[test]
+fn test_an_accepted_rollback_that_meets_the_failure_wakes_waiters() {
+    wakes_the_waiter(|s| s.shadow_region("tree").unwrap().accept_rollback().map(drop));
+}
+
+/// Reads go on whatever the drive does: a slot's object is in memory.
+#[test]
+fn test_a_slot_is_read_while_its_commit_waits_for_a_look() {
+    let p = sim();
+    let s = full(&p, Trust::default());
+    let slot = s.slot("slot").unwrap();
+    let _r = slot.commit(b"one").unwrap();
+    let hold = hang(&p);
+    pass(&p, STALE);
+    let looks = p.with_world(|w| w.looks());
+    let c = slot.clone();
+    let commit = ends(move || c.commit(b"two").map(drop));
+    while p.with_world(|w| w.looks()) == looks {
+        std::thread::yield_now();
+    }
+    let read = ends(move || slot.read());
+    let got = read.recv_timeout(SOON);
+    drop(hold);
+    commit.recv().unwrap().unwrap();
+    assert!(got.is_ok(), "a read waits for the drive's health");
+}
+
+/// Only the change that waits for a drive that hangs waits for it: another
+/// through the same handle does not, and the directory is locked for nobody.
+#[test]
+fn test_another_change_does_not_wait_for_a_look() {
+    let p = sim();
+    let open = || Directory::open(p.clone(), Path::new("/s"), &DirectoryOptions::default());
+    drop(create(&p, Trust::default()));
+    let d = Arc::new(open().unwrap());
+    let _r = d.replace("a", b"1").unwrap();
+    type Change = fn(&Directory<SimPlatform>) -> Result<(), Error>;
+    let changes: [Change; 3] = [
+        |d| d.replace("a", b"2").map(drop),
+        |d| {
+            d.replace_batch(&[("a", b"3")])
+                .map(drop)
+                .map_err(Error::from)
+        },
+        |d| d.remove("a").map(drop),
+    ];
+    for change in changes {
+        let hold = hang(&p);
+        pass(&p, STALE);
+        let looks = p.with_world(|w| w.looks());
+        let first = Arc::clone(&d);
+        let waits = ends(move || change(&first));
+        while p.with_world(|w| w.looks()) == looks {
+            std::thread::yield_now();
+        }
+        let second = Arc::clone(&d);
+        let next = ends(move || second.replace("c", b"2").map(drop)).recv_timeout(SOON);
+        // It has asked nothing yet, so it waits for no look.
+        let other = open().unwrap().replace("b", b"2").map(drop);
+        assert!(waits.try_recv().is_err(), "it does not wait");
+        drop(hold);
+        waits.recv().unwrap().unwrap();
+        assert!(
+            next.is_ok(),
+            "a second change waits for the first one's look"
+        );
+        next.unwrap().unwrap();
+        other.unwrap();
+        p.with_world(|w| w.set_look_probe(None));
+    }
+}
+
+/// Random calls while the drive's health comes and goes, and at last for
+/// good with the backup gone, then a power cut: whatever any receipt covers
+/// is there.
+#[test]
+fn test_no_receipt_claims_more_than_is_there() {
+    use store_io_engine::WriteTicket;
+    let (mut covered, mut open_tickets) = (0u64, 0u64);
+    for seed in 0..60u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5DEE_CE66;
+        let mut rnd = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let p = passing_flushes();
+        let s = full(&p, Trust::default());
+        let (wal, pages) = (
+            s.append_region("log").unwrap(),
+            s.page_region("pages").unwrap(),
+        );
+        let (slot, set) = (s.slot("slot").unwrap(), StoreSet::new([s.clone()]).unwrap());
+        let mut sub = s.submitter(SubmitterConfig::default()).unwrap();
+        // Ticket, its byte, and whether a page's (else the log's).
+        let mut tickets: Vec<(WriteTicket, u8, bool)> = Vec::new();
+        let mut receipts: Vec<DurableReceipt> = Vec::new();
+        let (mut page, mut slots) = (0u64, 0u8);
+        let mut in_flight: std::collections::HashMap<u64, (u8, bool)> = Default::default();
+        let mut tag = 0u64;
+        let broken_from = 30 + rnd(40);
+        let mut known = true;
+        for step in 0..110u64 {
+            let byte = 1 + (step % 250) as u8;
+            let block = [byte; B];
+            if step == broken_from {
+                p.with_world(|w| w.drive_health(0).reports_cache = true);
+                fail_backup(&p);
+                unreadable(&p, Some(5));
+                pass(&p, STALE);
+            } else if step < broken_from && rnd(8) == 0 {
+                known = !known;
+                unreadable(&p, if known { None } else { Some(5) });
+                pass(&p, [1, DUE, STALE][rnd(3) as usize]);
+                if rnd(2) == 0 {
+                    let _state = s.health();
+                }
+            }
+            match rnd(15) {
+                0 | 1 => tickets.push((wal.append(&block).unwrap(), byte, false)),
+                2 | 3 => {
+                    tickets.push((
+                        pages.write(pages.pos(page).unwrap(), &block).unwrap(),
+                        byte,
+                        true,
+                    ));
+                    page += B as u64;
+                }
+                4 if in_flight.is_empty() => receipts.push(wal.append_durable(&block).unwrap().1),
+                5 if in_flight.is_empty() => {
+                    receipts.push(
+                        pages
+                            .write_durable(pages.pos(page).unwrap(), &block)
+                            .unwrap(),
+                    );
+                    page += B as u64;
+                }
+                6 | 7 if !tickets.is_empty() => {
+                    let (t, _, of_pages) = &tickets[rnd(tickets.len() as u64) as usize];
+                    if in_flight.is_empty() {
+                        receipts.push(
+                            if *of_pages {
+                                pages.sync_through(t)
+                            } else {
+                                wal.sync_through(t)
+                            }
+                            .unwrap(),
+                        );
+                    }
+                }
+                8 if !tickets.is_empty() && in_flight.is_empty() => {
+                    let some: Vec<&WriteTicket> = (0..3)
+                        .map(|_| &tickets[rnd(tickets.len() as u64) as usize].0)
+                        .collect();
+                    receipts.extend(set.barrier(&some).unwrap());
+                }
+                9 | 10 => {
+                    let mut buf = sub.take_buf(B).unwrap();
+                    buf.as_mut_slice().copy_from_slice(&block);
+                    let mode = if rnd(2) == 0 {
+                        WriteMode::Durable
+                    } else {
+                        WriteMode::Plain
+                    };
+                    tag += 1;
+                    let of_pages = rnd(2) == 0;
+                    if of_pages {
+                        sub.write(&pages, pages.pos(page).unwrap(), buf, mode, tag)
+                            .unwrap();
+                        page += B as u64;
+                    } else {
+                        let _at = sub.append(&wal, buf, mode, tag).unwrap();
+                    }
+                    let _new = in_flight.insert(tag, (byte, of_pages));
+                }
+                11 if !tickets.is_empty() => {
+                    let t = &tickets[rnd(tickets.len() as u64) as usize].0;
+                    tag += 1;
+                    sub.barrier(t, tag).unwrap();
+                    let _new = in_flight.insert(tag, (0, false));
+                }
+                12 => {
+                    let _r = slot.commit(&[byte; 64]).unwrap();
+                    slots = byte;
+                }
+                13 => {
+                    wal.set_force_data_sync(rnd(2) == 0);
+                    pages.set_force_data_sync(rnd(2) == 0);
+                }
+                _ => {
+                    while !in_flight.is_empty() {
+                        for c in sub.wait(1).unwrap() {
+                            let (byte, of_pages) = in_flight.remove(&c.tag).unwrap();
+                            match c.outcome.unwrap() {
+                                Done::Written(w) => {
+                                    receipts.extend(w.receipt);
+                                    tickets.push((w.ticket, byte, of_pages));
+                                }
+                                Done::Synced(r) => receipts.push(r),
+                                other => panic!("{other:?}"),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        p.with_world(|w| w.cut_power());
+        drop((sub, set, slot, wal, pages, s));
+        p.with_world(|w| w.crash(&CrashMode::LoseAll));
+        let s = Store::open_readonly(p.clone(), Path::new("/s"), StoreOptions::default()).unwrap();
+        let (wal, pages) = (
+            s.append_region("log").unwrap(),
+            s.page_region("pages").unwrap(),
+        );
+        for (t, byte, of_pages) in &tickets {
+            let Some(r) = receipts.iter().find(|r| r.covers(t)) else {
+                open_tickets += 1;
+                continue;
+            };
+            covered += 1;
+            let mut buf = vec![0; B];
+            let at = t.pos().offset();
+            let _n = if *of_pages {
+                pages.read(pages.pos(at).unwrap(), &mut buf)
+            } else {
+                wal.read(at, &mut buf)
+            }
+            .unwrap();
+            assert_eq!(buf, vec![*byte; B], "seed {seed}: {t:?} covered by {r:?}");
+        }
+        if slots != 0 {
+            assert_eq!(
+                s.slot("slot").unwrap().read().unwrap(),
+                Some(vec![slots; 64]),
+                "seed {seed}"
+            );
+        }
+    }
+    assert!(covered > 0 && open_tickets > 0, "{covered} {open_tickets}");
+}
+
+/// The answer to one write's question says nothing of a write that ended
+/// after it was asked.
+#[test]
+fn test_a_receipt_covers_no_write_that_ended_during_its_look() {
+    let p = sim();
+    let s = full(&p, Trust::default());
+    let pages = s.page_region("pages").unwrap();
+    let hold = hang(&p);
+    pass(&p, STALE);
+    let looks = p.with_world(|w| w.looks());
+    let q = pages.clone();
+    let first = ends(move || q.write_durable(q.pos(0).unwrap(), &[1; B]).unwrap());
+    while p.with_world(|w| w.looks()) == looks {
+        std::thread::yield_now();
+    }
+    let later = pages.write(pages.pos(B as u64).unwrap(), &[2; B]).unwrap();
+    drop(hold);
+    let r = first.recv().unwrap();
+    power_safe(&r);
+    assert!(!r.covers(&later));
+}
+
+/// Where the last looks said nothing, the report names what was durable
+/// when the last good one was asked for, and nothing later.
+#[test]
+fn test_the_report_names_no_end_from_a_look_that_said_nothing() {
+    let p = sim();
+    let s = create(&p, Trust::default());
+    let wal = log(&s);
+    power_safe(&wal.append_durable(&[1; B]).unwrap().1);
+    let ends = |s: &S| s.health().durable.iter().map(|d| d.end).max();
+    assert_eq!(ends(&s), Some(B as u64));
+    power_safe(&wal.append_durable(&[2; B]).unwrap().1);
+    for code in [None, Some(5)] {
+        // `silent`: it answers, without a word on its backup.
+        p.with_world(|w| w.drive_health(0).silent = code.is_none());
+        unreadable(&p, code);
+        assert_eq!(ends(&s), Some(B as u64), "{code:?}");
+    }
+}
+
+/// The failure met by an ordinary durable write wakes the waiters too.
+#[test]
+fn test_a_page_write_that_meets_the_failure_wakes_waiters() {
+    wakes_the_waiter(|s| {
+        let pages = s.page_region("more").unwrap();
+        pages
+            .write_durable(pages.pos(0).unwrap(), &[3; B])
+            .map(drop)
+    });
+}
+
+/// Moving a log's end on does not make what the drive alone kept flushed.
+#[test]
+fn test_a_resume_ahead_flushes_nothing() {
+    let p = passing_flushes();
+    let s = create(&p, Trust::default());
+    let wal = log(&s);
+    let t = wal.append(&[1; B]).unwrap();
+    power_safe(&wal.sync_through(&t).unwrap());
+    let _end = wal.resume_at(4 * B as u64).unwrap();
+    unreadable(&p, Some(5));
+    pass(&p, STALE);
+    let before = p.with_world(|w| w.flushes());
+    flushed(&wal.sync_through(&t).unwrap());
+    assert!(p.with_world(|w| w.flushes()) > before, "said, not done");
 }

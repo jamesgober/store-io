@@ -19,12 +19,7 @@ struct Drives(Vec<Handle>);
 /// write cache.
 impl HealthReader for Drives {
     fn look(&mut self) -> RawResult<HealthLook> {
-        let mut all: Option<HealthLook> = None;
-        for drive in &self.0 {
-            let one = look_at(drive)?;
-            all = Some(all.map_or(one, |a| a.join(one)));
-        }
-        Ok(all.unwrap_or(HealthLook::new(Tri::Unknown, Tri::Unknown)))
+        HealthLook::of_all(self.0.iter().map(look_at))
     }
 }
 

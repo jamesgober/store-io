@@ -142,6 +142,9 @@ where
                 ctx: c,
             });
         }
+        // Asked before the header is held, so that a read does not wait for
+        // the drive with this commit; and again once the slot is written.
+        let _policy = s.backing()?;
         let mut header = self
             .state
             .header

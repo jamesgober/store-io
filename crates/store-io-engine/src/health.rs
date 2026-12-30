@@ -124,7 +124,20 @@ pub enum HealthUnread {
     NoThread,
 }
 
+/// Runs a look beside its caller.
+type Beside = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
+/// On a thread of its own, detached: a look that never returns holds up no
+/// close.
+fn on_a_thread(look: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("store-io-health".to_owned())
+        .spawn(look)
+        .map(drop)
+}
+
 struct State {
+    beside: Beside,
     /// The reader, while no look is out.
     reader: Option<Box<dyn HealthReader>>,
     /// A look is out: the reader is with its thread.
@@ -203,6 +216,7 @@ impl Watch {
             good: AtomicU64::new(good),
             due: AtomicU64::new(due),
             state: Mutex::new(State {
+                beside: on_a_thread,
                 reader,
                 out: false,
                 ended: 0,
@@ -292,20 +306,17 @@ impl Watch {
         // reader is not lost with it.
         let slot = Arc::new(Mutex::new(Some(reader)));
         let (watch, hers) = (Arc::clone(self), Arc::clone(&slot));
-        let started = std::thread::Builder::new()
-            .name("store-io-health".to_owned())
-            .spawn(move || {
-                let reader = hers.lock().unwrap_or_else(PoisonError::into_inner).take();
-                if let Some(mut r) = reader {
-                    let out = Out(&watch);
-                    let began = (watch.clock)();
-                    let found = r.look();
-                    core::mem::forget(out);
-                    watch.end(r, began, found);
-                }
-            });
+        let started = (st.beside)(Box::new(move || {
+            let reader = hers.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(mut r) = reader {
+                let out = Out(&watch);
+                let began = (watch.clock)();
+                let found = r.look();
+                core::mem::forget(out);
+                watch.end(r, began, found);
+            }
+        }));
         if started.is_ok() {
-            // Detached: a look that never returns holds up no close.
             return Some(look);
         }
         st.reader = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -688,6 +699,16 @@ where
             .collect()
     }
 
+    /// As a look that a write started comes back: the answer is known from
+    /// here on, and no call has met it yet. For tests.
+    #[cfg(feature = "sim-hooks")]
+    #[doc(hidden)]
+    pub fn look_alone(&self) {
+        if let Some(health) = &self.inner.health {
+            let _report = health.report(Vec::new);
+        }
+    }
+
     /// Asks the drive for its health now, and says what is known (DUR-04).
     ///
     /// A store classed [`DurabilityClass::PowerSafe`] rests on the drive's
@@ -927,6 +948,22 @@ mod tests {
         d.after(STALE_NS);
         d.says(Tri::Yes);
         assert_eq!(d.now(), Standing::Failed(Tri::No));
+    }
+
+    /// The system starts no thread: the write goes on, the report says why,
+    /// and the drive is asked again once one starts.
+    #[test]
+    fn test_a_look_without_a_thread_is_made_later() {
+        let d = drive();
+        d.watch.lock().beside = |_look| Err(std::io::Error::other("no thread"));
+        d.after(STALE_NS);
+        assert_eq!(d.now(), Standing::Stale);
+        assert_eq!(d.unread(), Some(HealthUnread::NoThread));
+        d.watch.lock().beside = on_a_thread;
+        d.after(RETRY_NS);
+        d.says(Tri::No);
+        assert_eq!(d.look(), Standing::Good);
+        assert_eq!((d.good_ago(), d.unread()), (0, None));
     }
 
     /// A caller that may not block waits for no look, the first included.

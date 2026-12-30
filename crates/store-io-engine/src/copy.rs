@@ -640,7 +640,9 @@ fn os_error(e: &std::io::Error) -> store_io_core::error::OsError {
 /// open: the region is never committed in the copy);
 /// then any error of provisioning, reading or writing, of the copy's
 /// clean close, of writing its source stamp or of making the mark
-/// ([`COPY_UNPROVED`]) durable (the target left under its temporary name, removed with any stamp by the next copy into `to`; a
+/// ([`COPY_UNPROVED`]) durable (the target left under its temporary name,
+/// removed with any stamp by the next copy into `to`, or at once where it
+/// was `NoSpace`; a
 /// short write's `DurabilityUnknown` among them, the copy not in place);
 /// `NotWritten(SwapPending)` if `to` holds a source stamp and no
 /// temporary store (a swap out of `to` not finished, or a copy moved away
@@ -750,7 +752,7 @@ where
         .region_capacity
         .max(u32::try_from(facts.len()).unwrap_or(u32::MAX));
     let mut bytes = 0u64;
-    let (shared_bytes, stamp) = {
+    let build = || {
         // The target is this call's own (R5.4): created, filled and closed
         // as background I/O, paced by its device's commits.
         let dst = Store::create_named(
@@ -803,11 +805,15 @@ where
         };
         let bytes = stamp.encode().map_err(|_| corrupt())?;
         target.write_stamp(&platform, &pool, stamp_block, &bytes)?;
-        (sharing.bytes, stamp)
+        Ok((sharing.bytes, stamp))
     };
     // Into place: the rename is the commit of the copy, and never replaces
     // a store another process created meanwhile.
-    target.commit(&platform)?;
+    let made = build().and_then(|made| target.commit(&platform).map(|()| made));
+    if matches!(made, Err(Error::NoSpace { .. })) {
+        target.abandon(&platform);
+    }
+    let (shared_bytes, stamp) = made?;
     Ok(CopyReport {
         regions: facts.len(),
         bytes,

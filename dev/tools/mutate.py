@@ -215,6 +215,8 @@ MAC_LIB = ["-p", "store-io-posix", "--lib"]
 WIN_LIB = ["-p", "store-io-win", "--lib"]
 # The class rules' own tests, and the Linux probe's (Linux only).
 DECIDE = ["-p", "store-io-core", "--lib", "decide::"]
+HEALTH_E = ["-p", "store-io-engine", "--test", "health"]
+WAKES = ["-p", "store-io-engine", "--test", "submitter", "test_a_failure_anywhere"]
 LINUX_PROBE = ["-p", "store-io-posix", "--lib", "probe::"]
 BLOCK = "crates/store-io-posix/src/probe/block.rs"
 WIN_STORAGE = "crates/store-io-win/src/probe/storage.rs"
@@ -1519,7 +1521,7 @@ M = [
  # (No entry for the heal's slot match, v2.rs: plan_next writes the slot not
  # holding the winner, and a torn copy is never the winner, so the heal
  # always lands on the torn slot; an invariant, not a reachable refusal.)
- ('crates/store-io-engine/src/lifecycle2.rs', '                if inner.domain.poisoned().is_none() {\n                    r.gate.restore();', '                if true {\n                    r.gate.restore();', AUD_PROV),
+ ('crates/store-io-engine/src/lifecycle2.rs', '                if !matches!(e, Error::DurabilityUnknown { .. }) {\n                    r.gate.restore();', '                if true {\n                    r.gate.restore();', AUD_PROV),
  ('crates/store-io-engine/src/provision2.rs', '        if live\n            || meta.unavailable', '        if (live && false)\n            || meta.unavailable', AUD_PROV),
  ('crates/store-io-engine/src/grow2.rs', '        if new / block >= u64::from(u32::MAX) {\n            return Err(too_large());', '        if new / block >= u64::from(u32::MAX) && false {\n            return Err(too_large());', AUD_PROV),
  # G11: the format crate's field checks (fail safe: unavailable or corrupt).
@@ -2655,7 +2657,7 @@ M = [
  ('crates/store-io-engine/src/copy.rs', '    let on = share != ShareBlocks::Never && whole && src.clone_aligned(block);', '    let on = share != ShareBlocks::Never && src.clone_aligned(block);', COPY_SHARED_T),
  ('crates/store-io-engine/src/copy.rs', '    let on = share != ShareBlocks::Never && whole && src.clone_aligned(block);', '    let on = share != ShareBlocks::Never && whole && (src.clone_aligned(block) || true);', COPY_SHARED_T),
  ('crates/store-io-engine/src/copy.rs', '    if require && !on {', '    if false && !on {', COPY_SHARED_T),
- ('crates/store-io-engine/src/copy.rs', '        (sharing.bytes, stamp)', '        (sharing.bytes.min(0), stamp)', COPY_SHARED_T),
+ ('crates/store-io-engine/src/copy.rs', '        Ok((sharing.bytes, stamp))', '        Ok((sharing.bytes.min(0), stamp))', COPY_SHARED_T),
  ('crates/store-io-engine/src/copy.rs', '            Ok(Some(b)) if block.checked_rem(b) == Some(0)', '            Ok(Some(b)) if block.checked_rem(b).is_some()', COPY_SHARED_T),
  ('crates/store-io-engine/src/copy.rs', '            let n = n.min(left);', '            let n = n.max(n.min(left));', COPY_SHARED_T),
  ('crates/store-io-engine/src/copy.rs', '        } else if sharing.on && f.data_size > 0 {', '        } else if sharing.on {', COPY_SHARED_T),
@@ -2757,7 +2759,7 @@ M = [
  (V2, '        if inner.read_only || std::sync::Arc::strong_count(inner) != 1 || inner.meta.is_poisoned() {', '        if std::sync::Arc::strong_count(inner) != 1 || inner.meta.is_poisoned() {', CLOSE_T),
  (V2, '        if inner.read_only || std::sync::Arc::strong_count(inner) != 1 || inner.meta.is_poisoned() {', '        if inner.read_only || inner.meta.is_poisoned() {', CLOSE_T),
  (V2, '        if inner.read_only || std::sync::Arc::strong_count(inner) != 1 || inner.meta.is_poisoned() {', '        if inner.read_only || std::sync::Arc::strong_count(inner) != 1 {', CLOSE_T),
- (V2, '        if meta.v2.is_none() {\n            return Err(not_ready());\n        }\n        // From here on', '        if false {\n            return Err(not_ready());\n        }\n        // From here on', CLOSE_T),
+ (V2, '        if lock_meta(&inner.meta).v2.is_none() {\n            return Err(not_ready());\n        }\n        // The call', '        if false {\n            return Err(not_ready());\n        }\n        // The call', CLOSE_T),
  (V2, '        inner.closed.store(true, Ordering::Release);', '        inner.closed.store(false, Ordering::Release);', CLOSE_T),
  (V2, '            || self.closed.load(std::sync::atomic::Ordering::Acquire)\n', '', CLOSE_T),
  (V2, '            inner.owner_generation,\n            true,\n        );\n        let left', '            inner.owner_generation,\n            false,\n        );\n        let left', CLOSE_T),
@@ -3035,7 +3037,7 @@ M = [
  # header planned before the metadata lock (M2), the root used compared
  # by the accept's re-judge (L1).
  (SHADOW_ACCEPT, "            Err(_) => st\n                .inner\n                .lock()\n                .unwrap_or_else(PoisonError::into_inner)\n                .after_accept_first(&plan, crc1, twin_root),", "            Err(e) => {\n                st.inner\n                    .lock()\n                    .unwrap_or_else(PoisonError::into_inner)\n                    .after_accept_first(&plan, crc1, twin_root);\n                return Err(e);\n            }", F2SA),
- (SHADOW_ACCEPT, "            Err(e) if s.inner.domain.poisoned().is_some() => return Err(e),", "            Err(e) if s.inner.domain.poisoned().is_some() && false => return Err(e),", F2SA),
+ (SHADOW_ACCEPT, "            Err(e) if s.inner.domain.poisoned().is_some() => {", "            Err(e) if s.inner.domain.poisoned().is_some() && false => {", F2SA),
  (SHADOW_ACCEPT, "inner.reported != reported || !same_root {", "inner.reported != reported || !(same_root || true) {", F2SA),
  (SHADOW_ACCEPT, "            root: inner.root_used().to_vec(),\n        }))", "            root: inner.root_used().to_vec(),\n        }).filter(|_| false))", F2SA),
  # V10c4 (plan 6.6): a damaged slot's cause, the free set's union, and the
@@ -3318,7 +3320,7 @@ M = [
  ('crates/store-io-engine/src/directory.rs', '    if store_io_core::errno::is_name_busy(raw) {\n        Some(', '    if store_io_core::errno::is_name_busy(raw) && false {\n        Some(', DIRB),
  ('crates/store-io-engine/src/directory.rs', '        let removed = p.unlink(&self.dir, from);', '        let removed = Ok(());', DIRB),
  ('crates/store-io-engine/src/directory.rs', '    } else if store_io_core::errno::is_access_denied(raw) {', '    } else if store_io_core::errno::is_access_denied(raw) && false {', DIRB),
- ('crates/store-io-engine/src/directory.rs', '            (Err(_), Some(cause)) if renamed > 0 => {', '            (Err(_), Some(cause)) if renamed > 0 && false => {', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '            (Err(_), Some(cause)) if renamed > 0 => sync()', '            (Err(_), Some(cause)) if renamed > 0 && false => sync()', DIRB),
  ('crates/store-io-engine/src/directory.rs', 'partly_applied(renamed, cause)', 'partly_applied(renamed + 1, cause)', DIRB),
  # The second review (M2, L4): a reopen of a deleted file is gone (the
  # mapping; NTFS never fails ReOpenFile, so its call site has no entry),
@@ -3335,7 +3337,7 @@ M = [
  ('crates/store-io-core/src/error.rs', 'write!(f, "not written ({cause}){ctx}; targets untouched")', 'write!(f, "not written ({cause}){ctx}; media untouched")', ['-p', 'store-io-core', '--lib', 'error::']),
  # The third review (L3): a failed flush after a busy name is the flush's
  # error, not PartlyApplied.
- ('crates/store-io-engine/src/directory.rs', '                sync().and(Err(Error::partly_applied(', '                sync().or(Ok(())).and(Err(Error::partly_applied(', DIRB),
+ ('crates/store-io-engine/src/directory.rs', ' if renamed > 0 => sync()\n', ' if renamed > 0 => sync()\n                .or(Ok(()))\n', DIRB),
  ('crates/store-io-sim/src/world.rs', '            Some((at, raw)) if at == self.replace_renames => Err(raw),', '            Some((at, raw)) if at == self.replace_renames + 1 => Err(raw),', DIRB),
     # A disk not reached or not named, or an unknown layer: the identity never
     # complete; a btrfs member's list empty where a disk is not seen (0.6.8).
@@ -3510,7 +3512,7 @@ M += [
  (STORE_SRC9, '        Error::Poisoned { first } => Some(first),', '        Error::Poisoned { .. } => first,', SLOT_LIB_T),
  (STORE_SRC9, '            Self::Unknown(e) => in_doubt(e, None),', '            Self::Unknown(e) => e,', SLOT_LIB_T),
  ('crates/store-io-engine/src/lifecycle.rs', 'Err(crate::store::in_doubt(e, first)),', '{ let _ = first; Err(e) }', STEPS_T),
- ('crates/store-io-engine/src/lifecycle2.rs', 'Err(crate::store::in_doubt(e, first)),', '{ let _ = first; Err(e) }', STEPS_T),
+ ('crates/store-io-engine/src/lifecycle2.rs', '                    first => Err(crate::store::in_doubt(e, first)),\n                };\n            }\n        }\n        // 3.', '                    _ => Err(e),\n                };\n            }\n        }\n        // 3.', STEPS_T),
  ('crates/store-io-engine/src/region.rs', '        let durable = self\n            .state\n            .frontier\n            .as_ref()\n            .map_or(0, crate::frontier::AppendFrontier::durable);\n        let end', '        let durable = self.durable_through().unwrap_or(0);\n        let end', STEPS_T),
  ('crates/store-io-engine/src/export.rs', 'ended.iter().any(|f| f.name == *n)', '{ let _ = ended; !n.is_empty() }', ['-p', 'store-io-engine', '--test', 'export']),
  ('src/bin/store-io.rs', '        && r.maybe_older.is_empty()))', '        && (r.maybe_older.is_empty() || true)))', ['-p', 'store-io', '--features', 'cli', '--test', 'cli', 'test_copy_names']),
@@ -3552,7 +3554,7 @@ M += [
  ('src/bin/store-io.rs', '            match verify(source, copy) {', '            match verify(copy, source) {', ["-p", "store-io", "--features", "cli", "--test", "cli"]),
  # 0.9: a rename over a file in two steps: the ready name, the swap's mark.
  ('crates/store-io-engine/src/swap.rs', '    match p.unlink(sdir, &mark) {\n        Err(raw) if !is_not_found(raw) => return Err(io(Op::Unlink, raw)),\n        _ => {}\n    }\n', '', ["-p", "store-io-engine", "--test", "swap"]),
- ('crates/store-io-engine/src/swap.rs', '        write_mark(p, &sdir, &source, &stamp)\n', '        let _ = (&source, write_mark::<P>);\n        Ok(())\n', ["-p", "store-io-engine", "--test", "swap"]),
+ ('crates/store-io-engine/src/swap.rs', '        write_mark(p, &sdir, &ev, &stamp)\n', '        let _ = (&source, write_mark::<P>);\n        Ok(())\n', ["-p", "store-io-engine", "--test", "swap"]),
  ('crates/store-io-engine/src/directory.rs', '    [27, 22, 17, 12]', '    [26, 22, 17, 12]', ["-p", "store-io-engine", "--test", "journaled_names"]),
  ('crates/store-io-engine/src/directory.rs', 'format!("store-io {}", fold(name))', 'format!("store-io {name}")', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
  ('crates/store-io-engine/src/directory.rs', '    ascii.retain(|c| c.is_ascii());\n', '    ascii.retain(|_| true);\n', ["-p", "store-io", "--features", "engine", "--test", "native", "cut_"]),
@@ -3606,7 +3608,7 @@ M += [
     ('crates/store-io-engine/src/lifecycle2.rs', '            set: COMPAT_OLDER,\n            clear: COMPAT_NEXT_USED,', '            set: COMPAT_OLDER,\n            clear: 0,', ["-p", "store-io-engine", "--test", "older_log"]),
     ('crates/store-io-engine/src/lifecycle2.rs', '        match self.rewrite_header2(r, &mut header, committed, second) {', '        let _ = second;\n        match Ok::<_, Error>(()) {', ["-p", "store-io-engine", "--test", "older_log"]),
     ('crates/store-io-engine/src/lifecycle2.rs', '            clear: COMPAT_OLDER,\n            ..ready\n        };\n        match', '            clear: 0,\n            ..ready\n        };\n        match', ["-p", "store-io-engine", "--test", "older_log"]),
-    ('crates/store-io-engine/src/lifecycle2.rs', '            Err(_not_written) => Ok((generation, true)),', '            Err(_not_written) => Ok((generation, false)),', ["-p", "store-io-engine", "--test", "older_log"]),
+    ('crates/store-io-engine/src/lifecycle2.rs', '                None => Ok((generation, true)),', '                None => Ok((generation, false)),', ["-p", "store-io-engine", "--test", "older_log"]),
     ('crates/store-io-engine/src/lifecycle2.rs', '            set: COMPAT_NEXT_USED,\n            clear: COMPAT_OLDER,', '            set: 0,\n            clear: COMPAT_OLDER,', ["-p", "store-io-engine", "--test", "older_log"]),
     ('crates/store-io-engine/src/lifecycle2.rs', '            set: COMPAT_NEXT_USED,\n            clear: COMPAT_OLDER,', '            set: COMPAT_NEXT_USED,\n            clear: 0,', ["-p", "store-io-engine", "--test", "older_log"]),
     ('crates/store-io-engine/src/lifecycle.rs', "footing: Footing::new(in_doubt, !in_doubt)", "footing: Footing::new(false, !in_doubt)", ["-p", "store-io-engine", "--test", "older_log"]),
@@ -3641,7 +3643,7 @@ M += [
     # Accepting writes both copies, and a log in doubt says so to an append.
     ("crates/store-io-engine/src/lifecycle2.rs", "        let _same = self.rewrite_header2(r, &mut header, committed, first)?;\n        let second = HeaderChange {\n            set: COMPAT_NEXT_USED,", "        let _not_written = first;\n        let second = HeaderChange {\n            set: COMPAT_NEXT_USED,", ["-p", "store-io-engine", "--test", "older_log"]),
     ("crates/store-io-engine/src/lifecycle2.rs", "            set: COMPAT_OLDER,\n            ..ready\n        };\n        let _same", "            set: 0,\n            ..ready\n        };\n        let _same", ["-p", "store-io-engine", "--test", "older_log"]),
-    ("crates/store-io-engine/src/lifecycle2.rs", "        let _same = self.rewrite_header2(r, &mut header, committed, second)?;\n        r.footing", "        let _same = self.rewrite_header2(r, &mut header, committed, second);\n        r.footing", ["-p", "store-io-engine", "--test", "older_log"]),
+    ("crates/store-io-engine/src/lifecycle2.rs", "                first => crate::store::in_doubt(e, first),\n            })?;\n", "                first => crate::store::in_doubt(e, first),\n            });\n", ["-p", "store-io-engine", "--test", "older_log"]),
     ("crates/store-io-engine/src/region.rs", "    let cause = if state.footing.in_doubt() {", "    let cause = if false {", ["-p", "store-io-engine", "--test", "older_log"]),
     ("crates/store-io-engine/src/submitter/mod.rs", "return Err(rejected(unpositioned(state), buf));", "let _unasked = unpositioned;\n            return Err(rejected(not_written(NotWrittenCause::NotPositioned, c), buf));", ["-p", "store-io-engine", "--test", "older_log"]),
     ("crates/store-io-engine/src/after.rs", "return Err(unpositioned(&region));", "let _unasked = unpositioned;\n                return Err(not_written(NotWrittenCause::NotPositioned, c));", ["-p", "store-io-engine", "--test", "older_log"]),
@@ -3723,8 +3725,48 @@ M += [
     # One error for a folder turned while it is open; the folder is looked at.
     ('crates/store-io-win/src/dir.rs', '                Err(turned) if may_be.map(sys::win32).contains(&e) => turned,', '                Err(turned) if may_be.is_empty() => turned,', ["-p", "store-io-win", "--lib", "dir::"]),
     ('crates/store-io-win/src/dir.rs', '                Err(turned) if may_be.map(sys::win32).contains(&e) => turned,', '                Err(turned) if e.code != 0 => turned,\n                _ if may_be.map(sys::win32).contains(&e) => sys::win32(ERROR_REPARSE_POINT_ENCOUNTERED),', ["-p", "store-io-win", "--lib", "dir::"]),
+    # A swap and a copy's check ask the drive before they change a name.
+    ('crates/store-io-engine/src/swap.rs', '    refuse_failed_backup(&ev, &trust)?;\n', '    let _ = (&trust, refuse_failed_backup);\n', SWAPT),
+    ('crates/store-io-engine/src/swap.rs', '    refuse_failed_backup(&ev, &trust)?;\n', '    let _ = &trust;\n    refuse_failed_backup(&ev, &Trust::default())?;\n', SWAPT),
+    ('crates/store-io-engine/src/check.rs', '        crate::store::refuse_failed_backup(&ev, &trust)?;\n', '        let _ = (&ev, &trust);\n', SWAPT),
+    ('crates/store-io-engine/src/check.rs', '        crate::store::refuse_failed_backup(&ev, &trust)?;\n', '        let _ = &trust;\n        crate::store::refuse_failed_backup(&ev, &Default::default())?;\n', SWAPT),
+    ('crates/store-io-engine/src/store.rs', '    if d.reasons.contains(Reason::BackupFailed) {\n        refuse(&d)?;', '    if !d.reasons.contains(Reason::BackupFailed) {\n        refuse(&d)?;', SWAPT),
+    # Whoever waits for the drive holds nothing meanwhile.
+    ('crates/store-io-engine/src/slot_handle.rs', '        let _policy = s.backing()?;\n        let mut header', '        let mut header', HEALTH_E),
+    ('crates/store-io-engine/src/shadow_txn.rs', '        // Before the header is held, as for a slot\'s commit.\n        let _policy = s.backing()?;\n', '', HEALTH_E),
+    ('crates/store-io-engine/src/directory.rs', '        } = &names;\n        let _asked = self.receipt()?;\n', '        } = &names;\n', HEALTH_E),
+    ('crates/store-io-engine/src/directory.rs', '        let _asked = self.receipt().map_err(BatchError::before)?;\n', '', HEALTH_E),
+    ('crates/store-io-engine/src/directory.rs', '        let Names { target, ready, .. } = Names::of(name)?;\n        let _asked = self.receipt()?;\n', '        let Names { target, ready, .. } = Names::of(name)?;\n', HEALTH_E),
+    # What a receipt, the report and a waiter get from a look.
+    ('crates/store-io-engine/src/health.rs', '        let seen = self.unbacked.load(Ordering::Acquire);\n        self.of(self.watch.now(durable, waits))\n            .map(|p| Policy { seen, ..p })', '        let now = self.of(self.watch.now(durable, waits));\n        let seen = self.unbacked.load(Ordering::Acquire);\n        now.map(|p| Policy { seen, ..p })', HEALTH_E),
+    ('crates/store-io-engine/src/health.rs', '                st.unread = Some(HealthUnread::Failed(e));\n', '                st.unread = Some(HealthUnread::Failed(e));\n                st.durable = std::mem::take(&mut st.durable_out);\n', HEALTH_E),
+    ('crates/store-io-engine/src/health.rs', '                st.unread = Some(HealthUnread::NotSaid);\n', '                st.unread = Some(HealthUnread::NotSaid);\n                st.durable = std::mem::take(&mut st.durable_out);\n', HEALTH_E),
+    ('crates/store-io-engine/src/health.rs', '        domain.poison(backup_failed());\n        self.wake_frontiers();', '        domain.poison(backup_failed());', HEALTH_E),
+    ('crates/store-io-engine/src/health.rs', '        st.reader = slot.lock().unwrap_or_else(PoisonError::into_inner).take();\n', '', HEALTH_T),
+    ('crates/store-io-engine/src/frontier.rs', '        let _moved = self\n            .synced\n            .compare_exchange(tail, new, Ordering::SeqCst, Ordering::SeqCst);', '        let _moved = self.synced.fetch_max(new, Ordering::SeqCst);', HEALTH_E),
+    # Several drives: each is asked, and the worst answer counts.
+    ('crates/store-io-platform/src/lib.rs', '                Err(e) => unread = unread.or(Some(e)),', '                Err(e) => return Err(e),', ["-p", "store-io-platform", "--lib"]),
+    ('crates/store-io-platform/src/lib.rs', '                Err(e) => unread = unread.or(Some(e)),', '                Err(e) => unread = Some(e),', ["-p", "store-io-platform", "--lib"]),
+    ('crates/store-io-platform/src/lib.rs', '            (Some(a), _) if a.backup_failed == Tri::Yes => Ok(a),\n', '', ["-p", "store-io-platform", "--lib"]),
+    ('crates/store-io-platform/src/lib.rs', '            (_, Some(e)) => Err(e),\n            (all, None)', '            (None, Some(e)) => Err(e),\n            (all, _)', ["-p", "store-io-platform", "--lib"]),
+    # A copy that does not fit gives its room back.
+    ('crates/store-io-engine/src/copy.rs', '        target.abandon(&platform);\n', '', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
+    ('crates/store-io-engine/src/target.rs', '            let _left_for_the_next = platform.unlink(&self.dir, &self.temp);\n', '', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
     # A folder that a cloud program syncs (A16).
     ('crates/store-io-core/src/decide.rs', '        r.insert(Reason::SyncedFolder);\n', '', DECIDE),
+    # A store that stops while it writes its own headers, and what waits.
+    ('crates/store-io-engine/src/restore.rs', '        let _closed = self.store.close_clean()?;', '        let _closed = self.store.close_clean();', HEALTH_E),
+    ('crates/store-io-engine/src/v2.rs', '        let _policy = self.backing()?;\n', '', HEALTH_E),
+    ('crates/store-io-engine/src/lifecycle.rs', '                if !matches!(e, Error::DurabilityUnknown { .. }) {\n                    r.gate.restore();', '                if self.inner.domain.poisoned().is_none() {\n                    r.gate.restore();', HEALTH_E),
+    ('crates/store-io-engine/src/lifecycle.rs', '            if !matches!(e, Error::DurabilityUnknown { .. }) {\n                r.gate.restore();', '            if inner.domain.poisoned().is_none() {\n                r.gate.restore();', HEALTH_E),
+    ('crates/store-io-engine/src/lifecycle2.rs', '                if !matches!(e, Error::DurabilityUnknown { .. }) {', '                if inner.domain.poisoned().is_none() {', HEALTH_E),
+    ('crates/store-io-engine/src/lifecycle2.rs', '                None => Ok((generation, true)),\n                first => Err(crate::store::in_doubt(e, first)),', '                None => Ok((generation, true)),\n                _ => Err(e),', HEALTH_E),
+    ('crates/store-io-engine/src/lifecycle2.rs', '                None => e,\n                first => crate::store::in_doubt(e, first),', '                _ => e,', HEALTH_E),
+    ('crates/store-io-engine/src/shadow_accept.rs', '                return Err(crate::store::in_doubt(e, s.inner.domain.poisoned()));', '                return Err(e);', HEALTH_E),
+    ('crates/store-io-engine/src/directory.rs', '                .and_then(|()| self.receipt_of_change())\n                .and(Err(', '                .and(Err(', HEALTH_E),
+    ('crates/store-io-engine/src/shadow_accept.rs', '        .inspect_err(|_| s.wake_frontiers())\n', '', WAKES),
+    ('crates/store-io-engine/src/shadow_txn.rs', '            .inspect_err(|_| s.wake_frontiers())\n', '', WAKES),
+    ('crates/store-io-engine/src/provision.rs', '        flushed.map_err(|raw| {\n            self.wake_frontiers();\n', '        flushed.map_err(|raw| {\n', WAKES),
     ('crates/store-io-win/src/probe/volume.rs', '        Ok(None) => SyncProgram::NoneFound,', '        Ok(None) => SyncProgram::NotKnown,', ["-p", "store-io-win", "--lib", "probe::volume"]),
     ('crates/store-io-win/src/probe/volume.rs', '        Err(_) => SyncProgram::NotKnown,', '        Err(_) => SyncProgram::NoneFound,', ["-p", "store-io-win", "--lib", "probe::volume"]),
     ('crates/store-io-win/src/probe/volume.rs', '                .filter(|c| !c.is_control())\n', '', ["-p", "store-io-win", "--lib", "probe::volume"]),

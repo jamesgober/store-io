@@ -208,16 +208,18 @@ where
     }
 
     /// Every region the header counts admitted: the store flushed, then
-    /// closed (its drop writes the clean-close record).
+    /// closed (`Store::close_clean`, whose failure is the call's).
     ///
     /// # Errors
     ///
     /// `NotWritten(InvalidOptions)` if fewer regions were admitted than
-    /// the header counts; a flush's failure.
+    /// the header counts; a flush's failure, or the close's.
     pub(crate) fn close(self) -> Result<(), Error> {
         if self.admitted != self.count {
             return Err(invalid());
         }
-        self.store.flush_all_accounted()
+        self.store.flush_all_accounted()?;
+        let _closed = self.store.close_clean()?;
+        Ok(())
     }
 }

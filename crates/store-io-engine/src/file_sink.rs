@@ -676,6 +676,10 @@ fn shown(e: &Error) -> SinkError {
 /// A caller's wrapper that hands chunks to a worker thread has the worker
 /// build its own sink there: bound to no export call, it is paced as a
 /// call of its own on its device group.
+///
+/// It flushes every file and directory it writes, asks no drive about its
+/// power-loss backup, and gives no durability class: on a drive whose backup
+/// has failed the files may not outlast a power cut.
 pub struct FileSink<P: Platform> {
     platform: P,
     dir: P::Dir,

@@ -168,6 +168,26 @@ pub(crate) fn put_in(p: &SimPlatform, dir: &str, at: u64, data: &[u8]) {
     p.flush_all(&file).unwrap();
 }
 
+/// Tears the one block that `change` writes in the store in `dir`.
+pub(crate) fn tear_what_changes(
+    p: &SimPlatform,
+    dir: &str,
+    s: &Store<SimPlatform>,
+    change: impl FnOnce(&Store<SimPlatform>),
+) {
+    let before = media_in(p, dir);
+    change(s);
+    let after = media_in(p, dir);
+    let changed: Vec<usize> = (0..before.len())
+        .step_by(CHUNK)
+        .filter(|&i| before[i..i + CHUNK] != after[i..i + CHUNK])
+        .collect();
+    assert_eq!(changed.len(), 1, "one header");
+    let mut block = after[changed[0]..changed[0] + CHUNK].to_vec();
+    block[100] ^= 1;
+    put_in(p, dir, changed[0] as u64, &block);
+}
+
 pub(crate) fn block(_: &SimPlatform) -> u64 {
     // The simulator's blocks are 4 KiB (checked by the first test).
     4096

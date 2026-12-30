@@ -17,7 +17,12 @@ export STORE_IO_STACK_ACKS=$work/acks STORE_IO_STACK_STOP=$work/stop
 loops=()
 
 say() { echo "== $*"; }
-phase() { cargo test --test stacks -- --ignored --exact "$1" --nocapture; }
+# One phase, which has to be there: a name that no test has runs nothing,
+# and that is no pass.
+phase() {
+  cargo test --test stacks -- --ignored --exact "$1" --nocapture | tee "$work/$1.out" || return 1
+  grep -q '^test result: ok\. 1 passed' "$work/$1.out" || { echo "$1 did not run"; return 1; }
+}
 
 # A loop device over a new file: `loop <name> <size>`, its node in $dev.
 loop() {
@@ -94,6 +99,12 @@ thin() {
   sudo dmsetup resume sio-user
   sudo dd if=/dev/zero of=/dev/mapper/sio-hog bs=64K oflag=direct status=none || true
   sudo dmsetup status sio-pool
+  # The writer may have been round its whole region meanwhile, each block
+  # its own again: a second snapshot, with nothing left, stops its next
+  # write wherever it is.
+  sudo dmsetup suspend --nolockfs sio-user
+  sudo dmsetup message /dev/mapper/sio-pool 0 "create_snap 3 0"
+  sudo dmsetup resume sio-user
   wait "$writer"
   sudo umount "$mnt" || sudo umount -l "$mnt"
   # Room again, and the volume that held the snapshot's blocks gone.

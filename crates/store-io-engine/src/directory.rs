@@ -409,6 +409,10 @@ impl std::error::Error for BatchError {
     }
 }
 
+/// [`BatchError::error`] alone, as `?` gives it. [`BatchError::renamed`] is
+/// lost where the error does not say it itself (`PartlyApplied` does,
+/// `DurabilityUnknown` does not): look at the `BatchError` where the number
+/// of changes made matters.
 impl From<BatchError> for Error {
     fn from(e: BatchError) -> Self {
         e.error
@@ -683,7 +687,9 @@ impl<P: Platform> Directory<P> {
 
     /// What a change that just became durable is durable at. `Poisoned`
     /// once the drive has reported its backup failed and the trust does not
-    /// carry such a drive: the handle changes nothing more.
+    /// carry such a drive: the handle changes nothing more. A change asks
+    /// before it takes the change locks too, so that nobody else waits for
+    /// the drive with it.
     fn receipt(&self) -> Result<DirectoryReceipt, Error> {
         let known = self.decision.get().map(|d| (d.class, d.label));
         let known = match self.health.get() {
@@ -710,6 +716,15 @@ impl<P: Platform> Directory<P> {
     fn stop_for_backup(&self) -> Error {
         Error::Poisoned {
             first: self.poisoned.get_or_init(backup_failed).clone(),
+        }
+    }
+
+    /// As a look that a change started comes back: see `Store::look_alone`.
+    #[cfg(feature = "sim-hooks")]
+    #[doc(hidden)]
+    pub fn look_alone(&self) {
+        if let Some(health) = self.health.get() {
+            let _report = health.report(Vec::new);
         }
     }
 
@@ -853,6 +868,7 @@ impl<P: Platform> Directory<P> {
             temp,
             ready,
         } = &names;
+        let _asked = self.receipt()?;
         let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);
         // Poisoned while this call waited for the handle's lock.
         self.writable()?;
@@ -932,7 +948,7 @@ impl<P: Platform> Directory<P> {
     /// `Unsupported(DirectoryFlush)` and `Io(SyncDir)` as for
     /// [`Self::replace`] (an empty batch too). Then, with nothing renamed:
     /// `Locked` or `Io(Lock)`; `Io(Open)` opening an existing `.sio-lock`;
-    /// `Io(Create)` creating a new file; `UnsafeDevice`, `Unverified` or
+    /// `NoSpace` or `Io(Create)` creating a new file; `UnsafeDevice`, `Unverified` or
     /// `Io(Probe)` from the device check; `NoSpace` or `Io(Allocate)`
     /// allocating; `Io(Open | Rename | Unlink)` for a leftover of a crash
     /// that cannot be finished first (Windows);
@@ -986,6 +1002,7 @@ impl<P: Platform> Directory<P> {
         if items.is_empty() {
             return self.receipt().map_err(BatchError::before);
         }
+        let _asked = self.receipt().map_err(BatchError::before)?;
         let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);
         self.writable().map_err(BatchError::before)?;
         let _owner = self.change_lock().map_err(BatchError::before)?;
@@ -1065,10 +1082,11 @@ impl<P: Platform> Directory<P> {
             (Ok(()), _) => sync(),
             // Targets changed before the refused name: flushed, so durable,
             // and reported as partly applied, never as `NotWritten` (which
-            // promises no target changed).
-            (Err(_), Some(cause)) if renamed > 0 => {
-                sync().and(Err(Error::partly_applied(renamed, cause)))
-            }
+            // promises no target changed). Durable only if the drive still
+            // keeps what it takes, as for a whole batch.
+            (Err(_), Some(cause)) if renamed > 0 => sync()
+                .and_then(|()| self.receipt_of_change())
+                .and(Err(Error::partly_applied(renamed, cause))),
             (Err(e), _) => Err(e),
         };
         flushed
@@ -1350,6 +1368,7 @@ impl<P: Platform> Directory<P> {
     pub fn remove(&self, name: &str) -> Result<DirectoryReceipt, Error> {
         self.writable()?;
         let Names { target, ready, .. } = Names::of(name)?;
+        let _asked = self.receipt()?;
         let _one_at_a_time = self.change.lock().unwrap_or_else(PoisonError::into_inner);
         self.writable()?;
         self.forget(name);

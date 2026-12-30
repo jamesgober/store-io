@@ -245,7 +245,7 @@ where
         if source.next_region().map_err(src)?.is_some() {
             return Err(invalid());
         }
-        // Closed here (the drop writes the clean-close record).
+        // Closed here, with its clean-close record.
         dst.close()?;
     }
     // Into place: the rename is the import's commit.

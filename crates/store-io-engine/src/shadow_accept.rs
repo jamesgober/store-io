@@ -173,9 +173,11 @@ where
             // Write 1 is durable: the media now serve its slot, the stamp,
             // with nothing to report, and that alone is the accept (section
             // 22). A write 2 that never reached the device leaves exactly
-            // that: the state follows write 1. One whose fate is unknown
-            // has poisoned the store, and the next open judges.
-            Err(e) if s.inner.domain.poisoned().is_some() => return Err(e),
+            // that: the state follows write 1. On a poisoned store (by this
+            // write, its fate unknown, or before it) the next open judges.
+            Err(e) if s.inner.domain.poisoned().is_some() => {
+                return Err(crate::store::in_doubt(e, s.inner.domain.poisoned()));
+            }
             Err(_) => st
                 .inner
                 .lock()
@@ -439,6 +441,7 @@ where
             &inner.metadata_policy(),
             &inner.domain,
         )
+        .inspect_err(|_| s.wake_frontiers())
         .map_err(WriteFate::fate_error)?
     };
     let SlotStatus::Valid(info) = written.status else {
@@ -447,6 +450,7 @@ where
         s.inner
             .domain
             .poison(FirstCause::new(Some(Op::Write), None));
+        s.wake_frontiers();
         return Err(corrupt(r));
     };
     Ok((written, info.header_crc32c))

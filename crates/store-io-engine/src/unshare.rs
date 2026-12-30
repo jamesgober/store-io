@@ -70,7 +70,8 @@ where
     /// flush follows); `Unsupported { what: Unshare }` where the platform
     /// or file system has no unshare; `NoSpace` when the file system runs
     /// out of space; `DurabilityUnknown` if the flush fails (the store is
-    /// then poisoned, as for any failed flush); `Io` for any other failure.
+    /// then poisoned, as for any failed flush) or the drive's backup is
+    /// found failed; `Io` for any other failure.
     pub fn unshare(&self) -> Result<UnshareReport, Error> {
         self.ready()?;
         let inner = &self.inner;
@@ -99,6 +100,11 @@ where
                 return Err(Error::Poisoned { first });
             }
             self.flush_all_accounted()?;
+            // The blocks are new ones: on a drive whose backup has failed
+            // they rest on nothing, as any write does.
+            let _policy = self
+                .backing()
+                .map_err(|e| crate::store::in_doubt(e, None))?;
         }
         ran?;
         let (after, bytes) = container_sharing(&inner.platform, &inner.file, ev, len);

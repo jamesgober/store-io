@@ -294,6 +294,90 @@ fn test_a_panic_after_the_reservation_poisons_and_wakes_at_once() {
     drop(sub);
 }
 
+/// What fails in a call on another region and poisons the store wakes a
+/// durable append that waits on a hole, whichever write or flush of the
+/// call it is.
+#[test]
+fn test_a_failure_anywhere_wakes_a_waiting_append() {
+    type Op = fn(&Store<SimPlatform>) -> Result<(), Error>;
+    let ops: [(&str, Op); 6] = [
+        ("provision", |s| {
+            s.provision_page_region("new", MIB).map(|_| ())
+        }),
+        ("provision shadow", |s| {
+            s.provision_shadow_region("new", 4).map(|_| ())
+        }),
+        ("grow", |s| {
+            s.append_region("other")?.grow(2 * MIB).map(|_| ())
+        }),
+        ("recycle", |s| {
+            s.append_region("other")?.recycle().map(|_| ())
+        }),
+        ("shadow commit", |s| {
+            let mut txn = s.shadow_region("tree")?.begin()?;
+            txn.write(0, &[1; 4096])?;
+            txn.commit(b"root").map(|_| ())
+        }),
+        ("shadow release", |s| s.shadow_region("tree")?.release()),
+    ];
+    let setup = || {
+        let (p, s) = store(741, false);
+        s.provision_append_region("wal", MIB).unwrap();
+        s.provision_append_region("other", MIB).unwrap();
+        s.provision_shadow_region("tree", 4).unwrap();
+        (p, s)
+    };
+    let counts = |p: &SimPlatform| p.with_world(|w| (w.writes(), w.flushes()));
+    for (name, op) in ops {
+        let (writes, flushes) = {
+            let (p, s) = setup();
+            let before = counts(&p);
+            op(&s).unwrap();
+            let after = counts(&p);
+            (after.0 - before.0, after.1 - before.1)
+        };
+        assert!(writes > 0 && flushes > 0, "{name}");
+        let faults = (1..=writes)
+            .map(|n| (n, true))
+            .chain((1..=flushes).map(|n| (n, false)));
+        for (n, write) in faults {
+            let (p, s) = setup();
+            let wal = s.append_region("wal").unwrap();
+            let mut sub = sub(&s, 8);
+            let buf = filled(&sub, &data(1, 500));
+            sub.append(&wal, buf, WriteMode::Plain, 1).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let later = wal.clone();
+            std::thread::spawn(move || tx.send(later.append_durable(b"after").map(|_| ())));
+            while wal.waiting_on_appends() == 0 {
+                std::thread::yield_now();
+            }
+            p.with_world(|w| {
+                let (writes, flushes) = (w.writes(), w.flushes());
+                if write {
+                    w.faults_mut().fail_write = Some(writes + n);
+                } else {
+                    w.faults_mut().fail_flush = Some(flushes + n);
+                }
+            });
+            let case = format!("{name}, write {write}, {n}");
+            let e = op(&s).unwrap_err();
+            assert!(
+                matches!(e, Error::DurabilityUnknown { .. }),
+                "{case}: {e:?}"
+            );
+            assert!(s.poisoned().is_some(), "{case}");
+            let got = rx
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap_or_else(|_| panic!("{case}: the append was not woken"));
+            assert!(
+                matches!(got, Err(Error::Poisoned { .. })),
+                "{case}: {got:?}"
+            );
+        }
+    }
+}
+
 /// A short page write: `DurabilityUnknown`, poisoned, no ticket.
 #[test]
 fn test_a_short_write_is_unknown_and_poisons() {

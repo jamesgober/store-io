@@ -19,22 +19,21 @@ struct Drives(Vec<File>);
 /// write cache.
 impl HealthReader for Drives {
     fn look(&mut self) -> RawResult<HealthLook> {
-        let mut all: Option<HealthLook> = None;
-        for node in &self.0 {
-            let fd = node.as_raw_fd();
-            let failed = block::nvme_backup_failed(fd)?;
-            // Asked only where it matters: what a flush is worth now.
-            let cache = match failed {
-                Tri::Yes => block::nvme_controller(fd).map_or(Tri::Unknown, |c| {
-                    if c.vwc & 1 != 0 { Tri::Yes } else { Tri::No }
-                }),
-                _ => Tri::Unknown,
-            };
-            let one = HealthLook::new(failed, cache);
-            all = Some(all.map_or(one, |a| a.join(one)));
-        }
-        Ok(all.unwrap_or(HealthLook::new(Tri::Unknown, Tri::Unknown)))
+        HealthLook::of_all(self.0.iter().map(look_at))
     }
+}
+
+fn look_at(node: &File) -> RawResult<HealthLook> {
+    let fd = node.as_raw_fd();
+    let failed = block::nvme_backup_failed(fd)?;
+    // Asked only where it matters: what a flush is worth now.
+    let cache = match failed {
+        Tri::Yes => block::nvme_controller(fd).map_or(Tri::Unknown, |c| {
+            if c.vwc & 1 != 0 { Tri::Yes } else { Tri::No }
+        }),
+        _ => Tri::Unknown,
+    };
+    Ok(HealthLook::new(failed, cache))
 }
 
 /// What asks the drives under `file`; `None` where one of them is not known,

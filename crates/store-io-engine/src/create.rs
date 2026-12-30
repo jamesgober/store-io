@@ -50,6 +50,7 @@ where
     /// [`Error::UnsafeDevice`] / [`Error::Unverified`] on refusal;
     /// [`Error::Io`] / [`Error::DurabilityUnknown`] on platform failures
     /// (`Io(Lock)` on a file system that cannot lock);
+    /// [`Error::NoSpace`] where the file system or a quota has no room;
     /// `NotWritten(InvalidOptions)` for pacing options out of range
     /// ([`StoreOptions::background_io`](crate::StoreOptions::background_io)
     /// and the fields after it), before anything is created;

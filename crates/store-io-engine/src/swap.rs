@@ -22,8 +22,10 @@
 use std::path::Path;
 
 use crate::directory::unchanged;
+use store_io_core::decide::Trust;
 use store_io_core::errno::{is_cross_device, is_name_busy, is_not_found};
 use store_io_core::error::{Capability, Error, ErrorContext, Named, NotWrittenCause, Op};
+use store_io_core::evidence::Evidence;
 use store_io_format::stamp::{self, Losses, OtherSlot, SourceStamp};
 use store_io_platform::{FileIdentity, FileMode, FileName, IoOp, Platform, QueueConfig};
 
@@ -32,7 +34,7 @@ use crate::copy::{COPY_LOCK, COPY_UNPROVED, CopyReport, other_slot};
 use crate::exec::{LaneMark, Ran, owned_lane, run};
 use crate::layout::Layout;
 use crate::open::{Found, find_volume, locked_container, not_found_or};
-use crate::store::{CONTAINER, corrupt, io, make_pool};
+use crate::store::{CONTAINER, corrupt, io, make_pool, refuse_failed_backup};
 use crate::target::{lock_file, write_small};
 
 /// The file in a source's directory whose exclusive lock serializes swaps
@@ -67,6 +69,10 @@ pub struct SwapOptions {
     /// Swap in a copy that left something out (else
     /// `NotWritten(LossyCopy)`).
     pub accept_losses: bool,
+    /// The caller's word on the drive, as an open takes it
+    /// ([`StoreOptions::trust`]): it counts only where the drive's
+    /// power-loss backup has failed.
+    pub trust: Trust,
 }
 
 impl SwapOptions {
@@ -81,6 +87,13 @@ impl SwapOptions {
     #[must_use]
     pub fn with_accept_losses(mut self, accept: bool) -> Self {
         self.accept_losses = accept;
+        self
+    }
+
+    /// Sets [`Self::trust`].
+    #[must_use]
+    pub fn with_trust(mut self, trust: Trust) -> Self {
+        self.trust = trust;
         self
     }
 }
@@ -136,12 +149,18 @@ impl SwapOptions {
 /// a volume that is not local NTFS or ReFS it can be `DurabilityUnknown`);
 /// `NotWritten(AccessDenied)` if Windows refuses the rename, as over a
 /// read-only file (a local NTFS or ReFS volume; nothing moved: allow the
-/// access, then run it again); `Io` for a
+/// access, then run it again); `NoSpace` without room for the lock or
+/// [`SWAPPING`] (nothing moved); `Io` for a
 /// failure before the rename (nothing moved), or while removing the
 /// copy's name or the stamp after it (the swap is made: run it again to
 /// finish); `DurabilityUnknown` if the rename or a directory sync after
 /// it failed, or [`SWAPPING`] was written short before it (run the swap
-/// again). The swap lock's file is created in
+/// again); `UnsafeDevice` or `Unverified`, with the reason
+/// `BackupFailed`, for a drive that reports that its power-loss backup has
+/// failed and whose flushes may do nothing (nothing moved;
+/// [`SwapOptions::trust`] allows it, as an open's does). The drive is asked
+/// once, before the first change, and not where a swap that was cut short
+/// is finished. The swap lock's file is created in
 /// `store` (and kept) before any check, a refused call included.
 pub fn swap_into<P: Platform>(
     platform: P,
@@ -152,6 +171,7 @@ pub fn swap_into<P: Platform>(
     let SwapOptions {
         expect,
         accept_losses,
+        trust,
     } = opts;
     let p = &platform;
     let cdir = p
@@ -281,8 +301,11 @@ pub fn swap_into<P: Platform>(
         return Err(refused(NotWrittenCause::SourceChanged));
     }
 
+    // Asked while nothing has changed: from here on it goes through.
+    let ev = p.probe(&sdir, &source).map_err(|raw| io(Op::Probe, raw))?;
+    refuse_failed_backup(&ev, &trust)?;
     let marked = if p.replaces_in_steps() {
-        write_mark(p, &sdir, &source, &stamp)
+        write_mark(p, &sdir, &ev, &stamp)
     } else {
         Ok(())
     };
@@ -317,11 +340,10 @@ fn closed_copy<P: Platform>(
 fn write_mark<P: Platform>(
     p: &P,
     sdir: &P::Dir,
-    source: &P::File,
+    ev: &Evidence,
     stamp: &SourceStamp,
 ) -> Result<(), Error> {
-    let ev = p.probe(sdir, source).map_err(|raw| io(Op::Probe, raw))?;
-    let pool = make_pool(&ev, &Layout::v1(12, 12), &StoreOptions::default(), false)?;
+    let pool = make_pool(ev, &Layout::v1(12, 12), &StoreOptions::default(), false)?;
     let bytes = stamp.encode().map_err(|_| corrupt())?;
     let mark = name(SWAPPING)?;
     // One of an earlier swap is of another copy.

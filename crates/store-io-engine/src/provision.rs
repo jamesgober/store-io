@@ -492,10 +492,13 @@ where
             }
             r
         });
-        flushed.map_err(|raw| Error::DurabilityUnknown {
-            op: Op::FlushAll,
-            raw: Some(raw),
-            ctx: ErrorContext::default(),
+        flushed.map_err(|raw| {
+            self.wake_frontiers();
+            Error::DurabilityUnknown {
+                op: Op::FlushAll,
+                raw: Some(raw),
+                ctx: ErrorContext::default(),
+            }
         })
     }
 

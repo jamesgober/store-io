@@ -382,6 +382,8 @@ where
         if root.len() > room {
             return Err(not_written(NotWrittenCause::TooLarge, ctx(&r)));
         }
+        // Before the header is held, as for a slot's commit.
+        let _policy = s.backing()?;
         // Header writes of the region, one at a time (D-203's lock order:
         // the header lock, then the state's).
         let mut header = r.header.lock().unwrap_or_else(PoisonError::into_inner);
@@ -446,6 +448,7 @@ where
                 &Rests::on(inner.policy),
                 &inner.domain,
             )
+            .inspect_err(|_| s.wake_frontiers())
         };
         // What the root rests on is asked once it is written: a failure
         // then leaves its fate unknown, as the barrier's own.
@@ -480,6 +483,7 @@ where
             s.inner
                 .domain
                 .poison(FirstCause::new(Some(Op::Write), None));
+            s.wake_frontiers();
             return Err(corrupt(&r));
         };
         *header = header.after(written);

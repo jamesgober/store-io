@@ -150,11 +150,12 @@ where
         let (generation, in_doubt) = match rewritten {
             Ok(g) => g,
             Err(e) => {
-                // Nothing changed on disk unless the write was submitted, in
-                // which case the domain is poisoned and stays that way; any
-                // other failure (refused, unreadable, or the lane could not
-                // be cleared) leaves the region as it was, open again.
-                if self.inner.domain.poisoned().is_none() {
+                // Nothing changed on disk unless the write was submitted,
+                // which `DurabilityUnknown` alone says. Any other failure
+                // (refused, on a poisoned store too, unreadable, or the lane
+                // could not be cleared) leaves the region as it was, open
+                // again: a store that writes no more is still read.
+                if !matches!(e, Error::DurabilityUnknown { .. }) {
                     r.gate.restore();
                 }
                 return Err(e);
@@ -254,7 +255,7 @@ where
         let released = *entry;
         let next_id = meta.next_region_id;
         if let Err(e) = self.flip_table(&mut meta, next_id, &entries) {
-            if matches!(e, Error::NotWritten { .. } | Error::NoSpace { .. }) {
+            if !matches!(e, Error::DurabilityUnknown { .. }) {
                 r.gate.restore();
             }
             return Err(e);

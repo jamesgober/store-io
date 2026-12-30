@@ -49,7 +49,8 @@ const MAX_PROBLEMS: usize = 256;
 #[non_exhaustive]
 pub struct VerifyOptions {
     /// The options of the two read-only opens (buffers, queues, pacing;
-    /// memory is never placed or told to a registrar).
+    /// memory is never placed or told to a registrar). Their `trust` counts
+    /// only where the power-loss backup of the copy's drive has failed.
     pub store: StoreOptions,
 }
 
@@ -423,7 +424,11 @@ impl CopyCheck {
 /// memory for a shadow region's page map;
 /// `Corruption` for a store that does not open, or bytes its device cannot
 /// read (`MediaError`); `NotWritten(SourceChanged)` if either container was
-/// renamed away meanwhile; `Io`, also where the copy's directory cannot be
+/// renamed away meanwhile; `NoSpace` without room for the copy's lock file;
+/// `UnsafeDevice` or `Unverified`, with the reason `BackupFailed`, where
+/// nothing differs but the copy's drive reports that its power-loss backup
+/// has failed and its flushes may do nothing (the options' `trust` allows
+/// it, as an open's does); `Io`, also where the copy's directory cannot be
 /// written (a read-only mount); `Unsupported { what: DirectoryFlush }` where
 /// a directory cannot be synced; `DurabilityUnknown` if the copy's directory
 /// could not be: that copy is never proved after it (the next check says
@@ -439,6 +444,7 @@ pub fn verify_copy<P: Platform + Clone>(
 where
     P::Queue: Send,
 {
+    let trust = opts.store.trust.clone();
     let src = Store::open_readonly(platform.clone(), from, opts.store.unplaced())?;
     let dst = Store::open_readonly(platform.clone(), to, opts.store.unplaced())?;
     let p = &platform;
@@ -498,6 +504,11 @@ where
         // between, or one that could not make it then, would leave a name
         // the next check's sync seems to prove. And the sync has something
         // to write, so it is one the device sees.
+        // Before both, the drive: the yes is of a name made durable here.
+        let ev = p
+            .probe(dir, &dst.inner.file)
+            .map_err(|raw| io(Op::Probe, raw))?;
+        crate::store::refuse_failed_backup(&ev, &trust)?;
         mark_unproved(p, dir)?;
         if let Err(raw) = p.sync_dir(dir) {
             if store_io_core::errno::is_unsupported(raw) {

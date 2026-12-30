@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub use crate::v2::{DamagedSlot, Healed, MetadataReport, SlotDamage};
 
 use store_io_buf::{BufPool, PoolConfig};
-use store_io_core::class::{DurabilityClass, ReceiptLabel};
-use store_io_core::decide::{ClassDecision, DurableOpen, Trust};
+use store_io_core::class::{DurabilityClass, Reason, ReceiptLabel};
+use store_io_core::decide::{ClassDecision, DurableOpen, Trust, decide};
 use store_io_core::errno::{Stage, classify};
 use store_io_core::error::{
     Error, ErrorContext, FirstCause, Named, NotWrittenCause, Op, OsError, ReserveTag,
@@ -1178,6 +1178,17 @@ pub(crate) fn refuse(d: &ClassDecision) -> Result<(), Error> {
         DurableOpen::RefusedUnverified => Err(Error::unverified(d.missing, d.reasons)),
         _ => Err(Error::unsafe_device(d.reasons)),
     }
+}
+
+/// For a call that makes something durable and opens no store for writing:
+/// `ev`'s drive refused as an open refuses it, if its power-loss backup is
+/// why. What else an open would refuse is not asked here.
+pub(crate) fn refuse_failed_backup(ev: &Evidence, trust: &Trust) -> Result<(), Error> {
+    let d = decide(ev, trust);
+    if d.reasons.contains(Reason::BackupFailed) {
+        refuse(&d)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn policy_of(d: &ClassDecision) -> Policy {

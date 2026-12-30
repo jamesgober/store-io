@@ -909,12 +909,9 @@ fn test_a_failed_write_mid_region_leaves_no_store() {
 }
 
 /// Every write a small store's restore makes from its first region on
-/// failed in turn: each but the last fails the export, no store under the
-/// target name, the next sink into the directory starting afresh (the
-/// temporary removed); the last, the clean-close record the store's drop
-/// writes after every byte was flushed, is best effort (the next open
-/// judges the store not closed cleanly, which is safe): the store renamed
-/// into place is whole.
+/// failed in turn, the clean-close record's (the last) among them: each
+/// fails the export, no store under the target name, the next sink into the
+/// directory starting afresh (the temporary removed).
 #[test]
 fn test_any_failed_write_leaves_no_store_and_a_retry_restores() {
     let p = SimPlatform::new(SimConfig::volatile(5210));
@@ -928,7 +925,7 @@ fn test_any_failed_write_leaves_no_store_and_a_retry_restores() {
         a.writes()
     };
     assert!(all > 5, "{all} writes");
-    for k in 1..all {
+    for k in 1..=all {
         let mut a = Arm::new(&p, Some(k), false, false);
         let e = export_into(&s, &mut a).unwrap_err();
         p.with_world(|w| w.faults_mut().fail_write = None);
@@ -937,9 +934,8 @@ fn test_any_failed_write_leaves_no_store_and_a_retry_restores() {
         drop(a);
         none_restored(&p);
     }
-    let mut a = Arm::new(&p, Some(all), false, false);
+    let mut a = Arm::new(&p, None, false, false);
     assert!(export_into(&s, &mut a).unwrap().complete);
-    p.with_world(|w| w.faults_mut().fail_write = None);
     drop(a);
     assert!(!temp_there(&p));
     restored_matches(&p, &want);

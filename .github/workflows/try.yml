@@ -1,48 +1,39 @@
 name: Try
-
-# This branch only: what building the whole test suite costs, and what
-# running it costs, by build setting, on the newest Rust.
 on:
   push:
     branches: [try-rust-1101]
-
-env:
-  CARGO_TERM_COLOR: never
-  RUSTFLAGS: "-D warnings"
-  CARGO_INCREMENTAL: "0"
-
 jobs:
-  suite-time:
-    name: Suite time by setting (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+  env185:
+    name: "1.85 with and without the three settings (${{ matrix.n }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     strategy:
-      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-    defaults:
-      run:
-        shell: bash
+        n: [1, 2]
     steps:
       - uses: actions/checkout@v5
-      - name: Toolchain
-        run: |
-          rustup toolchain install 1.101.0 --profile minimal
-          cargo +1.101.0 fetch --locked
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.85"
       - name: Measure
+        env:
+          RUSTUP_TOOLCHAIN: "1.85"
+          RUSTFLAGS: "-D warnings"
+          CARGO_INCREMENTAL: "0"
         run: |
-          one() {
-            local label="$1"; shift
-            local a b c ok=ok
-            a=$(date +%s)
-            env "$@" CARGO_TARGET_DIR="$RUNNER_TEMP/t" cargo +1.101.0 test -q --workspace --no-run
-            b=$(date +%s)
-            env "$@" CARGO_TARGET_DIR="$RUNNER_TEMP/t" cargo +1.101.0 test --workspace > "$RUNNER_TEMP/out.txt" 2>&1 || ok=FAILED
-            c=$(date +%s)
-            echo "RESULT $label build=$((b - a))s run=$((c - b))s total=$((c - a))s $ok passed=$(awk '/^test result/{n+=$4} END{print n}' "$RUNNER_TEMP/out.txt")"
-            rm -rf "$RUNNER_TEMP/t"
-          }
-          one opt0 CARGO_PROFILE_DEV_OPT_LEVEL=0
-          one opt1 CARGO_PROFILE_DEV_OPT_LEVEL=1
-          one opt1-no-local-lto CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_LTO=off
-          one opt1-no-local-lto-no-debuginfo CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_LTO=off CARGO_PROFILE_DEV_DEBUG=0
+          echo "RESULT $(lscpu | grep 'Model name' | tr -s ' ') $(nproc) cpus"
+          S="CARGO_PROFILE_DEV_OPT_LEVEL=0 CARGO_PROFILE_DEV_LTO=false CARGO_PROFILE_DEV_DEBUG=2"
+          T="-p store-io-engine --test format2_crash --test format2_crash_open"
+          # The three passes' own flags, without the paths and hashes.
+          flags() { grep -E 'Running .*crate-name' "$1" | sed -E "s/^ *Running //; s#$RUNNER_TEMP/[a-z]+#T#g; s/-[0-9a-f]{16}//g; s/(metadata|extra-filename)=[^ ]*//g" | sort; }
+          env CARGO_TARGET_DIR="$RUNNER_TEMP/plain" cargo test -v $T --no-run 2> plain.txt
+          env $S CARGO_TARGET_DIR="$RUNNER_TEMP/set" cargo test -v $T --no-run 2> set.txt
+          flags plain.txt > p.txt; flags set.txt > s.txt
+          wc -l p.txt s.txt
+          if diff p.txt s.txt; then echo "RESULT flags the same"; else echo "RESULT flags differ"; fi
+          for i in 1 2 3; do
+            a=$(date +%s%N); env CARGO_TARGET_DIR="$RUNNER_TEMP/plain" cargo test -q $T > o1.txt 2>&1
+            b=$(date +%s%N); env $S CARGO_TARGET_DIR="$RUNNER_TEMP/set" cargo test -q $T > o2.txt 2>&1
+            c=$(date +%s%N)
+            echo "RESULT round $i: plain $(( (b-a)/1000000 )) ms, set $(( (c-b)/1000000 )) ms"
+          done

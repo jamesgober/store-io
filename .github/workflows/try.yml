@@ -1,0 +1,72 @@
+name: Try
+
+# This branch only: the released tree on an arm64 Mac, and what makes the
+# simulator suites' test builds slower on newer Rust.
+on:
+  push:
+    branches: [try-rust-1101]
+
+env:
+  CARGO_TERM_COLOR: never
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  mac-arm64:
+    name: Test (macos-latest / stable)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: uname -m; sw_vers; rustc -V
+      - name: Test (default features)
+        run: cargo test --workspace
+      - name: Test (all features)
+        run: cargo test --workspace --all-features
+      - name: Test (simulator inline)
+        run: cargo test -p store-io-engine -p store-io-sim -p store-io
+        env:
+          STORE_IO_SIM_INLINE: "1"
+      - name: Power-cut rig (simulated cuts)
+        run: cargo test --release --manifest-path rig/Cargo.toml
+      - name: Idle store is silent (60 s)
+        run: cargo test --test idle -- --ignored --test-threads=1 --nocapture
+
+  test-build-time:
+    name: Test build time by Rust version and setting
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Toolchains
+        run: |
+          for t in 1.85.1 1.90.0 1.95.0 1.100.1 1.101.0; do
+            rustup toolchain install "$t" --profile minimal
+          done
+      # One crash test on one machine, one after another; the first two once
+      # more at the end, to see what the machine itself varies by.
+      - name: Measure
+        run: |
+          one() {
+            local label="$1" tc="$2"; shift 2
+            local b0 b1 out
+            b0=$(date +%s)
+            env "$@" CARGO_TARGET_DIR="target/$label" cargo "+$tc" test -q -p store-io-engine --test format2_crash --no-run
+            b1=$(date +%s)
+            out=$(env "$@" CARGO_TARGET_DIR="target/$label" cargo "+$tc" test -p store-io-engine --test format2_crash 2>&1) || { echo "$out" | tail -40; exit 1; }
+            echo "RESULT $label rust=$tc build=$((b1 - b0))s $(echo "$out" | grep 'test result')"
+          }
+          nproc; grep -m1 'model name' /proc/cpuinfo
+          one v185 1.85.1 A=1
+          one v1101 1.101.0 A=1
+          one v190 1.90.0 A=1
+          one v195 1.95.0 A=1
+          one v1100 1.100.1 A=1
+          one v1101-no-debug-assertions 1.101.0 CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false
+          one v1101-no-overflow-checks 1.101.0 CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false
+          one v1101-opt1 1.101.0 CARGO_PROFILE_DEV_OPT_LEVEL=1
+          one v185-opt1 1.85.1 CARGO_PROFILE_DEV_OPT_LEVEL=1
+          one v185 1.85.1 A=1
+          one v1101 1.101.0 A=1

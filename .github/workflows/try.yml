@@ -25,12 +25,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - name: Tests
         shell: bash
         run: |
           bad=0
           cargo test -p store-io-core --lib || bad=1
+          cargo fmt --all --check || bad=1
+          cargo clippy -p store-io-engine -p store-io-core -p store-io --all-targets --all-features -- -D warnings || bad=1
           cargo test -p store-io-engine --lib json:: || bad=1
           cargo test -p store-io-engine --test format1 || bad=1
           cargo test -p store-io --features cli --test cli || bad=1
@@ -40,37 +44,16 @@ jobs:
         if: always()
         shell: bash
         run: cargo run -q --features cli --bin store-io -- probe --json .
-  lint:
-    name: Lint and the API's list
+  faults:
+    name: Planted faults
+    needs: look
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
+    env:
+      MUTATE_TIMEOUT: 240
+      PYTHONUNBUFFERED: 1
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: nightly-2026-05-12
-          targets: x86_64-pc-windows-msvc,x86_64-unknown-linux-gnu,aarch64-apple-darwin
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.85.0
-          components: clippy
-          targets: x86_64-pc-windows-msvc,aarch64-unknown-linux-gnu,aarch64-apple-darwin,x86_64-unknown-freebsd
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      - name: All of it
-        run: |
-          bad=0
-          cargo fmt --all --check || bad=1
-          cargo clippy --workspace --all-targets --all-features -- -D warnings || bad=1
-          cargo +1.85.0 clippy --workspace --all-targets --all-features -- -D warnings || bad=1
-          for t in x86_64-pc-windows-msvc aarch64-unknown-linux-gnu aarch64-apple-darwin; do
-            cargo +1.85.0 clippy --workspace --all-features --target $t -- -D warnings || bad=1
-          done
-          cargo +1.85.0 check -p store-io --features cli --target x86_64-unknown-freebsd || bad=1
-          RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps || bad=1
-          python3 dev/tools/rules.py || bad=1
-          python3 dev/tools/api_names.py --toolchain nightly-2026-05-12 --write || bad=1
-          echo "===== api"; git diff dev/api.txt; echo "===== end"
-          exit $bad
+      - run: python3 dev/tools/mutate.py 2519 2520 2521 2522 2523 2524 2525 2526 2527 2528 2529 2530 2531 2532

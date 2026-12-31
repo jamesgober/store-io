@@ -167,7 +167,8 @@ impl<P: Platform> core::fmt::Debug for FileSource<P> {
 ///
 /// `NotFound(Store)` if the directory does not exist,
 /// `Corruption(Metadata)` if it holds no `regions.info` (not a finished
-/// export), `Io` if it cannot be opened or probed.
+/// export), `Io` if it cannot be opened or probed,
+/// `NotWritten(InvalidOptions)` for a store option outside its range.
 pub fn file_source<P: Platform>(
     platform: P,
     dir: &Path,
@@ -179,6 +180,7 @@ pub fn file_source<P: Platform>(
 impl<P: Platform> FileSource<P> {
     /// See [`file_source`].
     fn open(platform: P, dir: &Path, opts: FileSourceOptions) -> Result<Self, Error> {
+        crate::store::check_options(&opts.store, false)?;
         let d = platform.open_dir(dir, false).map_err(|raw| {
             if is_not_found(raw) {
                 Error::not_found(Named::Store)

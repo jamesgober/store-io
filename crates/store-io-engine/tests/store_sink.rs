@@ -1649,15 +1649,15 @@ fn test_a_hold_taken_mid_export_keeps_every_write_within_the_piece() {
     under_hold(5650, opts(), so, CHUNK as u64);
 }
 
-/// The group's piece 192 KiB (no power of two), the new store asking for
-/// a single buffer per class (a pool keeps at least four): the export
+/// The group's piece 192 KiB (no power of two), the new store with
+/// the fewest buffers per class (four): the export
 /// completes, its writes in whole blocks of at most the piece.
 #[test]
 fn test_an_odd_group_piece_with_the_fewest_buffers_completes() {
     let src = opts().with_background_io(192 << 10).with_max_io(1 << 20);
     let mut so = sink_opts();
     so.store.max_io = 1 << 20;
-    so.store.buffers_per_class = 1;
+    so.store.buffers_per_class = 4;
     under_hold(5651, src, so, 192 << 10);
 }
 

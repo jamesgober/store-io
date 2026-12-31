@@ -713,6 +713,7 @@ where
     P::Queue: Send,
 {
     let share = opts.share;
+    crate::store::check_options(&opts.store, true)?;
     // The placement and the registrar asked for are the target's: the
     // source is held only while its bytes are read.
     let src = Store::open_readonly(platform.clone(), from, opts.store.unplaced())?;

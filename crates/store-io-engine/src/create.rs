@@ -52,15 +52,14 @@ where
     /// [`Error::Io`] / [`Error::DurabilityUnknown`] on platform failures
     /// (`Io(Lock)` on a file system that cannot lock);
     /// [`Error::NoSpace`] where the file system or a quota has no room;
-    /// `NotWritten(InvalidOptions)` for pacing options out of range
-    /// ([`StoreOptions::background_io`](crate::StoreOptions::background_io)
-    /// and the fields after it), before anything is created;
+    /// `NotWritten(InvalidOptions)` for an option outside its range, which
+    /// [`ErrorContext::option`] names, before anything is created;
     /// `NotWritten(SyncedFolder)` in a folder that a cloud program syncs,
     /// unless [`Trust::synced_folders`](store_io_core::decide::Trust::synced_folders)
     /// allows it;
     /// `NotWritten(SwapUnfinished)` where a crash cut a swap short.
     pub fn create(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {
-        crate::store::check_pacing(&opts)?;
+        crate::store::check_options(&opts, true)?;
         let dir = platform
             .open_dir(path, true)
             .map_err(|e| space_err(Op::Create, e, 0))?;
@@ -329,9 +328,7 @@ where
                     pace.as_ref(),
                 )?
             };
-            #[allow(deprecated)] // `adjusted`, until 1.0
             let report = StoreReport {
-                adjusted: crate::report::adjusted(opts, true),
                 // Before `evidence` moves in.
                 numa: NumaReport::new(opts.numa, &evidence, pool.binding()),
                 evidence,
@@ -395,9 +392,7 @@ where
         // The in-memory state is what was written, not a read-back (D-069).
         let volume_pair = empty.after(volume_slot);
         let table_pair = empty.after(table_slot);
-        #[allow(deprecated)] // `adjusted`, until 1.0
         let report = StoreReport {
-            adjusted: crate::report::adjusted(opts, true),
             // Before `evidence` moves in.
             numa: NumaReport::new(opts.numa, &evidence, pool.binding()),
             evidence,

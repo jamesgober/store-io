@@ -57,10 +57,10 @@ where
     /// on a file system that cannot flush a directory, before anything is
     /// written,
     /// [`Error::Io`] (`Io(Lock)` on a file system that cannot lock),
-    /// `NotWritten(InvalidOptions)` for pacing options out of range
-    /// ([`StoreOptions::background_io`] and the fields after it).
+    /// `NotWritten(InvalidOptions)` for an option outside its range, which
+    /// [`ErrorContext::option`] names.
     pub fn open(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {
-        crate::store::check_pacing(&opts)?;
+        crate::store::check_options(&opts, false)?;
         Self::open_inner(platform, path, opts, false)
     }
 
@@ -71,7 +71,7 @@ where
     ///
     /// As [`Store::open`], without the refusal errors.
     pub fn open_readonly(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {
-        crate::store::check_pacing(&opts)?;
+        crate::store::check_options(&opts, false)?;
         Self::open_inner(platform, path, opts, true)
     }
 
@@ -192,16 +192,14 @@ where
                         opts.append_window,
                         &mut || {
                             let cfg = QueueConfig::default()
-                                .with_depth(opts.queue_depth.max(1))
+                                .with_depth(opts.queue_depth)
                                 .with_parallel(true)
                                 .with_pool_threads(opts.submit_pool_threads);
                             platform.queue(cfg).ok().map(|q| (q, cfg.depth as usize))
                         },
                     )?
                 };
-                #[allow(deprecated)] // `adjusted`, until 1.0
                 let report = StoreReport {
-                    adjusted: crate::report::adjusted(&opts, false),
                     // Before `evidence` moves in.
                     numa: NumaReport::new(opts.numa, &evidence, pool.binding()),
                     evidence,
@@ -350,9 +348,7 @@ where
         // above): no owner generation is taken, nothing is written.
         debug_assert!(read_only, "a writable format-1 open was refused");
         let owner_generation = 0;
-        #[allow(deprecated)] // `adjusted`, until 1.0
         let report = StoreReport {
-            adjusted: crate::report::adjusted(&opts, false),
             // Before `evidence` moves in.
             numa: NumaReport::new(opts.numa, &evidence, pool.binding()),
             evidence,

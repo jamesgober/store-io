@@ -752,7 +752,8 @@ impl<P: Platform> core::fmt::Debug for FileSink<P> {
 /// # Errors
 ///
 /// `NotFound(Store)` if the directory does not exist,
-/// `NotWritten(InvalidOptions)` if it is not empty, `Io` if it cannot
+/// `NotWritten(InvalidOptions)` if it is not empty or for a store option outside
+/// its range, `Io` if it cannot
 /// be opened or listed.
 pub fn file_sink<P: Platform>(
     platform: P,
@@ -765,6 +766,7 @@ pub fn file_sink<P: Platform>(
 impl<P: Platform> FileSink<P> {
     /// See [`file_sink`].
     fn create(platform: P, dir: &Path, opts: FileSinkOptions) -> Result<Self, Error> {
+        crate::store::check_options(&opts.store, false)?;
         let d = platform.open_dir(dir, false).map_err(|raw| {
             if store_io_core::errno::is_not_found(raw) {
                 Error::not_found(Named::Store)

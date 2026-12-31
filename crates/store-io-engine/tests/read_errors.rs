@@ -337,9 +337,9 @@ fn test_a_media_error_that_does_not_repeat_is_still_reported() {
 /// of one largest buffer is still named exactly (the failed read's buffer is
 /// returned before the rescan takes its own).
 #[test]
-fn test_a_one_buffer_pool_still_names_the_exact_unreadable_block() {
+fn test_the_smallest_pool_still_names_the_exact_unreadable_block() {
     let p = SimPlatform::new(SimConfig::volatile(77));
-    let s = Store::create(p.clone(), Path::new(DIR), opts().with_buffers_per_class(1)).unwrap();
+    let s = Store::create(p.clone(), Path::new(DIR), opts().with_buffers_per_class(4)).unwrap();
     // One largest buffer (1 MiB): the size class the rescan takes from too.
     let pages = s.provision_page_region("pages", 2 << 20).unwrap();
     let mut data = vec![7u8; 1 << 20];

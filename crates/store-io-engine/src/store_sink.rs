@@ -247,6 +247,7 @@ where
 {
     /// See [`store_sink`].
     fn create(platform: P, dir: &Path, opts: StoreSinkOptions) -> Result<Self, Error> {
+        crate::store::check_options(&opts.store, true)?;
         let target = TargetDir::open(&platform, dir)?;
         Ok(Self {
             platform,

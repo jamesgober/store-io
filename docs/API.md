@@ -81,12 +81,14 @@ Names are 1 to 24 bytes with no NUL.
 
 `#[non_exhaustive]`: start from `StoreOptions::default()` and set what differs, with `with_<field>(value)` (one for each field; an `Option` field takes the value itself) or by assigning a field.
 
+A value outside its range is refused before anything is touched: `NotWritten(InvalidOptions)`, whose `ctx.option()` and text name the option, the value given and the range.
+
 | Field | Default | Meaning |
 |---|---|---|
 | `trust: Trust` | none | Attestation and override inputs to the class decision, and what to do in a synced folder. |
 | `block_size: Option<u32>` | device's | Minimum block size; the device may require more. |
-| `log2_table_slot: u8` | 14 | Region-table slot size as a power of two, 12 to 16, and as large as a block where that is larger: a value outside is used as the nearest inside and told in `StoreReport::adjusted`; from 1.0 on it is refused (a 16 KiB table page holds 169 regions; the table holds 65,536 by default). |
-| `max_io: usize` | 1 MiB | Largest single I/O of the blocking calls, and the batch buffer size. 128 KiB to 1 GiB, rounded up to a power of two: a value outside is used as the nearest inside and told in `StoreReport::adjusted`; from 1.0 on it is refused. |
+| `log2_table_slot: u8` | 14 | Region-table slot size as a power of two, 12 to 16, and as large as a block where that is larger (a 16 KiB table page holds 169 regions; the table holds 65,536 by default). |
+| `max_io: usize` | 1 MiB | Largest single I/O of the blocking calls, and the batch buffer size. 128 KiB to 1 GiB, rounded up to a power of two. |
 | `max_write: usize` | 4 MiB | Largest single submitter operation: one buffer, one OS write or read (rounded up to a power of two, at most 1 GiB). |
 | `large_buffers: u32` | 8 | Pool buffers of `max_write` bytes (0: the submitter's largest operation is `max_io`; at most 16,777,215). |
 | `buffers_per_class: u32` | 64 | Pooled buffers per size class (4 to 16,777,215). |
@@ -387,7 +389,7 @@ The variants' payloads: `NotWrittenCause` (above); `CorruptionKind` (the `Corrup
 - With the feature `engine` (off by default, and outside the promise of section 20): `store_io::engine` is the generic engine (`engine::Store<P>` and friends) over any `Platform`, including the deterministic simulator used by store-io's own tests; `NativePlatform` names the backend; `store.engine()`, `Store::from` and `engine::Store::from` go between a `Store` and the engine's.
 - The native backend is `store_io_win::WinPlatform` on Windows and `store_io_posix::PosixPlatform` on Linux and macOS. On macOS the store's class needs an internal device (DiskArbitration and IOKit; `DeviceNotInternal` otherwise), every flush is `F_FULLFSYNC`, and nothing is power-safe ([Platforms](./PLATFORMS.md), section 5). On other targets only the shared types compile.
 - The submitter: `Store::submitter(SubmitterConfig)` returns a `Submitter`, which keeps many operations in flight from one thread with owned buffers and completion tags ([GUIDE section 13](GUIDE.md#13-many-operations-from-one-thread-the-submitter)). Its types are in `store_io::submit`:
-  - `SubmitterConfig` (`depth`: operations in flight, 64 by default, 1 to `MAX_DEPTH`: one outside is used as the nearest inside, which `Submitter::depth()` tells, and refused from 1.0 on; `class`: [section 16](#16-background-io-and-pacing)), `MAX_DEPTH`;
+  - `SubmitterConfig` (`depth`: operations in flight, 64 by default, 1 to `MAX_DEPTH`; `class`: [section 16](#16-background-io-and-pacing)), `MAX_DEPTH`;
   - `WriteMode` (`Plain`, `Durable`);
   - `Completion` (tag, buffer, outcome), `Completions`, `Done` (`Written`, `Read`, `Synced`, `Flushed`), `Written` (ticket and receipt), `Rejected` (error and buffer; end a pattern on it with `..`);
   - `IoBuf`, `Waker` (`wake()`).
@@ -688,7 +690,6 @@ A method added to one of them later has a default, so your implementation keeps 
 | `read_only` | Opened read-only. |
 | `io: IoPath` | The kernel interface and why, as of the open. Now: `store.io_path()`. |
 | `flushes_in_flight` | Flushes run at once, as far as the store and platform allow. |
-| `adjusted: Vec<AdjustedOption>` | Deprecated: the printed report names these options, 1.0 refuses them, and this goes then. The `StoreOptions` given with a value outside their range: `option` (the field's name), `given`, `used` and `allowed` (smallest and largest). Empty when every value was used as given. From 1.0 on `create` and `open` refuse such a value. |
 | `unavailable: Vec<UnavailableRegion>` | Regions the open could not use. Now: `store.unavailable_regions()`. `Unavailable::corruption_kind` is what a lookup of one reports. |
 | `shared()`, `shared_bytes` | Shared blocks ([section 19](#19-copies-that-share-blocks)). `SharedExtents::may_share` is true for `Yes`, `Unknown` and `Undetectable`. |
 | `numa: NumaReport` | Where the pool and the flush thread were placed. |
@@ -729,7 +730,6 @@ A method added to one of them later has a default, so your implementation keeps 
 `report.to_json()` is the report as JSON text, for a program to store and read; `probe(..)`'s `Probe::to_json()` is the part a probe knows, and `store-io probe --json <dir>` and `store-io info --json <store>` print them. Any JSON reader reads it; store-io has none.
 
 - The first key, `report`, is the form's number: 1. While it is 1, keys and words are only ever added. Skip what you do not know.
-- `StoreOptions` used otherwise than given are not in it: the printed report names them, and 1.0 refuses them.
 - What is not known, or what there is none of (the certificate of a class that rests on evidence, the generation of a read-only open), is `null`: never left out, never a guess. A fact that was looked for and is not so is `false`.
 - What names a drive, a folder or a region is `null` too, and its key is listed under `withheld`, for such a text is easily passed on. `to_json_with_names()` and `--names` tell it. The store's own random id is always told, so two reports of one store can be seen to be of one. So are the drive's model and firmware, as the drive gives them, unless the text holds a name of the drive that store-io has read: a serial number in there that it could not read elsewhere is not recognised.
 - Sizes are bytes. A number above 2^53 is possible in principle: read numbers as 64-bit integers. A certificate's number and a file system's device number are text (`"0x..."`).

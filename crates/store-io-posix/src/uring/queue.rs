@@ -31,7 +31,9 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::ptr::NonNull;
 use std::sync::Arc;
 
-use store_io_platform::{Completion, CompletionBuf, IoBuf, IoOp, OsError, RawResult, Rejected};
+use store_io_platform::{
+    Completion, CompletionBuf, HeldWrite, IoBuf, IoOp, OsError, RawResult, Rejected,
+};
 
 use super::abi::{Cqe, SQE_FIXED_FILE, Sqe, op};
 use super::ring::{Fixed, Flavour, Reap, Ring, Want};
@@ -109,6 +111,8 @@ pub(crate) struct UringQueue {
     fixed_file: Option<Arc<OwnedFd>>,
     /// Operations submitted with the direct descriptor.
     direct_ops: u64,
+    /// The slots of the writes `submit_writes` is handing over.
+    batch: Vec<u32>,
 }
 
 /// What a thread-owned ring may register (D-078, D-107: the file only).
@@ -171,6 +175,7 @@ impl UringQueue {
             fallbacks: 0,
             fixed_file,
             direct_ops: 0,
+            batch: Vec::with_capacity(depth),
         })
     }
 
@@ -195,7 +200,9 @@ impl UringQueue {
         self.kernel + self.ready.len()
     }
 
-    pub(crate) fn submit(&mut self, op: IoOp<'_, PosixFile>, tag: u64) -> Result<(), Rejected> {
+    /// Puts `op`, a read or a write, in a slot and its entry on the ring,
+    /// for the next entry into the kernel. Returns the slot.
+    fn queue(&mut self, op: IoOp<'_, PosixFile>, tag: u64) -> Result<u32, Rejected> {
         let refuse = |buf: Option<IoBuf>, code: Option<libc::c_int>| Rejected {
             buf,
             raw: code.map(errno),
@@ -208,30 +215,8 @@ impl UringQueue {
                 dsync,
             } => (file, offset, buf, Some(dsync)),
             IoOp::Read { file, offset, buf } => (file, offset, buf, None),
-            IoOp::FlushData { file } => {
-                if self.lost {
-                    return Err(refuse(None, Some(libc::EBADR)));
-                }
-                if let Err(e) = self.ring.check_thread() {
-                    return Err(Rejected {
-                        buf: None,
-                        raw: Some(e),
-                    });
-                }
-                if self.in_flight() >= self.depth {
-                    return Err(refuse(None, None));
-                }
-                if !file.is_writable() {
-                    return Err(refuse(None, Some(libc::EBADF)));
-                }
-                let result = fdatasync(file.raw()).map(|()| 0);
-                self.ready.push_back(Completion {
-                    tag,
-                    buf: None,
-                    result,
-                });
-                return Ok(());
-            }
+            // Performed at once, in `submit`: never queued.
+            IoOp::FlushData { .. } => return Err(refuse(None, Some(libc::EINVAL))),
         };
         if self.lost {
             return Err(refuse(Some(buf), Some(libc::EBADR)));
@@ -297,6 +282,40 @@ impl UringQueue {
             return Err(refuse(buf, None));
         }
         self.kernel += 1;
+        Ok(idx)
+    }
+
+    /// Submits `op`: queued, and handed to the kernel.
+    pub(crate) fn submit(&mut self, op: IoOp<'_, PosixFile>, tag: u64) -> Result<(), Rejected> {
+        let IoOp::FlushData { file } = op else {
+            let _slot = self.queue(op, tag)?;
+            self.hand_over();
+            return Ok(());
+        };
+        let refuse = |raw| Err(Rejected { buf: None, raw });
+        if self.lost {
+            return refuse(Some(errno(libc::EBADR)));
+        }
+        if let Err(e) = self.ring.check_thread() {
+            return refuse(Some(e));
+        }
+        if self.in_flight() >= self.depth {
+            return refuse(None);
+        }
+        if !file.is_writable() {
+            return refuse(Some(errno(libc::EBADF)));
+        }
+        let result = fdatasync(file.raw()).map(|()| 0);
+        self.ready.push_back(Completion {
+            tag,
+            buf: None,
+            result,
+        });
+        Ok(())
+    }
+
+    /// Hands every queued entry to the kernel.
+    fn hand_over(&mut self) {
         // Taken now, or at the next entry into the kernel (a transient
         // refusal keeps it queued); either way it may reach the device, so
         // `submit` succeeds. A lasting failure is reported by `wait`.
@@ -305,7 +324,77 @@ impl UringQueue {
                 self.failed = Some(e);
             }
         }
-        Ok(())
+    }
+
+    /// `Queue::submit_writes`: the first `n` of `writes` queued, then handed
+    /// to the kernel in one entry, or as many as it takes to have them all
+    /// taken. What it does not take is withdrawn from the ring and goes back
+    /// to the front of `writes`.
+    pub(crate) fn submit_writes(
+        &mut self,
+        file: &PosixFile,
+        dsync: bool,
+        writes: &mut VecDeque<HeldWrite>,
+        n: usize,
+    ) -> Result<(), Option<OsError>> {
+        let mut refused = Ok(());
+        self.batch.clear();
+        for _ in 0..n {
+            let Some(HeldWrite { offset, buf, tag }) = writes.pop_front() else {
+                break;
+            };
+            let op = IoOp::Write {
+                file,
+                offset,
+                buf,
+                dsync,
+            };
+            match self.queue(op, tag) {
+                Ok(idx) => self.batch.push(idx),
+                Err(Rejected { buf, raw }) => {
+                    refused = Err(raw);
+                    // `queue` always gives the buffer back.
+                    if let Some(buf) = buf {
+                        writes.push_front(HeldWrite { offset, buf, tag });
+                    }
+                    break;
+                }
+            }
+        }
+        let stopped = loop {
+            if self.ring.queued() == 0 {
+                return refused;
+            }
+            match self.ring.submit() {
+                // It took some: again for the rest.
+                Ok(taken) if taken > 0 => {}
+                // Out of memory for now, or a backlog to collect first.
+                Ok(_) => break None,
+                Err(e) if transient(e) => break None,
+                Err(e) => break Some(e),
+            }
+        };
+        self.withdraw(writes);
+        Err(stopped)
+    }
+
+    /// Takes back what the kernel did not take of the entries just queued
+    /// (`batch`, newest last): their slots are free again and the writes at
+    /// the front of `writes`, in their order.
+    fn withdraw(&mut self, writes: &mut VecDeque<HeldWrite>) {
+        let left = (self.ring.queued() as usize).min(self.batch.len());
+        self.ring.withdraw(left as u32);
+        for idx in self.batch.drain(self.batch.len() - left..).rev() {
+            if let Some(op) = self.slots[idx as usize].op.take() {
+                writes.push_front(HeldWrite {
+                    offset: op.offset as u64,
+                    buf: op.buf,
+                    tag: op.tag,
+                });
+            }
+            self.free.push(idx);
+            self.kernel -= 1;
+        }
     }
 
     pub(crate) fn reap(&mut self, out: &mut CompletionBuf) -> usize {
@@ -684,6 +773,121 @@ mod tests {
             let rejected = r.unwrap_err();
             assert_eq!(rejected.raw.map(|e| e.code), Some(libc::EBADR));
             assert!(rejected.buf.is_some());
+        }
+        drop(file);
+        let _cleanup = std::fs::remove_dir_all(&path);
+    }
+
+    /// Writes submitted together, with the kernel taking all of them, part
+    /// of them, or none: those it left come back in order with their own
+    /// buffers and tags, their pages unwritten, and go in with the next
+    /// call, each once.
+    #[test]
+    fn test_writes_the_kernel_left_come_back_unwritten_and_go_in_later() {
+        use crate::uring::ring::Scripted::{Refuses, Takes};
+        use store_io_platform::{FileName, Platform};
+        if crate::uring::skip() {
+            return;
+        }
+        const N: usize = 10;
+        let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(format!(".store-io-uring-group-{}", std::process::id()));
+        let p = crate::PosixPlatform::new();
+        let dir = p.open_dir(&path, true).unwrap();
+        let file = p.create_file(&dir, &FileName::new("f").unwrap()).unwrap();
+        let pool = BufPool::new(&PoolConfig::uniform(4096, 4096, 4096, N as u32)).unwrap();
+        let cases: [(&[_], usize, Option<libc::c_int>); 6] = [
+            // Everything, at once and in three goes.
+            (&[], N, None),
+            (&[Takes(3), Takes(4)], N, None),
+            // Some, then no memory, or a backlog to collect first.
+            (&[Takes(4), Refuses(libc::EAGAIN)], 4, None),
+            (&[Refuses(libc::EBUSY)], 0, None),
+            // A lasting refusal, at once and after some.
+            (&[Refuses(libc::ENXIO)], 0, Some(libc::ENXIO)),
+            (&[Takes(9), Refuses(libc::ENXIO)], 9, Some(libc::ENXIO)),
+        ];
+        for flavour in [Flavour::Shared, Flavour::Owned] {
+            let mut q = UringQueue::new(flavour, 16).unwrap();
+            for (case, (script, took, why)) in cases.iter().enumerate() {
+                let on_disk = || std::fs::read(path.join("f")).unwrap();
+                std::fs::write(path.join("f"), vec![0u8; N * 4096]).unwrap();
+                let mut writes: VecDeque<HeldWrite> = (0..N)
+                    .map(|i| {
+                        let mut buf = pool.take(4096).unwrap();
+                        buf.as_mut_slice().fill(i as u8 + 1);
+                        let (offset, tag) = ((i * 4096) as u64, 100 + i as u64);
+                        HeldWrite { offset, buf, tag }
+                    })
+                    .collect();
+                q.ring.script = script.iter().copied().collect();
+                let end = q.submit_writes(&file, true, &mut writes, N);
+                let all = *took == N;
+                let want = if all { Ok(()) } else { Err(why.map(errno)) };
+                assert_eq!(end, want, "{flavour:?}, case {case}");
+                assert_eq!((q.in_flight(), q.ring.queued()), (*took, 0), "{case}");
+                let left: Vec<_> = writes
+                    .iter()
+                    .map(|w| (w.offset / 4096, w.tag - 100, w.buf.as_slice()[0]))
+                    .collect();
+                let rest: Vec<_> = (*took..N)
+                    .map(|i| (i as u64, i as u64, i as u8 + 1))
+                    .collect();
+                assert_eq!(left, rest, "{flavour:?}, case {case}");
+                let mut out = CompletionBuf::with_capacity(16);
+                let mut seen = Vec::new();
+                while q.in_flight() > 0 {
+                    let _n = q.wait(1, &mut out).unwrap();
+                    seen.extend(out.drain().map(|c| (c.tag, c.result)));
+                }
+                // Neither these waits nor a reap let a page left in.
+                assert_eq!(q.reap(&mut out), 0);
+                let pages = on_disk();
+                for i in 0..N {
+                    let want = if i < *took { i as u8 + 1 } else { 0 };
+                    let page = &pages[i * 4096..][..4096];
+                    assert!(page.iter().all(|&b| b == want), "case {case}, page {i}");
+                }
+                q.submit_writes(&file, true, &mut writes, N - took).unwrap();
+                assert!(writes.is_empty());
+                while q.in_flight() > 0 {
+                    let _n = q.wait(1, &mut out).unwrap();
+                    seen.extend(out.drain().map(|c| (c.tag, c.result)));
+                }
+                seen.sort_by_key(|c| c.0);
+                let once: Vec<_> = (0..N as u64).map(|i| (100 + i, Ok(4096))).collect();
+                assert_eq!(seen, once, "{flavour:?}, case {case}");
+                let pages = on_disk();
+                assert!((0..N).all(|i| pages[i * 4096..][..4096] == [i as u8 + 1; 4096]));
+            }
+            // A write refused before the ring, in the middle: those before it
+            // are with the kernel, it and the rest are not.
+            let mut writes: VecDeque<HeldWrite> = (0..4)
+                .map(|i| HeldWrite {
+                    offset: if i == 2 { u64::MAX } else { i * 4096 },
+                    buf: pool.take(4096).unwrap(),
+                    tag: i,
+                })
+                .collect();
+            let end = q.submit_writes(&file, true, &mut writes, 4);
+            assert_eq!(end, Err(Some(errno(libc::EINVAL))));
+            assert_eq!((q.in_flight(), writes.len(), writes[0].tag), (2, 2, 2));
+            let mut out = CompletionBuf::with_capacity(16);
+            while q.in_flight() > 0 {
+                let _n = q.wait(1, &mut out).unwrap();
+                let _all = out.drain().count();
+            }
+            // As many as the depth, then no more.
+            let small = BufPool::new(&PoolConfig::uniform(4096, 4096, 4096, 20)).unwrap();
+            let mut writes: VecDeque<HeldWrite> = (0..20)
+                .map(|i| HeldWrite {
+                    offset: (i % 10) * 4096,
+                    buf: small.take(4096).unwrap(),
+                    tag: i,
+                })
+                .collect();
+            assert_eq!(q.submit_writes(&file, true, &mut writes, 20), Err(None));
+            assert_eq!((writes.len(), writes[0].tag), (4, 16));
         }
         drop(file);
         let _cleanup = std::fs::remove_dir_all(&path);

@@ -14,6 +14,7 @@
 //! while holding the wake mutex. Either the waiter's retry finds the returned
 //! queue, or the returner sees the waiter and signals under the same mutex.
 
+use std::collections::VecDeque;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use store_io_buf::{Slot, Slots};
@@ -21,7 +22,8 @@ use store_io_core::observe::{Counter, Observer};
 
 use store_io_core::error::OsError;
 use store_io_platform::{
-    Completion, CompletionBuf, Digest, IoBuf, IoOp, Performed, Queue, RawResult, Rejected,
+    Completion, CompletionBuf, Digest, HeldWrite, IoBuf, IoOp, Performed, Queue, RawResult,
+    Rejected,
 };
 
 use crate::optable::Kind;
@@ -99,9 +101,16 @@ pub(crate) struct Lane<Q> {
     core: Core<Q>,
     /// This holder's completed operations, under the holder's own tags.
     pub(crate) done: CompletionBuf,
+    /// [`pump_groups`]' list between its calls: empty, kept for its memory.
+    group: VecDeque<HeldWrite>,
 }
 
 impl<Q: Queue> Lane<Q> {
+    /// Operations it can take now.
+    fn room(&self) -> usize {
+        self.core.table.depth() - self.core.table.live
+    }
+
     /// Submits `op` in a free row; the completion comes back in `done` with
     /// `tag`. A lane with no free row refuses it as a full queue (`raw:
     /// None`, the buffer returned).
@@ -142,6 +151,45 @@ impl<Q: Queue> Lane<Q> {
             None => self.core.queue.submit(op, qtag),
         };
         submitted.inspect_err(|_| self.core.table.abort(index))
+    }
+
+    /// Whether the queue takes writes in groups ([`Self::submit_writes`]).
+    fn gathers(&self) -> bool {
+        self.core.queue.gathers()
+    }
+
+    /// Submits the first `n` of `held` (at least one) together, each in a row
+    /// of its own; their completions come back in `done` with `tag`. Returns
+    /// how many were submitted, which are gone from `held`, and why the next
+    /// was not (`Queue::submit_writes`; a lane out of rows is a full queue).
+    fn submit_writes(
+        &mut self,
+        file: &Q::File,
+        dsync: bool,
+        held: &mut VecDeque<HeldWrite>,
+        n: usize,
+        tag: u64,
+    ) -> (usize, Result<(), Option<OsError>>) {
+        let before = held.len();
+        let mut rows = 0;
+        for w in held.iter_mut().take(n) {
+            let Some((index, qtag)) = self.core.table.claim() else {
+                break;
+            };
+            self.core.table.start(index, tag, Kind::Raw, None, false);
+            w.tag = qtag;
+            rows += 1;
+        }
+        if rows == 0 {
+            return (0, Err(None));
+        }
+        let end = self.core.queue.submit_writes(file, dsync, held, rows);
+        let submitted = before - held.len();
+        // The rows of those left: they hold the tags just given.
+        for w in held.iter().take(rows - submitted) {
+            self.core.table.abort((w.tag & 0xFFFF_FFFF) as u32);
+        }
+        (submitted, end)
     }
 
     /// Performs `op` at once when the lane holds nothing and its queue
@@ -688,6 +736,7 @@ fn lane<Q>(queue: Q, mark: &Arc<LaneMark>, depth: usize) -> Mutex<Lane<Q>> {
         // The table publishes the lane's busy mark (D-095).
         core: Core::new(queue, depth, Arc::clone(mark)),
         done: CompletionBuf::with_capacity(depth),
+        group: VecDeque::new(),
     })
 }
 
@@ -857,7 +906,9 @@ pub(crate) fn pump<Q: Queue>(
     obs: &Observer,
     poisoned: &dyn Fn() -> bool,
 ) -> Pumped {
-    const TAG: u64 = 0x5111;
+    if lane.gathers() {
+        return pump_groups(lane, file, dsync, src, obs, poisoned);
+    }
     // The caller's lane is already cleared (`Store::lane`).
     let mut in_flight = 0usize;
     let mut submitted = 0usize;
@@ -920,7 +971,7 @@ pub(crate) fn pump<Q: Queue>(
             } else {
                 op
             };
-            match lane.submit(op, TAG) {
+            match lane.submit(op, PIECE) {
                 Ok(()) => {
                     in_flight += 1;
                     submitted += 1;
@@ -961,23 +1012,192 @@ pub(crate) fn pump<Q: Queue>(
         if let Err(raw) = lane.wait(1) {
             return Pumped::Failed(Some(raw));
         }
-        for c in lane.done.drain() {
-            in_flight = in_flight.saturating_sub(1);
-            match (c.result, c.buf) {
-                (Ok(n), Some(buf)) if n == buf.len() => src.recycle(buf),
-                (result, _) => {
-                    if failure.is_none() {
-                        failure = Some(result.err());
-                    }
+        settle_pieces(lane, src, &mut in_flight, &mut failure);
+    }
+    pumped(failure, stopped)
+}
+
+/// The tag of [`pump`]'s writes.
+const PIECE: u64 = 0x5111;
+
+/// [`pump`]'s accounting of the completions just waited for: whole ones go
+/// back to the source, the first other is the call's failure.
+fn settle_pieces<Q: Queue>(
+    lane: &mut Lane<Q>,
+    src: &mut impl Source,
+    in_flight: &mut usize,
+    failure: &mut Option<Option<OsError>>,
+) {
+    for c in lane.done.drain() {
+        *in_flight = in_flight.saturating_sub(1);
+        match (c.result, c.buf) {
+            (Ok(n), Some(buf)) if n == buf.len() => src.recycle(buf),
+            (result, _) => {
+                if failure.is_none() {
+                    *failure = Some(result.err());
                 }
             }
         }
     }
+}
+
+/// What a [`pump`] that has nothing in flight any more came to.
+fn pumped(failure: Option<Option<OsError>>, stopped: bool) -> Pumped {
     match failure {
         None if stopped => Pumped::Poisoned,
         None => Pumped::All,
         Some(raw) => Pumped::Failed(raw),
     }
+}
+
+/// The most bytes of writes that [`pump`] holds back to submit together: 32
+/// of the smallest block. A larger write goes alone.
+const GROUP_BYTES: usize = 128 << 10;
+
+/// [`pump`] on a queue that takes writes in groups (`Queue::gathers`): what
+/// the source has ready is held here, up to a group, and submitted together.
+///
+/// Held writes are in this call's own list, never in the queue: whatever ends
+/// the call, a poison, a failure, a refusal or a panic, drops them with their
+/// buffers, and they are never written. They are submitted before every wait,
+/// and nothing but the source (which copies the caller's bytes) runs between
+/// holding a write and submitting it.
+fn pump_groups<Q: Queue>(
+    lane: &mut Lane<Q>,
+    file: &Q::File,
+    dsync: bool,
+    src: &mut impl Source,
+    obs: &Observer,
+    poisoned: &dyn Fn() -> bool,
+) -> Pumped {
+    let mut held = std::mem::take(&mut lane.group);
+    let ended = groups(lane, file, dsync, src, obs, poisoned, &mut held);
+    held.clear();
+    lane.group = held;
+    ended
+}
+
+fn groups<Q: Queue>(
+    lane: &mut Lane<Q>,
+    file: &Q::File,
+    dsync: bool,
+    src: &mut impl Source,
+    obs: &Observer,
+    poisoned: &dyn Fn() -> bool,
+    held: &mut VecDeque<HeldWrite>,
+) -> Pumped {
+    let mut in_flight = 0usize;
+    let mut submitted = 0usize;
+    let mut failure: Option<Option<OsError>> = None;
+    let mut producing = true;
+    let mut stopped = false;
+    loop {
+        while failure.is_none() && !stopped {
+            let room = lane.room();
+            // The group: the writes at the front that go together.
+            let (mut n, mut bytes) = (0, 0);
+            while n < room && bytes < GROUP_BYTES {
+                if n == held.len() {
+                    if !producing {
+                        break;
+                    }
+                    crate::test_hook::step(crate::test_hook::Step::PumpPiece);
+                    if poisoned() {
+                        stopped = true;
+                        break;
+                    }
+                    match src.next() {
+                        Next::Write(offset, buf) => held.push_back(HeldWrite {
+                            offset,
+                            buf,
+                            tag: 0,
+                        }),
+                        Next::Wait => break,
+                        Next::Done => {
+                            producing = false;
+                            break;
+                        }
+                    }
+                }
+                let len = held.get(n).map_or(0, |w| w.buf.len());
+                if n > 0 && bytes + len > GROUP_BYTES {
+                    break;
+                }
+                bytes += len;
+                n += 1;
+            }
+            if stopped || n == 0 {
+                break;
+            }
+            // Fail-stop (FAIL-01): the last look before the group goes. A
+            // poison set later is one set while the writes were in flight.
+            crate::test_hook::step(crate::test_hook::Step::PumpGroup);
+            if poisoned() {
+                stopped = true;
+                break;
+            }
+            let of_group: usize = held.iter().take(n).map(|w| w.buf.len()).sum();
+            let (went, end) = lane.submit_writes(file, dsync, held, n, PIECE);
+            let stayed: usize = held.iter().take(n - went).map(|w| w.buf.len()).sum();
+            in_flight += went;
+            submitted += went;
+            obs.add(Counter::Writes, went as u64);
+            obs.add(Counter::WriteBytes, (of_group - stayed) as u64);
+            match end {
+                Ok(()) => {}
+                // Room comes with a completion.
+                Err(None) if in_flight > 0 => break,
+                // No completion to wait for: the system is short of memory
+                // for the moment. One write alone, as an ungrouped queue
+                // submits it: that one stays with the queue until the system
+                // takes it.
+                Err(None) => {
+                    let Some(HeldWrite { offset, buf, .. }) = held.pop_front() else {
+                        break;
+                    };
+                    let bytes = buf.len() as u64;
+                    let op = IoOp::Write {
+                        file,
+                        offset,
+                        buf,
+                        dsync,
+                    };
+                    match lane.submit(op, PIECE) {
+                        Ok(()) => {
+                            in_flight += 1;
+                            submitted += 1;
+                            obs.add(Counter::Writes, 1);
+                            obs.add(Counter::WriteBytes, bytes);
+                        }
+                        Err(r) if submitted == 0 => return Pumped::Refused(r.raw),
+                        Err(r) => failure = Some(r.raw),
+                    }
+                }
+                Err(raw) => {
+                    if submitted == 0 {
+                        return Pumped::Refused(raw);
+                    }
+                    failure = Some(raw);
+                }
+            }
+        }
+        if in_flight == 0 {
+            if failure.is_none() && !stopped && (producing || !held.is_empty()) {
+                // The source waits for a buffer while none is in flight: it
+                // can never be satisfied. Fail rather than report success.
+                if submitted == 0 {
+                    return Pumped::Refused(None);
+                }
+                failure = Some(None);
+            }
+            break;
+        }
+        if let Err(raw) = lane.wait(1) {
+            return Pumped::Failed(Some(raw));
+        }
+        settle_pieces(lane, src, &mut in_flight, &mut failure);
+    }
+    pumped(failure, stopped)
 }
 
 #[cfg(test)]

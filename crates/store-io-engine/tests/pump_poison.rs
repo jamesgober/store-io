@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use store_io_core::error::Error;
 use store_io_engine::test_hook::{self, Step};
-use store_io_engine::{PageRegion, Store, StoreOptions};
+use store_io_engine::{Store, StoreOptions};
 use store_io_sim::{SimConfig, SimPlatform};
 
 /// The store the hook poisons, its platform, and the step it counts.
@@ -26,24 +26,18 @@ static FIRST: AtomicU64 = AtomicU64::new(0);
 
 const PUMP: u8 = 1;
 const FILL: u8 = 2;
-const GROUP: u8 = 3;
-/// Counted as [`GROUP`], and panics in place of the poison.
-const GROUP_PANIC: u8 = 4;
 
 /// Poisons the store at the counted step's second run (after one piece).
 fn poison_at_second_piece(s: Step) {
-    let step = STEP.load(Ordering::SeqCst);
-    let counted = match step {
+    let counted = match STEP.load(Ordering::SeqCst) {
         PUMP => s == Step::PumpPiece,
         FILL => s == Step::FillPiece,
-        GROUP | GROUP_PANIC => s == Step::PumpGroup,
         _ => false,
     };
     if !counted {
         return;
     }
     let n = SEEN.fetch_add(1, Ordering::SeqCst);
-    assert!(n != 1 || step != GROUP_PANIC, "the second group");
     if let Some((store, p)) = STORE.lock().unwrap().as_ref() {
         if n == 0 {
             FIRST.store(p.with_world(|w| w.write_submits()), Ordering::SeqCst);
@@ -123,84 +117,34 @@ fn test_a_poison_stops_every_multi_piece_write() {
     assert!(matches!(got, Err(Error::Poisoned { .. })), "{got:?}");
     assert_eq!(pieces, 1, "a fill piece was written after the poison");
 
-    // 100 pages on a queue that takes groups of 32, the second held when the
-    // poison comes: the first is written, the second never.
-    let (p, s, pages) = grouped(4);
-    let (got, pieces) = under_hook(&p, &s, GROUP, || commit(&pages));
-    assert!(matches!(got, Err(Error::Poisoned { .. })), "{got:?}");
-    assert_eq!(pieces, 32, "a held page was written after the poison");
-    assert_eq!(new_pages(&pages), (0..32).collect::<Vec<_>>());
-
-    // A panic there: the second group is never written, not even by the next
-    // holder of the queue, which finishes what the first left in flight.
-    let (p, s, pages) = grouped(5);
-    let (got, pieces) = under_hook(&p, &s, GROUP_PANIC, || {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| commit(&pages)))
-    });
-    assert!(got.is_err(), "no panic");
-    assert_eq!(pieces, 32, "a held page was written after the panic");
-    let other = s.page_region("other").unwrap();
-    for _ in 0..8 {
-        let _t = other.write(other.pos(0).unwrap(), &[3; 4096]).unwrap();
-    }
-    assert!(new_pages(&pages).iter().all(|&i| i < 32));
-    commit(&pages).unwrap();
-    assert_eq!(new_pages(&pages).len(), 100);
-
-    // The system takes nothing of the first group, with nothing in flight:
-    // one write goes alone and stays on the ring until the system takes it.
-    // A poison that comes then reaches that write's caller, whether it was
-    // the batch's only one or others wait behind it, which never go.
+    // A poison that comes while a batch's first write is being handed over
+    // reaches that write's caller, whether it was the batch's only one or
+    // others wait behind it, which never go.
     for n in [1, 2, 100] {
-        let (p, s, pages) = grouped(6);
+        let mut cfg = SimConfig::volatile(4);
+        cfg.inline = false;
+        let p = SimPlatform::new(cfg);
+        let opts = StoreOptions::default().with_queues(1);
+        let s = Store::create(p.clone(), Path::new("/db"), opts).unwrap();
+        let pages = s.provision_page_region("pages", 1 << 20).unwrap();
         let before = p.with_world(|w| w.write_submits());
         p.with_world(|w| {
-            w.leave_of_groups(32, None);
             let s = s.clone();
             w.set_submit_probe(Some(std::sync::Arc::new(move || s.poison())));
         });
-        let got = commit_of(&pages, n);
+        let mut b = pages.batch();
+        for i in 0..n {
+            b.write(pages.pos(i * 4096).unwrap(), &[9; 4096]).unwrap();
+        }
+        let got = b.commit().map(|_| ());
         p.with_world(|w| w.set_submit_probe(None));
         assert!(matches!(got, Err(Error::Poisoned { .. })), "{n}: {got:?}");
         assert_eq!(p.with_world(|w| w.write_submits()) - before, 1, "{n}");
-        assert_eq!(new_pages(&pages), [0], "{n}");
-        assert_eq!(p.with_world(|w| w.groups().to_vec()), [0], "{n}");
+        let new = |i: &u64| {
+            let mut page = [0; 4096];
+            pages.read(pages.pos(i * 4096).unwrap(), &mut page).unwrap();
+            page == [9; 4096]
+        };
+        assert_eq!((0..100).filter(new).collect::<Vec<_>>(), [0], "{n}");
     }
-}
-
-/// A store on queues that take groups, and a page region of zeros.
-fn grouped(seed: u64) -> (SimPlatform, Store<SimPlatform>, PageRegion<SimPlatform>) {
-    let mut cfg = SimConfig::volatile(seed);
-    cfg.inline = false;
-    let p = SimPlatform::new(cfg);
-    let opts = StoreOptions::default().with_queues(1);
-    let s = Store::create(p.clone(), Path::new("/db"), opts).unwrap();
-    let pages = s.provision_page_region("pages", 1 << 20).unwrap();
-    s.provision_page_region("other", 1 << 20).unwrap();
-    p.with_world(|w| w.set_gathers(true));
-    (p, s, pages)
-}
-
-/// Writes 100 pages in one batch.
-fn commit(pages: &PageRegion<SimPlatform>) -> Result<(), Error> {
-    commit_of(pages, 100)
-}
-
-/// Writes `n` pages in one batch.
-fn commit_of(pages: &PageRegion<SimPlatform>, n: u64) -> Result<(), Error> {
-    let mut b = pages.batch();
-    for i in 0..n {
-        b.write(pages.pos(i * 4096)?, &[9; 4096])?;
-    }
-    b.commit().map(|_| ())
-}
-
-/// The pages of those that hold their new bytes.
-fn new_pages(pages: &PageRegion<SimPlatform>) -> Vec<u64> {
-    let new = |i: &u64| {
-        let mut got = [0; 4096];
-        pages.read(pages.pos(i * 4096).unwrap(), &mut got).unwrap();
-        got == [9; 4096]
-    };
-    (0..100).filter(new).collect()
 }

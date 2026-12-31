@@ -125,21 +125,8 @@ pub(crate) struct Ring {
     flavour: Flavour,
     /// What `with_registration` registered (D-078).
     fixed: Fixed,
-    /// What the next calls of [`Ring::submit`] come to, for tests.
-    #[cfg(test)]
-    pub(crate) script: std::collections::VecDeque<Scripted>,
     // Declared last: closed after the rings are unmapped.
     fd: OwnedFd,
-}
-
-/// A [`Ring::submit`] that ends as a kernel short of something ends it.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Scripted {
-    /// The kernel is offered, and takes, this many entries only.
-    Takes(u32),
-    /// It takes none, for this reason.
-    Refuses(c_int),
 }
 
 /// What to register with a new ring (D-078): a file as direct descriptor 0,
@@ -257,8 +244,6 @@ impl Ring {
             supported,
             flavour,
             fixed,
-            #[cfg(test)]
-            script: std::collections::VecDeque::new(),
             fd,
         })
     }
@@ -316,18 +301,6 @@ impl Ring {
         true
     }
 
-    /// Takes back the newest `n` entries the kernel has not consumed: it
-    /// never sees them. Their buffers are the caller's again.
-    pub(crate) fn withdraw(&mut self, n: u32) {
-        let n = n.min(self.queued());
-        self.tail = self.tail.wrapping_sub(n);
-        // The kernel reads the tail only inside an `enter` that submits, and
-        // no ring here has a kernel thread that polls it (`tiers`); `&mut`
-        // keeps every other thread's `enter` out.
-        // SAFETY: every position before the new tail was written by `push`.
-        unsafe { self.rings.publish(self.tail) };
-    }
-
     fn enter(&mut self, min_complete: u32, flags: u32) -> RawResult<u32> {
         self.check_thread()?;
         // Everything the kernel has not consumed, including entries an
@@ -355,16 +328,6 @@ impl Ring {
     pub(crate) fn submit(&mut self) -> RawResult<u32> {
         if self.queued() == 0 {
             return Ok(0);
-        }
-        #[cfg(test)]
-        match self.script.pop_front() {
-            Some(Scripted::Refuses(code)) => return Err(errno(code)),
-            Some(Scripted::Takes(n)) => {
-                // SAFETY: every position before `tail` was written by `push`.
-                unsafe { self.rings.publish(self.tail) };
-                return sys::enter(self.enter_fd, n, 0, self.enter_flags);
-            }
-            None => {}
         }
         self.enter(0, 0)
     }

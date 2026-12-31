@@ -50,7 +50,6 @@
 #![forbid(unsafe_code)]
 
 use core::fmt;
-use std::collections::VecDeque;
 use std::path::Path;
 
 pub use store_io_buf::IoBuf;
@@ -634,17 +633,6 @@ impl CompletionBuf {
     }
 }
 
-/// A write its caller holds, for [`Queue::submit_writes`].
-#[derive(Debug)]
-pub struct HeldWrite {
-    /// Where in the file it goes.
-    pub offset: u64,
-    /// Its bytes.
-    pub buf: IoBuf,
-    /// The caller's value, returned with the completion.
-    pub tag: u64,
-}
-
 /// A per-thread submission queue. Not `Sync`: one thread submits and reaps.
 pub trait Queue {
     /// The platform's file handle type.
@@ -683,38 +671,6 @@ pub trait Queue {
     ) -> Result<(), Rejected> {
         let _unused = digest;
         self.submit(op, tag)
-    }
-
-    /// Whether [`Self::submit_writes`] hands several writes to the system
-    /// for less than one [`Self::submit`] each. The same for the queue's
-    /// whole life. The default: no.
-    fn gathers(&self) -> bool {
-        false
-    }
-
-    /// Submits the first `n` of `writes` to `file`, in order, each as
-    /// [`Self::submit`] does an [`IoOp::Write`], handed to the system
-    /// together. Only where [`Self::gathers`].
-    ///
-    /// What was submitted is gone from `writes`. What is still there when
-    /// this returns is not with the queue nor the system, and never goes to
-    /// the device through this call: the caller may submit it later, or drop
-    /// it.
-    ///
-    /// # Errors
-    ///
-    /// Why the write now at the front was not submitted, as
-    /// [`Rejected::raw`] says it (`None`: no room, or none until an operation
-    /// in flight completes). Those before it are submitted. The default
-    /// submits nothing.
-    fn submit_writes(
-        &mut self,
-        _file: &Self::File,
-        _dsync: bool,
-        _writes: &mut VecDeque<HeldWrite>,
-        _n: usize,
-    ) -> Result<(), Option<OsError>> {
-        Err(None)
     }
 
     /// Moves finished completions into `out` without blocking; returns how

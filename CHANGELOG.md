@@ -40,8 +40,6 @@ These go in 1.0.
 
 ### Changed
 
-- Linux, io_uring: a page batch hands its writes to the kernel in groups, up
-  to 128 KiB at a time, and no longer each with a system call of its own.
 - **Windows: no new store is made in a folder that a cloud program syncs.**
   `create`, `open_or_create` where there is no store yet, a copy and an
   import into such a folder fail with the new cause `SyncedFolder`, nothing

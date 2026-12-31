@@ -226,6 +226,8 @@ Everything in [`dev/TODO.md`](./TODO.md) that needs hardware: power-cut rig (the
 
 **0.9.3** (`docs/release/v0.9.3.md`): a `PowerSafe` store asks its drives' health while it is open, and stops writing when the power-loss backup has failed.
 
+**0.9.4** (`docs/release/v0.9.4.md`): no new store in a folder that a cloud program syncs (Windows), and every drive under a store is asked for its health for itself.
+
 Exit criteria:
 - [ ] Rig logs published with the release.
 - [ ] The power-safe gates measured on a power-loss-protected drive.

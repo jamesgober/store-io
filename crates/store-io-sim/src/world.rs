@@ -165,13 +165,6 @@ pub struct SimConfig {
     pub inline: bool,
 }
 
-/// [`World::set_gathers`]'s default: `STORE_IO_SIM_GATHER` is `1` (read
-/// once).
-fn gathers_default() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("STORE_IO_SIM_GATHER").is_some_and(|v| v == "1"))
-}
-
 /// [`SimConfig::inline`]'s default: `STORE_IO_SIM_INLINE` is `1` (read
 /// once).
 fn inline_default() -> bool {
@@ -548,12 +541,6 @@ pub struct World {
     pub(crate) step_probe: StepProbe,
     /// `Platform::renames_by_name` ([`World::set_renames_by_name`]).
     pub(crate) renames_by_name: bool,
-    /// `Queue::gathers` ([`World::set_gathers`]).
-    pub(crate) gathers: bool,
-    /// How many writes the next groups leave ([`World::leave_of_groups`]).
-    pub(crate) group_leaves: std::collections::VecDeque<(usize, Option<OsError>)>,
-    /// Writes taken by each group so far ([`World::groups`]).
-    pub(crate) groups: Vec<usize>,
     /// `Platform::refused_unchanged` ([`World::set_refusals_known`]).
     pub(crate) refusals_known: bool,
     /// The one directory it is on for ([`World::set_refusals_known_in`]).
@@ -662,9 +649,6 @@ impl World {
             lock_probe: SubmitProbe::default(),
             step_probe: StepProbe::default(),
             renames_by_name: false,
-            gathers: gathers_default(),
-            group_leaves: std::collections::VecDeque::new(),
-            groups: Vec::new(),
             refusals_known: false,
             refusals_known_in: None,
             thread_node: None,
@@ -921,29 +905,6 @@ impl World {
     /// default (by handle, as Windows does).
     pub fn set_renames_by_name(&mut self, on: bool) {
         self.renames_by_name = on;
-    }
-
-    /// Sets whether queues take writes in groups (`Queue::gathers`, as
-    /// Linux's io_uring does), where they do not perform operations at once
-    /// ([`SimConfig::inline`]). The default is false, or true when the
-    /// environment variable `STORE_IO_SIM_GATHER` is `1`: the whole suite
-    /// then runs on groups.
-    pub fn set_gathers(&mut self, on: bool) {
-        self.gathers = on;
-    }
-
-    /// The writes each group (`Queue::submit_writes`) has taken so far, in
-    /// order.
-    #[must_use]
-    pub fn groups(&self) -> &[usize] {
-        &self.groups
-    }
-
-    /// The next group leaves its last `n` writes, for the reason `why`
-    /// (`None`: until an operation completes), as a system does that takes
-    /// some and then refuses. Called again, for the group after it.
-    pub fn leave_of_groups(&mut self, n: usize, why: Option<OsError>) {
-        self.group_leaves.push_back((n, why));
     }
 
     /// Whether a rename or a remove refused at a held name, or for want of

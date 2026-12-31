@@ -618,6 +618,40 @@ fn test_a_look_that_hangs_holds_up_nobody() {
     drop(hold);
 }
 
+/// The program ends while a drive has not answered: in a process of its own,
+/// which ends with a look still out.
+#[test]
+fn test_a_look_that_hangs_holds_up_no_end_of_the_program() {
+    let me = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(me)
+        .args(["--exact", "ends_with_a_look_out", "--ignored"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+}
+
+#[test]
+#[ignore = "run by the test above, in a process of its own"]
+fn ends_with_a_look_out() {
+    let p = sim();
+    let s = create(&p, Trust::default());
+    let wal = log(&s);
+    let (at, there) = channel();
+    let at = Mutex::new(at);
+    p.with_world(|w| {
+        w.set_look_probe(Some(Arc::new(move || {
+            at.lock().unwrap().send(()).unwrap();
+            loop {
+                std::thread::park();
+            }
+        })));
+    });
+    pass(&p, DUE);
+    power_safe(&wal.append_durable(&[1; B]).unwrap().1);
+    there.recv().unwrap();
+}
+
 /// The machine slept through the night: the first receipt after it rests on
 /// a new look.
 #[test]

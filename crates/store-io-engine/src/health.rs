@@ -157,8 +157,8 @@ struct Drive {
     failed: Option<Tri>,
     /// How far each append region was durable when the last good look began,
     /// and when the one that is out did.
-    durable: Vec<DurableEnd>,
-    durable_out: Vec<DurableEnd>,
+    durable: Arc<[DurableEnd]>,
+    durable_out: Arc<[DurableEnd]>,
     unread: Option<HealthUnread>,
 }
 
@@ -204,28 +204,54 @@ pub(crate) struct Watch {
     done: Condvar,
 }
 
-/// Ends a look whose reader panicked: nobody waits for it any more, and
-/// nobody asks that reader again.
-struct Out<'a>(&'a Watch, usize);
+/// A look that is out, with the thread that makes it. Dropped without an
+/// answer it still ends: nobody waits for it any more.
+struct Job {
+    watch: Arc<Watch>,
+    drive: usize,
+    /// Until the drive is asked.
+    reader: Option<Box<dyn HealthReader>>,
+    /// It has ended.
+    over: bool,
+}
 
-impl Drop for Out<'_> {
-    fn drop(&mut self) {
-        let now = (self.0.clock)();
-        let mut st = self.0.lock();
-        if let Some(d) = st.drives.get_mut(self.1) {
-            d.unread = Some(HealthUnread::CannotAsk(None));
-            d.due = u64::MAX;
-            d.out = false;
-            d.heard = now;
-            d.ended += 1;
+impl Job {
+    fn run(mut self) {
+        if let Some(mut r) = self.reader.take() {
+            let began = (self.watch.clock)();
+            let found = r.look();
+            self.over = true;
+            self.watch.end(self.drive, r, began, found);
         }
-        self.0.sum_up(&st);
-        drop(st);
-        self.0.done.notify_all();
     }
 }
 
-// A reader's panic is met by `Out` and a poisoned lock is taken as it is: a
+impl Drop for Job {
+    fn drop(&mut self) {
+        if !self.over {
+            let mut st = self.watch.lock();
+            self.watch
+                .ended_unsaid(&mut st, self.drive, self.reader.take());
+            drop(st);
+            self.watch.done.notify_all();
+        }
+    }
+}
+
+/// Makes every look of `jobs`, the first on this thread and each other on
+/// one of its own. A thread that does not start drops its job.
+fn look_at_all(beside: Beside, jobs: Vec<Job>) {
+    let mut jobs = jobs.into_iter();
+    let first = jobs.next();
+    for job in jobs {
+        let _started = beside(Box::new(move || job.run()));
+    }
+    if let Some(job) = first {
+        job.run();
+    }
+}
+
+// A reader's panic is met by `Job` and a poisoned lock is taken as it is: a
 // caller that unwound finds a watch it can go on asking.
 impl std::panic::UnwindSafe for Watch {}
 impl std::panic::RefUnwindSafe for Watch {}
@@ -261,8 +287,8 @@ impl Watch {
             heard: good,
             good,
             failed: None,
-            durable: Vec::new(),
-            durable_out: Vec::new(),
+            durable: Arc::new([]),
+            durable_out: Arc::new([]),
             unread,
         };
         let drives = match readers {
@@ -360,64 +386,87 @@ impl Watch {
         waits: bool,
     ) -> Standing {
         let mut st = self.lock();
-        let mut mine = Vec::new();
-        for i in 0..st.drives.len() {
-            let d = &st.drives[i];
-            if self.settled(&st) || d.out || d.failed.is_some() || now < d.due {
+        let (mut due, mut mine) = (Vec::new(), Vec::new());
+        let settled = self.settled(&st);
+        for (i, d) in st.drives.iter().enumerate() {
+            if settled || d.out || d.failed.is_some() || now < d.due {
                 continue;
             }
+            due.push(i);
             // The first after a pause waits for the looks it started. The
             // others do not: they flush. Nor does anyone while the drive
             // goes on saying nothing.
             let old = |then: u64| now.saturating_sub(then) >= STALE_NS;
-            let first = waits && old(d.heard) && old(d.good);
-            let look = self.start(&mut st, i, now, durable());
-            mine.extend(look.filter(|_| first).map(|look| (i, look)));
+            if waits && old(d.heard) && old(d.good) {
+                mine.push((i, d.ended + 1));
+            }
         }
+        self.start(&mut st, &due, durable);
         while !self.settled(&st) && mine.iter().any(|&(i, look)| st.drives[i].ended < look) {
             st = self.done.wait(st).unwrap_or_else(PoisonError::into_inner);
         }
         self.standing(&st)
     }
 
-    /// Starts a look at drive `i` on a thread of its own; returns the count
-    /// of ended looks that says it has ended.
+    /// Starts a look at each drive of `which`, none of which is out: here
+    /// one thread, whatever their number, which starts the others.
     fn start(
         self: &Arc<Self>,
         st: &mut State,
-        i: usize,
-        now: u64,
-        durable: Vec<DurableEnd>,
-    ) -> Option<u64> {
-        let beside = st.beside;
-        let d = st.drives.get_mut(i)?;
-        let reader = d.reader.take()?;
-        d.out = true;
-        d.durable_out = durable;
-        let look = d.ended + 1;
+        which: &[usize],
+        durable: impl Fn() -> Vec<DurableEnd>,
+    ) {
+        if which.is_empty() {
+            return;
+        }
+        let ends: Arc<[DurableEnd]> = durable().into();
+        let mut jobs = Vec::with_capacity(which.len());
+        for &i in which {
+            let d = &mut st.drives[i];
+            let Some(reader) = d.reader.take() else {
+                continue;
+            };
+            d.out = true;
+            d.durable_out = Arc::clone(&ends);
+            jobs.push(Job {
+                watch: Arc::clone(self),
+                drive: i,
+                reader: Some(reader),
+                over: false,
+            });
+        }
         // Kept here until the thread runs: if it cannot be started, the
-        // reader is not lost with it.
-        let slot = Arc::new(Mutex::new(Some(reader)));
-        let (watch, hers) = (Arc::clone(self), Arc::clone(&slot));
-        let started = beside(Box::new(move || {
-            let reader = hers.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some(mut r) = reader {
-                let out = Out(&watch, i);
-                let began = (watch.clock)();
-                let found = r.look();
-                core::mem::forget(out);
-                watch.end(i, r, began, found);
+        // readers are not lost with it, and no job is dropped under the lock.
+        let (beside, slot) = (st.beside, Arc::new(Mutex::new(jobs)));
+        let hers = Arc::clone(&slot);
+        let take = |s: &Mutex<Vec<Job>>| {
+            std::mem::take(&mut *s.lock().unwrap_or_else(PoisonError::into_inner))
+        };
+        if beside(Box::new(move || look_at_all(beside, take(&hers)))).is_err() {
+            for mut job in take(&slot) {
+                job.over = true;
+                self.ended_unsaid(st, job.drive, job.reader.take());
             }
-        }));
-        if started.is_err() {
-            d.reader = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-            d.out = false;
-            d.heard = now;
-            d.unread = Some(HealthUnread::NoThread);
-            d.due = now.saturating_add(RETRY_NS);
         }
         self.sum_up(st);
-        started.is_ok().then_some(look)
+    }
+
+    /// A look at drive `i` ended without an answer: no thread was started
+    /// for it (`reader` is back, and asked again later), or its reader
+    /// panicked (nobody asks that drive again).
+    fn ended_unsaid(&self, st: &mut State, i: usize, reader: Option<Box<dyn HealthReader>>) {
+        let now = (self.clock)();
+        let d = &mut st.drives[i];
+        (d.unread, d.due) = if reader.is_some() {
+            (Some(HealthUnread::NoThread), now.saturating_add(RETRY_NS))
+        } else {
+            (Some(HealthUnread::CannotAsk(None)), u64::MAX)
+        };
+        d.reader = reader;
+        d.out = false;
+        d.heard = now;
+        d.ended += 1;
+        self.sum_up(st);
     }
 
     /// A look at drive `i` that began at `began` ended.
@@ -440,7 +489,7 @@ impl Watch {
                 }
                 Ok(l) if l.backup_failed == Tri::No => {
                     d.unread = None;
-                    d.durable = std::mem::take(&mut d.durable_out);
+                    d.durable = Arc::clone(&d.durable_out);
                     d.good = began;
                     d.due = began.saturating_add(DUE_NS);
                 }
@@ -470,29 +519,26 @@ impl Watch {
         anew: bool,
     ) -> Standing {
         let mut st = self.lock();
-        let mut want: Vec<u64> = st
+        let want: Vec<u64> = st
             .drives
             .iter()
             .map(|d| d.ended + if d.out && anew { 2 } else { 1 })
             .collect();
         while !self.settled(&st) {
-            let mut waits = false;
-            for (i, want) in want.iter_mut().enumerate() {
-                let d = &st.drives[i];
-                if d.failed.is_some() || d.ended >= *want {
-                    continue;
-                }
-                if !d.out && self.start(&mut st, i, (self.clock)(), durable()).is_none() {
-                    // Nobody can ask it now.
-                    *want = 0;
-                    continue;
-                }
-                waits = true;
-            }
-            if !waits {
+            let left = |(i, d): (usize, &Drive)| {
+                let asks = d.failed.is_none() && d.ended < want[i];
+                (asks && (d.out || d.reader.is_some())).then_some((i, d.out))
+            };
+            let left: Vec<(usize, bool)> = st.drives.iter().enumerate().filter_map(left).collect();
+            if left.is_empty() {
                 break;
             }
-            st = self.done.wait(st).unwrap_or_else(PoisonError::into_inner);
+            let free: Vec<usize> = left.iter().filter(|l| !l.1).map(|l| l.0).collect();
+            self.start(&mut st, &free, &durable);
+            // One whose thread did not start has ended here.
+            if left.iter().any(|&(i, _)| st.drives[i].out) {
+                st = self.done.wait(st).unwrap_or_else(PoisonError::into_inner);
+            }
         }
         self.standing(&st)
     }
@@ -511,7 +557,7 @@ impl Watch {
                 now.saturating_sub(self.good.load(Ordering::Acquire)),
             )),
             unread: st.drives.iter().find_map(|d| d.unread),
-            durable: st.oldest().map_or(Vec::new(), |d| d.durable.clone()),
+            durable: st.oldest().map_or(Vec::new(), |d| d.durable.to_vec()),
         }
     }
 }
@@ -1493,5 +1539,81 @@ mod tests {
         let standing = d.watch.look(up_to(30), false);
         let report = d.watch.report(standing);
         assert_eq!((report.durable, report.unread), (up_to(30)(), None));
+    }
+
+    /// Many drives: the caller starts one thread, which starts the others,
+    /// and however often a silent drive is asked for, one look is out.
+    #[test]
+    fn test_many_drives_cost_the_caller_one_thread_and_each_has_one_look() {
+        use std::cell::Cell;
+        use std::sync::atomic::AtomicUsize;
+        const DRIVES: usize = 64;
+        thread_local!(static HERE: Cell<usize> = const { Cell::new(0) });
+        fn counted(look: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+            HERE.set(HERE.get() + 1);
+            on_a_thread(look)
+        }
+        struct Silent(Arc<AtomicUsize>, Arc<Mutex<Receiver<()>>>);
+        impl HealthReader for Silent {
+            fn look(&mut self) -> Result<HealthLook, OsError> {
+                let _before = self.0.fetch_add(1, Ordering::SeqCst);
+                let _over = self.1.lock().unwrap().recv();
+                Ok(HealthLook::new(Tri::No, Tri::No))
+            }
+        }
+        let (time, asked) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (hold, held) = channel();
+        let held = Arc::new(Mutex::new(held));
+        let readers = (0..DRIVES).map(|_| {
+            let r = Silent(Arc::clone(&asked), Arc::clone(&held));
+            Box::new(r) as Box<dyn HealthReader>
+        });
+        let t = Arc::clone(&time);
+        let clock: Clock = Arc::new(move || t.load(Ordering::SeqCst));
+        let w = Watch::new(clock, 0, Ok(readers.collect()), REFUSES);
+        w.lock().beside = counted;
+        for minute in 1..=20 {
+            time.store(minute * STALE_NS, Ordering::SeqCst);
+            assert_eq!(w.now(Vec::new, false), Standing::Stale);
+        }
+        assert_eq!(HERE.get(), 1);
+        drop(hold);
+        let mut st = w.lock();
+        while st.drives.iter().any(|d| d.out) {
+            st = w.done.wait(st).unwrap();
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), DRIVES);
+        assert!(st.drives.iter().all(|d| d.ended == 1 && d.reader.is_some()));
+    }
+
+    /// The first thread starts, the others do not: their drives are asked
+    /// later, and whoever waits is not left waiting.
+    #[test]
+    fn test_a_thread_missing_for_the_second_drive_is_no_answer() {
+        use std::cell::Cell;
+        thread_local!(static CALLER: Cell<bool> = const { Cell::new(false) });
+        CALLER.set(true);
+        let d = pair();
+        d.watch.lock().beside = |look| {
+            if CALLER.get() {
+                on_a_thread(look)
+            } else {
+                Err(std::io::Error::other("no thread"))
+            }
+        };
+        d.after(STALE_NS);
+        d.says(0, Tri::No, Tri::No);
+        assert_eq!(d.now(), Standing::Stale);
+        d.asked(0);
+        assert_eq!(
+            d.watch.report(Standing::Stale).unread,
+            Some(HealthUnread::NoThread)
+        );
+        d.watch.lock().beside = on_a_thread;
+        d.after(RETRY_NS);
+        d.says(1, Tri::No, Tri::No);
+        let _started = d.now();
+        d.settled(1);
+        assert_eq!(d.now(), Standing::Good);
     }
 }

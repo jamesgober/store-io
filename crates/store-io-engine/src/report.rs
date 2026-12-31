@@ -1,6 +1,7 @@
 //! How a [`StoreReport`] prints, and the unavailable-region report (D-090).
 
 use store_io_core::RegionId;
+use store_io_core::class::Reason;
 use store_io_core::error::CorruptionKind;
 use store_io_format::meta::RegionKind;
 
@@ -25,7 +26,11 @@ impl core::fmt::Display for StoreReport {
             )?;
         }
         for r in d.reasons.iter() {
-            writeln!(f, "reason           {r}")?;
+            let what = match r {
+                Reason::SyncedFolder => "WARNING",
+                _ => "reason ",
+            };
+            writeln!(f, "{what}          {r}")?;
         }
         for m in d.missing.iter() {
             writeln!(f, "missing          {m}")?;

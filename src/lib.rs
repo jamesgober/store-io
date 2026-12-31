@@ -112,7 +112,7 @@ pub use store_io_engine as engine;
 pub use store_io_core::class::{
     CertId, DurabilityClass, IoClass, Missing, MissingSet, Reason, ReasonSet, ReceiptLabel,
 };
-pub use store_io_core::decide::{ClassDecision, DurableOpen, Trust};
+pub use store_io_core::decide::{ClassDecision, DurableOpen, SyncedFolders, Trust};
 pub use store_io_core::error::{
     ByteRange, Capability, CorruptionKind, Error, ErrorContext, FirstCause, Named, NotWrittenCause,
     Op, OsError, OsErrorSource, ReserveTag, Result,

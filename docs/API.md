@@ -83,7 +83,7 @@ Names are 1 to 24 bytes with no NUL.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `trust: Trust` | none | Attestation and override inputs to the class decision. |
+| `trust: Trust` | none | Attestation and override inputs to the class decision, and what to do in a synced folder. |
 | `block_size: Option<u32>` | device's | Minimum block size; the device may require more. |
 | `log2_table_slot: u8` | 14 | Region-table slot size as a power of two, used within the block size and 64 KiB: a value outside is not refused (a 16 KiB table page holds 169 regions; the table holds 65,536 by default). |
 | `max_io: usize` | 1 MiB | Largest single I/O of the blocking calls, and the batch buffer size. Used within 128 KiB to 1 GiB, rounded up to a power of two: a value outside is not refused. |
@@ -307,7 +307,7 @@ A caller's `scan` is a background call (I/O class `Background`): it reads in `ba
 | `DurabilityClass` | `PowerSafe`, `FlushRequired`, `Unverified`, `Unsafe`, from the strongest. `at_least(floor)`: whether it promises at least what `floor` does; `allows_durable()`, `needs_flush()`. |
 | `ReceiptLabel` | `Evidence`, `Certified(id)`, `Attested(id)`, `Overridden(reasons)`. `is_backed()`: whether the device's evidence or a certificate on store-io's own list stands behind it (the first two). The list is empty today, and no caller can set `Certified` ([Durability](./DURABILITY.md), section 6). |
 | `ClassDecision` | `class`, `label`, `durable_open: DurableOpen` (`Allowed`, `Overridden`, `RefusedUnsafe`, `RefusedUnverified`; `proceeds()` for the first two), `reasons: ReasonSet`, `missing: MissingSet`, `power_safe_candidate`. |
-| `Trust` | `attestation: Option<CertId>`, `override_refusal: bool`; `#[non_exhaustive]`, a `with_*` method for each. |
+| `Trust` | `attestation: Option<CertId>`, `override_refusal: bool`, `synced_folders: SyncedFolders` (in a folder that a cloud program syncs: `NoNewStore`, the default, opens what is there and makes nothing new, `Refuse` opens nothing for writing either, `Allow` makes new stores too; `admits_folder(&Evidence, new)` answers for a folder probed); `#[non_exhaustive]`, a `with_*` method for each. |
 | `Reason`, `Missing` | One reason a device is refused or capped, and one piece of missing evidence: the members of `ReasonSet` and `MissingSet` ([Durability](./DURABILITY.md), sections 4 and 5). |
 | `RegionId`, `Generation`, `VolumeId` | A region's id in the region table, a region's generation, and the store's identity. |
 | `CONTAINER` | The container's file name inside the store directory (`store.sio`). |
@@ -362,6 +362,7 @@ All four take where from, then where to: `copy_store(old, new)` and `verify_copy
 | `Paced` | Background work held back while commits are active, returned with its buffer. Reap and retry. |
 | `SwapUnfinished` | `open` or `create` where a crash cut a `swap_into` short on Windows: no store is here, and the new one is whole in the copy's directory. Run the swap again with the same copy; `swap_into` answers this for any other. Until then the copy is the only store: do not remove it. `swap_into` answers it too where another store was made in the place since (by 0.8): move that one's `store.sio` away first. (`store.sio.swapping`, `SWAPPING`, lies here; without that file, this place is free and the copy stays where it is.) |
 | `WrongWayRound` | `verify_copy` was given a copy first and the store it was made from second. Turn the two round. |
+| `SyncedFolder` | A cloud program syncs the folder, and `Trust::synced_folders` allows no store there (by default no new one). Choose another folder. |
 | `SwapPending` | The directory holds a copy's stamp and no store: finish the swap. |
 | `SourceChanged` | The source, the copy or the reported state is no longer what the caller was told of. Before you remove a copy for it, make sure that the store in place is the one with your data. |
 | `MayBeOlder` | An append, `recover`, `resume_at`, `grow` or a page write of a region that `may_be_older()`, or a copy or an export of its store without `accept_older`. |

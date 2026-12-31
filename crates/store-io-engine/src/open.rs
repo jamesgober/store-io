@@ -115,6 +115,7 @@ where
         let mut shared_bytes = None;
         if !read_only {
             refuse(&decision)?;
+            refuse_synced(&evidence, &opts.trust, false)?;
             // Whether the container shares blocks (D-198), asked only of a
             // store that opens: sharing lowers a class to `FlushRequired`
             // at most and never refuses an open (core's decide tests).

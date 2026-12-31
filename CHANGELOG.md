@@ -11,6 +11,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- `Trust::synced_folders` (`SyncedFolders`) and
+  `Trust::admits_folder`: what is allowed in a folder that a cloud program
+  syncs. `NoNewStore` is the default, `Refuse` also opens nothing there for
+  writing, `Allow` makes new stores.
+
+### Changed
+
+- **Windows: no new store is made in a folder that a cloud program syncs.**
+  `create`, `open_or_create` where there is no store yet, a copy and an
+  import into such a folder fail with the new cause `SyncedFolder`, nothing
+  written. A store that is there already opens as before; its report and
+  `store-io probe` print the reason as a `WARNING`. A folder counts only
+  while a program has it registered with Windows, whatever its name.
+
 ### Fixed
 
 - A `PowerSafe` store on a volume of several drives asked them for their

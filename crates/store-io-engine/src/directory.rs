@@ -754,6 +754,7 @@ impl<P: Platform> Directory<P> {
                 .platform
                 .probe(&self.dir, file)
                 .map_err(|raw| io(Op::Probe, raw))?;
+            crate::store::refuse_synced(&ev, &self.trust, false)?;
             let decision = decide(&ev, &self.trust);
             if decision.class == DurabilityClass::PowerSafe {
                 let _first = self.health.set(Health::new(

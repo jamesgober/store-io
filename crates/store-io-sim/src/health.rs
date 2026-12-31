@@ -29,7 +29,7 @@ pub struct DriveHealth {
     pub silent: bool,
 }
 
-/// What asks a simulated drive ([`store_io_platform::Platform::health_reader`]).
+/// What asks a simulated drive ([`store_io_platform::Platform::health_readers`]).
 pub(crate) struct Reader {
     pub(crate) world: Arc<Mutex<World>>,
     pub(crate) device: usize,

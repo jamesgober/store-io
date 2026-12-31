@@ -170,12 +170,12 @@ impl Platform for WinPlatform {
         }))
     }
 
-    fn health_reader(
+    fn health_readers(
         &self,
         _dir: &WinDir,
         file: &WinFile,
-    ) -> RawResult<Option<Box<dyn store_io_platform::HealthReader>>> {
-        probe::health::reader(file)
+    ) -> RawResult<Vec<Box<dyn store_io_platform::HealthReader>>> {
+        probe::health::readers(file)
     }
 
     fn io_path(&self) -> store_io_platform::IoPath {

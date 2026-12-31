@@ -111,6 +111,11 @@ JSON_SRC = ("crates/store-io-core/src/json.rs", "crates/store-io-engine/src/json
             "crates/store-io-format/src/meta.rs")
 
 
+# Words in the sources that no release has written or will write: the names
+# behind them go in 1.0.
+UNWRITTEN = {"known-bug"}
+
+
 def unlisted():
     """(file, word) of each word a report can hold that the API reference's
     section on it does not name."""
@@ -128,7 +133,7 @@ def unlisted():
         words = set(re.findall(r'"([a-z][a-z0-9_.-]*)"', text))
         if not words:
             yield path, "(no words found: this check reads nothing)"
-        for w in sorted(words - named):
+        for w in sorted(words - named - UNWRITTEN):
             yield path, w
 
 

@@ -110,15 +110,6 @@
         "code": null
       }
     },
-    "adjusted": [
-      {
-        "option": "max_io",
-        "given": 1,
-        "used": 131072,
-        "least": 131072,
-        "most": 1073741824
-      }
-    ],
     "unavailable": [],
     "metadata": {
       "clean_close": true,

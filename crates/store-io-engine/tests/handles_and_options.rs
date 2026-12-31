@@ -2,6 +2,7 @@
 //! does not take as given.
 
 #![allow(clippy::unwrap_used)]
+#![allow(deprecated)] // `StoreReport::adjusted`, until 1.0
 
 use std::path::Path;
 

@@ -131,9 +131,7 @@ fn reports(ev: Evidence, name: &str) {
     let trust = Trust::default()
         .with_override_refusal(true)
         .with_synced_folders(SyncedFolders::Allow);
-    let mut opts = StoreOptions::default().with_trust(trust);
-    // Outside its range, so that the report has something to say of it.
-    opts.max_io = 1;
+    let opts = StoreOptions::default().with_trust(trust);
     let dir = Path::new("/db");
     {
         let s = Store::create(p.clone(), dir, opts.clone()).unwrap();

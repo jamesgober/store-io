@@ -599,6 +599,10 @@ pub struct StoreReport {
     /// value. A table slot below the block's size is used as large as a
     /// block, and `max_io` and `max_write` are rounded up to a power of two:
     /// not listed, for both stay allowed.
+    #[deprecated(
+        since = "0.9.5",
+        note = "the printed report names these options; 1.0 refuses them, and this goes"
+    )]
     pub adjusted: Vec<crate::AdjustedOption>,
 }
 

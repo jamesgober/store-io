@@ -69,6 +69,7 @@ impl core::fmt::Display for StoreReport {
                 self.evidence.device.logical_block
             )?;
         }
+        #[allow(deprecated)] // `adjusted`, until 1.0
         for a in &self.adjusted {
             writeln!(f, "option           {a}")?;
         }
@@ -97,6 +98,10 @@ impl core::fmt::Display for StoreReport {
 /// nearest one inside ([`StoreReport::adjusted`]).
 ///
 /// From 1.0 on such a value is refused instead.
+#[deprecated(
+    since = "0.9.5",
+    note = "the printed report names these options; 1.0 refuses them, and this goes"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AdjustedOption {
@@ -110,6 +115,7 @@ pub struct AdjustedOption {
     pub allowed: (u64, u64),
 }
 
+#[allow(deprecated)] // `adjusted`, until 1.0
 impl core::fmt::Display for AdjustedOption {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let (least, most) = self.allowed;
@@ -123,6 +129,7 @@ impl core::fmt::Display for AdjustedOption {
 
 /// The values of `opts` outside their ranges. `made`: by a create, which
 /// alone uses the table slot's size.
+#[allow(deprecated)] // `adjusted`, until 1.0
 pub(crate) fn adjusted(opts: &StoreOptions, made: bool) -> Vec<AdjustedOption> {
     use crate::layout::{MAX_LOG2_BLOCK, MIN_LOG2_BLOCK};
     let table = (u64::from(MIN_LOG2_BLOCK), u64::from(MAX_LOG2_BLOCK));

@@ -67,6 +67,13 @@ impl HealthReader for Reader {
             },
         ))
     }
+
+    /// The world, by its address: a look that is out keeps it alive, so no
+    /// other one has it.
+    fn drive(&self) -> Option<u128> {
+        let world = Arc::as_ptr(&self.world).addr() as u128;
+        Some((world << 64) | self.device as u128)
+    }
 }
 
 /// [`store_io_platform::Platform::sleep_clock`]: the world's clock and what

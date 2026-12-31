@@ -7,6 +7,10 @@
 //! about as much as thirty small writes, and a drive may never answer), so an
 //! idle store does nothing and no other write waits. Each drive under a store
 //! has looks of its own: one that never answers hides nothing another says.
+//! At a drive that its reader can name ([`HealthReader::drive`]) at most one
+//! look is out in the whole process, whichever store asked: the others that
+//! want one join it ([`OUT`]), so a drive that never answers keeps one thread,
+//! however often a store on it is opened.
 //!
 //! - The backup has failed: [`Watch::now`] says so from then on.
 //! - The look failed: it says nothing about the drive. It is tried again
@@ -19,7 +23,7 @@
 //! The clock goes on while the machine sleeps.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use store_io_core::class::{DurabilityClass, Reason};
@@ -138,11 +142,33 @@ fn on_a_thread(look: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
         .map(drop)
 }
 
+/// A look that is out at a drive its reader can name, and who joined it.
+struct Out {
+    drive: u128,
+    /// The process that started it: a child of a fork has this entry, but
+    /// not the look's thread.
+    process: u32,
+    /// The watches that wait for its end beside the one that started it,
+    /// and which of their drives it is. They are not kept open by it.
+    joined: Vec<(Weak<Watch>, usize)>,
+}
+
+/// The looks that are out in this process, one a drive at most. Locked with
+/// a watch's lock held or with none, and no watch is locked under it.
+static OUT: Mutex<Vec<Out>> = Mutex::new(Vec::new());
+
+fn looks_out() -> MutexGuard<'static, Vec<Out>> {
+    OUT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// One drive under the store or directory.
 struct Drive {
-    /// The reader, while no look is out.
+    /// Which drive it is, if its reader can say ([`HealthReader::drive`]).
+    id: Option<u128>,
+    /// The reader, while no look of this watch's own is out.
     reader: Option<Box<dyn HealthReader>>,
-    /// A look is out: the reader is with its thread.
+    /// A look is out: the reader is with its thread, or still here where the
+    /// look is another watch's ([`Self::joined`]).
     out: bool,
     /// Looks that have ended.
     ended: u64,
@@ -160,6 +186,13 @@ struct Drive {
     durable: Arc<[DurableEnd]>,
     durable_out: Arc<[DurableEnd]>,
     unread: Option<HealthUnread>,
+}
+
+impl Drive {
+    /// The look that is out is another watch's.
+    fn joined(&self) -> bool {
+        self.out && self.reader.is_some()
+    }
 }
 
 struct State {
@@ -209,6 +242,8 @@ pub(crate) struct Watch {
 struct Job {
     watch: Arc<Watch>,
     drive: usize,
+    /// Its entry in [`OUT`], if it has one.
+    id: Option<u128>,
     /// Until the drive is asked.
     reader: Option<Box<dyn HealthReader>>,
     /// It has ended.
@@ -221,19 +256,44 @@ impl Job {
             let began = (self.watch.clock)();
             let found = r.look();
             self.over = true;
-            self.watch.end(self.drive, r, began, found);
+            let joined = self.leave();
+            self.watch.end(self.drive, Some(r), began, found);
+            for (watch, i) in joined {
+                watch.end(i, None, began, found);
+            }
         }
+    }
+
+    /// Takes the look out of [`OUT`]: from here on nobody joins it. Those
+    /// who did, as far as they are still open.
+    fn leave(&self) -> Vec<(Arc<Watch>, usize)> {
+        let Some(id) = self.id else {
+            return Vec::new();
+        };
+        let mut out = looks_out();
+        let me = std::process::id();
+        let Some(at) = out.iter().position(|o| o.drive == id && o.process == me) else {
+            return Vec::new();
+        };
+        let left = out.swap_remove(at);
+        drop(out);
+        let open = |(w, i): (Weak<Watch>, usize)| w.upgrade().map(|w| (w, i));
+        left.joined.into_iter().filter_map(open).collect()
     }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
         if !self.over {
+            let joined = self.leave();
             let mut st = self.watch.lock();
             self.watch
                 .ended_unsaid(&mut st, self.drive, self.reader.take());
             drop(st);
             self.watch.done.notify_all();
+            for (watch, i) in joined {
+                watch.joined_unsaid(i);
+            }
         }
     }
 }
@@ -276,6 +336,7 @@ impl Watch {
         refuses: [bool; 3],
     ) -> Arc<Self> {
         let drive = |reader: Option<Box<dyn HealthReader>>, unread| Drive {
+            id: reader.as_ref().and_then(|r| r.drive()),
             due: if reader.is_some() {
                 good.saturating_add(DUE_NS)
             } else {
@@ -409,7 +470,8 @@ impl Watch {
     }
 
     /// Starts a look at each drive of `which`, none of which is out: here
-    /// one thread, whatever their number, which starts the others.
+    /// one thread, whatever their number, which starts the others. A look
+    /// that another watch has out at one of them is joined instead.
     fn start(
         self: &Arc<Self>,
         st: &mut State,
@@ -421,19 +483,45 @@ impl Watch {
         }
         let ends: Arc<[DurableEnd]> = durable().into();
         let mut jobs = Vec::with_capacity(which.len());
+        // Held until the first thread runs: nobody joins a look that is not
+        // made after all.
+        let mut out = looks_out();
+        let me = std::process::id();
+        out.retain(|o| o.process == me);
         for &i in which {
             let d = &mut st.drives[i];
             let Some(reader) = d.reader.take() else {
                 continue;
             };
             d.out = true;
+            if let Some(o) = out.iter_mut().find(|o| Some(o.drive) == d.id) {
+                // `ends` was read after that look began: it says nothing of
+                // how far a region was durable then.
+                d.reader = Some(reader);
+                o.joined.retain(|(w, _)| w.strong_count() > 0);
+                o.joined.push((Arc::downgrade(self), i));
+                continue;
+            }
+            if let Some(drive) = d.id {
+                out.push(Out {
+                    drive,
+                    process: me,
+                    joined: Vec::new(),
+                });
+            }
             d.durable_out = Arc::clone(&ends);
             jobs.push(Job {
                 watch: Arc::clone(self),
                 drive: i,
+                id: d.id,
                 reader: Some(reader),
                 over: false,
             });
+        }
+        if jobs.is_empty() {
+            drop(out);
+            self.sum_up(st);
+            return;
         }
         // Kept here until the thread runs: if it cannot be started, the
         // readers are not lost with it, and no job is dropped under the lock.
@@ -445,9 +533,11 @@ impl Watch {
         if beside(Box::new(move || look_at_all(beside, take(&hers)))).is_err() {
             for mut job in take(&slot) {
                 job.over = true;
+                out.retain(|o| Some(o.drive) != job.id);
                 self.ended_unsaid(st, job.drive, job.reader.take());
             }
         }
+        drop(out);
         self.sum_up(st);
     }
 
@@ -469,11 +559,28 @@ impl Watch {
         self.sum_up(st);
     }
 
-    /// A look at drive `i` that began at `began` ended.
+    /// The look at drive `i` that this watch joined ended without an answer:
+    /// the drive is asked again later, with this watch's own reader.
+    fn joined_unsaid(&self, i: usize) {
+        let now = (self.clock)();
+        let mut st = self.lock();
+        if let Some(d) = st.drives.get_mut(i) {
+            d.due = now.saturating_add(RETRY_NS);
+            d.out = false;
+            d.heard = now;
+            d.ended += 1;
+        }
+        self.sum_up(&st);
+        drop(st);
+        self.done.notify_all();
+    }
+
+    /// A look at drive `i` that began at `began` ended; `reader` is back, or
+    /// `None` where another watch had made the look.
     fn end(
         &self,
         i: usize,
-        reader: Box<dyn HealthReader>,
+        reader: Option<Box<dyn HealthReader>>,
         began: u64,
         found: Result<HealthLook, OsError>,
     ) {
@@ -489,14 +596,20 @@ impl Watch {
                 }
                 Ok(l) if l.backup_failed == Tri::No => {
                     d.unread = None;
+                    // Also where the look was joined: at most one is out at a
+                    // drive, so it began after this watch's own last one, for
+                    // which `durable_out` was read. It may have begun before
+                    // this watch's open, whose look is then the later one.
                     d.durable = Arc::clone(&d.durable_out);
-                    d.good = began;
-                    d.due = began.saturating_add(DUE_NS);
+                    d.good = d.good.max(began);
+                    d.due = d.good.saturating_add(DUE_NS);
                 }
                 Ok(_) => d.unread = Some(HealthUnread::NotSaid),
                 Err(e) => d.unread = Some(HealthUnread::Failed(e)),
             }
-            d.reader = Some(reader);
+            if reader.is_some() {
+                d.reader = reader;
+            }
             d.out = false;
             d.ended += 1;
         }
@@ -511,19 +624,18 @@ impl Watch {
     }
 
     /// Looks now, whatever is due, and waits for every drive's answer, or
-    /// one that settles it. A look that is out already counts, unless
-    /// `anew`: it may have had its answer before this call began.
+    /// one that settles it. A look that is out already counts, whoever has
+    /// it out, unless `anew`: it may have had its answer before this call
+    /// began.
     pub(crate) fn look(
         self: &Arc<Self>,
         durable: impl Fn() -> Vec<DurableEnd>,
         anew: bool,
     ) -> Standing {
         let mut st = self.lock();
-        let want: Vec<u64> = st
-            .drives
-            .iter()
-            .map(|d| d.ended + if d.out && anew { 2 } else { 1 })
-            .collect();
+        let first: Vec<u64> = st.drives.iter().map(|d| d.ended).collect();
+        let more = |d: &Drive| if d.out && anew { 2 } else { 1 };
+        let mut want: Vec<u64> = st.drives.iter().map(|d| d.ended + more(d)).collect();
         while !self.settled(&st) {
             let left = |(i, d): (usize, &Drive)| {
                 let asks = d.failed.is_none() && d.ended < want[i];
@@ -535,6 +647,14 @@ impl Watch {
             }
             let free: Vec<usize> = left.iter().filter(|l| !l.1).map(|l| l.0).collect();
             self.start(&mut st, &free, &durable);
+            // One that was joined was out before this call, if it is the
+            // first; one that follows it began after its end.
+            for &i in &free {
+                let d = &st.drives[i];
+                if anew && d.joined() && d.ended == first[i] {
+                    want[i] = first[i] + 2;
+                }
+            }
             // One whose thread did not start has ended here.
             if left.iter().any(|&(i, _)| st.drives[i].out) {
                 st = self.done.wait(st).unwrap_or_else(PoisonError::into_inner);
@@ -906,6 +1026,7 @@ mod tests {
     }
 
     struct Reader {
+        id: Option<u128>,
         asked: Sender<()>,
         answer: Receiver<Result<HealthLook, OsError>>,
     }
@@ -915,6 +1036,10 @@ mod tests {
             // Both closed: the test is over.
             let _told = self.asked.send(());
             self.answer.recv().unwrap_or(Err(refused()))
+        }
+
+        fn drive(&self) -> Option<u128> {
+            self.id
         }
     }
 
@@ -942,18 +1067,25 @@ mod tests {
     const REFUSES: [bool; 3] = [false, true, true];
 
     fn drive() -> Asked {
-        let time = Arc::new(AtomicU64::new(100 * S));
+        store_on(None, &Arc::new(AtomicU64::new(100 * S)))
+    }
+
+    /// A store opened now on the drive `id`. The looks that are out are the
+    /// whole process's: every test has drives of its own ([`new_id`]).
+    fn store_on(id: Option<u128>, time: &Arc<AtomicU64>) -> Asked {
         let (ask, asked) = channel();
         let (answer, answers) = channel();
         let reader = Reader {
+            id,
             asked: ask,
             answer: answers,
         };
-        let t = Arc::clone(&time);
+        let t = Arc::clone(time);
         let clock: Clock = Arc::new(move || t.load(Ordering::SeqCst));
-        let watch = Watch::new(clock, 100 * S, Ok(vec![Box::new(reader)]), REFUSES);
+        let now = time.load(Ordering::SeqCst);
+        let watch = Watch::new(clock, now, Ok(vec![Box::new(reader)]), REFUSES);
         Asked {
-            time,
+            time: Arc::clone(time),
             asked,
             answer,
             watch,
@@ -1390,6 +1522,7 @@ mod tests {
         let each = [0, 1].map(|_| {
             let ((ask, asked), (answer, answers)) = (channel(), channel());
             readers.push(Box::new(Reader {
+                id: None,
                 asked: ask,
                 answer: answers,
             }));
@@ -1713,5 +1846,272 @@ mod tests {
         let _started = d.now();
         d.settled(1);
         assert_eq!(d.now(), Standing::Good);
+    }
+
+    /// A drive no other test asks.
+    fn new_id() -> u128 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        u128::from(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Two stores opened now on one drive.
+    fn two_on_one() -> (Asked, Asked) {
+        let (id, time) = (Some(new_id()), Arc::new(AtomicU64::new(100 * S)));
+        (store_on(id, &time), store_on(id, &time))
+    }
+
+    /// How many wait for the look that is out at drive `id`; `None`: none is.
+    fn joined(id: u128) -> Option<usize> {
+        let out = looks_out();
+        out.iter().find(|o| o.drive == id).map(|o| o.joined.len())
+    }
+
+    /// Two stores on one drive: one look, and what it finds counts for both,
+    /// a failure too.
+    #[test]
+    fn test_two_stores_have_one_look_at_their_drive() {
+        within_a_minute(|| {
+            for says in [Tri::No, Tri::Yes, Tri::Unknown] {
+                let (a, b) = two_on_one();
+                a.after(DUE_NS);
+                assert_eq!((a.now(), b.now()), (Standing::Good, Standing::Good));
+                a.asked.recv().unwrap();
+                a.says(says);
+                a.settled();
+                b.settled();
+                assert!(b.asked.try_recv().is_err(), "a second look at the drive");
+                let want = match says {
+                    Tri::Yes => Standing::Failed(Tri::No),
+                    _ => Standing::Good,
+                };
+                assert_eq!((a.watch.peek(), b.watch.peek()), (want, want));
+                let unread = (says == Tri::Unknown).then_some(HealthUnread::NotSaid);
+                assert_eq!((a.unread(), b.unread()), (unread, unread));
+                let ago = if says == Tri::No { 0 } else { DUE_NS };
+                assert_eq!((a.good_ago(), b.good_ago()), (ago, ago));
+                if says == Tri::Yes {
+                    continue;
+                }
+                // The next look is anyone's.
+                a.after(DUE_NS);
+                b.says(Tri::Yes);
+                assert_eq!(b.look(), Standing::Failed(Tri::No));
+                b.asked.recv().unwrap();
+            }
+        });
+    }
+
+    /// Drives that differ, and those whose reader cannot name them, are
+    /// asked for each store.
+    #[test]
+    fn test_only_looks_at_one_drive_are_joined() {
+        let time = Arc::new(AtomicU64::new(100 * S));
+        for (one, other) in [(None, None), (Some(new_id()), Some(new_id()))] {
+            let (a, b) = (store_on(one, &time), store_on(other, &time));
+            a.after(DUE_NS);
+            assert_eq!((a.now(), b.now()), (Standing::Good, Standing::Good));
+            a.asked.recv().unwrap();
+            b.asked.recv().unwrap();
+        }
+    }
+
+    /// A good look that was joined counts from when it began, never from the
+    /// joining, and never takes a later good one back; what was durable when
+    /// it was joined was not when it began.
+    #[test]
+    fn test_a_joined_look_is_as_old_as_its_beginning() {
+        within_a_minute(|| {
+            let id = Some(new_id());
+            let time = Arc::new(AtomicU64::new(100 * S));
+            let a = store_on(id, &time);
+            let b = store_on(id, &time);
+            let ends = |end| {
+                move || {
+                    vec![DurableEnd {
+                        region: RegionId::from_raw(1),
+                        end,
+                    }]
+                }
+            };
+            a.after(DUE_NS);
+            assert_eq!(a.watch.now(ends(5), true), Standing::Good);
+            a.asked.recv().unwrap();
+            a.after(2 * S);
+            let late = store_on(id, &time);
+            a.after(7 * S);
+            assert_eq!(b.watch.now(ends(9), true), Standing::Good);
+            a.after(3 * S);
+            assert_eq!(late.watch.now(ends(9), true), Standing::Good);
+            a.says(Tri::No);
+            for d in [&a, &b, &late] {
+                d.settled();
+            }
+            assert_eq!((a.good_ago(), b.good_ago()), (12 * S, 12 * S));
+            assert_eq!(late.good_ago(), DUE_NS, "its own open's look is later");
+            let durable = |d: &Asked| d.watch.report(Standing::Good).durable;
+            assert_eq!(durable(&a), ends(5)());
+            assert_eq!((durable(&b), durable(&late)), (vec![], vec![]));
+            // Too old to hold off the next one.
+            assert_eq!(late.now(), Standing::Good);
+            late.asked.recv().unwrap();
+        });
+    }
+
+    /// Who needs an answer from after the call takes none from a look that
+    /// another store had out before it.
+    #[test]
+    fn test_a_look_anew_takes_none_that_another_store_had_out() {
+        within_a_minute(|| {
+            let (a, b) = two_on_one();
+            a.after(DUE_NS);
+            assert_eq!(a.now(), Standing::Good);
+            a.asked.recv().unwrap();
+            b.says(Tri::Yes);
+            let w = Arc::clone(&b.watch);
+            let anew = std::thread::spawn(move || w.look(Vec::new, true));
+            while !b.watch.lock().drives[0].out {
+                std::thread::yield_now();
+            }
+            assert!(b.asked.try_recv().is_err(), "a second look at the drive");
+            a.says(Tri::No);
+            assert_eq!(anew.join().unwrap(), Standing::Failed(Tri::No));
+            b.asked.recv().unwrap();
+        });
+    }
+
+    /// A drive that never answers keeps one thread, however often a store on
+    /// it is opened, and nothing of the closed ones.
+    #[test]
+    fn test_a_silent_drive_keeps_one_look_whoever_opens() {
+        let id = new_id();
+        let time = Arc::new(AtomicU64::new(100 * S));
+        let first = store_on(Some(id), &time);
+        first.after(DUE_NS);
+        assert_eq!(first.now(), Standing::Good);
+        first.asked.recv().unwrap();
+        for _ in 0..5 {
+            let next = store_on(Some(id), &time);
+            next.after(DUE_NS);
+            assert_eq!(next.now(), Standing::Good);
+            assert!(next.watch.lock().drives[0].joined());
+            assert!(next.asked.try_recv().is_err(), "a second look");
+            assert_eq!(joined(id), Some(1));
+            next.after(STALE_NS - DUE_NS);
+            assert_eq!(next.now(), Standing::Stale);
+        }
+    }
+
+    /// A look that ends without an answer ends for those who joined it, and
+    /// they ask the drive themselves.
+    #[test]
+    fn test_a_joined_look_that_panics_ends_for_everybody() {
+        within_a_minute(|| {
+            struct Broken(u128, Receiver<()>);
+            impl HealthReader for Broken {
+                fn look(&mut self) -> Result<HealthLook, OsError> {
+                    let _go = self.1.recv();
+                    panic!("the backend's fault");
+                }
+                fn drive(&self) -> Option<u128> {
+                    Some(self.0)
+                }
+            }
+            let id = new_id();
+            let b = store_on(Some(id), &Arc::new(AtomicU64::new(100 * S)));
+            let (go, wait) = channel();
+            let clock = Arc::clone(&b.watch.clock);
+            let broken: Vec<Box<dyn HealthReader>> = vec![Box::new(Broken(id, wait))];
+            let a = Watch::new(clock, 100 * S, Ok(broken), REFUSES);
+            b.after(DUE_NS);
+            assert_eq!(a.now(Vec::new, true), Standing::Good);
+            assert_eq!(b.now(), Standing::Good);
+            assert_eq!(joined(id), Some(1));
+            drop(go);
+            b.settled();
+            assert_eq!(joined(id), None);
+            // The next write asks, without being told to.
+            b.after(RETRY_NS);
+            b.says(Tri::Yes);
+            let _started = b.now();
+            b.asked.recv().unwrap();
+            b.settled();
+            assert_eq!(b.watch.peek(), Standing::Failed(Tri::No));
+        });
+    }
+
+    /// A look whose thread did not start is out for nobody.
+    #[test]
+    fn test_a_look_without_a_thread_is_not_joined() {
+        within_a_minute(|| {
+            let id = new_id();
+            let time = Arc::new(AtomicU64::new(100 * S));
+            let (a, b) = (store_on(Some(id), &time), store_on(Some(id), &time));
+            a.watch.lock().beside = |_| Err(std::io::Error::other("no thread"));
+            a.after(DUE_NS);
+            assert_eq!(a.now(), Standing::Good);
+            assert_eq!(a.unread(), Some(HealthUnread::NoThread));
+            assert_eq!(joined(id), None);
+            b.says(Tri::Yes);
+            assert_eq!(b.look(), Standing::Failed(Tri::No));
+        });
+    }
+
+    /// A child of a fork has the parent's looks in its memory and none of
+    /// their threads: it asks for itself.
+    #[test]
+    fn test_a_look_of_another_process_is_not_joined() {
+        let id = new_id();
+        looks_out().push(Out {
+            drive: id,
+            process: std::process::id() ^ 1,
+            joined: Vec::new(),
+        });
+        within_a_minute(move || {
+            let d = store_on(Some(id), &Arc::new(AtomicU64::new(100 * S)));
+            d.after(DUE_NS);
+            assert_eq!(d.now(), Standing::Good);
+            assert!(!d.watch.lock().drives[0].joined());
+            d.asked.recv().unwrap();
+            assert_eq!(joined(id), Some(0));
+        });
+    }
+
+    /// Joining against the end of the look, again and again: nobody is left
+    /// waiting, and a look anew has asked the drive after its call.
+    #[test]
+    fn test_no_end_is_lost_while_others_join() {
+        struct Counts(u128, Arc<AtomicU64>);
+        impl HealthReader for Counts {
+            fn look(&mut self) -> Result<HealthLook, OsError> {
+                let _before = self.1.fetch_add(1, Ordering::SeqCst);
+                Ok(HealthLook::new(Tri::No, Tri::No))
+            }
+            fn drive(&self) -> Option<u128> {
+                Some(self.0)
+            }
+        }
+        within_a_minute(|| {
+            let (id, begun) = (new_id(), Arc::new(AtomicU64::new(0)));
+            let clock: Clock = Arc::new(|| 100 * S);
+            let stores: Vec<_> = (0..4)
+                .map(|i| {
+                    let r: Box<dyn HealthReader> = Box::new(Counts(id, Arc::clone(&begun)));
+                    let w = Watch::new(Arc::clone(&clock), 100 * S, Ok(vec![r]), REFUSES);
+                    let begun = Arc::clone(&begun);
+                    std::thread::spawn(move || {
+                        for _ in 0..500 {
+                            let before = begun.load(Ordering::SeqCst);
+                            assert_eq!(w.look(Vec::new, i % 2 == 0), Standing::Good);
+                            let after = begun.load(Ordering::SeqCst);
+                            assert!(i % 2 != 0 || after > before, "no look after the call");
+                        }
+                    })
+                })
+                .collect();
+            for s in stores {
+                s.join().unwrap();
+            }
+            assert_eq!(joined(id), None);
+        });
     }
 }

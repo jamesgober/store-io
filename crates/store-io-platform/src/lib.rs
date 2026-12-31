@@ -796,6 +796,17 @@ pub trait HealthReader: Send {
     /// The raw error if the drive could not be asked; it says nothing about
     /// the drive.
     fn look(&mut self) -> RawResult<HealthLook>;
+
+    /// Which drive it asks: the same number from every reader of that drive
+    /// in this process, and never from a reader of another one, the drive
+    /// put in its place included. The engine then has at most one look out
+    /// at it, whichever store asks, and what that look finds counts for each
+    /// of them: every platform that gives such a number has to have the same
+    /// [`Platform::sleep_clock`]. `None` (the default): each store asks for
+    /// itself.
+    fn drive(&self) -> Option<u128> {
+        None
+    }
 }
 
 /// A platform backend.

@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::os::fd::AsRawFd;
+use std::path::Path;
 
 use store_io_core::error::{OsError, OsErrorSource};
 use store_io_core::evidence::Tri;
@@ -13,13 +14,27 @@ use crate::dir::PosixDir;
 use crate::file::PosixFile;
 
 /// The device node of an NVMe drive under a file.
-struct Drive(File);
+struct Drive {
+    node: File,
+    id: Option<u128>,
+}
+
+/// The number the kernel gave the disk at the sysfs node `leaf` when it came
+/// (`diskseq`, from 5.15 on): no other disk gets it until the next start,
+/// while a device number and a name are used again.
+fn id_of(leaf: &Path) -> Option<u128> {
+    block::read_sysfs(&leaf.join("diskseq"))?.parse().ok()
+}
 
 /// Asks the drive for its health log and whether it reports a volatile
 /// write cache.
 impl HealthReader for Drive {
     fn look(&mut self) -> RawResult<HealthLook> {
-        look_at(&self.0)
+        look_at(&self.node)
+    }
+
+    fn drive(&self) -> Option<u128> {
+        self.id
     }
 }
 
@@ -58,7 +73,8 @@ pub(crate) fn readers(dir: &PosixDir, file: &PosixFile) -> RawResult<Vec<Box<dyn
                 code: e.raw_os_error().unwrap_or(0),
                 source: OsErrorSource::Errno,
             })?;
-            readers.push(Box::new(Drive(node)));
+            let id = id_of(&l.node);
+            readers.push(Box::new(Drive { node, id }));
             names.push(leaf.name);
         }
     }
@@ -71,6 +87,16 @@ mod tests {
     use store_io_platform::{FileMode, FileName, Platform};
 
     use super::*;
+
+    #[test]
+    fn test_a_drive_is_named_by_its_sequence_number() {
+        let root = std::env::temp_dir().join(format!("sio-diskseq-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(id_of(&root), None);
+        std::fs::write(root.join("diskseq"), "17\n").unwrap();
+        assert_eq!(id_of(&root), Some(17));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// On this machine's own disk: no reader where the probe names no local
     /// NVMe drive, and else a look that says what the probe said, or that it

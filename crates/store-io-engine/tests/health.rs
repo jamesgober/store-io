@@ -618,6 +618,37 @@ fn test_a_look_that_hangs_holds_up_nobody() {
     drop(hold);
 }
 
+/// Stores opened one after the other on a drive that never answers: one look
+/// stays out, not one for each of them.
+#[test]
+fn test_a_silent_drive_gathers_no_threads() {
+    let p = sim();
+    let (hold, held) = channel::<()>();
+    let held = Mutex::new(held);
+    let s = create(&p, Trust::default());
+    drop((log(&s), s));
+    p.with_world(|w| {
+        w.set_look_probe(Some(Arc::new(move || {
+            let _dropped = held.lock().unwrap().recv();
+        })));
+    });
+    let before = p.with_world(|w| w.looks());
+    for i in 0..5 {
+        let s = Store::open(p.clone(), Path::new("/s"), StoreOptions::default()).unwrap();
+        let wal = s.append_region("log").unwrap();
+        let _at = wal.resume_at(0).unwrap();
+        pass(&p, DUE);
+        power_safe(&wal.append_durable(&[i; B]).unwrap().1);
+        pass(&p, STALE - DUE);
+        flushed(&wal.append_durable(&[i; B]).unwrap().1);
+    }
+    while p.with_world(|w| w.looks()) == before {
+        std::thread::yield_now();
+    }
+    assert_eq!(p.with_world(|w| w.looks()) - before, 1);
+    drop(hold);
+}
+
 /// The program ends while a drive has not answered: in a process of its own,
 /// which ends with a look still out.
 #[test]

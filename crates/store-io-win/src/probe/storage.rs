@@ -167,7 +167,7 @@ pub(crate) fn parse_adapter(buf: &[u8]) -> Option<(u32, u8)> {
 }
 
 /// `STORAGE_DEVICE_DESCRIPTOR` strings and bus.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub(crate) struct DeviceDesc {
     pub bus: i32,
     pub vendor: Option<String>,

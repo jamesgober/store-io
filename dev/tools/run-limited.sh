@@ -41,27 +41,33 @@ stacks() {
   done
 }
 
-# What the disk has completed: requests, merges, sectors and time of its
-# reads and writes.
-completed() { awk '{ print $1, $2, $3, $4, $5, $6, $7, $8 }' "/sys/block/$disk/stat"; }
-in_flight() { awk '{ print $1 + $2 }' "/sys/block/$disk/inflight"; }
+# The disk's requests in flight and completed, kept for disk-still.sh (in
+# memory: not on the disk that may stand still).
+pictures=$(mktemp -d /dev/shm/disk.XXXXXX || mktemp -d /run/disk.XXXXXX)
+picture() {
+  mkdir -p "$pictures/$1"
+  cp "/sys/block/$disk/inflight" "/sys/block/$disk/stat" "$pictures/$1/"
+}
 
 echo "HANG: not done after $limit s: $*"
 stacks
-before=$(completed)
+picture before
 sleep 10
+picture after
 stacks
-# The kernel counts a request in flight once it has been handed over, so a
-# request a program lost is not among them: this line is about the disk.
-n=$(in_flight)
-if [ "$n" -gt 0 ] && [ "$before" = "$(completed)" ]; then
-  echo "DISK STANDS STILL: $n requests in flight and none completed in 10 s"
-fi
+bash "$(dirname "$0")/disk-still.sh" "$pictures/before" "$pictures/after"
 echo "--- does the disk answer?"
-if timeout 20 sh -c "echo x > '$dir/alive' && sync '$dir/alive'"; then
+# Asked by a process nobody waits for: one held in the kernel cannot be
+# killed, and whoever waited for it would hang as well.
+(echo x > "$dir/alive" && sync "$dir/alive" && : > "$pictures/answered") &
+for _ in $(seq 100); do
+  [ -e "$pictures/answered" ] && break
+  sleep 0.2
+done
+if [ -e "$pictures/answered" ]; then
   echo "yes: a new file was written and synced"
 else
-  echo "NO: a new file cannot be written and synced"
+  echo "NO: a new file was not written and synced in 20 s"
 fi
 if command -v gdb > /dev/null; then
   for p in $(ps -o pid= -s "$sid"); do
@@ -74,4 +80,5 @@ echo "--- kernel log"
 dmesg | tail -100
 echo "HANG END"
 kill -9 -- "-$sid" 2>/dev/null
+rm -rf "$pictures"
 exit 124

@@ -374,18 +374,20 @@ jobs:
         run: |
           cargo test --features engine --test conformance --test native --no-run
           cargo test -p store-io-posix --lib --tests --no-run
+      - name: The rule for starting a guest again, on made-up ones
+        run: bash dev/tools/guest-test.sh
       - name: Run them on ${{ matrix.kernel }}
         shell: bash
         run: |
           set -euo pipefail
-          truncate -s 4G "$RUNNER_TEMP/disk.img"
           # The guest's root is read-only: the checkout and the toolchain are
-          # writable there through overlays (nothing reaches the host).
-          vng -r ${{ matrix.kernel }} --user root --memory 4G --cpus 2 -D "$RUNNER_TEMP/disk.img" \
+          # writable there through overlays (nothing reaches the host). A
+          # guest whose disk stood still is started once more (guest.sh).
+          bash dev/tools/guest.sh "Linux ${{ matrix.kernel }}" "$RUNNER_TEMP/disk.img" 4294967296 \
+            "$RUNNER_TEMP/vm.log" \
+            timeout -k 10 1100 vng -r ${{ matrix.kernel }} --user root --memory 4G --cpus 2 -D "$RUNNER_TEMP/disk.img" \
             --overlay-rwdir "$PWD" --overlay-rwdir "$HOME/.cargo" --overlay-rwdir "$HOME/.rustup" \
-            -- bash "$PWD/dev/tools/kernel-check.sh" "$PWD" "$HOME" ${{ matrix.uring }} 4294967296 \
-            2>&1 | tee "$RUNNER_TEMP/vm.log"
-          grep -q ": all passed" "$RUNNER_TEMP/vm.log"
+            -- bash "$PWD/dev/tools/kernel-check.sh" "$PWD" "$HOME" ${{ matrix.uring }} 4294967296
 
   # Crash states on a real kernel (D-079): the file system sits on a
   # dm-log-writes target that logs a FUA write when it completes, any other

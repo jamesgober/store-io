@@ -3706,7 +3706,7 @@ M += [
     ('crates/store-io-engine/src/health.rs', '                let asks = d.failed.is_none() && d.ended < want[i];', '                let asks = d.ended < want[i];', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '(asks && (d.out || d.reader.is_some()))', '(asks && d.reader.is_some())', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', 'l.1).map(|l| l.0).collect();', 'l.1).map(|l| l.0).take(1).collect();', HEALTH_T),
-    ('crates/store-io-engine/src/health.rs', '        let _started = beside(Box::new(move || job.run()));', '        job.run();', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '        let _started = beside(Box::new(move || job.run()));', '        let _ = beside;\n        job.run();', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '            self.watch\n                .ended_unsaid(&mut st, self.drive, self.reader.take());\n', '            let _ = (&mut st, self.reader.take());\n', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '            self.watch\n                .ended_unsaid(&mut st, self.drive, self.reader.take());\n            drop(st);\n            self.watch.done.notify_all();\n', '            self.watch\n                .ended_unsaid(&mut st, self.drive, self.reader.take());\n            drop(st);\n', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '                self.ended_unsaid(st, job.drive, job.reader.take());', '                self.ended_unsaid(st, job.drive, None);', HEALTH_T),
@@ -3811,13 +3811,13 @@ M += [
     ('crates/store-io-engine/src/target.rs', '    pub(crate) fn abandon(&self, platform: &P) {\n', '    pub(crate) fn abandon(&self, platform: &P) {\n        let _first = platform.unlink(&self.dir, &self.temp);\n', ["-p", "store-io-engine", "--test", "no_room_sweep", "test_a_cut"]),
     # Nobody else is asked once an answer settles it.
     # A folder that a cloud program syncs (A16).
-    ('crates/store-io-core/src/decide.rs', '        d.reasons.insert(Reason::SyncedFolder);\n', '', DECIDE),
+    ('crates/store-io-core/src/decide.rs', '        d.reasons.insert(Reason::SyncedFolder);\n', '        let _ = &mut d;\n', DECIDE),
     ('crates/store-io-core/src/decide.rs', '                SyncedFolders::NoNewStore => !new,', '                SyncedFolders::NoNewStore => new,', DECIDE),
     ('crates/store-io-core/src/decide.rs', '                SyncedFolders::Refuse => false,', '                SyncedFolders::Refuse => !new,', DECIDE),
     ('crates/store-io-engine/src/create.rs', '        refuse_synced(&evidence, &opts.trust, true)?;\n', '', SYNCED_T),
     ('crates/store-io-engine/src/open.rs', '            refuse_synced(&evidence, &opts.trust, false)?;\n', '', SYNCED_T),
     ('crates/store-io-engine/src/directory.rs', '            crate::store::refuse_synced(&ev, &self.trust, false)?;\n', '', SYNCED_T),
-    ('crates/store-io-engine/src/report.rs', '                Reason::SyncedFolder => "WARNING",\n', '', SYNCED_T),
+    ('crates/store-io-engine/src/report.rs', '                Reason::SyncedFolder => "WARNING",\n', '                Reason::SyncedFolder if false => "WARNING",\n', SYNCED_T),
     # A store that stops while it writes its own headers, and what waits.
     ('crates/store-io-engine/src/restore.rs', '        let _closed = self.store.close_clean()?;', '        let _closed = self.store.close_clean();', HEALTH_E),
     ('crates/store-io-engine/src/v2.rs', '        let _policy = self.backing_now()?;\n', '        if false {\n            let _policy = self.backing_now()?;\n        }\n', HEALTH_E),

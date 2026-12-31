@@ -1349,6 +1349,9 @@ mod tests {
             Some(HealthUnread::CannotAsk(None))
         );
         assert_eq!(w.now(Vec::new, true), Standing::Stale);
+        // Nobody is left to ask: no later call waits for an answer.
+        time.store(8 * 3600 * S, Ordering::SeqCst);
+        assert_eq!(w.now(Vec::new, true), Standing::Stale);
     }
 
     /// The test's ends of a [`Reader`].

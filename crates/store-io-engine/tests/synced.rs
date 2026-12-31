@@ -8,7 +8,12 @@ use store_io_core::class::{DurabilityClass, Reason};
 use store_io_core::decide::{SyncedFolders, Trust};
 use store_io_core::error::{Error, Named, NotWrittenCause};
 use store_io_core::evidence::SyncProgram;
-use store_io_engine::{CopyOptions, Directory, DirectoryOptions, Store, StoreOptions, copy_store};
+use store_io_engine::{
+    COPY_LOCK, CopyOptions, Directory, DirectoryOptions, FileSinkOptions, FileSourceOptions,
+    ImportOptions, Store, StoreOptions, StoreSinkOptions, copy_store, file_sink, file_source,
+    import, store_sink,
+};
+use store_io_platform::Platform as _;
 use store_io_sim::{SimConfig, SimPlatform};
 
 fn with(synced: SyncedFolders) -> StoreOptions {
@@ -101,6 +106,44 @@ fn test_no_new_store_and_one_that_is_there_opens_with_a_warning() {
     let _report = copy(with(SyncedFolders::Allow)).unwrap();
     let s = Store::open(p.clone(), new, StoreOptions::default()).unwrap();
     assert!(s.report().decision.reasons.contains(Reason::SyncedFolder));
+}
+
+/// Every call that makes a store is refused there, by default and by the
+/// strict setting, and leaves at most the folder and the lock's file.
+#[test]
+fn test_no_call_makes_a_store_there() {
+    let p = SimPlatform::new(SimConfig::power_safe(63));
+    let from = Path::new("/from");
+    let s = Store::create(p.clone(), from, StoreOptions::default()).unwrap();
+    let _receipt = s.provision_slot("m").unwrap().commit(b"kept").unwrap();
+    let files = Path::new("/files");
+    drop(p.open_dir(files, true).unwrap());
+    let mut sink = file_sink(p.clone(), files, FileSinkOptions::default()).unwrap();
+    assert!(s.export(&mut sink).unwrap().complete);
+    drop(sink);
+    put_under_sync(&p, &s);
+    for synced in [SyncedFolders::NoNewStore, SyncedFolders::Refuse] {
+        refused(Store::create(p.clone(), Path::new("/a"), with(synced)));
+        let how = StoreSinkOptions::default().with_store(with(synced));
+        let mut sink = store_sink(p.clone(), Path::new("/b"), how).unwrap();
+        refused(s.export(&mut sink).map_err(|e| e.error));
+        drop(sink);
+        let mut src = file_source(p.clone(), files, FileSourceOptions::default()).unwrap();
+        let how = ImportOptions::default().with_store(with(synced));
+        let r = import(p.clone(), Path::new("/c"), &mut src, how);
+        refused(r.map_err(|e| e.error));
+    }
+    drop(s);
+    let how = CopyOptions::default().with_store(with(SyncedFolders::NoNewStore));
+    refused(copy_store(p.clone(), from, Path::new("/d"), how));
+    for new in ["/a", "/b", "/c", "/d"] {
+        let d = p.open_dir(Path::new(new), false).unwrap();
+        let names = p.names_containing(&d, "").unwrap();
+        assert!(
+            names.iter().all(|n| n.as_str() == COPY_LOCK),
+            "{new}: {names:?}"
+        );
+    }
 }
 
 /// A `Directory` keeps the caller's own files, which are there already:

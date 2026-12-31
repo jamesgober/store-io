@@ -11,11 +11,14 @@
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-31
+
 ### Added
 
 - `Trust::synced_folders` (`SyncedFolders`): what is allowed in a folder
-  that a cloud program syncs. `NoNewStore` is the default, `Refuse` also opens nothing there for
-  writing, `Allow` makes new stores.
+  that a cloud program syncs. `NoNewStore` is the default, `Refuse` also
+  opens nothing there for writing and swaps no copy in, `Allow` makes new
+  stores.
 - `StoreReport::adjusted` (`AdjustedOption`): the `StoreOptions` given with a
   value outside their range, for which the store has always used the nearest
   one inside without a word: `max_io`, `max_write`, `log2_table_slot`,
@@ -41,11 +44,15 @@ These go in 1.0.
 ### Changed
 
 - **Windows: no new store is made in a folder that a cloud program syncs.**
-  `create`, `open_or_create` where there is no store yet, a copy and an
-  import into such a folder fail with the new cause `SyncedFolder`, nothing
-  written. A store that is there already opens as before; its report and
+  `create`, a copy, and an import or an export into a store fail there with
+  the new cause `SyncedFolder`. No store is made; at most the folder and a
+  `store.sio.copy-lock` stay. Where Windows gives no answer, the store
+  is made. A store that is there already opens as before; its report and
   `store-io probe` print the reason as a `WARNING`. A folder counts only
   while a program has it registered with Windows, whatever its name.
+- `store-io-platform` (**breaking** for outside implementers of `Platform`,
+  no others): `Platform::health_reader` is now `health_readers`, one reader
+  for each drive, and `HealthLook::of_all` and `HealthLook::join` are gone.
 
 ### Fixed
 

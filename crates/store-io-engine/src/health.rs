@@ -918,6 +918,26 @@ mod tests {
         }
     }
 
+    /// Runs `test` on a thread of its own, and fails where it has not ended
+    /// after a minute: a caller that waits for an answer nobody gives is a
+    /// fault, and would stop the whole run.
+    fn within_a_minute(test: impl FnOnce() + Send + 'static) {
+        let (over, ended) = channel::<()>();
+        let run = std::thread::spawn(move || {
+            let _over = over;
+            test();
+        });
+        let limit = Duration::from_secs(60);
+        assert_ne!(
+            ended.recv_timeout(limit),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            "still waiting"
+        );
+        if let Err(failed) = run.join() {
+            std::panic::resume_unwind(failed);
+        }
+    }
+
     /// As without a caller's trust.
     const REFUSES: [bool; 3] = [false, true, true];
 
@@ -1413,6 +1433,10 @@ mod tests {
     /// look anew, whichever of the two is silent.
     #[test]
     fn test_a_silent_drive_hides_no_failure_of_another() {
+        within_a_minute(a_silent_drive_hides_no_failure_of_another);
+    }
+
+    fn a_silent_drive_hides_no_failure_of_another() {
         for silent in [0, 1] {
             for call in 0..3 {
                 let d = pair();
@@ -1485,6 +1509,10 @@ mod tests {
     /// the worst answer holds.
     #[test]
     fn test_a_second_failure_is_found_after_one_that_flushes_carry() {
+        within_a_minute(a_second_failure_is_found);
+    }
+
+    fn a_second_failure_is_found() {
         for first in [0, 1] {
             let d = pair();
             d.says(first, Tri::Yes, Tri::Yes);
@@ -1619,6 +1647,41 @@ mod tests {
         }
         assert_eq!(asked.load(Ordering::SeqCst), DRIVES);
         assert!(st.drives.iter().all(|d| d.ended == 1 && d.reader.is_some()));
+    }
+
+    /// Answers that come an hour late: a failure counts, a good one is as old
+    /// as its question, and the drive is asked again.
+    #[test]
+    fn test_a_late_answer_is_as_old_as_its_question() {
+        within_a_minute(|| {
+            for late in [Tri::Yes, Tri::No, Tri::Unknown] {
+                let d = pair();
+                d.after(DUE_NS);
+                assert_eq!(d.now(), Standing::Good);
+                d.asked(0);
+                d.asked(1);
+                d.says(1, Tri::No, Tri::No);
+                d.settled(1);
+                d.after(3600 * S);
+                // The first after the pause waits for drive 1 alone.
+                d.says(1, Tri::No, Tri::No);
+                assert_eq!(d.now(), Standing::Stale);
+                assert!(d.each[0].0.try_recv().is_err(), "two looks at one drive");
+                d.says(0, late, Tri::No);
+                d.settled(0);
+                if late == Tri::Yes {
+                    assert_eq!(d.now(), Standing::Failed(Tri::No));
+                    continue;
+                }
+                assert_eq!(d.watch.peek(), Standing::Stale, "an hour old");
+                d.after(RETRY_NS);
+                d.says(0, Tri::No, Tri::No);
+                let _started = d.now();
+                d.asked(0);
+                d.settled(0);
+                assert_eq!(d.watch.peek(), Standing::Good);
+            }
+        });
     }
 
     /// The first thread starts, the others do not: their drives are asked

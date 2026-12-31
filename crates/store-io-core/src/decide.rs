@@ -61,7 +61,8 @@ pub enum SyncedFolders {
     /// report warns ([`Reason::SyncedFolder`]).
     #[default]
     NoNewStore,
-    /// Nothing is made there, and nothing there is opened for writing.
+    /// Nothing is made there, and nothing there is opened for writing or
+    /// replaced by a swap.
     Refuse,
     /// New stores too, with the warning.
     Allow,

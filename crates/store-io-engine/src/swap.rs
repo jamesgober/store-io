@@ -34,7 +34,7 @@ use crate::copy::{COPY_LOCK, COPY_UNPROVED, CopyReport, other_slot};
 use crate::exec::{LaneMark, Ran, owned_lane, run};
 use crate::layout::Layout;
 use crate::open::{Found, find_volume, locked_container, not_found_or};
-use crate::store::{CONTAINER, corrupt, io, make_pool, refuse_failed_backup};
+use crate::store::{CONTAINER, corrupt, io, make_pool, refuse_failed_backup, refuse_synced};
 use crate::target::{lock_file, write_small};
 
 /// The file in a source's directory whose exclusive lock serializes swaps
@@ -71,7 +71,8 @@ pub struct SwapOptions {
     pub accept_losses: bool,
     /// The caller's word on the drive, as an open takes it
     /// ([`StoreOptions::trust`]): it counts only where the drive's
-    /// power-loss backup has failed.
+    /// power-loss backup has failed, and, with `SyncedFolders::Refuse`, in a
+    /// folder that a cloud program syncs.
     pub trust: Trust,
 }
 
@@ -158,9 +159,11 @@ impl SwapOptions {
 /// again); `UnsafeDevice` or `Unverified`, with the reason
 /// `BackupFailed`, for a drive that reports that its power-loss backup has
 /// failed and whose flushes may do nothing (nothing moved;
-/// [`SwapOptions::trust`] allows it, as an open's does). The drive is asked
-/// once, before the first change, and not where a swap that was cut short
-/// is finished. The swap lock's file is created in
+/// [`SwapOptions::trust`] allows it, as an open's does);
+/// `NotWritten(SyncedFolder)` where a cloud program syncs `store` and
+/// [`SwapOptions::trust`] says `SyncedFolders::Refuse` (nothing moved). Both
+/// are asked once, before the first change, and not where a swap that was
+/// cut short is finished. The swap lock's file is created in
 /// `store` (and kept) before any check, a refused call included.
 pub fn swap_into<P: Platform>(
     platform: P,
@@ -304,6 +307,8 @@ pub fn swap_into<P: Platform>(
     // Asked while nothing has changed: from here on it goes through.
     let ev = p.probe(&sdir, &source).map_err(|raw| io(Op::Probe, raw))?;
     refuse_failed_backup(&ev, &trust)?;
+    // The store there is one already: only the strict setting refuses.
+    refuse_synced(&ev, &trust, false)?;
     let marked = if p.replaces_in_steps() {
         write_mark(p, &sdir, &ev, &stamp)
     } else {

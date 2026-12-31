@@ -15,10 +15,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use format2_util::*;
 use store_io_buf::{BufPool, PoolConfig};
 use store_io_core::class::Reason;
-use store_io_core::decide::Trust;
+use store_io_core::decide::{SyncedFolders, Trust};
 use store_io_core::error::{
     Capability, CorruptionKind, Error, Named, NotWrittenCause, Op, OsError, OsErrorSource,
 };
+use store_io_core::evidence::SyncProgram;
 use store_io_engine::{
     CONTAINER, COPY_LOCK, COPY_UNPROVED, CopyOptions, CopyReport, SWAP_LOCK, SWAPPING, Store,
     SwapOptions, SwapReport, VerifyOptions, copy_store, swap_into, verify_copy,
@@ -764,6 +765,59 @@ fn test_a_failed_backup_is_asked_for_before_anything_changes() {
     let p = between_steps(SimConfig::power_safe(8272));
     backup_fails(&p);
     assert!(swap(&p, None, false).unwrap().resumed);
+}
+
+/// A store that lives in a folder that a cloud program syncs is swapped as
+/// any other; only who set `SyncedFolders::Refuse` is refused, with nothing
+/// moved.
+#[test]
+fn test_only_the_strict_setting_refuses_a_swap_in_a_synced_folder() {
+    let swap_with = |p: &SimPlatform, synced| {
+        let o = SwapOptions::default().with_trust(Trust::default().with_synced_folders(synced));
+        swap_into(p.clone(), Path::new(TO), Path::new(DIR), o)
+    };
+    for synced in [
+        None,
+        Some(SyncedFolders::NoNewStore),
+        Some(SyncedFolders::Allow),
+    ] {
+        let p = SimPlatform::new(SimConfig::volatile(8273));
+        let s = source(&p);
+        let mut ev = s.report().evidence.clone();
+        ev.fs.sync = SyncProgram::Found(None);
+        drop(s);
+        copy(&p);
+        let st = stamp_in(&p);
+        p.with_world(|w| w.set_evidence(Some(ev)));
+        let e = swap_with(&p, SyncedFolders::Refuse).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                Error::NotWritten {
+                    cause: NotWrittenCause::SyncedFolder,
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+        assert_unmoved(&p, st.source_volume);
+        assert!(!has(&p, DIR, SWAPPING), "the swap changed nothing");
+        let done = match synced {
+            None => swap(&p, None, false),
+            Some(how) => swap_with(&p, how),
+        };
+        assert!(!done.unwrap().resumed);
+        assert_swapped(&p, st.copy_volume);
+    }
+    // One cut short is finished, whatever the setting: the copy is the only
+    // store there is.
+    let p = between_steps(SimConfig::volatile(8274));
+    let s = Store::open_readonly(p.clone(), Path::new(TO), opts()).unwrap();
+    let mut ev = s.report().evidence.clone();
+    ev.fs.sync = SyncProgram::Found(None);
+    drop(s);
+    p.with_world(|w| w.set_evidence(Some(ev)));
+    assert!(swap_with(&p, SyncedFolders::Refuse).unwrap().resumed);
 }
 
 /// Another copy does not take the place, nor one given with another copy's

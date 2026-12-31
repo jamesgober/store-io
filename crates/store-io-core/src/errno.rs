@@ -132,9 +132,10 @@ pub fn is_media_error(raw: OsError) -> bool {
 /// (for example a directory flush on a file system that cannot do one), as
 /// opposed to a failure while doing it.
 ///
-/// Only meaningful for the result of a flush or sync call: `EINVAL` is also
-/// what a misaligned or malformed request returns, so no other call may use
-/// this to treat an error as "unsupported, skip". Errno numbers differ
+/// Only meaningful for the result of a flush or sync call, and on Windows of
+/// a rename or removal: `EINVAL` is also what a misaligned or malformed
+/// request returns, so no other call may use this to treat an error as
+/// "unsupported, skip". Errno numbers differ
 /// between operating systems, so each is matched against its own.
 #[must_use]
 pub fn is_unsupported(raw: OsError) -> bool {

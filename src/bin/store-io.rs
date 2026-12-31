@@ -188,7 +188,10 @@ fn probe(dir: &str) -> Result<(), store_io::Error> {
     out!("label:    {}", d.label);
     out!("open:     {:?}", d.durable_open);
     for r in d.reasons.iter() {
-        out!("reason:   {r}");
+        match r {
+            store_io::Reason::SyncedFolder => out!("WARNING:  {r}"),
+            _ => out!("reason:   {r}"),
+        }
     }
     for m in d.missing.iter() {
         out!("missing:  {m}");

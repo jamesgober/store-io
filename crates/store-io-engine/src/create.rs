@@ -55,6 +55,8 @@ where
     /// `NotWritten(InvalidOptions)` for pacing options out of range
     /// ([`StoreOptions::background_io`](crate::StoreOptions::background_io)
     /// and the fields after it), before anything is created;
+    /// `NotWritten(SyncedFolder)` in a folder that a cloud program syncs,
+    /// unless [`Trust::synced_folders`] allows it;
     /// `NotWritten(SwapUnfinished)` where a crash cut a swap short.
     pub fn create(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {
         crate::store::check_pacing(&opts)?;
@@ -283,6 +285,7 @@ where
         let evidence = platform.probe(dir, file).map_err(|e| io(Op::Probe, e))?;
         let decision = decide(&evidence, &opts.trust);
         refuse(&decision)?;
+        refuse_synced(&evidence, &opts.trust, true)?;
         let log2_block = choose_log2_block(&evidence, opts.block_size);
         let log2_table = opts.log2_table_slot.clamp(log2_block, 16);
         let v2 = opts.container_format == store_io_format::slot::FORMAT_2;

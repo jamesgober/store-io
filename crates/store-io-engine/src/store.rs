@@ -1193,6 +1193,18 @@ pub(crate) fn refuse_failed_backup(ev: &Evidence, trust: &Trust) -> Result<(), E
     Ok(())
 }
 
+/// Refuses a folder that a cloud program syncs where the settings do, for a
+/// store about to be made (`new`) or opened for writing.
+pub(crate) fn refuse_synced(ev: &Evidence, trust: &Trust, new: bool) -> Result<(), Error> {
+    if trust.admits_folder(ev, new) {
+        return Ok(());
+    }
+    Err(Error::NotWritten {
+        cause: NotWrittenCause::SyncedFolder,
+        ctx: ErrorContext::default(),
+    })
+}
+
 pub(crate) fn policy_of(d: &ClassDecision) -> Policy {
     let power_safe = d.class == DurabilityClass::PowerSafe;
     Policy {

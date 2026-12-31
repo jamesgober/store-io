@@ -283,6 +283,13 @@ pub enum NotWrittenCause {
     /// where the copy was made from first and the copy second, the order
     /// `copy_store` had. Nothing was compared.
     WrongWayRound,
+    /// A cloud program syncs the folder, and the caller's settings allow no
+    /// store there: no new one by default, none at all where they say so
+    /// ([`Trust::synced_folders`](crate::decide::Trust::synced_folders)).
+    /// Nothing was written. Choose another folder. A store that is there
+    /// opens read-only whatever the settings say, and `copy_store` takes it
+    /// to another folder.
+    SyncedFolder,
     /// There is no store here because a crash cut a swap into this place
     /// short, between the two steps in which NTFS renames over a file. The
     /// new store is whole, in the copy's directory: run the swap again
@@ -376,6 +383,9 @@ impl fmt::Display for NotWrittenCause {
             Self::Paced => "background work paced while commits are active: reap and retry",
             Self::WrongWayRound => {
                 "the two stores are the wrong way round: the first is a copy made from the second (give the store it was made from first, then the copy)"
+            }
+            Self::SyncedFolder => {
+                "a cloud program syncs this folder and may remove, replace or copy the file while it is in use: choose another folder (Trust::synced_folders allows it)"
             }
             Self::SwapUnfinished => {
                 "a crash cut a swap into this place short: run the swap again with the same copy to finish it (that copy holds the data: keep it; a store made here since goes elsewhere first)"

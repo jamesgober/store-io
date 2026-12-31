@@ -46,6 +46,25 @@ pub struct Trust {
     /// Allow durable opens on unverified or unsafe devices; every receipt is
     /// labelled overridden and the most conservative primitive is used.
     pub override_refusal: bool,
+    /// What to do in a folder that a cloud program syncs.
+    pub synced_folders: SyncedFolders,
+}
+
+/// What a writable open does in a folder that a cloud program syncs
+/// ([`SyncProgram::Found`]). Such a program may remove, replace or copy the
+/// store's file while it is in use, which no flush prevents. A read-only
+/// open always goes ahead.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SyncedFolders {
+    /// No new store is made there; one that is there already opens, and its
+    /// report warns ([`Reason::SyncedFolder`]).
+    #[default]
+    NoNewStore,
+    /// Nothing is made there, and nothing there is opened for writing.
+    Refuse,
+    /// New stores too, with the warning.
+    Allow,
 }
 
 impl Trust {
@@ -61,6 +80,25 @@ impl Trust {
     pub const fn with_override_refusal(mut self, override_refusal: bool) -> Self {
         self.override_refusal = override_refusal;
         self
+    }
+
+    /// Sets [`Self::synced_folders`].
+    #[must_use]
+    pub const fn with_synced_folders(mut self, synced_folders: SyncedFolders) -> Self {
+        self.synced_folders = synced_folders;
+        self
+    }
+
+    /// Whether these settings let a store be made (`new`) or opened for
+    /// writing in the folder `ev` was read of.
+    #[must_use]
+    pub const fn admits_folder(&self, ev: &Evidence, new: bool) -> bool {
+        !matches!(ev.fs.sync, SyncProgram::Found(_))
+            || match self.synced_folders {
+                SyncedFolders::Allow => true,
+                SyncedFolders::NoNewStore => !new,
+                SyncedFolders::Refuse => false,
+            }
     }
 }
 
@@ -136,7 +174,8 @@ impl ClassDecision {
 /// leave it never unshared.
 ///
 /// A folder that a cloud program syncs leaves the class as it is, for that
-/// is what the drive does; [`Reason::SyncedFolder`] is among the reasons.
+/// is what the drive does; [`Reason::SyncedFolder`] is among the reasons,
+/// and [`Trust::admits_folder`] says whether a store may be there.
 ///
 /// [`FsFacts::shared`]: crate::evidence::FsFacts::shared
 #[must_use]
@@ -706,10 +745,16 @@ mod tests {
     }
 
     /// A folder that a cloud program syncs changes nothing in what the drive
-    /// gives, on the best of drives and on one that is refused: it is a
-    /// reason in the report. Not found or not known is none.
+    /// gives, on the best of drives and on one that is refused; the reason
+    /// says it, and the caller's settings decide who may be there.
     #[test]
-    fn test_a_synced_folder_is_named_and_refuses_nothing() {
+    fn test_a_synced_folder_is_named_and_admitted_by_the_settings() {
+        let settings = [
+            (SyncedFolders::default(), false, true),
+            (SyncedFolders::NoNewStore, false, true),
+            (SyncedFolders::Refuse, false, false),
+            (SyncedFolders::Allow, true, true),
+        ];
         let mut bad = plp_linux();
         bad.fs.no_barrier = true;
         for (ev, class) in [
@@ -718,19 +763,31 @@ mod tests {
         ] {
             let alone = decide(&ev, &Trust::default());
             assert_eq!(alone.class, class);
-            assert!(!alone.reasons.contains(Reason::SyncedFolder));
             for sync in [SyncProgram::NotKnown, SyncProgram::NoneFound] {
                 let mut ev = ev.clone();
                 ev.fs.sync = sync;
                 assert_eq!(decide(&ev, &Trust::default()), alone);
+                for (s, _, _) in settings {
+                    let t = Trust::default().with_synced_folders(s);
+                    assert!(t.admits_folder(&ev, true) && t.admits_folder(&ev, false));
+                }
             }
             for name in [None, Some("Some Drive".to_owned())] {
                 let mut ev = ev.clone();
                 ev.fs.sync = SyncProgram::Found(name);
                 let mut d = decide(&ev, &Trust::default());
                 assert!(d.reasons.contains(Reason::SyncedFolder));
+                assert_eq!(d.label, alone.label);
                 d.reasons = alone.reasons;
                 assert_eq!(d, alone);
+                for (s, new, there) in settings {
+                    let t = Trust::default().with_synced_folders(s);
+                    assert_eq!(t.admits_folder(&ev, true), new, "{s:?}");
+                    assert_eq!(t.admits_folder(&ev, false), there, "{s:?}");
+                    // A word on the drive says nothing of the folder.
+                    let t = t.with_attestation(CertId(1)).with_override_refusal(true);
+                    assert_eq!(t.admits_folder(&ev, true), new, "{s:?}");
+                }
             }
         }
     }
@@ -825,6 +882,7 @@ mod tests {
                     let t = Trust {
                         attestation,
                         override_refusal,
+                        ..Trust::default()
                     };
                     let d = decide(&ev, &t);
                     assert_eq!(d, decide(&ev, &Trust::default()));

@@ -215,6 +215,7 @@ MAC_LIB = ["-p", "store-io-posix", "--lib"]
 WIN_LIB = ["-p", "store-io-win", "--lib"]
 # The class rules' own tests, and the Linux probe's (Linux only).
 DECIDE = ["-p", "store-io-core", "--lib", "decide::"]
+SYNCED_T = ["-p", "store-io-engine", "--test", "synced"]
 HEALTH_E = ["-p", "store-io-engine", "--test", "health"]
 WAKES = ["-p", "store-io-engine", "--test", "submitter", "test_a_failure_anywhere"]
 LINUX_PROBE = ["-p", "store-io-posix", "--lib", "probe::"]
@@ -3773,6 +3774,12 @@ M += [
     # Nobody else is asked once an answer settles it.
     # A folder that a cloud program syncs (A16).
     ('crates/store-io-core/src/decide.rs', '        d.reasons.insert(Reason::SyncedFolder);\n', '', DECIDE),
+    ('crates/store-io-core/src/decide.rs', '                SyncedFolders::NoNewStore => !new,', '                SyncedFolders::NoNewStore => new,', DECIDE),
+    ('crates/store-io-core/src/decide.rs', '                SyncedFolders::Refuse => false,', '                SyncedFolders::Refuse => !new,', DECIDE),
+    ('crates/store-io-engine/src/create.rs', '        refuse_synced(&evidence, &opts.trust, true)?;\n', '', SYNCED_T),
+    ('crates/store-io-engine/src/open.rs', '            refuse_synced(&evidence, &opts.trust, false)?;\n', '', SYNCED_T),
+    ('crates/store-io-engine/src/directory.rs', '            crate::store::refuse_synced(&ev, &self.trust, false)?;\n', '', SYNCED_T),
+    ('crates/store-io-engine/src/report.rs', '                Reason::SyncedFolder => "WARNING",\n', '', SYNCED_T),
     # A store that stops while it writes its own headers, and what waits.
     ('crates/store-io-engine/src/restore.rs', '        let _closed = self.store.close_clean()?;', '        let _closed = self.store.close_clean();', HEALTH_E),
     ('crates/store-io-engine/src/v2.rs', '        let _policy = self.backing_now()?;\n', '        if false {\n            let _policy = self.backing_now()?;\n        }\n', HEALTH_E),

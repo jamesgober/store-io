@@ -358,7 +358,7 @@ mod tests {
         Private::new(true)
     }
 
-    fn region(n: u32) -> RegionId {
+    fn region(n: u64) -> RegionId {
         RegionId::from_raw(n)
     }
 

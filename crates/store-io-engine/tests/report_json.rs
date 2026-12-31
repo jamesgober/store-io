@@ -140,7 +140,7 @@ fn reports(ev: Evidence, name: &str) {
         let s = Store::create(p.clone(), dir, opts.clone()).unwrap();
         s.provision_append_region("wal", 1 << 20).unwrap();
     }
-    let s = Store::open(p.clone(), dir, opts).unwrap();
+    let s = Store::open(p.clone(), dir, opts.clone()).unwrap();
     check(&format!("{name}.json"), &fixed(&s.report().to_json(), &s));
     let named = fixed(&s.report().to_json_with_names(), &s);
     check(&format!("{name}-names.json"), &named);
@@ -148,7 +148,7 @@ fn reports(ev: Evidence, name: &str) {
     let line = "\"owner_generation\": null,";
     assert!(!s.report().to_json().contains(line));
     drop(s);
-    let s = Store::open_readonly(p, dir).unwrap();
+    let s = Store::open_readonly(p, dir, opts).unwrap();
     assert!(s.report().to_json().contains(line));
 }
 

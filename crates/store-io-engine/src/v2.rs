@@ -124,7 +124,9 @@ pub struct MetadataReport {
     /// (`docs/FORMAT.md` section 22): each refuses commits until its
     /// rollback is accepted. Never cut at the limit.
     pub shadow_rollbacks: Vec<crate::report::ShadowRollback>,
-    /// A list above was cut at its limit (256 items).
+    /// A list was cut at its limit (256 items): `invalid_entries`,
+    /// `extra_extents`, `superseded`, `shares_reserved`,
+    /// `stale_page_agreement` or `lost_header_writes`. The others are whole.
     pub truncated: bool,
 }
 

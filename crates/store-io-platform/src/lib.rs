@@ -804,6 +804,10 @@ pub trait HealthReader: Send {
     /// of them: every platform that gives such a number has to have the same
     /// [`Platform::sleep_clock`]. `None` (the default): each store asks for
     /// itself.
+    ///
+    /// No two readers of one [`Platform::health_readers`] may give the same
+    /// number: where the thread for their look cannot be started, the second
+    /// is waited for without end.
     fn drive(&self) -> Option<u128> {
         None
     }

@@ -13,7 +13,7 @@ use crate::class::{DurabilityClass, Missing, Reason, ReceiptLabel};
 use crate::decide::{ClassDecision, DurableOpen};
 use crate::evidence::{
     AtomicFields, Bus, DeviceFacts, Evidence, FsFacts, FsKind, Hypervisor, OsCacheMode,
-    PlatformKind, Privilege, SharedExtents, StackLayer, SyncProgram, Timings, Tri,
+    PlatformKind, Privilege, SharedExtents, StackLayer, SyncProgram, Tri,
 };
 use crate::identity::{DeviceId, DeviceIdentity, DeviceNode};
 
@@ -199,7 +199,9 @@ pub fn learned(
         hypervisor,
         privilege,
         kernel,
-        timings: times,
+        // Nothing fills it yet, and a key once in the report stays: it comes
+        // with the first value.
+        timings: _,
         missing,
     } = evidence;
     let looked = |m| !missing.contains(m);
@@ -228,7 +230,6 @@ pub fn learned(
                 Json::list(stack, |l| Json::str(layer_name(*l)))
             },
         ),
-        ("timings", timings(times)),
     ]
 }
 
@@ -305,9 +306,22 @@ fn device(d: &DeviceFacts, looked: impl Fn(Missing) -> bool, private: &mut Priva
         nabspf,
         nabo,
     } = atomic;
+    // A bridge or a virtual disk may put the serial number in there.
+    let mut says = |key, text: &Option<String>| {
+        let value = Json::opt(text.as_ref(), Json::str);
+        let all = devices.iter().chain(members);
+        if text
+            .as_ref()
+            .is_some_and(|t| all.clone().any(|d| names_it(t, d)))
+        {
+            private.of(key, value)
+        } else {
+            value
+        }
+    };
     Json::Obj(vec![
-        ("model", Json::opt(model.as_ref(), Json::str)),
-        ("firmware", Json::opt(firmware.as_ref(), Json::str)),
+        ("model", says("device.model", model)),
+        ("firmware", says("device.firmware", firmware)),
         ("capacity", Json::opt(*capacity, Json::Num)),
         ("bus", Json::opt(bus_name(*bus), Json::str)),
         ("internal", tri(*internal)),
@@ -363,6 +377,24 @@ fn device(d: &DeviceFacts, looked: impl Fn(Missing) -> bool, private: &mut Priva
             },
         ),
     ])
+}
+
+/// Whether `text` holds one of the disk's names, however it is spaced and
+/// punctuated, with or without the scheme before it (`eui.`). A name of
+/// fewer than four letters and digits names no disk.
+fn names_it(text: &str, d: &DeviceId) -> bool {
+    let bare = |s: &str| -> String {
+        let kept = s.chars().filter(char::is_ascii_alphanumeric);
+        kept.map(|c| c.to_ascii_lowercase()).collect()
+    };
+    let text = bare(text);
+    d.names.iter().any(|n| {
+        let after = n.split_once('.').map_or("", |(_, rest)| rest);
+        [n.as_str(), after]
+            .map(bare)
+            .iter()
+            .any(|n| n.len() >= 4 && text.contains(n.as_str()))
+    })
 }
 
 /// One disk: where the system has it, and the names it gives itself (its
@@ -433,24 +465,6 @@ fn filesystem(fs: &FsFacts, looked: impl Fn(Missing) -> bool, private: &mut Priv
         ("device", private.of("filesystem.device", device)),
         ("synced", synced),
         ("sync_program", program),
-    ])
-}
-
-fn timings(t: &Timings) -> Json {
-    let Timings {
-        flush_idle_ns,
-        flush_loaded_ns,
-        fua_extra_ns,
-        flush_blocks_writes_pct,
-    } = t;
-    Json::Obj(vec![
-        ("flush_idle_ns", Json::opt(*flush_idle_ns, Json::Num)),
-        ("flush_loaded_ns", Json::opt(*flush_loaded_ns, Json::Num)),
-        ("fua_extra_ns", Json::opt(*fua_extra_ns, Json::Num)),
-        (
-            "flush_blocks_writes_pct",
-            Json::opt(*flush_blocks_writes_pct, Json::num),
-        ),
     ])
 }
 
@@ -880,6 +894,116 @@ mod tests {
         // Nothing to withhold: nothing said.
         let none = whole(&Evidence::unknown(PlatformKind::Linux), false);
         assert!(has(&none, "\"withheld\": []"), "{none}");
+    }
+
+    /// A disk's serial number inside its model or firmware text is withheld
+    /// like the number itself; a text without it is told.
+    #[test]
+    fn test_a_serial_number_inside_the_model_is_withheld() {
+        let on = |name: &str, model: &str, member: bool| {
+            let mut ev = Evidence::unknown(PlatformKind::Windows);
+            let mut disk = DeviceId::node(DeviceNode::Windows { disk: 1 });
+            disk.add_name(name);
+            if member {
+                ev.device.members = vec![disk];
+            } else {
+                ev.device.identity = DeviceIdentity::new(vec![disk], true);
+            }
+            ev.device.model = Some(model.to_owned());
+            ev.device.firmware = Some(format!("1.0 {model}"));
+            ev
+        };
+        for (name, model) in [
+            ("S5GXNX0R123456", "ACME USB Bridge S5GXNX0R123456"),
+            ("s5gx nx0r-1234", "ACME S5GXNX0R1234"),
+            ("6479_A7A5_0A50_05F4.", "ACME 6479A7A50A5005F4"),
+            ("eui.0025385b71b0c1d2", "ACME 0025385B71B0C1D2"),
+            ("ab12", "ACME AB12"),
+        ] {
+            for member in [false, true] {
+                let ev = on(name, model, member);
+                let t = whole(&ev, false);
+                assert!(!t.contains("ACME"), "{name}: {t}");
+                for k in ["device.model", "device.firmware"] {
+                    assert_eq!(t.matches(&format!("\"{k}\"")).count(), 1, "{t}");
+                }
+                let t = whole(&ev, true);
+                assert!(has(&t, &format!("\"model\": \"{model}\"")), "{t}");
+            }
+        }
+        // Another number, and one too short to name a disk.
+        for (name, model) in [("S5GXNX0R123456", "ACME S5GX"), ("1tb", "ACME 1TB")] {
+            let t = whole(&on(name, model, false), false);
+            assert!(has(&t, &format!("\"model\": \"{model}\"")), "{t}");
+            assert!(!t.contains("device.model"), "{t}");
+        }
+    }
+
+    type Set = fn(&mut Evidence);
+
+    /// Each fact of the drive and the folder moves its own key and no other:
+    /// two taken for each other are found.
+    #[test]
+    fn test_each_fact_has_its_own_key() {
+        let facts: &[(&str, Set)] = &[
+            ("capacity", |e| e.device.capacity = Some(77)),
+            ("awupf", |e| e.device.atomic.awupf = Some(77)),
+            ("nsabp", |e| e.device.atomic.nsabp = true),
+            ("nawupf", |e| e.device.atomic.nawupf = 77),
+            ("nabspf", |e| e.device.atomic.nabspf = 77),
+            ("nabo", |e| e.device.atomic.nabo = 77),
+            ("numa_node", |e| e.device.numa_node = Some(77)),
+            ("multi_controller", |e| e.device.multi_controller = true),
+            ("internal", |e| e.device.internal = Tri::Yes),
+            ("cache_present", |e| e.device.cache_present = Tri::Yes),
+            ("cache_enabled", |e| e.device.cache_enabled = Tri::Yes),
+            ("os_flush_supported", |e| {
+                e.device.os_flush_supported = Tri::Yes;
+            }),
+            ("user_power_protection", |e| {
+                e.device.user_power_protection = Tri::Yes;
+            }),
+            ("backup_failed", |e| e.device.backup_failed = Tri::Yes),
+            ("fua_supported", |e| e.device.fua_supported = Tri::Yes),
+            ("logical_block", |e| e.device.logical_block = 77),
+            ("physical_block", |e| e.device.physical_block = 77),
+            ("optimal_write", |e| e.device.optimal_write = 77),
+            ("max_transfer", |e| e.device.max_transfer = 77),
+            ("data_journal", |e| e.fs.data_journal = true),
+            ("no_barrier", |e| e.fs.no_barrier = true),
+            ("sync_disabled", |e| e.fs.sync_disabled = true),
+            ("weak_error_mode", |e| e.fs.weak_error_mode = true),
+            ("transformed", |e| e.fs.transformed = true),
+            ("cow", |e| e.fs.cow = Tri::Yes),
+            ("direct_io", |e| e.fs.direct_io = Tri::Yes),
+            ("full_flush", |e| e.fs.full_flush = Tri::Yes),
+            ("dir_flush", |e| e.fs.dir_flush = Tri::Yes),
+            ("os_atomic_unit", |e| e.fs.os_atomic_unit = 77),
+            ("dio_mem_align", |e| e.fs.dio_mem_align = 77),
+            ("dio_offset_align", |e| e.fs.dio_offset_align = 77),
+        ];
+        let facts_of = |ev: &Evidence| -> Vec<String> {
+            let t = whole(ev, true);
+            let from = t.find("\n  \"device\"").unwrap_or_else(|| panic!("{t}"));
+            t[from..].lines().map(str::to_owned).collect()
+        };
+        let none = Evidence::unknown(PlatformKind::Sim);
+        let before = facts_of(&none);
+        for (key, set) in facts {
+            let mut ev = none.clone();
+            set(&mut ev);
+            let after = facts_of(&ev);
+            assert_eq!(before.len(), after.len(), "{key}");
+            let moved: Vec<_> = before
+                .iter()
+                .zip(&after)
+                .filter(|(a, b)| a != b)
+                .map(|(_, b)| b.trim().trim_end_matches(','))
+                .collect();
+            let want = [format!("\"{key}\": 77"), format!("\"{key}\": true")];
+            assert_eq!(moved.len(), 1, "{key}: {moved:?}");
+            assert!(want.iter().any(|w| w == moved[0]), "{key}: {moved:?}");
+        }
     }
 
     /// What nobody could look for is `null`, not "no".

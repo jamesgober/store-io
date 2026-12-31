@@ -35,7 +35,6 @@ const fn store_io::ShadowOptions::reserve(self: &Self) -> core::option::Option<u
 const fn store_io::ShadowOptions::with_page_size(self: Self, bytes: u32) -> Self
 const fn store_io::ShadowOptions::with_pages(self: Self, pages: u32) -> Self
 const fn store_io::ShadowOptions::with_reserve(self: Self, pages: u32) -> Self
-const fn store_io::Trust::admits_folder(self: &Self, ev: &store_io::evidence::Evidence, new: bool) -> bool
 const fn store_io::Trust::with_attestation(self: Self, attestation: store_io::CertId) -> Self
 const fn store_io::Trust::with_override_refusal(self: Self, override_refusal: bool) -> Self
 const fn store_io::Trust::with_synced_folders(self: Self, synced_folders: store_io::SyncedFolders) -> Self
@@ -218,7 +217,6 @@ fn store_io::ImportSource::header(self: &mut Self) -> core::result::Result<store
 fn store_io::ImportSource::next_region(self: &mut Self) -> core::result::Result<core::option::Option<store_io::RegionInfo>, store_io::SinkError>  (required)
 fn store_io::ImportSource::read(self: &mut Self, buf: &mut [u8]) -> core::result::Result<usize, store_io::SinkError>  (required)
 fn store_io::IoPath::new(interface: store_io::IoInterface, reason: impl core::convert::Into<alloc::string::String>) -> Self
-fn store_io::IoPath::with_fallbacks(self: Self, fallbacks: u64) -> Self
 fn store_io::MissingSet::contains(self: &Self, v: T) -> bool
 fn store_io::MissingSet::insert(self: &mut Self, v: T)
 fn store_io::MissingSet::iter(self: &Self) -> impl core::iter::traits::iterator::Iterator<Item = T> + '_

@@ -14,7 +14,7 @@ use store_io_core::evidence::{
     SyncProgram, Tri,
 };
 use store_io_core::identity::{DeviceId, DeviceIdentity, DeviceNode};
-use store_io_engine::{NumaPolicy, Store, StoreOptions};
+use store_io_engine::{Store, StoreOptions};
 use store_io_sim::{SimConfig, SimPlatform};
 
 /// The evidence of a disk at `node` that calls itself `name`.
@@ -132,7 +132,6 @@ fn reports(ev: Evidence, name: &str) {
         .with_override_refusal(true)
         .with_synced_folders(SyncedFolders::Allow);
     let mut opts = StoreOptions::default().with_trust(trust);
-    opts.numa = NumaPolicy::DeviceNode;
     // Outside its range, so that the report has something to say of it.
     opts.max_io = 1;
     let dir = Path::new("/db");

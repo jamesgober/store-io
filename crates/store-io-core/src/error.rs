@@ -220,6 +220,7 @@ pub enum NotWrittenCause {
     /// The position belongs to an older generation of the region.
     StaleGeneration,
     /// The write would overwrite bytes already covered by a receipt.
+    #[deprecated(since = "0.9.4", note = "nothing returns it; it goes in 1.0")]
     OverwritesDurable,
     /// No buffer of the needed size is free in the pool.
     PoolExhausted,
@@ -351,8 +352,16 @@ pub enum NotWrittenCause {
     /// region, or go on with this generation (`accept_older`). See
     /// `AppendRegion::recover`.
     MayBeOlder,
+    /// Windows, on a local volume: its file system says that it does not
+    /// offer the change of a name (a replace's rename, a remove), in either
+    /// form Windows has for it. Nothing changed, and the handle is not
+    /// poisoned; calling again does not help: keep the directory on another
+    /// file system. On a network volume the same answer is
+    /// `DurabilityUnknown`, as is every other failure of the change.
+    NotOffered,
 }
 
+#[allow(deprecated)] // until 1.0 takes the names out
 impl fmt::Display for NotWrittenCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -404,6 +413,9 @@ impl fmt::Display for NotWrittenCause {
             Self::AccessDenied => {
                 "the system refused access to the name (a read-only file, or its permissions): the target was not changed"
             }
+            Self::NotOffered => {
+                "the file system does not offer the change of a name (a rename, a remove): nothing was changed"
+            }
             Self::MayBeOlder => {
                 "the region's newest header is damaged or gone, and an older one is in use: a newer generation's records may lie where the next write would go (look for them, then recycle the region, or accept_older)"
             }
@@ -430,6 +442,7 @@ pub struct FirstCause {
 
 impl FirstCause {
     /// The failed operation and its raw error, as far as each is known.
+    #[doc(hidden)]
     #[must_use]
     pub const fn new(op: Option<Op>, raw: Option<OsError>) -> Self {
         Self {
@@ -460,6 +473,7 @@ pub enum CorruptionKind {
     /// A store-io header failed its checksum in both copies.
     HeaderCrc,
     /// The container belongs to another volume than expected.
+    #[deprecated(since = "0.9.4", note = "nothing returns it; it goes in 1.0")]
     IdentityMismatch,
     /// The metadata is internally inconsistent (overlaps, impossible fields).
     Metadata,
@@ -480,10 +494,12 @@ pub enum Capability {
     /// Directory flushes.
     DirectoryFlush,
     /// Trimming in place.
+    #[deprecated(since = "0.9.4", note = "nothing returns it; it goes in 1.0")]
     TrimInPlace,
     /// Unsharing cloned extents.
     Unshare,
     /// Atomic (untorn) writes of the requested size.
+    #[deprecated(since = "0.9.4", note = "nothing returns it; it goes in 1.0")]
     AtomicWrite,
     /// The operation on this platform.
     Platform,
@@ -695,7 +711,10 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotWritten {
-                cause: cause @ (NotWrittenCause::NameBusy | NotWrittenCause::AccessDenied),
+                cause:
+                    cause @ (NotWrittenCause::NameBusy
+                    | NotWrittenCause::AccessDenied
+                    | NotWrittenCause::NotOffered),
                 ctx,
             } => write!(f, "not written ({cause}){ctx}; targets untouched"),
             Self::NotWritten { cause, ctx } => {
@@ -822,7 +841,11 @@ mod tests {
             "device is unsafe for durable writes: mounted without write barriers"
         );
         let busy = NotWrittenCause::NameBusy;
-        for cause in [busy, NotWrittenCause::AccessDenied] {
+        for cause in [
+            busy,
+            NotWrittenCause::AccessDenied,
+            NotWrittenCause::NotOffered,
+        ] {
             let e = Error::NotWritten {
                 cause,
                 ctx: ErrorContext::default(),

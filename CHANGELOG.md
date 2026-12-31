@@ -13,10 +13,30 @@
 
 ### Added
 
-- `Trust::synced_folders` (`SyncedFolders`) and
-  `Trust::admits_folder`: what is allowed in a folder that a cloud program
-  syncs. `NoNewStore` is the default, `Refuse` also opens nothing there for
+- `Trust::synced_folders` (`SyncedFolders`): what is allowed in a folder
+  that a cloud program syncs. `NoNewStore` is the default, `Refuse` also opens nothing there for
   writing, `Allow` makes new stores.
+- `StoreReport::adjusted` (`AdjustedOption`): the `StoreOptions` given with a
+  value outside their range, for which the store has always used the nearest
+  one inside without a word: `max_io`, `max_write`, `log2_table_slot`,
+  `buffers_per_class`, `queue_depth`, `flushes_in_flight`. The report prints
+  them. `Submitter::depth()` tells a submitter's. **From 1.0 on such a value
+  is refused.**
+- `name()` and `id()` on `AppendRegion`, `PageRegion` and `Slot`, and `id()`
+  on `ShadowRegion`.
+- `NotWrittenCause::NotOffered`: Windows, a local volume whose file system
+  says that it does not offer renames. A `Directory` change there was
+  `DurabilityUnknown` and poisoned the handle, though nothing had changed.
+- `IoPath::fallbacks`, on every system.
+
+### Deprecated
+
+These go in 1.0.
+
+- Names that nothing returns: `NotWrittenCause::OverwritesDurable`,
+  `CorruptionKind::IdentityMismatch`, `Capability::TrimInPlace`,
+  `Capability::AtomicWrite` and `Reason::KnownBug`.
+- `io_uring_fallbacks()` (Linux): use `Store::io_path().fallbacks`.
 
 ### Changed
 

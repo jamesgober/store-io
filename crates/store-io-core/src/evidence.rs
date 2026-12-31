@@ -410,6 +410,7 @@ pub struct Evidence {
 
 impl Evidence {
     /// Evidence with every fact unknown, for the given platform.
+    #[doc(hidden)]
     #[must_use]
     pub fn unknown(platform: PlatformKind) -> Self {
         Self {

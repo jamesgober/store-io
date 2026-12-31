@@ -259,10 +259,22 @@ pub(crate) fn checks_names_first(dir: &WinDir) -> bool {
         _ => FSCTL_GET_NTFS_VOLUME_DATA,
     };
     let own = sys::ioctl(h, code, &[], &mut [0u8; 512]).is_ok();
-    // A file on a share has no volume GUID, and its server answers the
-    // query above for its own volume.
-    let drive = sys::volume_guid_root(h).map(|v| sys::drive_type(&v)).ok();
-    volume::checks_names_first(kind, own, drive)
+    // A share's server answers the query above for its own volume.
+    volume::checks_names_first(kind, own, drive_under(dir))
+}
+
+/// `GetDriveTypeW` of the volume `dir` is on, by its own handle; `None`
+/// where it has no volume GUID, as on a share.
+fn drive_under(dir: &WinDir) -> Option<u32> {
+    let volume = sys::volume_guid_root(dir.handle()).ok()?;
+    Some(sys::drive_type(&volume))
+}
+
+/// Whether `dir` is on a local drive ([`volume::is_local`]), whatever its
+/// file system: "not offered" is then its own answer, given in place of the
+/// change, and not that of a redirector which may have begun one.
+pub(crate) fn on_a_local_drive(dir: &WinDir) -> bool {
+    volume::is_local(drive_under(dir))
 }
 
 /// Most extents a volume's identity reads (a spanned or striped volume

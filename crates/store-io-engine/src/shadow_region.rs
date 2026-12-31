@@ -25,7 +25,7 @@ use std::sync::{Arc, PoisonError};
 use store_io_core::error::{
     ByteRange, CorruptionKind, Error, ErrorContext, Named, NotWrittenCause,
 };
-use store_io_core::id::Generation;
+use store_io_core::id::{Generation, RegionId};
 use store_io_format::crc32c::crc32c;
 use store_io_format::meta::RegionKind;
 use store_io_format::shadow::{Entry, Geometry, Level, TreePage, decode_root, decode_tree_page};
@@ -169,6 +169,12 @@ where
     #[must_use]
     pub fn name(&self) -> &str {
         self.state.name.as_str()
+    }
+
+    /// The region's id, as positions, receipts and errors name it.
+    #[must_use]
+    pub fn id(&self) -> RegionId {
+        self.state.id
     }
 
     /// The region's generation.

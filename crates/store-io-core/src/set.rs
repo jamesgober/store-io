@@ -117,13 +117,14 @@ impl<T: Flag> FromIterator<T> for BitSet<T> {
 /// Declares a `Flag` enum with documented variants and a `Display` built from
 /// each variant's doc text.
 macro_rules! flag_enum {
-    ($(#[$meta:meta])* pub enum $name:ident { $($(#[doc = $doc:literal])+ $variant:ident = $bit:literal,)+ }) => {
+    ($(#[$meta:meta])* pub enum $name:ident { $($(#[doc = $doc:literal])+ $(#[deprecated $gone:tt])? $variant:ident = $bit:literal,)+ }) => {
         $(#[$meta])*
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         pub enum $name {
-            $($(#[doc = $doc])+ $variant,)+
+            $($(#[doc = $doc])+ $(#[deprecated $gone])? $variant,)+
         }
 
+        #[allow(deprecated)] // a name on its way out is one until then
         impl $crate::set::Flag for $name {
             const ALL: &'static [Self] = &[$(Self::$variant,)+];
             fn bit(self) -> u32 {
@@ -131,6 +132,7 @@ macro_rules! flag_enum {
             }
         }
 
+        #[allow(deprecated)]
         impl core::fmt::Display for $name {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.write_str(match self { $(Self::$variant => concat!($($doc),+).trim(),)+ })

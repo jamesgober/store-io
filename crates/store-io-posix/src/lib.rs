@@ -627,7 +627,7 @@ mod platform {
             } else {
                 IoInterface::Synchronous
             };
-            IoPath::new(interface, reason)
+            IoPath::new(interface, reason).with_fallbacks(super::io_uring_fallbacks())
         }
 
         fn allocate(&self, file: &PosixFile, len: u64) -> RawResult<()> {

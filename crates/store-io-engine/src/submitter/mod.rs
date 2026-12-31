@@ -285,6 +285,14 @@ where
         self.store.max_op()
     }
 
+    /// Operations it takes at once: [`SubmitterConfig::depth`], or the
+    /// nearest of 1 and [`MAX_DEPTH`] where that is outside them (from 1.0
+    /// on such a depth is refused).
+    #[must_use]
+    pub fn depth(&self) -> u32 {
+        self.core.table.depth() as u32
+    }
+
     /// Operations submitted whose completions have not been handed to
     /// `reap` or `wait` yet: I/O in flight, a background submitter's
     /// operations whose next piece pacing holds back, and durable writes and

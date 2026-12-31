@@ -11,7 +11,6 @@ const fn store_io::Error::unsupported(what: store_io::Capability) -> Self
 const fn store_io::Error::unverified(missing: store_io::MissingSet, reasons: store_io::ReasonSet) -> Self
 const fn store_io::ErrorContext::new(region: core::option::Option<store_io::RegionId>, range: core::option::Option<store_io::ByteRange>) -> Self
 const fn store_io::FillPattern::is_zeros(self: Self) -> bool
-const fn store_io::FirstCause::new(op: core::option::Option<store_io::Op>, raw: core::option::Option<store_io::OsError>) -> Self
 const fn store_io::Generation::from_raw(raw: u64) -> core::option::Option<Self>
 const fn store_io::Generation::get(self: Self) -> u64
 const fn store_io::Generation::next(self: Self) -> core::option::Option<Self>
@@ -36,8 +35,10 @@ const fn store_io::ShadowOptions::reserve(self: &Self) -> core::option::Option<u
 const fn store_io::ShadowOptions::with_page_size(self: Self, bytes: u32) -> Self
 const fn store_io::ShadowOptions::with_pages(self: Self, pages: u32) -> Self
 const fn store_io::ShadowOptions::with_reserve(self: Self, pages: u32) -> Self
+const fn store_io::Trust::admits_folder(self: &Self, ev: &store_io::evidence::Evidence, new: bool) -> bool
 const fn store_io::Trust::with_attestation(self: Self, attestation: store_io::CertId) -> Self
 const fn store_io::Trust::with_override_refusal(self: Self, override_refusal: bool) -> Self
+const fn store_io::Trust::with_synced_folders(self: Self, synced_folders: store_io::SyncedFolders) -> Self
 const fn store_io::VolumeId::as_bytes(self: &Self) -> &[u8; 16]
 const fn store_io::VolumeId::from_bytes(bytes: [u8; 16]) -> Self
 const fn store_io::observe::enabled() -> bool
@@ -89,6 +90,7 @@ enum store_io::ShadowLoss  (can grow)
 enum store_io::ShareBlocks  (can grow)
 enum store_io::SinkError  (can grow)
 enum store_io::SlotDamage  (can grow)
+enum store_io::SyncedFolders  (can grow)
 enum store_io::Unavailable  (can grow)
 enum store_io::evidence::Bus  (can grow)
 enum store_io::evidence::DeviceNode  (can grow)
@@ -126,7 +128,9 @@ fn store_io::AppendRegion::durable_through(self: &Self) -> core::option::Option<
 fn store_io::AppendRegion::force_data_sync(self: &Self) -> bool
 fn store_io::AppendRegion::generation(self: &Self) -> store_io::Generation
 fn store_io::AppendRegion::grow(self: &Self, new_size: u64) -> core::result::Result<u64, store_io::Error>
+fn store_io::AppendRegion::id(self: &Self) -> store_io::RegionId
 fn store_io::AppendRegion::may_be_older(self: &Self) -> bool
+fn store_io::AppendRegion::name(self: &Self) -> &str
 fn store_io::AppendRegion::read(self: &Self, offset: u64, out: &mut [u8]) -> core::result::Result<usize, store_io::Error>
 fn store_io::AppendRegion::read_stream(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
 fn store_io::AppendRegion::read_stream_with(self: &Self, range: core::ops::range::Range<u64>, opts: store_io::StreamOptions) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
@@ -214,6 +218,7 @@ fn store_io::ImportSource::header(self: &mut Self) -> core::result::Result<store
 fn store_io::ImportSource::next_region(self: &mut Self) -> core::result::Result<core::option::Option<store_io::RegionInfo>, store_io::SinkError>  (required)
 fn store_io::ImportSource::read(self: &mut Self, buf: &mut [u8]) -> core::result::Result<usize, store_io::SinkError>  (required)
 fn store_io::IoPath::new(interface: store_io::IoInterface, reason: impl core::convert::Into<alloc::string::String>) -> Self
+fn store_io::IoPath::with_fallbacks(self: Self, fallbacks: u64) -> Self
 fn store_io::MissingSet::contains(self: &Self, v: T) -> bool
 fn store_io::MissingSet::insert(self: &mut Self, v: T)
 fn store_io::MissingSet::iter(self: &Self) -> impl core::iter::traits::iterator::Iterator<Item = T> + '_
@@ -235,7 +240,9 @@ fn store_io::PageRegion::capacity(self: &Self) -> u64
 fn store_io::PageRegion::force_data_sync(self: &Self) -> bool
 fn store_io::PageRegion::generation(self: &Self) -> store_io::Generation
 fn store_io::PageRegion::grow(self: &Self, new_size: u64) -> core::result::Result<u64, store_io::Error>
+fn store_io::PageRegion::id(self: &Self) -> store_io::RegionId
 fn store_io::PageRegion::may_be_older(self: &Self) -> bool
+fn store_io::PageRegion::name(self: &Self) -> &str
 fn store_io::PageRegion::pos(self: &Self, offset: u64) -> core::result::Result<store_io::RegionPos, store_io::Error>
 fn store_io::PageRegion::read(self: &Self, pos: store_io::RegionPos, out: &mut [u8]) -> core::result::Result<usize, store_io::Error>
 fn store_io::PageRegion::read_stream(self: &Self, range: core::ops::range::Range<u64>) -> core::result::Result<store_io::ReadStream<P>, store_io::Error>
@@ -277,6 +284,7 @@ fn store_io::ShadowRegion::accept_rollback(self: &Self) -> core::result::Result<
 fn store_io::ShadowRegion::begin(self: &Self) -> core::result::Result<store_io::ShadowTransaction<P>, store_io::Error>
 fn store_io::ShadowRegion::free_pages(self: &Self) -> u32
 fn store_io::ShadowRegion::generation(self: &Self) -> store_io::Generation
+fn store_io::ShadowRegion::id(self: &Self) -> store_io::RegionId
 fn store_io::ShadowRegion::is_read_only(self: &Self) -> bool
 fn store_io::ShadowRegion::name(self: &Self) -> &str
 fn store_io::ShadowRegion::oldest_snapshot(self: &Self) -> core::option::Option<u64>
@@ -299,7 +307,9 @@ fn store_io::ShadowTransaction::write(self: &mut Self, page: u32, data: &[u8]) -
 fn store_io::Slot::capacity(self: &Self) -> usize
 fn store_io::Slot::commit(self: &Self, data: &[u8]) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
 fn store_io::Slot::force_data_sync(self: &Self) -> bool
+fn store_io::Slot::id(self: &Self) -> store_io::RegionId
 fn store_io::Slot::may_be_older(self: &Self) -> bool
+fn store_io::Slot::name(self: &Self) -> &str
 fn store_io::Slot::read(self: &Self) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, store_io::Error>
 fn store_io::Slot::set_force_data_sync(self: &Self, on: bool)
 fn store_io::Store::accept_page_rollback(self: &Self, pages: &[u32]) -> core::result::Result<(), store_io::Error>
@@ -400,6 +410,7 @@ fn store_io::Submitter::append(self: &mut Self, region: &store_io::AppendRegion<
 fn store_io::Submitter::append_after(self: &mut Self, region: &store_io::AppendRegion<P>, deps: &[store_io::DurableReceipt], buf: store_io::submit::IoBuf, mode: store_io::submit::WriteMode, tag: u64) -> core::result::Result<store_io::RegionPos, store_io::submit::Rejected>
 fn store_io::Submitter::barrier(self: &mut Self, ticket: &store_io::WriteTicket, tag: u64) -> core::result::Result<(), store_io::submit::Rejected>
 fn store_io::Submitter::barrier_all(self: &mut Self, tag: u64) -> core::result::Result<(), store_io::submit::Rejected>
+fn store_io::Submitter::depth(self: &Self) -> u32
 fn store_io::Submitter::in_flight(self: &Self) -> usize
 fn store_io::Submitter::max_buf(self: &Self) -> usize
 fn store_io::Submitter::read_append(self: &mut Self, region: &store_io::AppendRegion<P>, offset: u64, buf: store_io::submit::IoBuf, tag: u64) -> core::result::Result<(), store_io::submit::Rejected>
@@ -418,12 +429,7 @@ fn store_io::VerifyOptions::with_store(self: Self, store: store_io::StoreOptions
 fn store_io::WriteTicket::end(self: &Self) -> u64
 fn store_io::WriteTicket::pos(self: &Self) -> store_io::RegionPos
 fn store_io::copy_store(from: impl core::convert::AsRef<std::path::Path>, to: impl core::convert::AsRef<std::path::Path>, opts: store_io::CopyOptions) -> core::result::Result<store_io::CopyReport, store_io::Error>
-fn store_io::evidence::DeviceId::add_name(self: &mut Self, raw: &str)
-fn store_io::evidence::DeviceId::node(node: store_io::evidence::DeviceNode) -> Self
 fn store_io::evidence::DeviceIdentity::distinct(self: &Self, other: &Self) -> bool
-fn store_io::evidence::DeviceIdentity::new(devices: alloc::vec::Vec<store_io::evidence::DeviceId>, complete: bool) -> Self
-fn store_io::evidence::DeviceIdentity::unknown() -> Self
-fn store_io::evidence::Evidence::unknown(platform: store_io::evidence::PlatformKind) -> Self
 fn store_io::evidence::SharedExtents::may_share(self: Self) -> bool
 fn store_io::file_sink(dir: impl core::convert::AsRef<std::path::Path>, opts: store_io::FileSinkOptions) -> core::result::Result<store_io::FileSink, store_io::Error>
 fn store_io::file_source(dir: impl core::convert::AsRef<std::path::Path>, opts: store_io::FileSourceOptions) -> core::result::Result<store_io::FileSource, store_io::Error>
@@ -461,6 +467,7 @@ impl !Sync for store_io::FileSource<P>
 impl !Sync for store_io::ReadStream<P>
 impl !Sync for store_io::StoreSink<P>
 impl !Sync for store_io::Submitter<P>
+impl Clone for store_io::AdjustedOption
 impl Clone for store_io::AppendRegion<P>
 impl Clone for store_io::BatchOffset
 impl Clone for store_io::ByteRange
@@ -562,6 +569,7 @@ impl Clone for store_io::StoreSinkOptions
 impl Clone for store_io::StreamOptions
 impl Clone for store_io::SwapOptions
 impl Clone for store_io::SwapReport
+impl Clone for store_io::SyncedFolders
 impl Clone for store_io::TagSpace
 impl Clone for store_io::Trust
 impl Clone for store_io::Unavailable
@@ -596,6 +604,7 @@ impl Clone for store_io::observe::Stage
 impl Clone for store_io::submit::SubmitterConfig
 impl Clone for store_io::submit::Waker<W>
 impl Clone for store_io::submit::WriteMode
+impl Copy for store_io::AdjustedOption
 impl Copy for store_io::BatchOffset
 impl Copy for store_io::ByteRange
 impl Copy for store_io::Capability
@@ -634,6 +643,7 @@ impl Copy for store_io::ShadowCause
 impl Copy for store_io::ShadowLoss
 impl Copy for store_io::ShareBlocks
 impl Copy for store_io::SlotDamage
+impl Copy for store_io::SyncedFolders
 impl Copy for store_io::VolumeId
 impl Copy for store_io::evidence::Bus
 impl Copy for store_io::evidence::FsKind
@@ -648,6 +658,7 @@ impl Copy for store_io::observe::Counter
 impl Copy for store_io::observe::Histogram
 impl Copy for store_io::observe::Stage
 impl Copy for store_io::submit::WriteMode
+impl Debug for store_io::AdjustedOption
 impl Debug for store_io::AppendBatch<P>
 impl Debug for store_io::AppendRegion<P>
 impl Debug for store_io::BatchError
@@ -767,6 +778,7 @@ impl Debug for store_io::StreamRange<'_, P>
 impl Debug for store_io::Submitter<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Debug for store_io::SwapOptions
 impl Debug for store_io::SwapReport
+impl Debug for store_io::SyncedFolders
 impl Debug for store_io::TagSpace
 impl Debug for store_io::Trust
 impl Debug for store_io::Unavailable
@@ -834,6 +846,7 @@ impl Default for store_io::StoreOptions
 impl Default for store_io::StoreSinkOptions
 impl Default for store_io::StreamOptions
 impl Default for store_io::SwapOptions
+impl Default for store_io::SyncedFolders
 impl Default for store_io::TagSpace
 impl Default for store_io::Trust
 impl Default for store_io::VerifyOptions
@@ -854,6 +867,7 @@ impl Default for store_io::observe::Histogram
 impl Default for store_io::observe::Snapshot
 impl Default for store_io::submit::SubmitterConfig
 impl Default for store_io::submit::WriteMode
+impl Display for store_io::AdjustedOption
 impl Display for store_io::BatchError
 impl Display for store_io::CheckLimit
 impl Display for store_io::CopyAttribute
@@ -900,6 +914,7 @@ impl Drop for store_io::ShadowTransaction<P> where <P as store_io_platform::Plat
 impl Drop for store_io::StoreSink<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Drop for store_io::Submitter<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Drop for store_io::submit::IoBuf
+impl Eq for store_io::AdjustedOption
 impl Eq for store_io::BatchOffset
 impl Eq for store_io::ByteRange
 impl Eq for store_io::Capability
@@ -980,6 +995,7 @@ impl Eq for store_io::StalePage
 impl Eq for store_io::StreamOptions
 impl Eq for store_io::SwapOptions
 impl Eq for store_io::SwapReport
+impl Eq for store_io::SyncedFolders
 impl Eq for store_io::TagSpace
 impl Eq for store_io::Trust
 impl Eq for store_io::Unavailable
@@ -1066,6 +1082,7 @@ impl Ord for store_io::BatchOffset
 impl Ord for store_io::Generation
 impl Ord for store_io::RegionId
 impl Ord for store_io::VolumeId
+impl PartialEq for store_io::AdjustedOption
 impl PartialEq for store_io::BatchOffset
 impl PartialEq for store_io::ByteRange
 impl PartialEq for store_io::Capability
@@ -1146,6 +1163,7 @@ impl PartialEq for store_io::StalePage
 impl PartialEq for store_io::StreamOptions
 impl PartialEq for store_io::SwapOptions
 impl PartialEq for store_io::SwapReport
+impl PartialEq for store_io::SyncedFolders
 impl PartialEq for store_io::TagSpace
 impl PartialEq for store_io::Trust
 impl PartialEq for store_io::Unavailable
@@ -1185,6 +1203,7 @@ impl PartialOrd for store_io::BatchOffset
 impl PartialOrd for store_io::Generation
 impl PartialOrd for store_io::RegionId
 impl PartialOrd for store_io::VolumeId
+impl Send for store_io::AdjustedOption
 impl Send for store_io::AppendBatch<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::AppendRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::BatchError
@@ -1299,6 +1318,7 @@ impl Send for store_io::StreamOptions
 impl Send for store_io::StreamRange<'a, P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::SwapOptions
 impl Send for store_io::SwapReport
+impl Send for store_io::SyncedFolders
 impl Send for store_io::TagSpace
 impl Send for store_io::Trust
 impl Send for store_io::Unavailable
@@ -1340,6 +1360,7 @@ impl Send for store_io::submit::SubmitterConfig
 impl Send for store_io::submit::Waker<W> where W: core::marker::Sync + core::marker::Send
 impl Send for store_io::submit::WriteMode
 impl Send for store_io::submit::Written
+impl Sync for store_io::AdjustedOption
 impl Sync for store_io::AppendBatch<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::AppendRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::BatchError
@@ -1454,6 +1475,7 @@ impl Sync for store_io::StreamOptions
 impl Sync for store_io::StreamRange<'a, P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::SwapOptions
 impl Sync for store_io::SwapReport
+impl Sync for store_io::SyncedFolders
 impl Sync for store_io::TagSpace
 impl Sync for store_io::Trust
 impl Sync for store_io::Unavailable
@@ -1495,6 +1517,7 @@ impl Sync for store_io::submit::SubmitterConfig
 impl Sync for store_io::submit::Waker<W> where W: core::marker::Sync + core::marker::Send
 impl Sync for store_io::submit::WriteMode
 impl Sync for store_io::submit::Written
+impl Unpin for store_io::AdjustedOption
 impl Unpin for store_io::AppendBatch<P>
 impl Unpin for store_io::AppendRegion<P>
 impl Unpin for store_io::BatchError
@@ -1614,6 +1637,7 @@ impl Unpin for store_io::StreamRange<'a, P>
 impl Unpin for store_io::Submitter<P> where <P as store_io_platform::Platform>::Queue: core::marker::Unpin
 impl Unpin for store_io::SwapOptions
 impl Unpin for store_io::SwapReport
+impl Unpin for store_io::SyncedFolders
 impl Unpin for store_io::TagSpace
 impl Unpin for store_io::Trust
 impl Unpin for store_io::Unavailable
@@ -1656,6 +1680,10 @@ impl Unpin for store_io::submit::Waker<W>
 impl Unpin for store_io::submit::WriteMode
 impl Unpin for store_io::submit::Written
 impl Wake for store_io::submit::Waker<W>
+store_io::AdjustedOption.allowed: (u64, u64)
+store_io::AdjustedOption.given: u64
+store_io::AdjustedOption.option: &'static str
+store_io::AdjustedOption.used: u64
 store_io::BatchError.error: store_io::Error
 store_io::BatchError.renamed: usize
 store_io::ByteRange.end: u64
@@ -1843,6 +1871,7 @@ store_io::IoInterface::Iocp
 store_io::IoInterface::Other
 store_io::IoInterface::Simulator
 store_io::IoInterface::Synchronous
+store_io::IoPath.fallbacks: u64
 store_io::IoPath.interface: store_io::IoInterface
 store_io::IoPath.reason: alloc::string::String
 store_io::LinuxTier::Auto
@@ -1899,6 +1928,7 @@ store_io::NotWrittenCause::MayBeOlder
 store_io::NotWrittenCause::Misaligned
 store_io::NotWrittenCause::NameBusy
 store_io::NotWrittenCause::NoStamp
+store_io::NotWrittenCause::NotOffered
 store_io::NotWrittenCause::NotPositioned
 store_io::NotWrittenCause::NotPrefix
 store_io::NotWrittenCause::NotReady
@@ -1916,6 +1946,7 @@ store_io::NotWrittenCause::SourceChanged
 store_io::NotWrittenCause::StaleGeneration
 store_io::NotWrittenCause::SwapPending
 store_io::NotWrittenCause::SwapUnfinished
+store_io::NotWrittenCause::SyncedFolder
 store_io::NotWrittenCause::TooLarge
 store_io::NotWrittenCause::TooManyInFlight
 store_io::NotWrittenCause::WrongWayRound
@@ -2086,6 +2117,7 @@ store_io::StoreOptions.register_file: bool
 store_io::StoreOptions.registrar: core::option::Option<alloc::sync::Arc<dyn store_io::Registrar>>
 store_io::StoreOptions.submit_pool_threads: u32
 store_io::StoreOptions.trust: store_io::Trust
+store_io::StoreReport.adjusted: alloc::vec::Vec<store_io::AdjustedOption>
 store_io::StoreReport.block_size: u64
 store_io::StoreReport.decision: store_io::ClassDecision
 store_io::StoreReport.evidence: store_io::evidence::Evidence
@@ -2106,6 +2138,9 @@ store_io::SwapOptions.expect: core::option::Option<store_io::CopyReport>
 store_io::SwapOptions.trust: store_io::Trust
 store_io::SwapReport.losses: store_io::CopyLosses
 store_io::SwapReport.resumed: bool
+store_io::SyncedFolders::Allow
+store_io::SyncedFolders::NoNewStore
+store_io::SyncedFolders::Refuse
 store_io::TagSpace.cap: core::option::Option<u64>
 store_io::TagSpace.logical: u64
 store_io::TagSpace.physical: u64
@@ -2113,6 +2148,7 @@ store_io::TagSpace.reserved: u64
 store_io::TagSpace.tag: u32
 store_io::Trust.attestation: core::option::Option<store_io::CertId>
 store_io::Trust.override_refusal: bool
+store_io::Trust.synced_folders: store_io::SyncedFolders
 store_io::Unavailable::ContainerShort { needed: u64, actual: u64 }
 store_io::Unavailable::EntryInvalid
 store_io::Unavailable::ExtentsInvalid
@@ -2298,6 +2334,7 @@ store_io::submit::WriteMode::Durable
 store_io::submit::WriteMode::Plain
 store_io::submit::Written.receipt: core::option::Option<store_io::DurableReceipt>
 store_io::submit::Written.ticket: store_io::WriteTicket
+struct store_io::AdjustedOption  (can grow)
 struct store_io::AppendBatch<P: store_io_platform::Platform>
 struct store_io::AppendRegion<P: store_io_platform::Platform>
 struct store_io::BatchError  (can grow)

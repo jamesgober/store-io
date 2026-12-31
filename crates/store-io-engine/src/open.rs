@@ -200,6 +200,7 @@ where
                     )?
                 };
                 let report = StoreReport {
+                    adjusted: crate::report::adjusted(&opts, false),
                     // Before `evidence` moves in.
                     numa: NumaReport::new(opts.numa, &evidence, pool.binding()),
                     evidence,
@@ -349,6 +350,7 @@ where
         debug_assert!(read_only, "a writable format-1 open was refused");
         let owner_generation = 0;
         let report = StoreReport {
+            adjusted: crate::report::adjusted(&opts, false),
             // Before `evidence` moves in.
             numa: NumaReport::new(opts.numa, &evidence, pool.binding()),
             evidence,

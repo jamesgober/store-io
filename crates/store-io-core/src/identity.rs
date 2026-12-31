@@ -51,6 +51,7 @@ pub struct DeviceId {
 
 impl DeviceId {
     /// A device known by its node alone.
+    #[doc(hidden)]
     #[must_use]
     pub fn node(node: DeviceNode) -> Self {
         Self {
@@ -60,6 +61,7 @@ impl DeviceId {
     }
 
     /// Adds `raw` to [`Self::names`] if it normalizes to a usable name.
+    #[doc(hidden)]
     pub fn add_name(&mut self, raw: &str) {
         if let Some(n) = normalize_name(raw) {
             if !self.names.contains(&n) {
@@ -89,12 +91,14 @@ pub struct DeviceIdentity {
 
 impl DeviceIdentity {
     /// The devices found, and whether they are all of them.
+    #[doc(hidden)]
     #[must_use]
     pub fn new(devices: Vec<DeviceId>, complete: bool) -> Self {
         Self { devices, complete }
     }
 
     /// An identity the probe could not establish.
+    #[doc(hidden)]
     #[must_use]
     pub fn unknown() -> Self {
         Self::default()

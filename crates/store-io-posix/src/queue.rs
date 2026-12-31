@@ -462,6 +462,26 @@ impl Queue for PosixQueue {
         self.submit_with(op, tag, Some(digest))
     }
 
+    /// An io_uring queue: one entry into the kernel for all of them.
+    #[cfg(target_os = "linux")]
+    fn gathers(&self) -> bool {
+        self.uring.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn submit_writes(
+        &mut self,
+        file: &PosixFile,
+        dsync: bool,
+        writes: &mut std::collections::VecDeque<store_io_platform::HeldWrite>,
+        n: usize,
+    ) -> Result<(), Option<OsError>> {
+        match &mut self.uring {
+            Some(u) => u.submit_writes(file, dsync, writes, n),
+            None => Err(None),
+        }
+    }
+
     fn reap(&mut self, out: &mut CompletionBuf) -> usize {
         #[cfg(target_os = "linux")]
         if let Some(u) = &mut self.uring {

@@ -49,6 +49,10 @@ pub enum Step {
     /// and its next write piece (once per piece, and once more before it
     /// finds its source done).
     PumpPiece,
+    /// The blocking pump with a group of writes in hand, before its last
+    /// poison check and their submission (once per group; only on a queue
+    /// that takes groups).
+    PumpGroup,
     /// Provisioning's fill, before its poison check and its next piece.
     FillPiece,
     /// A copy's reader, its feed full and its scan's reads drained, about

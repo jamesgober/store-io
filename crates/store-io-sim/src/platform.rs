@@ -10,6 +10,7 @@
 //! completes with `EINVAL` and never reaches the device, as `O_DIRECT` and
 //! `FILE_FLAG_NO_BUFFERING` do.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -17,9 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use store_io_core::error::{OsError, OsErrorSource};
 use store_io_core::evidence::{Bus, Evidence, FsKind, OsCacheMode, PlatformKind, Privilege, Tri};
 use store_io_platform::{
-    Completion, CompletionBuf, DeviceIdentity, Digest, FileIdentity, FileMode, FileName, IoBuf,
-    IoOp, Performed, Platform, Queue, QueueConfig, RangeState, RawResult, Rejected, ReleaseHow,
-    Wake,
+    Completion, CompletionBuf, DeviceIdentity, Digest, FileIdentity, FileMode, FileName, HeldWrite,
+    IoBuf, IoOp, Performed, Platform, Queue, QueueConfig, RangeState, RawResult, Rejected,
+    ReleaseHow, Wake,
 };
 
 use crate::world::{DeviceKind, EBADF, EINVAL, EIO, FileId, SimConfig, World};
@@ -388,6 +389,48 @@ impl Queue for SimQueue {
             return Some(Performed::Refused(raw));
         }
         Some(flush_lent(&self.world, file))
+    }
+
+    fn gathers(&self) -> bool {
+        let w = lock(&self.world);
+        w.gathers && !w.config().inline
+    }
+
+    fn submit_writes(
+        &mut self,
+        file: &SimFile,
+        dsync: bool,
+        writes: &mut VecDeque<HeldWrite>,
+        n: usize,
+    ) -> Result<(), Option<OsError>> {
+        let left = lock(&self.world).group_leaves.pop_front();
+        let (leaves, why) = left.unwrap_or((0, None));
+        let mut taken = 0;
+        let mut end = Ok(());
+        while taken + leaves < n {
+            let Some(HeldWrite { offset, buf, tag }) = writes.pop_front() else {
+                break;
+            };
+            let op = IoOp::Write {
+                file,
+                offset,
+                buf,
+                dsync,
+            };
+            if let Err(Rejected { buf, raw }) = self.submit(op, tag) {
+                if let Some(buf) = buf {
+                    writes.push_front(HeldWrite { offset, buf, tag });
+                }
+                end = Err(raw);
+                break;
+            }
+            taken += 1;
+        }
+        lock(&self.world).groups.push(taken);
+        if left.is_some() && end.is_ok() {
+            end = Err(why);
+        }
+        end
     }
 
     fn reap(&mut self, out: &mut CompletionBuf) -> usize {

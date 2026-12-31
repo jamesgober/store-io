@@ -1494,9 +1494,38 @@ mod tests {
             assert_eq!(d.now(), Standing::Failed(Tri::Yes));
             d.asked(1 - first);
             assert!(d.each[first].0.try_recv().is_err(), "asked again");
+            d.says(1 - first, Tri::No, Tri::No);
+            d.settled(1 - first);
+            // Nor by a call that looks whatever is due: it would wait here.
+            d.says(1 - first, Tri::No, Tri::No);
+            let look = d.watch.look(Vec::new, true);
+            assert_eq!(look, Standing::Failed(Tri::Yes));
+            d.asked(1 - first);
+            assert!(d.each[first].0.try_recv().is_err(), "asked again");
+            d.after(DUE_NS);
+            assert_eq!(d.now(), Standing::Failed(Tri::Yes));
             d.says(1 - first, Tri::Yes, Tri::No);
             d.settled(1 - first);
             assert_eq!(d.now(), Standing::Failed(Tri::No));
+        }
+    }
+
+    /// Each drive is asked when its own time has come: one that said nothing
+    /// a second later, and not the other with it.
+    #[test]
+    fn test_a_drive_is_not_asked_before_its_own_time() {
+        for (good, mute) in [(0, 1), (1, 0)] {
+            let d = pair();
+            d.after(DUE_NS);
+            assert_eq!(d.now(), Standing::Good);
+            d.says(good, Tri::No, Tri::No);
+            d.each[mute].1.send(Err(refused())).unwrap();
+            d.settled(0);
+            d.settled(1);
+            d.after(RETRY_NS);
+            assert_eq!(d.now(), Standing::Good);
+            let out = [good, mute].map(|i| d.watch.lock().drives[i].out);
+            assert_eq!(out, [false, true]);
         }
     }
 

@@ -134,8 +134,6 @@ pub mod evidence {
     };
     pub use store_io_core::identity::{DeviceId, DeviceIdentity, DeviceNode};
 }
-#[allow(deprecated)] // until 1.0
-pub use store_io_engine::AdjustedOption;
 /// Directory mode's options and a failed batch's report ([`Directory`]).
 pub use store_io_engine::{BatchError, DirectoryOptions, DirectoryReceipt};
 pub use store_io_engine::{

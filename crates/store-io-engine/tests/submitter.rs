@@ -437,11 +437,6 @@ fn test_foreign_regions_and_buffers_are_refused() {
     let theirs = other.provision_append_region("wal", MIB).unwrap();
     let mut sub = sub(&s, 4);
     let other_sub = other.submitter(SubmitterConfig::default()).unwrap();
-    // A depth past the cap is clamped, never an allocation of rows for it.
-    drop(
-        s.submitter(SubmitterConfig::default().with_depth(u32::MAX))
-            .unwrap(),
-    );
     let buf = sub.take_buf(10).unwrap();
     let r = sub.append(&theirs, buf, WriteMode::Plain, 0).unwrap_err();
     assert!(is_cause(&r.error, NotWrittenCause::ForeignPosition));

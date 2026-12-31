@@ -160,14 +160,12 @@ fn test_metadata_writes_beside_overlapping_flushes() {
 }
 
 #[test]
-fn test_the_number_of_flushes_run_is_reported_and_bounded() {
+fn test_the_number_of_flushes_run_is_reported() {
     let p = SimPlatform::new(SimConfig::volatile(430));
-    // Asked for more than the most: four.
-    let s = Store::create(p.clone(), Path::new(DIR), opts(9)).unwrap();
+    let s = Store::create(p.clone(), Path::new(DIR), opts(4)).unwrap();
     assert_eq!(s.report().flushes_in_flight, 4);
     drop(s);
-    // Zero means one.
-    let s = Store::open(p.clone(), Path::new(DIR), opts(0)).unwrap();
+    let s = Store::open(p.clone(), Path::new(DIR), opts(1)).unwrap();
     assert_eq!(s.report().flushes_in_flight, 1);
     drop(s);
     // A read-only store flushes nothing.

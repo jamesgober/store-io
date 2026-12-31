@@ -537,6 +537,16 @@ fn test_a_caller_s_source_is_checked() {
         }
         none_restored(&p);
     }
+    // Options no store takes: refused before the source is asked.
+    let mut src = Framed::new(&want, Wrong::Fails);
+    let mut o = import_opts();
+    o.store.log2_table_slot = 17;
+    let e = import(p.clone(), Path::new(TO), &mut src, o).unwrap_err();
+    let Error::NotWritten { ctx, .. } = &e.error else {
+        panic!("{:?}", e.error)
+    };
+    assert_eq!(ctx.option().map(|o| o.option), Some("log2_table_slot"));
+    assert_eq!((e.source, e.report.header), (None, None));
     let mut src = Framed::new(&want, Wrong::None);
     let r = import(p.clone(), Path::new(TO), &mut src, import_opts()).unwrap();
     assert!(r.complete);

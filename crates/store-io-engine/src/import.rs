@@ -214,6 +214,7 @@ fn import_run<P: Platform + Clone>(
 where
     P::Queue: Send,
 {
+    crate::store::check_options(&opts.store, true)?;
     let src = |e: SinkError| {
         from.set(Some(e.clone()));
         sourced(call, e)

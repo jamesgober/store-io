@@ -292,7 +292,7 @@ where
         let inner = &*self.inner;
         let lane = inner.queues.get_parallel(queue_hint(r.id), |n| {
             let cfg = QueueConfig::default()
-                .with_depth(inner.opts.queue_depth.max(1))
+                .with_depth(inner.opts.queue_depth)
                 .with_parallel(true)
                 .with_pool_threads(inner.opts.submit_pool_threads);
             (0..n).map(|_| inner.platform.queue(cfg).ok()).collect()

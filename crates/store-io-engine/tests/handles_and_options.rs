@@ -1,16 +1,17 @@
 //! What a region's handle says of itself, and the option values a store
-//! does not take as given.
+//! refuses.
 
 #![allow(clippy::unwrap_used)]
-#![allow(deprecated)] // `StoreReport::adjusted`, until 1.0
 
 use std::path::Path;
 
 use store_io_core::error::{Error, NotWrittenCause};
 use store_io_engine::{
-    Directory, DirectoryOptions, RegionOptions, ShadowOptions, Store, StoreOptions, StreamOptions,
-    SubmitterConfig,
+    CopyOptions, Directory, DirectoryOptions, FileSinkOptions, FileSourceOptions, RegionOptions,
+    ShadowOptions, Store, StoreOptions, StoreSinkOptions, StreamOptions, SubmitterConfig,
+    VerifyOptions, copy_store, file_sink, file_source, store_sink, verify_copy,
 };
+use store_io_platform::Platform;
 use store_io_sim::{SimConfig, SimPlatform};
 
 fn small() -> StoreOptions {
@@ -37,79 +38,42 @@ fn test_every_handle_knows_its_name_and_id() {
     assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
 }
 
-/// A value outside its range is used as the nearest one inside, and the
-/// report says so, by name, on a create and on an open.
+/// The edges of every range, and a size rounded up, are taken.
 #[test]
-fn test_the_report_names_every_option_used_otherwise_than_given() {
+fn test_the_edges_of_every_range_are_taken() {
     let p = SimPlatform::new(SimConfig::volatile(9402));
-    let at = Path::new("s");
-    let mut wrong = small()
-        .with_max_io(4096)
-        .with_queue_depth(0)
-        .with_flushes_in_flight(9)
-        .with_log2_table_slot(30);
-    wrong.buffers_per_class = 1;
-    wrong.max_write = usize::MAX;
-    let listed = |s: &Store<SimPlatform>| -> Vec<(&'static str, u64, u64)> {
-        let all = &s.report().adjusted;
-        all.iter().map(|a| (a.option, a.given, a.used)).collect()
-    };
-    let open_time = [
-        ("max_io", 4096, 128 << 10),
-        ("max_write", usize::MAX as u64, 1 << 30),
-        ("buffers_per_class", 1, 4),
-        ("queue_depth", 0, 1),
-        ("flushes_in_flight", 9, 4),
-    ];
-    // The table slot's size is a create's alone.
-    let made = [&[("log2_table_slot", 30, 16)], &open_time[..]].concat();
-    // Without the gigabyte buffers `max_write` then asks for.
-    wrong.large_buffers = 0;
-    let s = Store::create(p.clone(), at, wrong.clone()).unwrap();
-    assert_eq!(listed(&s), made);
-    let text = s.report().to_string();
-    assert!(
-        text.contains("option           max_io is 4096, outside 131072 to 1073741824: 131072 used"),
-        "{text}"
-    );
-    drop(s);
-    let s = Store::open(p.clone(), at, wrong).unwrap();
-    assert_eq!(listed(&s), open_time);
-    drop(s);
-    // The edges, and a value rounded up, are taken as given.
-    let mut right = small()
-        .with_max_io(3 << 20)
+    let least = small()
+        .with_max_io(128 << 10)
+        .with_max_write(0)
+        .with_large_buffers(0)
+        .with_buffers_per_class(4)
         .with_queue_depth(1)
+        .with_flushes_in_flight(1)
+        .with_log2_table_slot(12);
+    let most = small()
+        .with_max_io(3 << 20)
+        .with_max_write(1 << 30)
+        // Without the gigabyte buffers that asks for.
+        .with_large_buffers(0)
+        .with_buffers_per_class(4)
         .with_flushes_in_flight(4)
         .with_log2_table_slot(16);
-    right.buffers_per_class = 4;
-    let s = Store::create(p, Path::new("t"), right).unwrap();
-    assert!(s.report().adjusted.is_empty(), "{:?}", s.report().adjusted);
-    assert!(!s.report().to_string().contains("option  "));
-}
-
-/// The defaults are inside every range.
-#[test]
-fn test_the_default_options_are_used_as_they_are() {
-    let p = SimPlatform::new(SimConfig::volatile(9403));
-    let s = Store::create(p, Path::new("s"), StoreOptions::default()).unwrap();
-    assert!(s.report().adjusted.is_empty());
+    for (dir, opts, largest) in [("least", least, 128 << 10), ("most", most, 4 << 20)] {
+        let s = Store::create(p.clone(), Path::new(dir), opts.clone()).unwrap();
+        let sub = s.submitter(SubmitterConfig::default()).unwrap();
+        assert_eq!(sub.max_buf(), largest, "{dir}");
+        drop((s, sub));
+        drop(Store::open(p.clone(), Path::new(dir), opts).unwrap());
+    }
 }
 
 #[test]
-fn test_a_submitter_says_how_many_operations_it_takes() {
+fn test_a_submitter_takes_the_depth_it_is_given() {
     let p = SimPlatform::new(SimConfig::volatile(9404));
     let s = Store::create(p, Path::new("s"), small()).unwrap();
-    for (given, used) in [
-        (0, 1),
-        (1, 1),
-        (7, 7),
-        (u32::MAX, store_io_engine::MAX_DEPTH),
-    ] {
-        let sub = s
-            .submitter(SubmitterConfig::default().with_depth(given))
-            .unwrap();
-        assert_eq!(sub.depth(), used, "{given}");
+    for given in [1, 7, store_io_engine::MAX_DEPTH] {
+        let cfg = SubmitterConfig::default().with_depth(given);
+        assert_eq!(s.submitter(cfg).unwrap().depth(), given);
     }
 }
 
@@ -130,7 +94,44 @@ fn test_a_refusal_names_the_option() {
     let pieces = Some("a multiple of 4096");
     let ns = Some("in nanoseconds");
     let us = std::time::Duration::from_micros;
+    let most = 1 << 30;
     let paced = [
+        (
+            small().with_max_io((128 << 10) - 1),
+            ("max_io", (128 << 10) - 1, (128 << 10, most), None),
+        ),
+        (
+            small().with_max_io((1 << 30) + 1),
+            ("max_io", most + 1, (128 << 10, most), None),
+        ),
+        (
+            small().with_buffers_per_class(3),
+            ("buffers_per_class", 3, (4, 16_777_215), None),
+        ),
+        (
+            small().with_buffers_per_class(1 << 24),
+            ("buffers_per_class", 1 << 24, (4, 16_777_215), None),
+        ),
+        (
+            small().with_max_write((1 << 30) + 1),
+            ("max_write", most + 1, (0, most), None),
+        ),
+        (
+            small().with_large_buffers(1 << 24),
+            ("large_buffers", 1 << 24, (0, 16_777_215), None),
+        ),
+        (
+            small().with_queue_depth(0),
+            ("queue_depth", 0, (1, u64::from(u32::MAX)), None),
+        ),
+        (
+            small().with_flushes_in_flight(0),
+            ("flushes_in_flight", 0, (1, 4), None),
+        ),
+        (
+            small().with_flushes_in_flight(5),
+            ("flushes_in_flight", 5, (1, 4), None),
+        ),
         (
             small().with_background_io(6000),
             ("background_io", 6000, (4096, 256 << 10), pieces),
@@ -157,6 +158,44 @@ fn test_a_refusal_names_the_option() {
         let opened = Store::open_readonly(p.clone(), at, opts).map(|_| ());
         assert_eq!(named(opened.unwrap_err()), want);
     }
+    // Whatever takes a store's options refuses the same.
+    let odd = small().with_background_unpaced(0);
+    let want = ("background_unpaced", 0, (1, 64), None);
+    let o = FileSinkOptions::default().with_store(odd.clone());
+    let files = Path::new("files");
+    let sunk = file_sink(p.clone(), files, o).map(|_| ());
+    assert_eq!(named(sunk.unwrap_err()), want);
+    let o = FileSourceOptions::default().with_store(odd.clone());
+    let read = file_source(p.clone(), files, o).map(|_| ());
+    assert_eq!(named(read.unwrap_err()), want);
+    let o = VerifyOptions::default().with_store(odd);
+    let verified = verify_copy(p.clone(), at, at, o).map(|_| ());
+    assert_eq!(named(verified.unwrap_err()), want);
+    // The table slot's size is a create's alone, a copy's and an import's.
+    let closed = Path::new("closed");
+    drop(Store::create(p.clone(), closed, small()).unwrap());
+    for slot in [11, 17] {
+        let odd = small().with_log2_table_slot(slot);
+        drop(Store::open(p.clone(), closed, odd.clone()).unwrap());
+        let want = ("log2_table_slot", u64::from(slot), (12, 16), None);
+        let other = Path::new("other");
+        let made = Store::create(p.clone(), other, odd.clone()).map(|_| ());
+        assert_eq!(named(made.unwrap_err()), want);
+        let o = CopyOptions::default().with_store(odd.clone());
+        let copied = copy_store(p.clone(), at, other, o).map(|_| ());
+        assert_eq!(named(copied.unwrap_err()), want);
+        let o = StoreSinkOptions::default().with_store(odd);
+        let sunk = store_sink(p.clone(), other, o).map(|_| ());
+        assert_eq!(named(sunk.unwrap_err()), want);
+        // Refused before anything was made.
+        assert!(p.open_dir(other, false).is_err());
+    }
+    let deepest = u64::from(store_io_engine::MAX_DEPTH);
+    for depth in [0, store_io_engine::MAX_DEPTH + 1] {
+        let sub = s.submitter(SubmitterConfig::default().with_depth(depth));
+        let want = ("depth", u64::from(depth), (1, deepest), None);
+        assert_eq!(named(sub.map(|_| ()).unwrap_err()), want);
+    }
     let cap = RegionOptions::default().with_size(2).with_max_size(1);
     assert_eq!(
         named(cap.validate().unwrap_err()),
@@ -174,7 +213,6 @@ fn test_a_refusal_names_the_option() {
     );
     let r = s.provision_append_region("log", 1 << 20).unwrap();
     let stream = |o| named(r.read_stream_with(0..0, o).map(|_| ()).unwrap_err());
-    let deepest = u64::from(store_io_engine::MAX_DEPTH);
     let o = StreamOptions::default;
     assert_eq!(stream(o().with_depth(0)), ("depth", 0, (1, deepest), None));
     assert_eq!(stream(o().with_lend(0)), ("lend", 0, (1, deepest), None));

@@ -43,6 +43,9 @@ pub const CONTAINER: &str = "store.sio";
 /// Explicit, reported choices for a store. Every durability-affecting field
 /// appears in [`Store::report`].
 ///
+/// A value outside its range is refused before anything is touched:
+/// `NotWritten(InvalidOptions)`, and [`ErrorContext::option`] names it.
+///
 /// `#[non_exhaustive]` since 0.7: start from [`StoreOptions::default`] and
 /// set what differs, with the `with_*` methods or by assigning a field.
 ///
@@ -64,12 +67,9 @@ pub struct StoreOptions {
     /// table page of 169 regions; format 1's single table, 253).
     pub log2_table_slot: u8,
     /// Largest single I/O of the blocking layers, and the batch buffer size
-    /// (bytes; rounded up to a power of two, 128 KiB to 1 GiB). A value
-    /// outside is not refused before 1.0: [`StoreReport::adjusted`].
+    /// (bytes, 128 KiB to 1 GiB; rounded up to a power of two).
     pub max_io: usize,
-    /// Buffers per size class in the pool, up to `max_io` (at least 4, at most
-    /// 16,777,215; more fails `create` and `open` with
-    /// `NotWritten(PoolExhausted)`).
+    /// Buffers per size class in the pool, up to `max_io` (4 to 16,777,215).
     pub buffers_per_class: u32,
     /// Largest single write or read a `Submitter` takes, from one buffer, as
     /// one OS write or read operation (bytes; rounded up to a power of two,
@@ -463,11 +463,37 @@ impl StoreOptions {
     }
 }
 
-/// Checks the pacing options (PLANNING R5.4): `NotWritten(InvalidOptions)`
-/// for a `background_io` that is not a multiple of 4096 from 4096 to
-/// 256 KiB, a `background_unpaced` outside 1 to 64, a
-/// `background_depth_max` outside 1 to 8, or a `commit_quiet` under 1 ms.
-pub(crate) fn check_pacing(opts: &StoreOptions) -> Result<(), Error> {
+/// Refuses options outside their ranges, the first of them by name
+/// (`NotWritten(InvalidOptions)`), before anything is touched. `made`: for a
+/// create, which alone uses the table slot's size.
+pub(crate) fn check_options(opts: &StoreOptions, made: bool) -> Result<(), Error> {
+    use crate::layout::{MAX_LOG2_BLOCK, MIN_LOG2_BLOCK};
+    if made {
+        let sizes = (u64::from(MIN_LOG2_BLOCK), u64::from(MAX_LOG2_BLOCK));
+        inside("log2_table_slot", u64::from(opts.log2_table_slot), sizes)?;
+    }
+    let most = LARGEST_IO as u64;
+    inside("max_io", opts.max_io as u64, (LEAST_MAX_IO as u64, most))?;
+    let buffers = (u64::from(LEAST_BUFFERS), MOST_BUFFERS);
+    inside(
+        "buffers_per_class",
+        u64::from(opts.buffers_per_class),
+        buffers,
+    )?;
+    inside("max_write", opts.max_write as u64, (0, most))?;
+    inside(
+        "large_buffers",
+        u64::from(opts.large_buffers),
+        (0, MOST_BUFFERS),
+    )?;
+    let depths = (1, u64::from(u32::MAX));
+    inside("queue_depth", u64::from(opts.queue_depth), depths)?;
+    let flushes = (1, crate::domain::MAX_FLUSH_SLOTS as u64);
+    inside(
+        "flushes_in_flight",
+        u64::from(opts.flushes_in_flight),
+        flushes,
+    )?;
     let io = opts.background_io;
     if io % 4096 != 0 || !(4096..=256 << 10).contains(&io) {
         let o = RefusedOption::new("background_io", u64::from(io), (4096, 256 << 10));
@@ -604,17 +630,6 @@ pub struct StoreReport {
     /// Where the store placed its pool and flush thread (PLANNING R5.11;
     /// `NumaPolicy::Off` unless [`StoreOptions::numa`] asks).
     pub numa: crate::NumaReport,
-    /// The [`StoreOptions`] given with a value outside their range, and the
-    /// value used instead. From 1.0 on `create` and `open` refuse such a
-    /// value. A table slot below the block's size is used as large as a
-    /// block, and `max_io` and `max_write` are rounded up to a power of two:
-    /// not listed, for both stay allowed.
-    #[deprecated(
-        since = "0.9.5",
-        note = "the printed report names these options; 1.0 refuses them, and this goes"
-    )]
-    #[allow(deprecated)] // its own type
-    pub adjusted: Vec<crate::AdjustedOption>,
 }
 
 impl StoreReport {
@@ -1256,7 +1271,7 @@ pub(crate) fn make_pool(
     .next_power_of_two();
     let min = (layout.block() as usize).max(align);
     let max = io_max(opts).max(min);
-    let mut cfg = PoolConfig::uniform(align, min, max, opts.buffers_per_class.max(LEAST_BUFFERS));
+    let mut cfg = PoolConfig::uniform(align, min, max, opts.buffers_per_class);
     // One class of larger buffers for single large submitter operations
     // (D-101), fewer of them; a request between the two sizes takes one.
     // Never in the short-lived pools that read the metadata at open.
@@ -1283,18 +1298,19 @@ pub(crate) const LEAST_MAX_IO: usize = 128 << 10;
 /// The fewest buffers of a size class.
 pub(crate) const LEAST_BUFFERS: u32 = 4;
 
+/// The most buffers of a size class (the pool counts them in 24 bits).
+const MOST_BUFFERS: u64 = (1 << 24) - 1;
+
 /// The largest ordinary pool buffer, which the blocking layers never exceed:
 /// `max_io` rounded up to a power of two, between 128 KiB and 1 GiB.
 pub(crate) fn io_max(opts: &StoreOptions) -> usize {
-    opts.max_io
-        .clamp(LEAST_MAX_IO, LARGEST_IO)
-        .next_power_of_two()
+    opts.max_io.next_power_of_two()
 }
 
 /// The large class's buffer size: `max_write` rounded up to a power of two,
 /// at most 1 GiB (no large class when that is not above [`io_max`]).
 pub(crate) fn large_size(opts: &StoreOptions) -> usize {
-    opts.max_write.clamp(1, LARGEST_IO).next_power_of_two()
+    opts.max_write.next_power_of_two()
 }
 
 pub(crate) fn make_queues<P: Platform>(
@@ -1307,7 +1323,7 @@ pub(crate) fn make_queues<P: Platform>(
     } else {
         opts.queues
     };
-    let cfg = QueueConfig::default().with_depth(opts.queue_depth.max(1));
+    let cfg = QueueConfig::default().with_depth(opts.queue_depth);
     let mut qs = Vec::with_capacity(n);
     for _ in 0..n {
         qs.push(platform.queue(cfg).map_err(|e| io(Op::Queue, e))?);
@@ -1326,11 +1342,11 @@ pub(crate) fn make_queues<P: Platform>(
     )
 }
 
-/// The flush slots a store runs (D-124): `opts.flushes_in_flight` clamped to
-/// `1..=MAX_FLUSH_SLOTS`, and 1 unless the platform reports flush failures
+/// The flush slots a store runs (D-124): `opts.flushes_in_flight`,
+/// and 1 unless the platform reports flush failures
 /// per handle.
 pub(crate) fn flush_slots<P: Platform>(platform: &P, opts: &StoreOptions) -> usize {
-    let asked = usize::from(opts.flushes_in_flight).clamp(1, crate::domain::MAX_FLUSH_SLOTS);
+    let asked = usize::from(opts.flushes_in_flight);
     if asked > 1 && platform.flush_errors_per_handle() {
         asked
     } else {

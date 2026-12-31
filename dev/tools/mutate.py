@@ -1906,8 +1906,8 @@ M = [
  ("crates/store-io-engine/src/store.rs", '    if ev.fs.kind == store_io_core::evidence::FsKind::Tmpfs {', '    if ev.fs.kind == store_io_core::evidence::FsKind::Tmpfs && false {', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        pacing: opts.background_pacing,', '        pacing: true,', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        background_io: (piece / block * block).max(block),', '        background_io: piece.max(block * 0),', QOS_STORE_T),
- ("crates/store-io-engine/src/open.rs", '        crate::store::check_pacing(&opts)?;\n        Self::open_inner(platform, path, opts, false)', '        let _ = crate::store::check_pacing(&opts);\n        Self::open_inner(platform, path, opts, false)', QOS_STORE_T),
- ("crates/store-io-engine/src/create.rs", '        crate::store::check_pacing(&opts)?;\n        let dir = platform', '        let _ = crate::store::check_pacing(&opts);\n        let dir = platform', QOS_STORE_T),
+ ("crates/store-io-engine/src/open.rs", '        crate::store::check_options(&opts, false)?;\n        Self::open_inner(platform, path, opts, false)', '        let _ = crate::store::check_options(&opts, false);\n        Self::open_inner(platform, path, opts, false)', QOS_STORE_T),
+ ("crates/store-io-engine/src/create.rs", '        crate::store::check_options(&opts, true)?;\n        let dir = platform', '        let _ = crate::store::check_options(&opts, true);\n        let dir = platform', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        platform.identity_scope(),\n        &placement(ev),', '        0,\n        &placement(ev),', QOS_STORE_T),
  # QOS_CLASS (V3c2): only a commit-class barrier marks activity; the pump
  # never submits a piece to a poisoned store, and reports the stop.
@@ -3500,12 +3500,12 @@ M = [
  ('crates/store-io-win/src/probe/volume.rs', '    matches!(drive, Some(DRIVE_FIXED | DRIVE_REMOVABLE))', '    !matches!(drive, Some(DRIVE_REMOTE))', WIN_LIB),
  ('crates/store-io-engine/src/directory.rs', 'is_unsupported(raw).then_some(NotWrittenCause::NotOffered);', 'is_unsupported(raw).then_some(NotWrittenCause::NameBusy);', DIRB),
  ('crates/store-io-engine/src/directory.rs', '    let cause = refusal(raw).or_else(not_offered)?;', '    let _ = not_offered;\n    let cause = refusal(raw)?;', DIRB),
- ('crates/store-io-engine/src/report.rs', 'of("log2_table_slot", slot, table.0, table.1).filter(|_| made)', 'of("log2_table_slot", slot, table.0, table.1).filter(|_| made || true)', ["-p", "store-io-engine", "--test", "handles_and_options"]),
- ('crates/store-io-engine/src/report.rs', '        (used != given).then_some(AdjustedOption {', '        (used == given).then_some(AdjustedOption {', ["-p", "store-io-engine", "--test", "handles_and_options"]),
- ('crates/store-io-engine/src/report.rs', '        let used = u64::clamp(given, least, most);', '        let used = u64::max(given, least);', ["-p", "store-io-engine", "--test", "handles_and_options"]),
- ('crates/store-io-engine/src/report.rs', '        let used = u64::clamp(given, least, most);', '        let used = u64::min(given, most);', ["-p", "store-io-engine", "--test", "handles_and_options"]),
- ('crates/store-io-engine/src/report.rs', '        for a in &self.adjusted {', '        for a in self.adjusted.iter().take(0) {', ["-p", "store-io-engine", "--test", "handles_and_options"]),
- ('crates/store-io-engine/src/open.rs', '                    adjusted: crate::report::adjusted(&opts, false),\n                    // Before `evidence`', '                    adjusted: crate::report::adjusted(&opts, true),\n                    // Before `evidence`', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/store.rs', '    if made {\n        let sizes', '    if made || true {\n        let sizes', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/store.rs', '(LEAST_MAX_IO as u64, most))?;', '(LEAST_MAX_IO as u64 - 1, most + 1))?;', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/store.rs', 'const MOST_BUFFERS: u64 = (1 << 24) - 1;', 'const MOST_BUFFERS: u64 = 1 << 24;', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/store.rs', 'opts.max_write as u64, (0, most))?;', 'opts.max_write as u64, (0, most + 1))?;', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/store.rs', 'let depths = (1, u64::from(u32::MAX));', 'let depths = (0, u64::from(u32::MAX));', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/store.rs', 'let flushes = (1, crate::domain::MAX_FLUSH_SLOTS as u64);', 'let flushes = (0, crate::domain::MAX_FLUSH_SLOTS as u64 + 1);', ["-p", "store-io-engine", "--test", "handles_and_options"]),
  ('crates/store-io-engine/src/submitter/mod.rs', '        self.core.table.depth() as u32', '        self.core.table.depth() as u32 + 1', ["-p", "store-io-engine", "--test", "handles_and_options"]),
  ('crates/store-io-engine/src/slot_handle.rs', '        self.state.id\n    }\n\n    /// Largest payload', '        RegionId::from_raw(self.state.id.get() + 1)\n    }\n\n    /// Largest payload', ["-p", "store-io-engine", "--test", "handles_and_options"]),
  ('crates/store-io-engine/src/import.rs', '        target.abandon(platform);', '        let _ = &target;', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
@@ -3543,6 +3543,13 @@ M = [
  ('crates/store-io-engine/src/options.rs', 'inside("max_size", cap, (self.size, u64::MAX))', 'inside("max_size", cap, (self.size + 1, u64::MAX))', ["-p", "store-io-engine", "--test", "handles_and_options"]),
  ('crates/store-io-core/src/error.rs', 'if most == u64::MAX {', 'if most != u64::MAX {', ["-p", "store-io-core", "--lib"]),
  ('crates/store-io-core/src/error.rs', 'Some(option) => write!(f, "not written ({option}){ctx}; media untouched"),', 'Some(_) => write!(f, "not written ({cause}){ctx}; media untouched"),', ["-p", "store-io-core", "--lib"]),
+ ('crates/store-io-engine/src/copy.rs', '    crate::store::check_options(&opts.store, true)?;\n', '', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/store_sink.rs', '        crate::store::check_options(&opts.store, true)?;\n', '', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/submitter/mod.rs', '(1, u64::from(MAX_DEPTH)))?;', '(0, u64::from(MAX_DEPTH) + 1))?;', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/store.rs', 'let sizes = (u64::from(MIN_LOG2_BLOCK), u64::from(MAX_LOG2_BLOCK));', 'let sizes = (u64::from(MIN_LOG2_BLOCK) - 1, u64::from(MAX_LOG2_BLOCK) + 1);', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/file_sink.rs', '        crate::store::check_options(&opts.store, false)?;\n', '', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/file_source.rs', '        crate::store::check_options(&opts.store, false)?;\n', '', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/import.rs', '    crate::store::check_options(&opts.store, true)?;\n', '', ["-p", "store-io-engine", "--test", "import"]),
 ]
 
 # What the calls of 0.9 say (docs/API.md): a position not known is not 0, a

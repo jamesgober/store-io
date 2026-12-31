@@ -1602,8 +1602,7 @@ fn on_ntfs(p: &SimPlatform) {
 }
 
 /// Random shapes (D-180): region lengths that are and are not whole blocks
-/// or spans, the source's pieces and the sink's (up to 4 MiB asked, capped
-/// at a span), completions in any order, reaps held so writes stay in
+/// or spans, the source's pieces and the sink's, completions in any order, reaps held so writes stay in
 /// flight together, digests on or off: every span matches its file.
 #[test]
 fn test_spans_match_the_files_over_random_shapes() {
@@ -1630,7 +1629,7 @@ fn random_shapes(gathered: bool) {
         cfg.reorder = next(2) == 0;
         let p = SimPlatform::new(cfg);
         let mut o = opts();
-        o.max_io = [1usize << 12, 1 << 14, 1 << 17, 1 << 18][next(4) as usize];
+        o.max_io = [1usize << 17, 1 << 18, 1 << 19, 1 << 20][next(4) as usize];
         // Pieces that are not powers of two too (12 and 192 KiB): from
         // offset 0 their writes cross a span's end.
         o.background_io = [4096u32, 12 << 10, 64 << 10, 192 << 10, 256 << 10][next(5) as usize];
@@ -1657,7 +1656,7 @@ fn random_shapes(gathered: bool) {
         });
         let mut so = FileSinkOptions::default();
         so.store.max_io = 8 << 20;
-        so.store.background_io = [4096u32, 64 << 10, 1 << 20, 4 << 20][next(4) as usize];
+        so.store.background_io = [4096u32, 64 << 10, 192 << 10, 256 << 10][next(4) as usize];
         let mut fs = store_io_engine::file_sink(p.clone(), Path::new(OUT), so).unwrap();
         let r = export(&s, &mut fs).unwrap();
         assert!(r.complete, "seed {seed}");

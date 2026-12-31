@@ -20,6 +20,22 @@
   `lend`), `DirectoryOptions::open_budget`, `RegionOptions::max_size` and
   `ShadowOptions` (`pages`, `page_size`).
 
+### Changed
+
+- **An option outside its range is refused** (`NotWritten(InvalidOptions)`,
+  the option named), where the nearest value inside was used: `max_io`,
+  `max_write`, `log2_table_slot` (by what makes a store), `buffers_per_class`,
+  `queue_depth`, `flushes_in_flight` and `SubmitterConfig::depth`. The printed
+  report names those your program gives since 0.9.4.
+- `buffers_per_class` and `large_buffers` above 16,777,215 are
+  `NotWritten(InvalidOptions)`; they were `NotWritten(PoolExhausted)`.
+- An import, a `StoreSink`, a `FileSink` and a `FileSource` refuse the store
+  options `create` and `open` refuse, the pacing options among them.
+
+### Removed
+
+- `StoreReport::adjusted` and `AdjustedOption`, deprecated since 0.9.5.
+
 ## [0.9.5] - 2027-01-01
 
 ### Added

@@ -46,7 +46,6 @@ impl StoreReport {
 
     fn json(&self, names: bool) -> String {
         let mut private = Private::new(names);
-        #[allow(deprecated)] // `adjusted`, until 1.0
         let Self {
             evidence,
             decision,
@@ -62,8 +61,6 @@ impl StoreReport {
             flushes_in_flight,
             shared_bytes,
             numa,
-            // Not in the text: a key stays for good, this goes in 1.0.
-            adjusted: _,
         } = self;
         let mut parts = learned(evidence, decision, &mut private);
         parts.push((

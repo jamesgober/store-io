@@ -1200,21 +1200,20 @@ fn test_a_restore_across_devices_completes_with_commits_held() {
 /// blocks, every byte restored.
 #[test]
 fn test_a_restore_of_large_blocks_with_small_source_pieces() {
-    blocks_against_pieces(5400, 1 << 16, 1 << 16);
+    blocks_against_pieces(5400, 1 << 16);
 }
 
-/// The same with 8 KiB blocks, smaller than the source's 20 KiB piece, and
-/// a new store of 16 KiB buffers.
+/// The same with 8 KiB blocks, smaller than the source's 20 KiB piece.
 #[test]
 fn test_a_restore_of_blocks_under_the_source_s_piece() {
-    blocks_against_pieces(5401, 8 << 10, 16 << 10);
+    blocks_against_pieces(5401, 8 << 10);
 }
 
 /// An export of `block`-byte blocks from a store paced at 20 KiB pieces
-/// into a store of the same blocks and `max_io` buffers on the same device
+/// into a store of the same blocks and the smallest buffers on the same device
 /// (so in its group, whose piece is its first member's), commits held:
 /// every write to the new store's container in whole blocks.
-fn blocks_against_pieces(seed: u64, block: u64, max_io: usize) {
+fn blocks_against_pieces(seed: u64, block: u64) {
     let p = SimPlatform::new(SimConfig::volatile(seed));
     let big = opts()
         .with_block_size(block as u32)
@@ -1231,7 +1230,7 @@ fn blocks_against_pieces(seed: u64, block: u64, max_io: usize) {
     let want = kept(&s);
     let mut so = sink_opts();
     so.store.block_size = Some(block as u32);
-    so.store.max_io = max_io;
+    so.store.max_io = 128 << 10;
     let hold = s.commit_hold();
     let mut ss = store_io_engine::store_sink(p.clone(), Path::new(TO), so).unwrap();
     assert!(export_into(&s, &mut ss).unwrap().complete);
@@ -1649,15 +1648,15 @@ fn test_a_hold_taken_mid_export_keeps_every_write_within_the_piece() {
     under_hold(5650, opts(), so, CHUNK as u64);
 }
 
-/// The group's piece 192 KiB (no power of two), the new store asking for
-/// a single buffer per class (a pool keeps at least four): the export
+/// The group's piece 192 KiB (no power of two), the new store with
+/// the fewest buffers per class (four): the export
 /// completes, its writes in whole blocks of at most the piece.
 #[test]
 fn test_an_odd_group_piece_with_the_fewest_buffers_completes() {
     let src = opts().with_background_io(192 << 10).with_max_io(1 << 20);
     let mut so = sink_opts();
     so.store.max_io = 1 << 20;
-    so.store.buffers_per_class = 1;
+    so.store.buffers_per_class = 4;
     under_hold(5651, src, so, 192 << 10);
 }
 

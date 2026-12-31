@@ -210,9 +210,11 @@ where
     ///
     /// # Errors
     ///
+    /// `NotWritten(InvalidOptions)` for a depth outside 1 to [`MAX_DEPTH`];
     /// `Io` if the platform could not create the queue.
     pub fn submitter(&self, cfg: SubmitterConfig) -> Result<Submitter<P>, Error> {
-        let depth = cfg.depth.clamp(1, MAX_DEPTH);
+        let depth = cfg.depth;
+        crate::store::inside("depth", u64::from(depth), (1, u64::from(MAX_DEPTH)))?;
         let queue = self.thread_queue(depth)?;
         let inner = &*self.inner;
         let n = depth as usize;
@@ -285,9 +287,7 @@ where
         self.store.max_op()
     }
 
-    /// Operations it takes at once: [`SubmitterConfig::depth`], or the
-    /// nearest of 1 and [`MAX_DEPTH`] where that is outside them (from 1.0
-    /// on such a depth is refused).
+    /// Operations it takes at once: [`SubmitterConfig::depth`].
     #[must_use]
     pub fn depth(&self) -> u32 {
         self.core.table.depth() as u32

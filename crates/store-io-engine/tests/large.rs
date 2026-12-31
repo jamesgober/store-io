@@ -134,7 +134,7 @@ fn test_provisioning_never_needs_a_large_buffer() {
 /// `max_write` is rounded up to a power of two; at or below `max_io` there
 /// is no large class.
 #[test]
-fn test_max_write_is_clamped() {
+fn test_max_write_is_rounded_up() {
     for (max_write, want) in [(3 * MIB, 4 * MIB), (MIB / 2, MIB), (MIB, MIB)] {
         let p = SimPlatform::new(SimConfig::volatile(1305));
         let o = opts().with_max_write(max_write);
@@ -142,18 +142,4 @@ fn test_max_write_is_clamped() {
         let sub = s.submitter(SubmitterConfig::default()).unwrap();
         assert_eq!(sub.max_buf(), want, "max_write {max_write}");
     }
-}
-
-/// Oversized options are clamped: `max_io` to at least 128 KiB, `max_write`
-/// to at most 1 GiB (no large class built when that is all there is).
-#[test]
-fn test_extreme_options_are_clamped() {
-    let p = SimPlatform::new(SimConfig::volatile(1306));
-    let o = opts()
-        .with_max_io(1)
-        .with_large_buffers(0)
-        .with_max_write(usize::MAX);
-    let s = Store::create(p, Path::new(DIR), o).unwrap();
-    let sub = s.submitter(SubmitterConfig::default()).unwrap();
-    assert_eq!(sub.max_buf(), 128 << 10);
 }

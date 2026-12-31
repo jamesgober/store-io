@@ -5,7 +5,7 @@ use store_io_core::class::Reason;
 use store_io_core::error::CorruptionKind;
 use store_io_format::meta::RegionKind;
 
-use crate::store::{LARGEST_IO, LEAST_BUFFERS, StoreOptions, StoreReport};
+use crate::store::StoreReport;
 
 impl core::fmt::Display for StoreReport {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -69,10 +69,6 @@ impl core::fmt::Display for StoreReport {
                 self.evidence.device.logical_block
             )?;
         }
-        #[allow(deprecated)] // `adjusted`, until 1.0
-        for a in &self.adjusted {
-            writeln!(f, "option           {a}")?;
-        }
         for u in &self.unavailable {
             writeln!(f, "unavailable      {u}")?;
         }
@@ -92,86 +88,6 @@ impl core::fmt::Display for StoreReport {
             }
         )
     }
-}
-
-/// A [`StoreOptions`] value outside its range, for which the store uses the
-/// nearest one inside ([`StoreReport::adjusted`]).
-///
-/// From 1.0 on such a value is refused instead.
-#[deprecated(
-    since = "0.9.5",
-    note = "the printed report names these options; 1.0 refuses them, and this goes"
-)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct AdjustedOption {
-    /// The field of [`StoreOptions`].
-    pub option: &'static str,
-    /// The value given.
-    pub given: u64,
-    /// The value used.
-    pub used: u64,
-    /// The smallest and the largest value allowed.
-    pub allowed: (u64, u64),
-}
-
-#[allow(deprecated)] // `adjusted`, until 1.0
-impl core::fmt::Display for AdjustedOption {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let (least, most) = self.allowed;
-        write!(
-            f,
-            "{} is {}, outside {least} to {most}: {} used (refused from 1.0 on)",
-            self.option, self.given, self.used
-        )
-    }
-}
-
-/// The values of `opts` outside their ranges. `made`: by a create, which
-/// alone uses the table slot's size.
-#[allow(deprecated)] // `adjusted`, until 1.0
-pub(crate) fn adjusted(opts: &StoreOptions, made: bool) -> Vec<AdjustedOption> {
-    use crate::layout::{MAX_LOG2_BLOCK, MIN_LOG2_BLOCK};
-    let table = (u64::from(MIN_LOG2_BLOCK), u64::from(MAX_LOG2_BLOCK));
-    let slots = crate::domain::MAX_FLUSH_SLOTS as u64;
-    let (io, most_io) = (crate::store::LEAST_MAX_IO as u64, LARGEST_IO as u64);
-    let of = |option, given, least, most| {
-        let used = u64::clamp(given, least, most);
-        (used != given).then_some(AdjustedOption {
-            option,
-            given,
-            used,
-            allowed: (least, most),
-        })
-    };
-    let slot = u64::from(opts.log2_table_slot);
-    [
-        of("log2_table_slot", slot, table.0, table.1).filter(|_| made),
-        of("max_io", opts.max_io as u64, io, most_io),
-        of("max_write", opts.max_write as u64, 0, most_io),
-        of(
-            "buffers_per_class",
-            u64::from(opts.buffers_per_class),
-            u64::from(LEAST_BUFFERS),
-            // More fails the create or open.
-            16_777_215,
-        ),
-        of(
-            "queue_depth",
-            u64::from(opts.queue_depth),
-            1,
-            u64::from(u32::MAX),
-        ),
-        of(
-            "flushes_in_flight",
-            u64::from(opts.flushes_in_flight),
-            1,
-            slots,
-        ),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
 }
 
 /// Why a region the region table names could not be opened (D-090).

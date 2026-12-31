@@ -13,7 +13,7 @@ jobs:
   g13a:
     name: G13a (${{ matrix.n }})
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -22,23 +22,31 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --manifest-path harness/Cargo.toml
+      - name: Three builds, which differ in the first group's size
+        run: |
+          for v in all 1 4; do
+            GROUP_START=$v CARGO_TARGET_DIR=$RUNNER_TEMP/t-$v cargo build --release --manifest-path harness/Cargo.toml
+          done
       - name: G13a
         run: |
           set -eu
           echo "RESULT cpu $(lscpu | grep 'Model name' | tr -s ' ') cpus $(nproc) kernel $(uname -r)"
           sudo mkdir -p /mnt/p
-          on() { # device
-            sudo mkfs.ext4 -q -m 0 -b 4096 -E lazy_itable_init=0,lazy_journal_init=0 "$1"
-            sudo mount "$1" /mnt/p; sudo chown "$(id -u):$(id -g)" /mnt/p
-            out="$RUNNER_TEMP/$(basename "$1")"
-            harness/target/release/store-io-harness g13a --secs 3 --tier uring --settle 0 --dir /mnt/p --out "$out" 2>&1
-            sed -n '/^| N |/,/^$/p;/^| gate /,/^$/p;/^## Anomalies/,/^## /p' "$out"/*g13a.md
+          on() { # device, variants
+            d=$1; shift
+            sudo mkfs.ext4 -q -m 0 -b 4096 -E lazy_itable_init=0,lazy_journal_init=0 "$d"
+            sudo mount "$d" /mnt/p; sudo chown "$(id -u):$(id -g)" /mnt/p
+            for v in "$@"; do
+              out="$RUNNER_TEMP/$(basename "$d")-$v"
+              echo "VARIANT $v"
+              "$RUNNER_TEMP/t-$v/release/store-io-harness" g13a --secs 3 --tier uring --settle 0 --dir /mnt/p --out "$out" 2>&1
+              sed -n '/^| N |/,/^$/p;/^| gate /,/^$/p;/^## Anomalies/,/^## /p' "$out"/*g13a.md
+            done
             sudo umount /mnt/p
           }
           sudo truncate -s 6G /dev/shm/p.img
           DEV=$(sudo losetup --show -f -b 4096 /dev/shm/p.img)
-          on "$DEV"
+          on "$DEV" 1 all 4
           sudo losetup -d "$DEV"; sudo rm /dev/shm/p.img
           sudo modprobe null_blk nr_devices=1 gb=6 bs=4096 memory_backed=1 cache_size=1024 queue_mode=2 irqmode=0 completion_nsec=0
-          on /dev/nullb0
+          on /dev/nullb0 4 all 1

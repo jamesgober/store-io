@@ -96,6 +96,8 @@ enum Learns {
     /// Nobody yet: the last good answer is too old, and the call has to ask
     /// before it answers.
     Call,
+    /// Nobody yet, and the last good answer is a moment old.
+    Late,
 }
 
 struct Row {
@@ -778,13 +780,14 @@ fn fail(m: &Made, learns: Learns) {
     match learns {
         Learns::Store => m.s().look_alone(),
         Learns::Call => m.p.with_world(|w| w.advance_clock(STALE)),
+        Learns::Late => {}
     }
 }
 
 /// `call` with the failure before its step `at`, from 1.
-fn failed_before(row: &Row, at: usize) -> Result<(), Error> {
+fn failed_before(row: &Row, at: usize, learns: Learns) -> Result<(), Error> {
     let m = Arc::new((row.made)());
-    let (steps, seen, learns) = (AtomicUsize::new(0), Arc::downgrade(&m), row.learns);
+    let (steps, seen) = (AtomicUsize::new(0), Arc::downgrade(&m));
     m.p.with_world(|w| {
         w.set_step_probe(Some(Arc::new(move || {
             if steps.fetch_add(1, Ordering::Relaxed) + 1 == at {
@@ -819,7 +822,7 @@ fn test_no_call_answers_durable_once_the_backup_is_known_to_have_failed() {
         fail(&m, row.learns);
         let mut answers = vec![(0, (row.call)(&m))];
         drop(m);
-        answers.extend((1..=steps).map(|at| (at, failed_before(row, at))));
+        answers.extend((1..=steps).map(|at| (at, failed_before(row, at, row.learns))));
         for (at, r) in answers {
             let late = at > steps - row.after.0;
             let right = match &r {
@@ -847,6 +850,25 @@ fn test_no_call_answers_durable_once_the_backup_is_known_to_have_failed() {
         }
     }
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// A call that makes a store, or says that one is whole, asks the drive
+/// itself: after its `Ok` somebody may delete the original, so an answer of
+/// a moment ago is not enough.
+#[test]
+fn test_no_new_store_rests_on_an_answer_from_before_it_was_written() {
+    let mut calls = 0;
+    for row in ROWS.iter().filter(|r| r.after.1 == ASKED_ONCE) {
+        calls += 1;
+        let m = (row.made)();
+        let (r, steps) = count_steps(&m.p, || (row.call)(&m));
+        r.unwrap();
+        for at in 1..=steps - row.after.0 {
+            let r = failed_before(row, at, Learns::Late);
+            assert!(!says_durable(&r), "{}, step {at} of {steps}", row.names[0]);
+        }
+    }
+    assert_eq!(calls, 5);
 }
 
 /// The name that is held stops the batch, on a good drive.

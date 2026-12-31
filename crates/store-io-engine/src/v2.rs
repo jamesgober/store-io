@@ -1289,8 +1289,9 @@ where
             return Err(not_ready());
         }
         // The call that filled this store reports success after it: what its
-        // data rests on is asked now, as for any receipt.
-        let _policy = self.backing()?;
+        // data rests on is asked now, whatever was said a moment ago. No
+        // lock is held, and the wait ends as any wait for the drive does.
+        let _policy = self.backing_now()?;
         let mut meta = lock_meta(&inner.meta);
         // From here on the drop writes nothing: whatever this write leaves
         // is what the store is.

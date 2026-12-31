@@ -394,6 +394,15 @@ impl Watch {
         self.peek()
     }
 
+    /// [`Self::look`], by a look that began after this call did: one that is
+    /// out already may have had its answer before.
+    fn look_anew(self: &Arc<Self>, durable: impl Fn() -> Vec<DurableEnd>) -> Standing {
+        if self.lock().out {
+            let _older = self.look(&durable);
+        }
+        self.look(&durable)
+    }
+
     /// What is known, without a look, `standing` with it.
     fn report(&self, standing: Standing) -> HealthReport {
         let now = (self.clock)();
@@ -634,6 +643,16 @@ where
     /// writes.
     pub(crate) fn backing(&self) -> Result<Policy, Error> {
         self.backed(true)
+    }
+
+    /// [`Self::backing`], the drive asked now and its answer waited for,
+    /// however new the last one is: for a call after which the source of
+    /// what it wrote may be deleted.
+    pub(crate) fn backing_now(&self) -> Result<Policy, Error> {
+        if let Some(health) = &self.inner.health {
+            let _known = health.watch.look_anew(|| self.durable_ends());
+        }
+        self.backing()
     }
 
     /// [`Self::backing`] for a call that does not block: waits for no look.
@@ -964,6 +983,24 @@ mod tests {
         d.says(Tri::No);
         assert_eq!(d.look(), Standing::Good);
         assert_eq!((d.good_ago(), d.unread()), (0, None));
+    }
+
+    /// A look asked for anew is not one that was out already: that one may
+    /// have had its answer before.
+    #[test]
+    fn test_a_look_anew_begins_after_the_call() {
+        let d = drive();
+        d.after(DUE_NS);
+        assert_eq!(d.now(), Standing::Good);
+        d.asked.recv().unwrap();
+        let watch = Arc::clone(&d.watch);
+        let anew = std::thread::spawn(move || watch.look_anew(Vec::new));
+        // Time for the call to find the look that is out.
+        std::thread::sleep(Duration::from_millis(100));
+        // Its answer is from before the failure; the next one's is not.
+        d.says(Tri::No);
+        d.says(Tri::Yes);
+        assert_eq!(anew.join().unwrap(), Standing::Failed(Tri::No));
     }
 
     /// A caller that may not block waits for no look, the first included.

@@ -709,10 +709,15 @@ mod tests {
         let e = q.submit(write, 1).unwrap_err();
         assert_eq!(e.raw, Some(sys::win32(ERROR_FILE_NOT_FOUND)));
         q.refuses = Some(ERROR_SHARING_VIOLATION);
-        let (file, offset) = (&file, 0);
-        let buf = pool.take(4096).unwrap();
-        let e = q.submit(IoOp::Read { file, offset, buf }, 1).unwrap_err();
+        let read = IoOp::Read {
+            file: &file,
+            offset: 0,
+            buf: pool.take(4096).unwrap(),
+        };
+        let e = q.submit(read, 1).unwrap_err();
         assert_eq!(e.raw, Some(sys::win32(ERROR_SHARING_VIOLATION)));
+        // exFAT keeps a removed file's name until its last handle closes.
+        drop((q, known, file));
         std::fs::remove_dir_all(&base).unwrap();
     }
 

@@ -1,24 +1,24 @@
 name: Try
 
-# This branch only: the 5.15 guest with a fresh disk each round, with the
-# tests (1 to 6) and with a plain load (7 to 12), until something stands
-# still, and what it waits for.
+# This branch only: the 5.15 guest with a plain load and a fresh disk each
+# round, its disk attached in three other ways: which of them stands still?
 on:
   push:
-    branches: [try-rust-1101]
+    branches: [try-guest]
 
 env:
   CARGO_TERM_COLOR: never
 
 jobs:
   hang:
-    name: ${{ matrix.n <= 6 && 'Tests' || 'Plain' }} (${{ matrix.n }})
+    name: ${{ matrix.how }} (${{ matrix.n }})
     runs-on: ubuntu-latest
     timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        how: [scsi, nvme, blk-no-ioeventfd]
+        n: [1, 2]
     env:
       RUSTFLAGS: -D warnings
       CARGO_INCREMENTAL: 0
@@ -34,29 +34,38 @@ jobs:
         run: |
           bash dev/tools/apt-install.sh --update qemu-system-x86 virtiofsd udev busybox-static gdb fio
           pipx install virtme-ng
-      - name: Build the tests on the host
-        run: cargo test --features engine --test native --no-run
       - name: Rounds
         shell: bash
         run: |
           # The runner starts this with -e: a stopped watch's 143 would end it.
           set +e -uo pipefail
           lscpu | grep 'Model name'
-          load=tests; [ ${{ matrix.n }} -le 6 ] || load=plain
+          load=plain
+          vng --version; vng --help | grep -iA2 'disk\|qemu-opts'
+          case ${{ matrix.how }} in
+            scsi) dev="-device virtio-scsi-pci,id=sio -device scsi-hd,bus=sio.0,drive=sio0" ;;
+            nvme) dev="-device nvme,serial=sio,drive=sio0" ;;
+            *) dev="-device virtio-blk-pci,ioeventfd=off,drive=sio0" ;;
+          esac
           rounds=0 stalls=0 end=$((SECONDS + 4500))
           while [ $SECONDS -lt $end ] && [ $stalls -lt 3 ]; do
             rounds=$((rounds + 1))
             rm -f "$RUNNER_TEMP/disk.img" "$RUNNER_TEMP/host.log"; truncate -s 4G "$RUNNER_TEMP/disk.img"
             bash probe/watch.sh 600 "$RUNNER_TEMP/host.log" & watch=$!
-            vng -r v5.15.150 --user root --memory 4G --cpus 2 -D "$RUNNER_TEMP/disk.img" \
+            vng -r v5.15.150 --user root --memory 4G --cpus 2 \
+              --qemu-opts="-drive if=none,id=sio0,format=raw,file=$RUNNER_TEMP/disk.img $dev" \
               --overlay-rwdir "$PWD" --overlay-rwdir "$HOME/.cargo" --overlay-rwdir "$HOME/.rustup" \
               -- bash "$PWD/probe/round.sh" "$PWD" "$HOME" 4294967296 $load \
               > "$RUNNER_TEMP/vm.log" 2>&1
             code=$?
             if grep -q "RESULT round done" "$RUNNER_TEMP/vm.log" && [ ! -e "$RUNNER_TEMP/host.log" ]; then
               kill $watch 2>/dev/null; wait $watch 2>/dev/null
+              [ $rounds != 1 ] || grep -E '^disk|qemu' "$RUNNER_TEMP/vm.log"
               [ $((rounds % 20)) != 0 ] || echo "$(date -u +%T) $rounds rounds, $stalls stalls"
               continue
+            fi
+            if ! grep -q '^disk [a-z]' "$RUNNER_TEMP/vm.log"; then
+              echo "RESULT no guest disk"; tail -40 "$RUNNER_TEMP/vm.log"; exit 1
             fi
             stalls=$((stalls + 1))
             echo "STALL in round $rounds, vng ended with $code"
@@ -65,5 +74,5 @@ jobs:
             wait $watch 2>/dev/null
             echo "STALL END"
           done
-          echo "RESULT $load: $rounds rounds, $stalls stalls"
+          echo "RESULT ${{ matrix.how }}: $rounds rounds, $stalls stalls"
           [ $stalls = 0 ]

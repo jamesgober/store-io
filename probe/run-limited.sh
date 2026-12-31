@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs a command that must end within <seconds>. If it does not, prints what
 # every one of its threads waits for (kernel and user stack), the disk's
-# requests in flight and whether the disk still answers, ends it and fails
-# with 124: a hang explains itself instead of running into the job's limit.
+# requests in flight, whether it completes any and still answers, ends it
+# and fails with 124: a hang explains itself instead of running into the
+# job's limit.
 # Needs root for the kernel stacks; user stacks need gdb.
 #
 # Usage: run-limited.sh <seconds> <block device name> <directory on it> <command...>
@@ -40,17 +41,33 @@ stacks() {
   done
 }
 
+# The disk's requests in flight and completed, kept for disk-still.sh (in
+# memory: not on the disk that may stand still).
+pictures=$(mktemp -d /dev/shm/disk.XXXXXX || mktemp -d /run/disk.XXXXXX)
+picture() {
+  mkdir -p "$pictures/$1"
+  cp "/sys/block/$disk/inflight" "/sys/block/$disk/stat" "$pictures/$1/"
+}
+
 echo "HANG: not done after $limit s: $*"
 stacks
+picture before
 sleep 10
+picture after
 stacks
+bash "$(dirname "$0")/disk-still.sh" "$pictures/before" "$pictures/after"
 echo "--- does the disk answer?"
-timeout 20 dd if="/dev/$disk" of=/dev/null bs=4096 count=1 iflag=direct 2>&1 \
-  || echo "NO: a direct read of $disk"
-if timeout 20 sh -c "echo x > '$dir/alive' && sync '$dir/alive'"; then
+# Asked by a process nobody waits for: one held in the kernel cannot be
+# killed, and whoever waited for it would hang as well.
+(echo x > "$dir/alive" && sync "$dir/alive" && : > "$pictures/answered") &
+for _ in $(seq 100); do
+  [ -e "$pictures/answered" ] && break
+  sleep 0.2
+done
+if [ -e "$pictures/answered" ]; then
   echo "yes: a new file was written and synced"
 else
-  echo "NO: a new file cannot be written and synced"
+  echo "NO: a new file was not written and synced in 20 s"
 fi
 if command -v gdb > /dev/null; then
   for p in $(ps -o pid= -s "$sid"); do
@@ -63,4 +80,5 @@ echo "--- kernel log"
 dmesg | tail -100
 echo "HANG END"
 kill -9 -- "-$sid" 2>/dev/null
+rm -rf "$pictures"
 exit 124

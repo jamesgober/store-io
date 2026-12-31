@@ -9,10 +9,16 @@ repo=$1 home=$2 bytes=$3 load=$4
 export RUSTUP_HOME="$home/.rustup" CARGO_HOME="$home/.cargo"
 export PATH="$CARGO_HOME/bin:$PATH" RUSTFLAGS="-D warnings" CARGO_INCREMENTAL=0
 disk=
-for b in /sys/block/*; do
-  case "$(basename "$b")" in loop*|ram*|zram*) continue ;; esac
-  [ "$(( $(cat "$b/size") * 512 ))" = "$bytes" ] && disk=$(basename "$b")
+modprobe nvme 2>&1; modprobe virtio_scsi 2>&1; modprobe sd_mod 2>&1
+for _ in $(seq 25); do
+  for b in /sys/block/*; do
+    case "$(basename "$b")" in loop*|ram*|zram*) continue ;; esac
+    [ "$(( $(cat "$b/size") * 512 ))" = "$bytes" ] && disk=$(basename "$b")
+  done
+  [ -z "$disk" ] || break
+  sleep 0.2
 done
+echo "disk $disk"
 [ -n "$disk" ] || { echo "RESULT no disk"; exit 1; }
 cd "$repo"
 dir=/tmp/sio

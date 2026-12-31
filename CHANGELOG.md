@@ -30,6 +30,15 @@
   cannot tell the drive apart from the next one in its place: Linux before
   5.15, and a disk on Windows that reports no serial number.
 
+### Deprecated
+
+These go in 1.0.
+
+- `StoreReport::adjusted` and `AdjustedOption`. Until 1.0 the printed report
+  names each option used otherwise than given. From 1.0 on `create` and `open`
+  refuse such a value and the error names the option. The JSON report has
+  no such key, for its keys stay.
+
 ## [0.9.4] - 2026-12-31
 
 ### Added

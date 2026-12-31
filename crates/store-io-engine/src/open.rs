@@ -199,6 +199,7 @@ where
                         },
                     )?
                 };
+                #[allow(deprecated)] // `adjusted`, until 1.0
                 let report = StoreReport {
                     adjusted: crate::report::adjusted(&opts, false),
                     // Before `evidence` moves in.
@@ -349,6 +350,7 @@ where
         // above): no owner generation is taken, nothing is written.
         debug_assert!(read_only, "a writable format-1 open was refused");
         let owner_generation = 0;
+        #[allow(deprecated)] // `adjusted`, until 1.0
         let report = StoreReport {
             adjusted: crate::report::adjusted(&opts, false),
             // Before `evidence` moves in.

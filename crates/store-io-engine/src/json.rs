@@ -9,8 +9,8 @@ use store_io_core::json::{Json, Private, learned, text};
 use store_io_platform::{IoInterface, IoPath};
 
 use crate::report::{
-    AdjustedOption, EntryAt, ExtraExtent, ReadOnlyReason, ShadowCause, ShadowLoss, ShadowRollback,
-    StalePage, Unavailable, UnavailableRegion,
+    EntryAt, ExtraExtent, ReadOnlyReason, ShadowCause, ShadowLoss, ShadowRollback, StalePage,
+    Unavailable, UnavailableRegion,
 };
 use crate::v2::{DamagedSlot, Healed, MetadataReport, SlotDamage};
 use crate::{NodePlacement, NumaPolicy, NumaReport, StoreReport};
@@ -41,6 +41,7 @@ impl StoreReport {
 
     fn json(&self, names: bool) -> String {
         let mut private = Private::new(names);
+        #[allow(deprecated)] // `adjusted`, until 1.0
         let Self {
             evidence,
             decision,
@@ -56,7 +57,8 @@ impl StoreReport {
             flushes_in_flight,
             shared_bytes,
             numa,
-            adjusted,
+            // Not in the text: a key stays for good, this goes in 1.0.
+            adjusted: _,
         } = self;
         let mut parts = learned(evidence, decision, &mut private);
         parts.push((
@@ -79,7 +81,6 @@ impl StoreReport {
                 ("shared_bytes", Json::opt(*shared_bytes, Json::Num)),
                 ("io", path(io)),
                 ("numa", placed(numa)),
-                ("adjusted", Json::list(adjusted, option)),
                 (
                     "unavailable",
                     Json::list(unavailable, |u| gone(u, &mut private)),
@@ -150,22 +151,6 @@ fn placement(p: NodePlacement) -> Json {
         ("state", Json::str(state)),
         ("node", Json::opt(node, Json::num)),
         ("code", Json::opt(code, Json::Code)),
-    ])
-}
-
-fn option(a: &AdjustedOption) -> Json {
-    let AdjustedOption {
-        option,
-        given,
-        used,
-        allowed: (least, most),
-    } = a;
-    Json::Obj(vec![
-        ("option", Json::str(*option)),
-        ("given", Json::Num(*given)),
-        ("used", Json::Num(*used)),
-        ("least", Json::Num(*least)),
-        ("most", Json::Num(*most)),
     ])
 }
 
@@ -510,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn test_paths_places_and_options() {
+    fn test_paths_and_places() {
         for (interface, word) in [
             (IoInterface::IoUring, "io-uring"),
             (IoInterface::Synchronous, "synchronous"),
@@ -539,16 +524,6 @@ mod tests {
         assert_eq!(
             line(&placement(failed)),
             r#"{"state":"failed","node":2,"code":-22}"#
-        );
-        let a = AdjustedOption {
-            option: "max_io",
-            given: 1,
-            used: 2,
-            allowed: (2, 4),
-        };
-        assert_eq!(
-            line(&option(&a)),
-            r#"{"option":"max_io","given":1,"used":2,"least":2,"most":4}"#
         );
     }
 }

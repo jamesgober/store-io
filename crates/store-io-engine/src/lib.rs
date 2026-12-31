@@ -136,9 +136,9 @@ pub use options::{RegionOptions, ShadowOptions};
 pub use qos::{CommitHold, QosReport};
 pub use receipt::{BatchOffset, DurableReceipt, RegionPos, WriteTicket};
 pub use region::{AppendRegion, PageRegion, Slot};
-pub use report::{
-    AdjustedOption, EntryAt, ExtraExtent, ReadOnlyReason, RegionEntry, StalePage, VerifiedUpTo,
-};
+#[allow(deprecated)] // `adjusted`, until 1.0
+pub use report::AdjustedOption;
+pub use report::{EntryAt, ExtraExtent, ReadOnlyReason, RegionEntry, StalePage, VerifiedUpTo};
 pub use scan::{ScanItem, ScanOptions, ScanSummary};
 pub use shadow_region::{ShadowRegion, ShadowSnapshot};
 pub use shadow_txn::{ShadowCommit, ShadowTransaction};

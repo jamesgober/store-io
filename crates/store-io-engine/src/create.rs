@@ -329,6 +329,7 @@ where
                     pace.as_ref(),
                 )?
             };
+            #[allow(deprecated)] // `adjusted`, until 1.0
             let report = StoreReport {
                 adjusted: crate::report::adjusted(opts, true),
                 // Before `evidence` moves in.
@@ -394,6 +395,7 @@ where
         // The in-memory state is what was written, not a read-back (D-069).
         let volume_pair = empty.after(volume_slot);
         let table_pair = empty.after(table_slot);
+        #[allow(deprecated)] // `adjusted`, until 1.0
         let report = StoreReport {
             adjusted: crate::report::adjusted(opts, true),
             // Before `evidence` moves in.

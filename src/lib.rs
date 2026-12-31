@@ -134,19 +134,21 @@ pub mod evidence {
     };
     pub use store_io_core::identity::{DeviceId, DeviceIdentity, DeviceNode};
 }
+#[allow(deprecated)] // until 1.0
+pub use store_io_engine::AdjustedOption;
+/// Directory mode's options and a failed batch's report ([`Directory`]).
+pub use store_io_engine::{BatchError, DirectoryOptions, DirectoryReceipt};
 pub use store_io_engine::{
-    AdjustedOption, BatchOffset, CONTAINER, COPY_LOCK, COPY_UNPROVED, COPYING, CheckLimit,
-    CommitHold, CopyAttribute, CopyCheck, CopyDoubt, CopyLosses, CopyOptions, CopyProblem,
-    CopyReport, CopySide, DamagedSlot, DomainStats, DurableReceipt, Each, EachIntoIter, EachIter,
-    EntryAt, ExtraExtent, Healed, MAX_SET_STORES, MetadataReport, Outstanding, Packed, QosReport,
+    BatchOffset, CONTAINER, COPY_LOCK, COPY_UNPROVED, COPYING, CheckLimit, CommitHold,
+    CopyAttribute, CopyCheck, CopyDoubt, CopyLosses, CopyOptions, CopyProblem, CopyReport,
+    CopySide, DamagedSlot, DomainStats, DurableReceipt, Each, EachIntoIter, EachIter, EntryAt,
+    ExtraExtent, Healed, MAX_SET_STORES, MetadataReport, Outstanding, Packed, QosReport,
     ReadOnlyReason, RegionEntry, RegionKind, RegionOptions, RegionPos, Repair, SWAP_LOCK, SWAPPING,
     ScanItem, ScanOptions, ScanSummary, SetStats, ShadowCause, ShadowCommit, ShadowLoss,
     ShadowOptions, ShadowRollback, ShareBlocks, SlotDamage, SpaceReport, StalePage, StoreOptions,
     StoreReport, SwapOptions, SwapReport, TagSpace, Unavailable, UnavailableRegion, UnshareReport,
     VerifiedUpTo, VerifyOptions, WriteTicket,
 };
-/// Directory mode's options and a failed batch's report ([`Directory`]).
-pub use store_io_engine::{BatchError, DirectoryOptions, DirectoryReceipt};
 /// A read stream's items and options ([`ReadStream`]).
 pub use store_io_engine::{Chunk, StreamOptions};
 /// The health of the drive under a store or directory ([`Store::health`],

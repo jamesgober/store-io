@@ -688,7 +688,7 @@ A method added to one of them later has a default, so your implementation keeps 
 | `read_only` | Opened read-only. |
 | `io: IoPath` | The kernel interface and why, as of the open. Now: `store.io_path()`. |
 | `flushes_in_flight` | Flushes run at once, as far as the store and platform allow. |
-| `adjusted: Vec<AdjustedOption>` | The `StoreOptions` given with a value outside their range: `option` (the field's name), `given`, `used` and `allowed` (smallest and largest). Empty when every value was used as given. From 1.0 on `create` and `open` refuse such a value. |
+| `adjusted: Vec<AdjustedOption>` | Deprecated: the printed report names these options, 1.0 refuses them, and this goes then. The `StoreOptions` given with a value outside their range: `option` (the field's name), `given`, `used` and `allowed` (smallest and largest). Empty when every value was used as given. From 1.0 on `create` and `open` refuse such a value. |
 | `unavailable: Vec<UnavailableRegion>` | Regions the open could not use. Now: `store.unavailable_regions()`. `Unavailable::corruption_kind` is what a lookup of one reports. |
 | `shared()`, `shared_bytes` | Shared blocks ([section 19](#19-copies-that-share-blocks)). `SharedExtents::may_share` is true for `Yes`, `Unknown` and `Undetectable`. |
 | `numa: NumaReport` | Where the pool and the flush thread were placed. |
@@ -729,6 +729,7 @@ A method added to one of them later has a default, so your implementation keeps 
 `report.to_json()` is the report as JSON text, for a program to store and read; `probe(..)`'s `Probe::to_json()` is the part a probe knows, and `store-io probe --json <dir>` and `store-io info --json <store>` print them. Any JSON reader reads it; store-io has none.
 
 - The first key, `report`, is the form's number: 1. While it is 1, keys and words are only ever added. Skip what you do not know.
+- `StoreOptions` used otherwise than given are not in it: the printed report names them, and 1.0 refuses them.
 - What is not known is `null`: never left out, never a guess. A fact that was looked for and is not so is `false`.
 - What names a drive, a folder or a region is `null` too, and its key is listed under `withheld`, for such a text is easily passed on. `to_json_with_names()` and `--names` tell it. The store's own id, the drive's model and its firmware are always told.
 - Sizes are bytes. A number above 2^53 is possible in principle: read numbers as 64-bit integers. A certificate's number and a file system's device number are text (`"0x..."`).
@@ -739,7 +740,7 @@ A method added to one of them later has a default, so your implementation keeps 
 | `class.class` | `power-safe`, `flush-required`, `unverified`, `unsafe`. |
 | `class.durable_open` | `allowed`, `overridden`, `refused-unsafe`, `refused-unverified`. |
 | `class.label`, `certificate`, `overridden` | `evidence`, `certified`, `attested`, `overridden`; the certificate's number with the second and third; the reasons overridden with the last. |
-| `class.reasons` | Any of `fs-unsafe`, `fs-unqualified`, `data-journal`, `no-barrier`, `sync-disabled`, `inode-flags`, `weak-error-mode`, `flush-suppressed`, `flush-unsupported`, `user-power-protection`, `parity-write-hole`, `write-behind`, `cache-layer`, `allocating-layer`, `hypervisor`, `filter-driver`, `untrusted-bus`, `backup-failed`, `cache-state-unknown`, `full-flush-unsupported`, `known-bug` (never written), `device-not-internal`, `remote-target`, `storage-pool`, `mount-unread`, `certificate-differs`, `synced-folder`. |
+| `class.reasons` | Any of `fs-unsafe`, `fs-unqualified`, `data-journal`, `no-barrier`, `sync-disabled`, `inode-flags`, `weak-error-mode`, `flush-suppressed`, `flush-unsupported`, `user-power-protection`, `parity-write-hole`, `write-behind`, `cache-layer`, `allocating-layer`, `hypervisor`, `filter-driver`, `untrusted-bus`, `backup-failed`, `cache-state-unknown`, `full-flush-unsupported`, `device-not-internal`, `remote-target`, `storage-pool`, `mount-unread`, `certificate-differs`, `synced-folder`. |
 | `class.missing` | Any of `identify`, `smart`, `cache-presence`, `cache-enabled`, `os-cache-mode`, `atomic-fields`, `dio-alignment`, `stack`, `mount-options`, `inode-flags`, `page-cache`. |
 | `class.power_safe_candidate` | `true` or `false`. |
 | `system.platform`, `kernel` | `linux`, `windows`, `macos`, `sim`; the kernel's version as text. |
@@ -762,7 +763,6 @@ A store's report goes on with `store`:
 | `owner_generation` | This open's generation; `null` when read-only. |
 | `io` | `interface` (`io-uring`, `synchronous`, `iocp`, `simulator`, `other`), `reason` (a sentence for people: its words may change), `fallbacks`. |
 | `numa` | `policy` (`off`, `device-node`), `node`, and `arena` and `flush_thread`, each with `state` (`not-asked`, `no-node`, `no-thread`, `unsupported`, `placed`, `failed`), `node` and the system's `code`. |
-| `adjusted` | Each with `option`, `given`, `used`, `least` and `most`. |
 | `unavailable` | Each with `id`, `name`, `kind` (`append`, `page`, `slot`, `shadow`), `reason` (`container-short`, `header-unreadable`, `header-invalid`, `header-mismatch`, `header-released`, `entry-invalid`, `extents-invalid`, `overlaps`, `name-taken`), and `needed` and `actual` of a container too short. |
 | `metadata` | `null` of a format-1 store, else `MetadataReport` under its own names: `clean_close`, `frozen`, `volume_stale`, `stale_pages`, `lost_pages`, `superseded`, `shares_reserved`, `lost_header_writes`, `truncated`; `invalid_entries` (`page`, `seq`); `extra_extents` (`region`, `offset`, `len`); `stale_page_agreement` (`page`, `headers_agree`). |
 | `metadata.healed`, `read_only_reason` | An object with the `page` healed, `null` for the volume record; `damaged-metadata`, `newer-feature`, `small-blocks`. |

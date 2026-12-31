@@ -773,8 +773,9 @@ impl HealthLook {
     }
 
     /// One look at several drives under the same file, `each` one's own: every
-    /// drive is asked, and one that could not be read hides no other's failed
-    /// backup.
+    /// drive is asked, up to one whose backup has failed and that reports no
+    /// cache, which no other answer changes. One that could not be read
+    /// hides no other's failed backup.
     ///
     /// # Errors
     ///
@@ -784,6 +785,9 @@ impl HealthLook {
         let (mut all, mut unread): (Option<Self>, _) = (None, None);
         for one in each {
             match one {
+                Ok(one) if (one.backup_failed, one.cache_present) == (Tri::Yes, Tri::No) => {
+                    return Ok(one);
+                }
                 Ok(one) => all = Some(all.map_or(one, |a| a.join(one))),
                 Err(e) => unread = unread.or(Some(e)),
             }
@@ -1417,7 +1421,8 @@ mod tests {
 
     /// Every drive is asked, also after one that could not be read, and that
     /// one hides no failed backup, before it or behind it; without one, its
-    /// error is told, the first of several.
+    /// error is told, the first of several. After an answer that nothing
+    /// changes nobody else is asked: the next may never answer.
     #[test]
     fn test_a_drive_that_cannot_be_read_hides_no_failed_backup() {
         use store_io_core::evidence::Tri::{No, Unknown, Yes};
@@ -1430,8 +1435,12 @@ mod tests {
         let says = |b, c| Ok(HealthLook::new(b, c));
         let good = says(No, Unknown);
         let failed = says(Yes, No);
+        let cached = says(Yes, Yes);
         let cases = [
             (vec![failed, error(5)], failed),
+            (vec![cached, error(5)], cached),
+            (vec![cached, error(5), failed], failed),
+            (vec![cached, good], cached),
             (vec![error(5), failed], failed),
             (vec![good, error(5), good, error(6), failed], failed),
             (vec![failed, error(5), says(Yes, Yes)], failed),
@@ -1447,7 +1456,8 @@ mod tests {
                 *one
             }));
             assert_eq!(got, want, "{each:?}");
-            assert_eq!(asked, each.len(), "{each:?}");
+            let last = each.iter().position(|one| *one == failed);
+            assert_eq!(asked, last.map_or(each.len(), |at| at + 1), "{each:?}");
         }
     }
 

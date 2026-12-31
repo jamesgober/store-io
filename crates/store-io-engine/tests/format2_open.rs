@@ -15,7 +15,7 @@ mod format2_util;
 
 use std::path::{Path, PathBuf};
 
-use format2_util::craft::{Region, region, slot, write_regions};
+use format2_util::craft::{Region, lose_page, region, slot, write_regions};
 use format2_util::*;
 use store_io_core::error::Error;
 use store_io_engine::{CONTAINER, Store, Unavailable};
@@ -393,4 +393,20 @@ fn test_more_regions_than_a_batch_on_a_shallow_queue_or_pool() {
             "depth {depth}, buffers {buffers}: {reads} reads"
         );
     }
+}
+
+/// The lists of damaged pages and slots are whole, however long: they say
+/// which regions are unknown (`docs/FORMAT.md` section 16).
+#[test]
+fn test_the_lists_of_damaged_pages_are_never_cut() {
+    let p = SimPlatform::new(SimConfig::volatile(951));
+    drop(Store::create(p.clone(), Path::new(DIR), opts_large()).unwrap());
+    for page in 0..300 {
+        lose_page(&p, page);
+    }
+    let s = Store::open_readonly(p, Path::new(DIR), opts_large()).unwrap();
+    let m = &s.report().metadata;
+    assert_eq!(m.lost_pages, (0..300).collect::<Vec<u32>>());
+    assert_eq!(m.damaged_slots.len(), 600);
+    assert!(!m.truncated);
 }

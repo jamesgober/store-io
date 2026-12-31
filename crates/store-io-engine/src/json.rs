@@ -21,12 +21,17 @@ impl StoreReport {
     ///
     /// The first key, `report`, is the form's number, 1. While it is 1, keys
     /// and names are only ever added: skip what you do not know. A value
-    /// that is not known is `null`.
+    /// that is not known, or that this store has none of, is `null`.
     ///
-    /// What names a drive, a folder or a region (a serial number, a volume's
-    /// number, a device path, a sync program, a region's name) is `null`
-    /// too, and its key is listed under `withheld`: such a text is easily
-    /// passed on. [`Self::to_json_with_names`] tells it.
+    /// What names a drive, a folder or a region (a serial number, the file
+    /// system's device number, a device path, a sync program, a region's
+    /// name) is `null` too, and its key is listed under `withheld`: such a
+    /// text is easily passed on. [`Self::to_json_with_names`] tells it.
+    ///
+    /// The store's own random id is always told: two reports of one store
+    /// can be told to be of one. So are the drive's model and firmware, as
+    /// the drive gives them, unless one holds a serial number store-io has
+    /// read.
     #[must_use]
     pub fn to_json(&self) -> String {
         self.json(false)
@@ -333,6 +338,7 @@ fn rollback(r: &ShadowRollback, private: &mut Private) -> Json {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use store_io_core::evidence::{Evidence, PlatformKind};
 
     /// The value on one line, without its spaces.
     fn line(v: &Json) -> String {
@@ -491,6 +497,23 @@ mod tests {
         assert_eq!(
             [RegionKind::Slot, RegionKind::Shadow].map(RegionKind::word),
             ["slot", "shadow"]
+        );
+    }
+
+    /// The pool's place and the flush thread's are not taken for each other.
+    #[test]
+    fn test_each_place_has_its_own_key() {
+        let mut ev = Evidence::unknown(PlatformKind::Linux);
+        ev.device.numa_node = Some(3);
+        let pool = store_io_buf::NodeBinding::Placed(3);
+        let numa = NumaReport::new(NumaPolicy::DeviceNode, &ev, pool);
+        assert_eq!(
+            line(&placed(&numa)),
+            concat!(
+                r#"{"policy":"device-node","node":3,"#,
+                r#""arena":{"state":"placed","node":3,"code":null},"#,
+                r#""flush_thread":{"state":"no-thread","node":null,"code":null}}"#
+            )
         );
     }
 

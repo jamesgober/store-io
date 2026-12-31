@@ -11,13 +11,17 @@
 
 ## [Unreleased]
 
+## [0.9.5] - 2027-01-01
+
 ### Added
 
 - `StoreReport::to_json` and `Probe::to_json`: the report as JSON text, for a
   program to store and read, and `store-io probe --json` and
   `store-io info --json`. Its keys and words are listed in the API reference
   and are only ever added to. Serial numbers, paths and region names are left
-  out unless asked for (`to_json_with_names`, `--names`).
+  out unless asked for (`to_json_with_names`, `--names`), and so is a model or
+  firmware text that holds a serial number store-io has read. The store's
+  random id is always in it.
 - `HealthReader::drive`, for implementers of `Platform`: which drive a reader
   asks. `None` by default: nothing changes for a backend without it.
 
@@ -28,7 +32,14 @@
   and again gathered one for each open. Stores on one drive now have one look
   at it between them, and what it finds counts for each. Not where the system
   cannot tell the drive apart from the next one in its place: Linux before
-  5.15, and a disk on Windows that reports no serial number.
+  5.15, and a disk on Windows that reports no serial number. There the
+  threads still gather. A drive's silence is shared as well: a store that
+  needs a fresh answer waits for a look that is already out, and so for a
+  request that was lost, until the system gives it up.
+
+- `docs/FORMAT.md`: which lists of an open's report are cut at 256 items and
+  which never are, the order of the checks before a writable open reads, and
+  what a clean close is for a slot region's possibly lost header write.
 
 ### Deprecated
 
@@ -4185,7 +4196,9 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.5...HEAD
+[0.9.5]: https://github.com/jamesgober/store-io/compare/v0.9.4...v0.9.5
+[0.9.4]: https://github.com/jamesgober/store-io/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/jamesgober/store-io/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/jamesgober/store-io/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/jamesgober/store-io/compare/v0.9.0...v0.9.1

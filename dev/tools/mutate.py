@@ -3525,6 +3525,16 @@ M = [
  ('crates/store-io-engine/src/json.rs', '            private.of("store.metadata.shadow_rollbacks.name", Json::str(name)),', '            Private::new(private.of("name", Json::Null) == Json::Null).of("", Json::str(name)),', ["-p", "store-io-engine", "--lib", "json::"]),
  ('src/bin/store-io.rs', 'probe(dir, Some(false))', 'probe(dir, Some(true))', ["-p", "store-io", "--features", "cli", "--test", "cli", "json"]),
  ('src/bin/store-io.rs', 'info(store, Some(false))', 'info(store, Some(true))', ["-p", "store-io", "--features", "cli", "--test", "cli", "json"]),
+ ('crates/store-io-core/src/json.rs', '("logical_block", Json::known(*logical_block)),\n        ("physical_block", Json::known(*physical_block))', '("logical_block", Json::known(*physical_block)),\n        ("physical_block", Json::known(*logical_block))', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', '("cache_present", tri(*cache_present)),\n        ("cache_enabled", tri(*cache_enabled))', '("cache_present", tri(*cache_enabled)),\n        ("cache_enabled", tri(*cache_present))', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-engine/src/json.rs', '("arena", placement(numa.arena))', '("arena", placement(numa.flush_thread()))', ["-p", "store-io-engine", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', 'says("device.model", model)', 'Json::opt(model.as_ref(), Json::str)', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', 'says("device.firmware", firmware)', 'Json::opt(firmware.as_ref(), Json::str)', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', 'devices.iter().chain(members)', 'devices.iter().chain(&members[..0])', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', 'n.len() >= 4 && text', 'n.len() >= 5 && text', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', 'n.len() >= 4 && text', 'n.len() >= 3 && text', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', 'map_or("", |(_, rest)| rest)', 'map_or("", |_| "")', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-engine/src/v2.rs', 'Standing::Lost | Standing::Refused => report.lost_pages.push(i as u32),', 'Standing::Lost | Standing::Refused if report.lost_pages.len() == 256 => {}\n            Standing::Lost | Standing::Refused => report.lost_pages.push(i as u32),', ["-p", "store-io-engine", "--test", "format2_open"]),
 ]
 
 # What the calls of 0.9 say (docs/API.md): a position not known is not 0, a

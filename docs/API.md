@@ -711,7 +711,7 @@ A method added to one of them later has a default, so your implementation keeps 
 | `stale_page_agreement` | For each stale page (`StalePage`: `page`, `headers_agree`), whether every region header on it agrees with its entry. Agreement does not prove that nothing was lost. |
 | `lost_header_writes` | Regions whose header pair shows that a newer version may have been written and cannot be read (its slot is damaged): the readable one is served. |
 | `shadow_rollbacks` | Shadow regions served from an older root ([section 15](#15-shadow-regions)); never cut. |
-| `truncated` | A list above was cut at 256 items. |
+| `truncated` | One of `invalid_entries`, `extra_extents`, `superseded`, `shares_reserved`, `stale_page_agreement`, `lost_header_writes` was cut at 256 items. The other lists are whole. |
 
 `Evidence` is what a class rests on. Every fact that could not be read says so (`Tri::Unknown`, `None`, 0), and an unknown never raises the class: without the mount options or the file flags the store is `Unverified`, any other gap leaves a rule unproved ([Durability](./DURABILITY.md), sections 4 and 5).
 
@@ -730,13 +730,13 @@ A method added to one of them later has a default, so your implementation keeps 
 
 - The first key, `report`, is the form's number: 1. While it is 1, keys and words are only ever added. Skip what you do not know.
 - `StoreOptions` used otherwise than given are not in it: the printed report names them, and 1.0 refuses them.
-- What is not known is `null`: never left out, never a guess. A fact that was looked for and is not so is `false`.
-- What names a drive, a folder or a region is `null` too, and its key is listed under `withheld`, for such a text is easily passed on. `to_json_with_names()` and `--names` tell it. The store's own id, the drive's model and its firmware are always told.
+- What is not known, or what there is none of (the certificate of a class that rests on evidence, the generation of a read-only open), is `null`: never left out, never a guess. A fact that was looked for and is not so is `false`.
+- What names a drive, a folder or a region is `null` too, and its key is listed under `withheld`, for such a text is easily passed on. `to_json_with_names()` and `--names` tell it. The store's own random id is always told, so two reports of one store can be seen to be of one. So are the drive's model and firmware, as the drive gives them, unless the text holds a name of the drive that store-io has read: a serial number in there that it could not read elsewhere is not recognised.
 - Sizes are bytes. A number above 2^53 is possible in principle: read numbers as 64-bit integers. A certificate's number and a file system's device number are text (`"0x..."`).
 
 | Key | Value |
 |---|---|
-| `report`, `kind`, `store_io`, `withheld` | 1; `store` or `probe`; the version of store-io that wrote it; the keys left out, each once: `device.disks.node`, `device.disks.names`, `device.members.node`, `device.members.names`, `filesystem.device`, `filesystem.sync_program`, `store.unavailable.name`, `store.metadata.shadow_rollbacks.name`. |
+| `report`, `kind`, `store_io`, `withheld` | 1; `store` or `probe`; the version of store-io that wrote it; the keys left out, each once: `device.model`, `device.firmware`, `device.disks.node`, `device.disks.names`, `device.members.node`, `device.members.names`, `filesystem.device`, `filesystem.sync_program`, `store.unavailable.name`, `store.metadata.shadow_rollbacks.name`. |
 | `class.class` | `power-safe`, `flush-required`, `unverified`, `unsafe`. |
 | `class.durable_open` | `allowed`, `overridden`, `refused-unsafe`, `refused-unverified`. |
 | `class.label`, `certificate`, `overridden` | `evidence`, `certified`, `attested`, `overridden`; the certificate's number with the second and third; the reasons overridden with the last. |
@@ -753,7 +753,6 @@ A method added to one of them later has a default, so your implementation keeps 
 | `filesystem.shared` | `not-asked`, `no`, `yes`, `undetectable`. |
 | `filesystem.synced`, `sync_program` | Whether a cloud program syncs the folder, and which. |
 | `stack` | The layers in order: `linear`, `crypt`, `thin`, `write-back-cache`, `mirror`, `parity-protected`, `parity-unprotected`, `write-behind`, `loop`, `dedupe`, `virtual-disk`, `filter`, `pool`. |
-| `timings` | `flush_idle_ns`, `flush_loaded_ns`, `fua_extra_ns`, `flush_blocks_writes_pct`. |
 
 A store's report goes on with `store`:
 

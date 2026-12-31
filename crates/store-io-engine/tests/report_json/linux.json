@@ -80,12 +80,6 @@
     "linear",
     "crypt"
   ],
-  "timings": {
-    "flush_idle_ns": null,
-    "flush_loaded_ns": null,
-    "fua_extra_ns": null,
-    "flush_blocks_writes_pct": null
-  },
   "store": {
     "volume": "ID",
     "format": 2,

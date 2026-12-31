@@ -146,6 +146,26 @@ fn test_a_poison_stops_every_multi_piece_write() {
     assert!(new_pages(&pages).iter().all(|&i| i < 32));
     commit(&pages).unwrap();
     assert_eq!(new_pages(&pages).len(), 100);
+
+    // The system takes nothing of the first group, with nothing in flight:
+    // one write goes alone and stays on the ring until the system takes it.
+    // A poison that comes then reaches that write's caller, whether it was
+    // the batch's only one or others wait behind it, which never go.
+    for n in [1, 2, 100] {
+        let (p, s, pages) = grouped(6);
+        let before = p.with_world(|w| w.write_submits());
+        p.with_world(|w| {
+            w.leave_of_groups(32, None);
+            let s = s.clone();
+            w.set_submit_probe(Some(std::sync::Arc::new(move || s.poison())));
+        });
+        let got = commit_of(&pages, n);
+        p.with_world(|w| w.set_submit_probe(None));
+        assert!(matches!(got, Err(Error::Poisoned { .. })), "{n}: {got:?}");
+        assert_eq!(p.with_world(|w| w.write_submits()) - before, 1, "{n}");
+        assert_eq!(new_pages(&pages), [0], "{n}");
+        assert_eq!(p.with_world(|w| w.groups().to_vec()), [0], "{n}");
+    }
 }
 
 /// A store on queues that take groups, and a page region of zeros.
@@ -163,8 +183,13 @@ fn grouped(seed: u64) -> (SimPlatform, Store<SimPlatform>, PageRegion<SimPlatfor
 
 /// Writes 100 pages in one batch.
 fn commit(pages: &PageRegion<SimPlatform>) -> Result<(), Error> {
+    commit_of(pages, 100)
+}
+
+/// Writes `n` pages in one batch.
+fn commit_of(pages: &PageRegion<SimPlatform>, n: u64) -> Result<(), Error> {
     let mut b = pages.batch();
-    for i in 0..100 {
+    for i in 0..n {
         b.write(pages.pos(i * 4096)?, &[9; 4096])?;
     }
     b.commit().map(|_| ())

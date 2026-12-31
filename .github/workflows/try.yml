@@ -1,0 +1,138 @@
+name: Try
+
+# This branch only: 0.9.5's one look at a drive, and the guests' NVMe disk.
+on:
+  push:
+    branches: [try-095]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  # Run every JS action on Node.js 24 ahead of GitHub's forced migration,
+  # silencing "Node.js 20 actions are deprecated" runner warnings.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  look:
+    name: Look (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_OPT_LEVEL: 1
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test -p store-io-engine --lib --test health --test directory --test swap
+      - name: The threaded ones alone, again and again
+        shell: bash
+        run: |
+          for _ in $(seq 60); do cargo test -q -p store-io-engine --lib "health::" > one.log 2>&1 || { cat one.log; exit 1; }; done
+      - run: cargo test -p store-io-win --lib
+        if: runner.os == 'Windows'
+      - run: cargo test -p store-io-posix --lib "probe::"
+        if: runner.os == 'Linux'
+      - run: cargo test -p store-io-sim -p store-io-platform
+  faults:
+    name: Planted faults (${{ matrix.part }})
+    needs: look
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: 1
+            os: ubuntu-latest
+            which: "2670 2673 2676 2679 2682 2685 2688 2691 2694 2697 2700 2703 2708 2711 2714 2717 2724 2727 2730 2733 2754 2763 2781 2721"
+          - part: 2
+            os: ubuntu-latest
+            which: "2671 2674 2677 2680 2683 2686 2689 2692 2695 2698 2701 2706 2709 2712 2715 2722 2725 2728 2731 2752 2755 2764 2782"
+          - part: 3
+            os: ubuntu-latest
+            which: "2672 2675 2678 2681 2684 2687 2690 2693 2696 2699 2702 2707 2710 2713 2716 2723 2726 2729 2732 2753 2756 2765 2786"
+          - part: 4
+            os: windows-latest
+            which: "2718 2719 2720 2761"
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      MUTATE_TIMEOUT: 240
+      PYTHONUNBUFFERED: 1
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: python dev/tools/mutate.py ${{ matrix.which }}
+        shell: bash
+  kernels:
+    name: Kernel ${{ matrix.kernel }} (VM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 5.15.3, the 5.15 floor, has no published build; a late 5.15 LTS
+          # point release stands for the line (neither has SUBMIT_ALL).
+          - kernel: v5.15.150
+            uring: 0
+          - kernel: v6.1
+            uring: 1
+          - kernel: v6.6
+            uring: 1
+          - kernel: v6.12
+            uring: 1
+          - kernel: v6.18
+            uring: 1
+          # The newest release when this was last looked at.
+          - kernel: v7.4
+            uring: 1
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install virtme-ng
+        run: |
+          bash dev/tools/apt-install.sh --update qemu-system-x86 virtiofsd udev busybox-static gdb
+          pipx install virtme-ng
+      - name: Build the tests on the host
+        run: |
+          cargo test --features engine --test conformance --test native --no-run
+          cargo test -p store-io-posix --lib --tests --no-run
+      - name: The rule for starting a guest again, on made-up ones
+        run: bash dev/tools/guest-test.sh
+      - name: Run them on ${{ matrix.kernel }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The guest's root is read-only: the checkout and the toolchain are
+          # writable there through overlays (nothing reaches the host). A
+          # guest whose disk stood still is started once more (guest.sh).
+          # Its disk is an NVMe one: vng's own (-D, virtio-blk) stood still
+          # in 11 of 973 rounds of a plain load on 5.15, NVMe in none of 974
+          # on the same machines.
+          bash dev/tools/guest.sh "Linux ${{ matrix.kernel }}" "$RUNNER_TEMP/disk.img" 4294967296 \
+            "$RUNNER_TEMP/vm.log" \
+            timeout -k 10 1100 vng -r ${{ matrix.kernel }} --user root --memory 4G --cpus 2 \
+            --qemu-opts="-drive if=none,id=sio0,format=raw,file=$RUNNER_TEMP/disk.img -device nvme,serial=sio,drive=sio0" \
+            --overlay-rwdir "$PWD" --overlay-rwdir "$HOME/.cargo" --overlay-rwdir "$HOME/.rustup" \
+            -- bash "$PWD/dev/tools/kernel-check.sh" "$PWD" "$HOME" ${{ matrix.uring }} 4294967296
+

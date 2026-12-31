@@ -4,6 +4,8 @@
 use store_io_core::evidence::Tri;
 use store_io_platform::{HealthLook, HealthReader, RawResult};
 
+use windows_sys::Win32::System::Ioctl::StorageDeviceProperty;
+
 use super::storage::{self, NvmeQuery};
 use super::{nvme, nvme_query};
 use crate::file::WinFile;
@@ -11,13 +13,31 @@ use crate::sys::{self, Handle};
 
 /// A drive under a file, opened with no access rights, which is enough for
 /// the queries below.
-struct Drive(Handle);
+struct Drive {
+    handle: Handle,
+    id: Option<u128>,
+}
+
+/// Disk `number` with the descriptor `desc`; `None` without a serial: the
+/// system gives the number of a disk that is gone to the next one, and only
+/// the serial tells the two apart.
+fn id_of(number: u32, desc: &storage::DeviceDesc) -> Option<u128> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let _serial = desc.serial.as_ref()?;
+    let mut h = DefaultHasher::new();
+    desc.hash(&mut h);
+    Some((u128::from(number) << 64) | u128::from(h.finish()))
+}
 
 /// Asks the drive for its NVMe health log and whether it reports a volatile
 /// write cache.
 impl HealthReader for Drive {
     fn look(&mut self) -> RawResult<HealthLook> {
-        look_at(&self.0)
+        look_at(&self.handle)
+    }
+
+    fn drive(&self) -> Option<u128> {
+        self.id
     }
 }
 
@@ -66,8 +86,11 @@ pub(crate) fn readers(file: &WinFile) -> RawResult<Vec<Box<dyn HealthReader>>> {
     };
     let mut readers: Vec<Box<dyn HealthReader>> = Vec::with_capacity(disks.len());
     for n in disks {
-        let drive = sys::open_device(&storage::physical_drive_name(n), 0)?;
-        readers.push(Box::new(Drive(drive)));
+        let handle = sys::open_device(&storage::physical_drive_name(n), 0)?;
+        let desc = super::query(&handle, StorageDeviceProperty, 1024)
+            .and_then(|b| storage::parse_device_descriptor(&b));
+        let id = desc.and_then(|d| id_of(n, &d));
+        readers.push(Box::new(Drive { handle, id }));
     }
     Ok(readers)
 }
@@ -89,6 +112,22 @@ mod tests {
         assert_eq!(backup_failed_in(None), Tri::Unknown);
     }
 
+    /// A disk put in another's place under the same number is another one.
+    #[test]
+    fn test_a_drive_is_named_by_its_number_and_serial() {
+        let desc = |serial: Option<&str>| storage::DeviceDesc {
+            product: Some("P".to_owned()),
+            serial: serial.map(str::to_owned),
+            ..storage::DeviceDesc::default()
+        };
+        let a = id_of(0, &desc(Some("A")));
+        assert!(a.is_some());
+        assert_eq!(a, id_of(0, &desc(Some("A"))));
+        assert_ne!(a, id_of(1, &desc(Some("A"))));
+        assert_ne!(a, id_of(0, &desc(Some("B"))));
+        assert_eq!(id_of(0, &desc(None)), None);
+    }
+
     /// On this machine's own disk: a look says what the probe said, as often
     /// as it is asked.
     #[test]
@@ -104,6 +143,8 @@ mod tests {
         let probed = p.probe(&dir, &file).unwrap().device.backup_failed;
         let mut readers = p.health_readers(&dir, &file).unwrap();
         assert_eq!(readers.len(), 1);
+        let again = p.health_readers(&dir, &file).unwrap();
+        assert_eq!(readers[0].drive(), again[0].drive());
         for _ in 0..3 {
             let look = readers[0].look();
             if probed == Tri::Unknown {
@@ -114,7 +155,7 @@ mod tests {
         }
         let clock = p.sleep_clock().unwrap();
         assert!(clock() >= 1_000_000);
-        drop((readers, file, dir));
+        drop((readers, again, file, dir));
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

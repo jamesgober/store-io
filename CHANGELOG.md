@@ -11,6 +11,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- `HealthReader::drive`, for implementers of `Platform`: which drive a reader
+  asks. `None` by default: nothing changes for a backend without it.
+
+### Fixed
+
+- A drive that never answers when it is asked for its health keeps one thread
+  in the whole process. A program that opened and closed a store on it again
+  and again gathered one for each open. Stores on one drive now have one look
+  at it between them, and what it finds counts for each. Not where the system
+  cannot tell the drive apart from the next one in its place: Linux before
+  5.15, and a disk on Windows that reports no serial number.
+
 ## [0.9.4] - 2026-12-31
 
 ### Added

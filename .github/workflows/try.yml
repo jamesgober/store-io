@@ -1,7 +1,10 @@
 name: Try
 
 # This branch only: the 5.15 guest with a plain load and a fresh disk each
-# round, its disk attached in three other ways: which of them stands still?
+# round, its disk attached as the CI does it and as NVMe, in turn on the same
+# machine: does only the first stand still? Set before any result: NVMe is
+# better shown when the first stands still at least 5 times over all machines
+# and NVMe never does (equal rates give that at most 1 time in 32).
 on:
   push:
     branches: [try-guest]
@@ -11,14 +14,13 @@ env:
 
 jobs:
   hang:
-    name: ${{ matrix.how }} (${{ matrix.n }})
+    name: In turn (${{ matrix.n }})
     runs-on: ubuntu-latest
     timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
-        how: [scsi, nvme, blk-no-ioeventfd]
-        n: [1, 2]
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       RUSTFLAGS: -D warnings
       CARGO_INCREMENTAL: 0
@@ -41,38 +43,40 @@ jobs:
           set +e -uo pipefail
           lscpu | grep 'Model name'
           load=plain
-          vng --version; vng --help | grep -iA2 'disk\|qemu-opts'
-          case ${{ matrix.how }} in
-            scsi) dev="-device virtio-scsi-pci,id=sio -device scsi-hd,bus=sio.0,drive=sio0" ;;
-            nvme) dev="-device nvme,serial=sio,drive=sio0" ;;
-            *) dev="-device virtio-blk-pci,ioeventfd=off,drive=sio0" ;;
-          esac
-          rounds=0 stalls=0 end=$((SECONDS + 4500))
-          while [ $SECONDS -lt $end ] && [ $stalls -lt 3 ]; do
-            rounds=$((rounds + 1))
-            rm -f "$RUNNER_TEMP/disk.img" "$RUNNER_TEMP/host.log"; truncate -s 4G "$RUNNER_TEMP/disk.img"
+          # This one never stood still in 1,534 earlier rounds: nothing to learn.
+          if grep -c 6975P /proc/cpuinfo > /dev/null; then echo "RESULT not run on this processor"; exit 0; fi
+          img="$RUNNER_TEMP/disk.img"
+          declare -A rounds=([blk]=0 [nvme]=0) stalls=([blk]=0 [nvme]=0)
+          turn=0 end=$((SECONDS + 4500))
+          while [ $SECONDS -lt $end ]; do
+            # blk nvme nvme blk, and again: neither always comes first.
+            case $((turn % 4)) in 0|3) how=blk ;; *) how=nvme ;; esac
+            turn=$((turn + 1))
+            if [ $how = blk ]; then disk=(-D "$img")
+            else disk=(--qemu-opts="-drive if=none,id=sio0,format=raw,file=$img -device nvme,serial=sio,drive=sio0"); fi
+            rounds[$how]=$((rounds[$how] + 1))
+            rm -f "$img" "$RUNNER_TEMP/host.log"; truncate -s 4G "$img"
             bash probe/watch.sh 600 "$RUNNER_TEMP/host.log" & watch=$!
-            vng -r v5.15.150 --user root --memory 4G --cpus 2 \
-              --qemu-opts="-drive if=none,id=sio0,format=raw,file=$RUNNER_TEMP/disk.img $dev" \
+            vng -r v5.15.150 --user root --memory 4G --cpus 2 "${disk[@]}" \
               --overlay-rwdir "$PWD" --overlay-rwdir "$HOME/.cargo" --overlay-rwdir "$HOME/.rustup" \
               -- bash "$PWD/probe/round.sh" "$PWD" "$HOME" 4294967296 $load \
               > "$RUNNER_TEMP/vm.log" 2>&1
             code=$?
+            [ $turn -gt 2 ] || grep -E '^disk' "$RUNNER_TEMP/vm.log"
             if grep -q "RESULT round done" "$RUNNER_TEMP/vm.log" && [ ! -e "$RUNNER_TEMP/host.log" ]; then
               kill $watch 2>/dev/null; wait $watch 2>/dev/null
-              [ $rounds != 1 ] || grep -E '^disk|qemu' "$RUNNER_TEMP/vm.log"
-              [ $((rounds % 20)) != 0 ] || echo "$(date -u +%T) $rounds rounds, $stalls stalls"
+              [ $((turn % 40)) != 0 ] || echo "$(date -u +%T) blk ${rounds[blk]} rounds ${stalls[blk]} stalls, nvme ${rounds[nvme]} rounds ${stalls[nvme]} stalls"
               continue
             fi
             if ! grep -q '^disk [a-z]' "$RUNNER_TEMP/vm.log"; then
-              echo "RESULT no guest disk"; tail -40 "$RUNNER_TEMP/vm.log"; exit 1
+              echo "RESULT no guest disk ($how)"; tail -40 "$RUNNER_TEMP/vm.log"; exit 1
             fi
-            stalls=$((stalls + 1))
-            echo "STALL in round $rounds, vng ended with $code"
+            stalls[$how]=$((stalls[$how] + 1))
+            echo "STALL of $how in its round ${rounds[$how]}, vng ended with $code"
             cat "$RUNNER_TEMP/vm.log"
             [ -s "$RUNNER_TEMP/host.log" ] || kill $watch 2>/dev/null
             wait $watch 2>/dev/null
             echo "STALL END"
           done
-          echo "RESULT ${{ matrix.how }}: $rounds rounds, $stalls stalls"
-          [ $stalls = 0 ]
+          echo "RESULT blk: ${rounds[blk]} rounds, ${stalls[blk]} stalls"
+          echo "RESULT nvme: ${rounds[nvme]} rounds, ${stalls[nvme]} stalls"

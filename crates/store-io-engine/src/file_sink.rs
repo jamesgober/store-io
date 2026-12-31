@@ -752,9 +752,8 @@ impl<P: Platform> core::fmt::Debug for FileSink<P> {
 /// # Errors
 ///
 /// `NotFound(Store)` if the directory does not exist,
-/// `NotWritten(InvalidOptions)` if it is not empty or for a store option outside
-/// its range, `Io` if it cannot
-/// be opened or listed.
+/// `NotWritten(InvalidOptions)` if it is not empty or for a store option
+/// outside its range, `Io` if it cannot be opened or listed.
 pub fn file_sink<P: Platform>(
     platform: P,
     dir: &Path,
@@ -2089,14 +2088,17 @@ mod tests {
         begun_by_hand_with(p, lend, len, FileSinkOptions::default())
     }
 
-    /// [`begun_by_hand`] with the sink's options.
+    /// [`begun_by_hand`] with the sink's options, given to it past the check
+    /// that refuses those outside their ranges.
     fn begun_by_hand_with(
         p: &SimPlatform,
         lend: usize,
         len: u64,
         opts: FileSinkOptions,
     ) -> FileSink<SimPlatform> {
-        let mut sink = FileSink::create(p.clone(), Path::new("/out"), opts).unwrap();
+        let new = FileSinkOptions::default();
+        let mut sink = FileSink::create(p.clone(), Path::new("/out"), new).unwrap();
+        sink.opts = opts;
         let header = ExportHeader {
             region_count: 1,
             block_size: 4096,
@@ -2282,7 +2284,8 @@ mod tests {
         assert_eq!(got, want);
     }
 
-    /// A sink asked for 4 MiB pieces writes at most a span at once (D-180):
+    /// A sink told of 4 MiB pieces, larger than any its options may ask for,
+    /// still writes at most a span at once, as its CRCs need (D-180):
     /// its piece is capped there, so a stage of 3 MiB and more (every byte
     /// staged behind a first one that is not a block) is written in 1 MiB
     /// pieces, each crossing at most one span's end, and every span matches

@@ -31,7 +31,7 @@ jobs:
         run: |
           bad=0
           cargo test -p store-io-core --lib || bad=1
-          cargo test -p store-io-engine --lib --tests || bad=1
+          cargo test --no-fail-fast -p store-io-engine --lib --tests || bad=1
           cargo test -p store-io-engine --test handles_and_options || bad=1
           cargo test -p store-io-engine --test format1 || bad=1
           cargo test -p store-io --features cli --test cli || bad=1

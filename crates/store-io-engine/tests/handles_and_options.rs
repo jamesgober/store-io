@@ -172,9 +172,11 @@ fn test_a_refusal_names_the_option() {
     let verified = verify_copy(p.clone(), at, at, o).map(|_| ());
     assert_eq!(named(verified.unwrap_err()), want);
     // The table slot's size is a create's alone, a copy's and an import's.
+    let closed = Path::new("closed");
+    drop(Store::create(p.clone(), closed, small()).unwrap());
     for slot in [11, 17] {
         let odd = small().with_log2_table_slot(slot);
-        drop(Store::open_readonly(p.clone(), at, odd.clone()).unwrap());
+        drop(Store::open(p.clone(), closed, odd.clone()).unwrap());
         let want = ("log2_table_slot", u64::from(slot), (12, 16), None);
         let other = Path::new("other");
         let made = Store::create(p.clone(), other, odd.clone()).map(|_| ());

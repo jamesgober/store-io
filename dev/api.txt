@@ -470,7 +470,6 @@ impl !Sync for store_io::FileSource<P>
 impl !Sync for store_io::ReadStream<P>
 impl !Sync for store_io::StoreSink<P>
 impl !Sync for store_io::Submitter<P>
-impl Clone for store_io::AdjustedOption
 impl Clone for store_io::AppendRegion<P>
 impl Clone for store_io::BatchOffset
 impl Clone for store_io::ByteRange
@@ -608,7 +607,6 @@ impl Clone for store_io::observe::Stage
 impl Clone for store_io::submit::SubmitterConfig
 impl Clone for store_io::submit::Waker<W>
 impl Clone for store_io::submit::WriteMode
-impl Copy for store_io::AdjustedOption
 impl Copy for store_io::BatchOffset
 impl Copy for store_io::ByteRange
 impl Copy for store_io::Capability
@@ -663,7 +661,6 @@ impl Copy for store_io::observe::Counter
 impl Copy for store_io::observe::Histogram
 impl Copy for store_io::observe::Stage
 impl Copy for store_io::submit::WriteMode
-impl Debug for store_io::AdjustedOption
 impl Debug for store_io::AppendBatch<P>
 impl Debug for store_io::AppendRegion<P>
 impl Debug for store_io::BatchError
@@ -873,7 +870,6 @@ impl Default for store_io::observe::Histogram
 impl Default for store_io::observe::Snapshot
 impl Default for store_io::submit::SubmitterConfig
 impl Default for store_io::submit::WriteMode
-impl Display for store_io::AdjustedOption
 impl Display for store_io::BatchError
 impl Display for store_io::CheckLimit
 impl Display for store_io::CopyAttribute
@@ -921,7 +917,6 @@ impl Drop for store_io::ShadowTransaction<P> where <P as store_io_platform::Plat
 impl Drop for store_io::StoreSink<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Drop for store_io::Submitter<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Drop for store_io::submit::IoBuf
-impl Eq for store_io::AdjustedOption
 impl Eq for store_io::BatchOffset
 impl Eq for store_io::ByteRange
 impl Eq for store_io::Capability
@@ -1090,7 +1085,6 @@ impl Ord for store_io::BatchOffset
 impl Ord for store_io::Generation
 impl Ord for store_io::RegionId
 impl Ord for store_io::VolumeId
-impl PartialEq for store_io::AdjustedOption
 impl PartialEq for store_io::BatchOffset
 impl PartialEq for store_io::ByteRange
 impl PartialEq for store_io::Capability
@@ -1212,7 +1206,6 @@ impl PartialOrd for store_io::BatchOffset
 impl PartialOrd for store_io::Generation
 impl PartialOrd for store_io::RegionId
 impl PartialOrd for store_io::VolumeId
-impl Send for store_io::AdjustedOption
 impl Send for store_io::AppendBatch<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::AppendRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Send for store_io::BatchError
@@ -1370,7 +1363,6 @@ impl Send for store_io::submit::SubmitterConfig
 impl Send for store_io::submit::Waker<W> where W: core::marker::Sync + core::marker::Send
 impl Send for store_io::submit::WriteMode
 impl Send for store_io::submit::Written
-impl Sync for store_io::AdjustedOption
 impl Sync for store_io::AppendBatch<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::AppendRegion<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Sync for store_io::BatchError
@@ -1528,7 +1520,6 @@ impl Sync for store_io::submit::SubmitterConfig
 impl Sync for store_io::submit::Waker<W> where W: core::marker::Sync + core::marker::Send
 impl Sync for store_io::submit::WriteMode
 impl Sync for store_io::submit::Written
-impl Unpin for store_io::AdjustedOption
 impl Unpin for store_io::AppendBatch<P>
 impl Unpin for store_io::AppendRegion<P>
 impl Unpin for store_io::BatchError
@@ -1692,10 +1683,6 @@ impl Unpin for store_io::submit::Waker<W>
 impl Unpin for store_io::submit::WriteMode
 impl Unpin for store_io::submit::Written
 impl Wake for store_io::submit::Waker<W>
-store_io::AdjustedOption.allowed: (u64, u64)
-store_io::AdjustedOption.given: u64
-store_io::AdjustedOption.option: &'static str
-store_io::AdjustedOption.used: u64
 store_io::BatchError.error: store_io::Error
 store_io::BatchError.renamed: usize
 store_io::ByteRange.end: u64
@@ -2133,7 +2120,6 @@ store_io::StoreOptions.register_file: bool
 store_io::StoreOptions.registrar: core::option::Option<alloc::sync::Arc<dyn store_io::Registrar>>
 store_io::StoreOptions.submit_pool_threads: u32
 store_io::StoreOptions.trust: store_io::Trust
-store_io::StoreReport.adjusted: alloc::vec::Vec<store_io::AdjustedOption>
 store_io::StoreReport.block_size: u64
 store_io::StoreReport.decision: store_io::ClassDecision
 store_io::StoreReport.evidence: store_io::evidence::Evidence
@@ -2350,7 +2336,6 @@ store_io::submit::WriteMode::Durable
 store_io::submit::WriteMode::Plain
 store_io::submit::Written.receipt: core::option::Option<store_io::DurableReceipt>
 store_io::submit::Written.ticket: store_io::WriteTicket
-struct store_io::AdjustedOption  (can grow)
 struct store_io::AppendBatch<P: store_io_platform::Platform>
 struct store_io::AppendRegion<P: store_io_platform::Platform>
 struct store_io::BatchError  (can grow)

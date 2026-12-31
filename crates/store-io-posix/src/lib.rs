@@ -583,12 +583,12 @@ mod platform {
             Some(Arc::new(sys::boot_ns))
         }
 
-        fn health_reader(
+        fn health_readers(
             &self,
             dir: &PosixDir,
             file: &PosixFile,
-        ) -> RawResult<Option<Box<dyn store_io_platform::HealthReader>>> {
-            probe::health::reader(dir, file)
+        ) -> RawResult<Vec<Box<dyn store_io_platform::HealthReader>>> {
+            probe::health::readers(dir, file)
         }
 
         fn io_path(&self) -> IoPath {

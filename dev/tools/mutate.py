@@ -342,7 +342,6 @@ AFTER_SRC = "crates/store-io-engine/src/after.rs"
 IO_SRC = "crates/store-io-engine/src/io.rs"
 SUB_SRC = "crates/store-io-engine/src/submitter/mod.rs"
 HEALTH_T = ["-p", "store-io-engine", "--lib", "--test", "health"]
-LOOK_T = ["-p", "store-io-platform", "--lib"]
 WIN_QUEUE_T = ["-p", "store-io-win", "--lib", "queue::"]
 WIN_HEALTH_T = ["-p", "store-io-win", "--lib", "probe::health"]
 MULTI_T = ["-p", "store-io-engine", "--test", "multi"]
@@ -3665,17 +3664,35 @@ M += [
     ('crates/store-io-engine/src/footing.rs', 'self.positioned.load(Ordering::Acquire)', 'self.positioned.load(Ordering::Relaxed)', LOOM_ENGINE, LOOM),
     ('crates/store-io-engine/src/footing.rs', 'self.positioned.store(true, Ordering::Release)', 'self.positioned.store(true, Ordering::Relaxed)', LOOM_ENGINE, LOOM),
     # A power-safe drive's health while the store is open.
+    ('crates/store-io-engine/src/health.rs', '            let first = waits && old(d.heard) && old(d.good);', '            let first = false && waits && old(d.heard) && old(d.good);', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '            let first = waits && old(d.heard) && old(d.good);', '            let first = waits && old(d.good);', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '            let first = waits && old(d.heard) && old(d.good);', '            let first = (waits || true) && old(d.heard) && old(d.good);', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '            None if self.stale((self.clock)()) => Standing::Stale,\n', '', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '                    d.good = began;', '                    d.good = now;', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '                    d.due = began.saturating_add(DUE_NS);', '                    d.due = now.saturating_add(DUE_NS);', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '                Ok(l) if l.backup_failed == Tri::No => {', '                Ok(l) if l.backup_failed != Tri::Yes => {', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '            d.due = now.saturating_add(RETRY_NS);\n            match found {', '            d.due = now.saturating_add(DUE_NS);\n            match found {', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '                    d.durable = std::mem::take(&mut d.durable_out);', '                    d.durable_out.clear();', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '                Err(e) => d.unread = Some(HealthUnread::Failed(e)),', '                Err(e) => {\n                    d.unread = Some(HealthUnread::Failed(e));\n                    d.durable = std::mem::take(&mut d.durable_out);\n                }', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '                Ok(_) => d.unread = Some(HealthUnread::NotSaid),', '                Ok(_) => {\n                    d.unread = Some(HealthUnread::NotSaid);\n                    d.durable = std::mem::take(&mut d.durable_out);\n                }', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '            d.reader = slot.lock().unwrap_or_else(PoisonError::into_inner).take();\n', '', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '            // and finds it.\n            0\n', '            // and finds it.\n            u64::MAX\n', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '            let free = st.drives.iter().filter(|d| !d.out);', '            let free = st.drives.iter().take_while(|d| !d.out);', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '            free.map(|d| d.due).min().unwrap_or(u64::MAX)', '            free.map(|d| d.due).max().unwrap_or(u64::MAX)', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', 'self.drives.iter().min_by_key(|d| d.good)', 'self.drives.iter().max_by_key(|d| d.good)', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '                (Tri::No, _) | (_, Tri::No) => Tri::No,\n', '                (Tri::No, _) => Tri::No,\n', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '                (Tri::Unknown, _) | (_, Tri::Unknown) => Tri::Unknown,\n                (Tri::Yes, Tri::Yes) => Tri::Yes,', '                (Tri::Unknown, Tri::Unknown) => Tri::Unknown,\n                _ => Tri::Yes,', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '        st.failed().is_some_and(|c| self.refuses[index(c)])', '        st.failed().is_some()', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '        st.failed().is_some_and(|c| self.refuses[index(c)])', '        let _ = (st, self.refuses);\n        false', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '            if self.settled(&st) || d.out || d.failed.is_some() || now < d.due {', '            if self.settled(&st) || d.out || now < d.due {', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '            if self.settled(&st) || d.out || d.failed.is_some() || now < d.due {', '            if self.settled(&st) || d.out || d.failed.is_some() {', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '                if d.failed.is_some() || d.ended >= *want {', '                if d.ended >= *want {', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '            .map(|d| d.ended + if d.out && anew { 2 } else { 1 })', '            .map(|d| d.ended + if d.out && anew { 1 } else { 1 })', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '        while !self.settled(&st) && mine.iter()', '        while mine.iter()', HEALTH_T),
+    ('crates/store-io-engine/src/health.rs', '            unread: st.drives.iter().find_map(|d| d.unread),', '            unread: st.drives.last().and_then(|d| d.unread),', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '        if now < self.due.load(Ordering::Acquire) {\n            return', '        if now < self.due.load(Ordering::Acquire) || !self.stale(now) {\n            return', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', 'self.good.load(Ordering::Acquire)) >= STALE_NS', 'self.good.load(Ordering::Acquire)) > STALE_NS', HEALTH_T),
-    ('crates/store-io-engine/src/health.rs', '        if waits && now.saturating_sub(st.heard) >= STALE_NS && self.stale(now) {\n', '        if false && waits && now.saturating_sub(st.heard) >= STALE_NS && self.stale(now) {\n', HEALTH_T),
-    ('crates/store-io-engine/src/health.rs', '        if waits && now.saturating_sub(st.heard) >= STALE_NS && self.stale(now) {\n', '        if waits && self.stale(now) {\n', HEALTH_T),
-    ('crates/store-io-engine/src/health.rs', '            None if self.stale((self.clock)()) => Standing::Stale,\n            None => Standing::Good,\n        }\n    }\n\n    /// Starts a look', '            None => Standing::Good,\n        }\n    }\n\n    /// Starts a look', HEALTH_T),
-    ('crates/store-io-engine/src/health.rs', 'self.good.store(began, Ordering::Release);', 'self.good.store(now, Ordering::Release);', HEALTH_T),
-    ('crates/store-io-engine/src/health.rs', '                began.saturating_add(DUE_NS)', '                now.saturating_add(DUE_NS)', HEALTH_T),
-    ('crates/store-io-engine/src/health.rs', '                // here on and finds it.\n                0\n', '                // here on and finds it.\n                now.saturating_add(DUE_NS)\n', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '            Ok(l) if l.backup_failed == Tri::No => {', '            Ok(l) if l.backup_failed != Tri::Yes => {', HEALTH_T),
-    ('crates/store-io-engine/src/health.rs', '                st.unread = Some(HealthUnread::Failed(e));\n                now.saturating_add(RETRY_NS)', '                st.unread = Some(HealthUnread::Failed(e));\n                now.saturating_add(DUE_NS)', HEALTH_T),
-    ('crates/store-io-engine/src/health.rs', '                st.durable = std::mem::take(&mut st.durable_out);', '                st.durable_out.clear();', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '        ev.device.cache_present = cache.unwrap_or(ev.device.cache_present);', '        let _unused = cache;', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '            Some(h) => h.peek().map(|now| now.flush).ok_or_else(backup_failed),', '            Some(_) => Ok(self.policy.flush),', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '        if health.is_some_and(|h| h.peek().is_none()) {\n            self.domain.poison(backup_failed());\n        }\n', '', HEALTH_T),
@@ -3697,16 +3714,12 @@ M += [
     ('crates/store-io-engine/src/multi.rs', '        part.policy = backing.ok();', '        part.policy = Some(store.inner.policy);', HEALTH_T),
     ('crates/store-io-engine/src/slot_handle.rs', '                .map_err(|e| in_doubt(e, None))?;', '                .map_err(|e| if true { e } else { in_doubt(e, None) })?;', HEALTH_T),
     ('crates/store-io-engine/src/shadow_txn.rs', '                .map_err(WriteFate::Unknown)', '                .map_err(WriteFate::Refused)', HEALTH_T),
-    ('crates/store-io-platform/src/lib.rs', '            (Yes, _) => self,\n            (_, Yes) => other,', '            (Yes, No) => self,\n            (_, Yes) => other,', LOOK_T),
-    ('crates/store-io-platform/src/lib.rs', '                    (No, _) | (_, No) => No,\n', '                    (No, No) => No,\n                    (No, Yes) | (Yes, No) => Yes,\n', LOOK_T),
-    ('crates/store-io-platform/src/lib.rs', '            (Unknown, _) => self,\n            _ => other,', '            _ => other,', LOOK_T),
     ('crates/store-io-engine/src/lifecycle.rs', '&inner.metadata_policy(),', '&crate::health::Rests::on(inner.policy),', HEALTH_T),
     ('crates/store-io-engine/src/lifecycle2.rs', '            &next,\n            &inner.metadata_policy(),', '            &next,\n            &crate::health::Rests::on(inner.policy),', HEALTH_T),
     ('crates/store-io-engine/src/lifecycle2.rs', '                inner.volume,\n                &inner.metadata_policy(),', '                inner.volume,\n                &crate::health::Rests::on(inner.policy),', HEALTH_T),
     ('crates/store-io-engine/src/grow2.rs', '&inner.metadata_policy(),', '&crate::health::Rests::on(inner.policy),', HEALTH_T),
     ('crates/store-io-engine/src/shadow_accept.rs', '&inner.metadata_policy(),', '&crate::health::Rests::on(inner.policy),', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '.map(|now| now.flush).ok_or_else(backup_failed),', '.map_or(Ok(false), |now| Ok(now.flush)),', HEALTH_T),
-    ('crates/store-io-engine/src/health.rs', '        if waits && now.saturating_sub(st.heard) >= STALE_NS && self.stale(now) {\n', '        if (waits || true) && now.saturating_sub(st.heard) >= STALE_NS && self.stale(now) {\n', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '            .map(|p| Policy { seen, ..p })', '            .map(|p| Policy { seen: seen.min(0), ..p })', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', 'self.unbacked.fetch_add(1, Ordering::AcqRel) + 1', 'self.unbacked.fetch_add(1, Ordering::AcqRel)', HEALTH_T),
     ('crates/store-io-engine/src/health.rs', '        self.due.load(Ordering::Acquire) != 0 && !self.stale((self.clock)())', '        !self.stale((self.clock)())', HEALTH_T),
@@ -3741,23 +3754,15 @@ M += [
     ('crates/store-io-engine/src/directory.rs', '        let Names { target, ready, .. } = Names::of(name)?;\n        let _asked = self.receipt()?;\n', '        let Names { target, ready, .. } = Names::of(name)?;\n', HEALTH_E),
     # What a receipt, the report and a waiter get from a look.
     ('crates/store-io-engine/src/health.rs', '        let seen = self.unbacked.load(Ordering::Acquire);\n        self.of(self.watch.now(durable, waits))\n            .map(|p| Policy { seen, ..p })', '        let now = self.of(self.watch.now(durable, waits));\n        let seen = self.unbacked.load(Ordering::Acquire);\n        now.map(|p| Policy { seen, ..p })', HEALTH_E),
-    ('crates/store-io-engine/src/health.rs', '                st.unread = Some(HealthUnread::Failed(e));\n', '                st.unread = Some(HealthUnread::Failed(e));\n                st.durable = std::mem::take(&mut st.durable_out);\n', HEALTH_E),
-    ('crates/store-io-engine/src/health.rs', '                st.unread = Some(HealthUnread::NotSaid);\n', '                st.unread = Some(HealthUnread::NotSaid);\n                st.durable = std::mem::take(&mut st.durable_out);\n', HEALTH_E),
     ('crates/store-io-engine/src/health.rs', '        domain.poison(backup_failed());\n        self.wake_frontiers();', '        domain.poison(backup_failed());', HEALTH_E),
-    ('crates/store-io-engine/src/health.rs', '        st.reader = slot.lock().unwrap_or_else(PoisonError::into_inner).take();\n', '', HEALTH_T),
     ('crates/store-io-engine/src/frontier.rs', '        let _moved = self\n            .synced\n            .compare_exchange(tail, new, Ordering::SeqCst, Ordering::SeqCst);', '        let _moved = self.synced.fetch_max(new, Ordering::SeqCst);', HEALTH_E),
     # Several drives: each is asked, and the worst answer counts.
-    ('crates/store-io-platform/src/lib.rs', '                Err(e) => unread = unread.or(Some(e)),', '                Err(e) => {\n                    unread = unread.or(Some(e));\n                    break;\n                }', ["-p", "store-io-platform", "--lib"]),
-    ('crates/store-io-platform/src/lib.rs', '                Err(e) => unread = unread.or(Some(e)),', '                Err(e) => unread = Some(e),', ["-p", "store-io-platform", "--lib"]),
-    ('crates/store-io-platform/src/lib.rs', '            (Some(a), _) if a.backup_failed == Tri::Yes => Ok(a),\n', '', ["-p", "store-io-platform", "--lib"]),
-    ('crates/store-io-platform/src/lib.rs', '            (_, Some(e)) => Err(e),\n            (all, None)', '            (None, Some(e)) => Err(e),\n            (all, _)', ["-p", "store-io-platform", "--lib"]),
     # A copy that does not fit gives its room back.
     ('crates/store-io-engine/src/copy.rs', '        target.abandon(&platform);\n', '        if false {\n            target.abandon(&platform);\n        }\n', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
     ('crates/store-io-engine/src/target.rs', '            let _left_for_the_next = platform.unlink(&self.dir, &self.temp);\n', '', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
     # What a new store rests on is asked when it is written, by a look that
     # began then.
     ('crates/store-io-engine/src/health.rs', '        if let Some(health) = &self.inner.health {\n            let _known', '        if let Some(health) = self.inner.health.as_ref().filter(|_| false) {\n            let _known', ["-p", "store-io-engine", "--test", "known_failure"]),
-    ('crates/store-io-engine/src/health.rs', '        if self.lock().out {\n            let _older = self.look(&durable);\n        }\n', '', HEALTH_T),
     ('crates/store-io-engine/src/check.rs', '        let ev = p\n            .probe(dir, &dst.inner.file)\n            .map_err(|raw| io(Op::Probe, raw))?;\n        crate::store::refuse_failed_backup(&ev, &trust)?;\n        mark_unproved(p, dir)?;', '        mark_unproved(p, dir)?;\n        let ev = p\n            .probe(dir, &dst.inner.file)\n            .map_err(|raw| io(Op::Probe, raw))?;\n        crate::store::refuse_failed_backup(&ev, &trust)?;', SWAPT),
     # A recycle or a release in doubt leaves its region closed.
     ('crates/store-io-engine/src/lifecycle.rs', '                if !matches!(e, Error::DurabilityUnknown { .. }) {\n                    r.gate.restore();\n                }', '                r.gate.restore();', HEALTH_E),
@@ -3766,8 +3771,6 @@ M += [
     # The stamp goes before the store it is of.
     ('crates/store-io-engine/src/target.rs', '    pub(crate) fn abandon(&self, platform: &P) {\n', '    pub(crate) fn abandon(&self, platform: &P) {\n        let _first = platform.unlink(&self.dir, &self.temp);\n', ["-p", "store-io-engine", "--test", "no_room_sweep", "test_a_cut"]),
     # Nobody else is asked once an answer settles it.
-    ('crates/store-io-platform/src/lib.rs', '                Ok(one) if (one.backup_failed, one.cache_present) == (Tri::Yes, Tri::No) => {', '                Ok(one) if false => {', ["-p", "store-io-platform", "--lib"]),
-    ('crates/store-io-platform/src/lib.rs', '                Ok(one) if (one.backup_failed, one.cache_present) == (Tri::Yes, Tri::No) => {', '                Ok(one) if one.backup_failed == Tri::Yes => {', ["-p", "store-io-platform", "--lib"]),
     # A folder that a cloud program syncs (A16).
     ('crates/store-io-core/src/decide.rs', '        d.reasons.insert(Reason::SyncedFolder);\n', '', DECIDE),
     # A store that stops while it writes its own headers, and what waits.

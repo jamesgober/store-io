@@ -9,15 +9,15 @@ use super::{nvme, nvme_query};
 use crate::file::WinFile;
 use crate::sys::{self, Handle};
 
-/// Every drive under a file, opened with no access rights, which is enough
-/// for the queries below.
-struct Drives(Vec<Handle>);
+/// A drive under a file, opened with no access rights, which is enough for
+/// the queries below.
+struct Drive(Handle);
 
-/// Asks each drive for its NVMe health log and whether it reports a volatile
+/// Asks the drive for its NVMe health log and whether it reports a volatile
 /// write cache.
-impl HealthReader for Drives {
+impl HealthReader for Drive {
     fn look(&mut self) -> RawResult<HealthLook> {
-        HealthLook::of_all(self.0.iter().map(look_at))
+        look_at(&self.0)
     }
 }
 
@@ -55,20 +55,21 @@ fn backup_failed_in(log: Option<&[u8]>) -> Tri {
     }
 }
 
-/// What asks the drives under `file`; `None` where they cannot all be
-/// named.
-pub(crate) fn reader(file: &WinFile) -> RawResult<Option<Box<dyn HealthReader>>> {
+/// What asks the drives under `file`, one each; empty where they cannot all
+/// be named.
+pub(crate) fn readers(file: &WinFile) -> RawResult<Vec<Box<dyn HealthReader>>> {
     let Some(root) = super::mount_root(file) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let Some((disks, true)) = super::disks_under(&root) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    let mut drives = Vec::with_capacity(disks.len());
+    let mut readers: Vec<Box<dyn HealthReader>> = Vec::with_capacity(disks.len());
     for n in disks {
-        drives.push(sys::open_device(&storage::physical_drive_name(n), 0)?);
+        let drive = sys::open_device(&storage::physical_drive_name(n), 0)?;
+        readers.push(Box::new(Drive(drive)));
     }
-    Ok(Some(Box::new(Drives(drives))))
+    Ok(readers)
 }
 
 #[cfg(test)]
@@ -101,9 +102,10 @@ mod tests {
         let name = FileName::new("f").unwrap();
         let file = p.open_file(&dir, &name, FileMode::ReadOnly).unwrap();
         let probed = p.probe(&dir, &file).unwrap().device.backup_failed;
-        let mut reader = p.health_reader(&dir, &file).unwrap().unwrap();
+        let mut readers = p.health_readers(&dir, &file).unwrap();
+        assert_eq!(readers.len(), 1);
         for _ in 0..3 {
-            let look = reader.look();
+            let look = readers[0].look();
             if probed == Tri::Unknown {
                 assert!(look.is_err() || look.unwrap().backup_failed == Tri::Unknown);
             } else {
@@ -112,7 +114,7 @@ mod tests {
         }
         let clock = p.sleep_clock().unwrap();
         assert!(clock() >= 1_000_000);
-        drop((reader, file, dir));
+        drop((readers, file, dir));
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

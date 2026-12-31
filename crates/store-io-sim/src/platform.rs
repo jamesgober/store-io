@@ -816,16 +816,16 @@ impl Platform for SimPlatform {
         Some(crate::health::sleep_clock(&self.world))
     }
 
-    fn health_reader(
+    fn health_readers(
         &self,
         _dir: &SimDir,
         file: &SimFile,
-    ) -> RawResult<Option<Box<dyn store_io_platform::HealthReader>>> {
+    ) -> RawResult<Vec<Box<dyn store_io_platform::HealthReader>>> {
         let device = lock(&self.world).device_of(file.id);
-        Ok(Some(Box::new(crate::health::Reader {
+        Ok(vec![Box::new(crate::health::Reader {
             world: Arc::clone(&self.world),
             device,
-        })))
+        })])
     }
 
     fn identity_scope(&self) -> u64 {

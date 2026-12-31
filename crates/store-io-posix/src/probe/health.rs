@@ -12,14 +12,14 @@ use super::block;
 use crate::dir::PosixDir;
 use crate::file::PosixFile;
 
-/// The device node of every NVMe drive under a file.
-struct Drives(Vec<File>);
+/// The device node of an NVMe drive under a file.
+struct Drive(File);
 
-/// Asks each drive for its health log and whether it reports a volatile
+/// Asks the drive for its health log and whether it reports a volatile
 /// write cache.
-impl HealthReader for Drives {
+impl HealthReader for Drive {
     fn look(&mut self) -> RawResult<HealthLook> {
-        HealthLook::of_all(self.0.iter().map(look_at))
+        look_at(&self.0)
     }
 }
 
@@ -36,32 +36,33 @@ fn look_at(node: &File) -> RawResult<HealthLook> {
     Ok(HealthLook::new(failed, cache))
 }
 
-/// What asks the drives under `file`; `None` where one of them is not known,
-/// or is no local NVMe drive.
-pub(crate) fn reader(dir: &PosixDir, file: &PosixFile) -> RawResult<Option<Box<dyn HealthReader>>> {
-    let mut nodes = Vec::new();
+/// What asks the drives under `file`, one each; empty where one of them is
+/// not known, or is no local NVMe drive.
+pub(crate) fn readers(dir: &PosixDir, file: &PosixFile) -> RawResult<Vec<Box<dyn HealthReader>>> {
+    let mut readers: Vec<Box<dyn HealthReader>> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     for w in super::walks_under(dir, file)? {
         let Some(w) = w.filter(|w| !w.unseen) else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         for l in &w.leaves {
             let leaf = block::leaf_facts(&l.node);
             if !block::local_nvme(&leaf) {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             // Two partitions of one drive are asked once.
             if names.contains(&leaf.name) {
                 continue;
             }
-            nodes.push(block::nvme_node(&leaf).map_err(|e| OsError {
+            let node = block::nvme_node(&leaf).map_err(|e| OsError {
                 code: e.raw_os_error().unwrap_or(0),
                 source: OsErrorSource::Errno,
-            })?);
+            })?;
+            readers.push(Box::new(Drive(node)));
             names.push(leaf.name);
         }
     }
-    Ok((!nodes.is_empty()).then(|| Box::new(Drives(nodes)) as Box<dyn HealthReader>))
+    Ok(readers)
 }
 
 #[cfg(test)]
@@ -84,16 +85,19 @@ mod tests {
         let name = FileName::new("f").unwrap();
         let file = p.open_file(&dir, &name, FileMode::ReadOnly).unwrap();
         let probed = p.probe(&dir, &file).unwrap().device.backup_failed;
-        match p.health_reader(&dir, &file) {
-            Ok(Some(mut reader)) => {
+        match p.health_readers(&dir, &file) {
+            Ok(mut readers) if !readers.is_empty() => {
                 for _ in 0..3 {
-                    match reader.look() {
-                        Ok(look) => assert_eq!(look.backup_failed, probed),
-                        Err(_) => assert_eq!(probed, Tri::Unknown),
-                    }
+                    let looks = readers
+                        .iter_mut()
+                        .map(|r| r.look().map_or(Tri::Unknown, |l| l.backup_failed));
+                    let looks: Vec<Tri> = looks.collect();
+                    let all = [Tri::Yes, Tri::Unknown, Tri::No];
+                    let worst = all.into_iter().find(|t| looks.contains(t));
+                    assert_eq!(worst, Some(probed), "{looks:?}");
                 }
             }
-            Ok(None) | Err(_) => assert_eq!(probed, Tri::Unknown),
+            Ok(_) | Err(_) => assert_eq!(probed, Tri::Unknown),
         }
         std::fs::remove_dir_all(&base).unwrap();
     }

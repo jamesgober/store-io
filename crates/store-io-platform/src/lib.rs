@@ -744,23 +744,21 @@ pub trait Queue {
 /// ([`Platform::clock`]): nanoseconds, never decreasing.
 pub type Clock = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
 
-/// What one look at the health of the drives under a file found
+/// What one look at the health of a drive found
 /// ([`HealthReader::look`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct HealthLook {
-    /// Whether the backup that keeps a drive's cache through a power loss
-    /// has failed: `Yes` if any drive says so, `No` only if every one was
-    /// read whole and says it has not.
+    /// Whether the backup that keeps the drive's cache through a power loss
+    /// has failed; `No` only if its answer was read whole.
     pub backup_failed: store_io_core::evidence::Tri,
     /// Where the backup has failed: whether the drive reports a volatile
-    /// write cache now, so that a flush means something to it. `Yes` only if
-    /// every drive whose backup failed does.
+    /// write cache now, so that a flush means something to it.
     pub cache_present: store_io_core::evidence::Tri,
 }
 
 impl HealthLook {
-    /// What the drives said.
+    /// What the drive said.
     #[must_use]
     pub const fn new(
         backup_failed: store_io_core::evidence::Tri,
@@ -771,66 +769,17 @@ impl HealthLook {
             cache_present,
         }
     }
-
-    /// One look at several drives under the same file, `each` one's own: every
-    /// drive is asked, up to one whose backup has failed and that reports no
-    /// cache, which no other answer changes. One that could not be read
-    /// hides no other's failed backup.
-    ///
-    /// # Errors
-    ///
-    /// The first drive's error, where none says that its backup has failed.
-    pub fn of_all(each: impl IntoIterator<Item = RawResult<Self>>) -> RawResult<Self> {
-        use store_io_core::evidence::Tri;
-        let (mut all, mut unread): (Option<Self>, _) = (None, None);
-        for one in each {
-            match one {
-                Ok(one) if (one.backup_failed, one.cache_present) == (Tri::Yes, Tri::No) => {
-                    return Ok(one);
-                }
-                Ok(one) => all = Some(all.map_or(one, |a| a.join(one))),
-                Err(e) => unread = unread.or(Some(e)),
-            }
-        }
-        match (all, unread) {
-            (Some(a), _) if a.backup_failed == Tri::Yes => Ok(a),
-            (_, Some(e)) => Err(e),
-            (all, None) => Ok(all.unwrap_or(Self::new(Tri::Unknown, Tri::Unknown))),
-        }
-    }
-
-    /// This look and that at another drive under the same file, as one: a
-    /// file is as safe as the worst of them.
-    #[must_use]
-    pub const fn join(self, other: Self) -> Self {
-        use store_io_core::evidence::Tri::{No, Unknown, Yes};
-        match (self.backup_failed, other.backup_failed) {
-            (Yes, Yes) => Self {
-                backup_failed: Yes,
-                cache_present: match (self.cache_present, other.cache_present) {
-                    (No, _) | (_, No) => No,
-                    (Unknown, _) | (_, Unknown) => Unknown,
-                    (Yes, Yes) => Yes,
-                },
-            },
-            (Yes, _) => self,
-            (_, Yes) => other,
-            (Unknown, _) => self,
-            _ => other,
-        }
-    }
 }
 
-/// Reads the health of the drives under one file
-/// ([`Platform::health_reader`]), as often as it is asked: from the drives
-/// each time, nothing kept.
+/// Reads the health of one drive ([`Platform::health_readers`]), as often as
+/// it is asked: from the drive each time, nothing kept.
 pub trait HealthReader: Send {
     /// One look. It may take milliseconds, and a drive that does not answer
     /// may keep it for good: the engine calls it on a thread of its own.
     ///
     /// # Errors
     ///
-    /// The raw error if a drive could not be asked; it says nothing about
+    /// The raw error if the drive could not be asked; it says nothing about
     /// the drive.
     fn look(&mut self) -> RawResult<HealthLook>;
 }
@@ -1368,22 +1317,25 @@ pub trait Platform: Send + Sync + 'static {
     /// returned with `missing` set.
     fn probe(&self, dir: &Self::Dir, file: &Self::File) -> RawResult<Evidence>;
 
-    /// What reads the health of the drives `file` lives on, again and again
-    /// while a store is open; it keeps open what it asks. A system may ask
+    /// What reads the health of the drives `file` lives on, one for each of
+    /// them, again and again while a store is open; it keeps open what it
+    /// asks. The engine asks them side by side, each on a thread of its own:
+    /// a drive that never answers holds up no other's. A system may ask
     /// for the right to it at every look (Linux does: `CAP_SYS_ADMIN`).
-    /// `None` (the default) where this backend cannot ask: a store classed
+    /// Empty (the default) where this backend cannot ask them all: a store
+    /// classed
     /// `PowerSafe` then gives `FlushRequired` receipts, with flushes, once
     /// its look at open is too old.
     ///
     /// # Errors
     ///
     /// The raw error if a drive could not be opened.
-    fn health_reader(
+    fn health_readers(
         &self,
         _dir: &Self::Dir,
         _file: &Self::File,
-    ) -> RawResult<Option<Box<dyn HealthReader>>> {
-        Ok(None)
+    ) -> RawResult<Vec<Box<dyn HealthReader>>> {
+        Ok(Vec::new())
     }
 
     /// The physical devices `file` lives on: the identity part of
@@ -1418,88 +1370,6 @@ pub trait Platform: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Every drive is asked, also after one that could not be read, and that
-    /// one hides no failed backup, before it or behind it; without one, its
-    /// error is told, the first of several. After an answer that nothing
-    /// changes nobody else is asked: the next may never answer.
-    #[test]
-    fn test_a_drive_that_cannot_be_read_hides_no_failed_backup() {
-        use store_io_core::evidence::Tri::{No, Unknown, Yes};
-        let error = |code| {
-            Err(OsError {
-                code,
-                source: store_io_core::error::OsErrorSource::Sim,
-            })
-        };
-        let says = |b, c| Ok(HealthLook::new(b, c));
-        let good = says(No, Unknown);
-        let failed = says(Yes, No);
-        let cached = says(Yes, Yes);
-        let cases = [
-            (vec![failed, error(5)], failed),
-            (vec![cached, error(5)], cached),
-            (vec![cached, error(5), failed], failed),
-            (vec![cached, good], cached),
-            (vec![error(5), failed], failed),
-            (vec![good, error(5), good, error(6), failed], failed),
-            (vec![failed, error(5), says(Yes, Yes)], failed),
-            (vec![good, error(5)], error(5)),
-            (vec![error(5), says(Unknown, Unknown), error(6)], error(5)),
-            (vec![good, good], good),
-            (vec![], says(Unknown, Unknown)),
-        ];
-        for (each, want) in cases {
-            let mut asked = 0;
-            let got = HealthLook::of_all(each.iter().map(|one| {
-                asked += 1;
-                *one
-            }));
-            assert_eq!(got, want, "{each:?}");
-            let last = each.iter().position(|one| *one == failed);
-            assert_eq!(asked, last.map_or(each.len(), |at| at + 1), "{each:?}");
-        }
-    }
-
-    /// Over every pair of drives: a failed backup is told whatever the other
-    /// says, `No` only when both say so, and a cache counts as reported only
-    /// where every drive whose backup failed reports one.
-    #[test]
-    fn test_looks_at_several_drives_join_to_the_worst() {
-        use store_io_core::evidence::Tri::{self, No, Unknown, Yes};
-        const ALL: [Tri; 3] = [Yes, No, Unknown];
-        let looks = ALL.map(|f| ALL.map(|c| HealthLook::new(f, c)));
-        for a in looks.iter().flatten() {
-            for b in looks.iter().flatten() {
-                let j = a.join(*b);
-                let backups = [a.backup_failed, b.backup_failed];
-                let want = if backups.contains(&Yes) {
-                    Yes
-                } else if backups.contains(&Unknown) {
-                    Unknown
-                } else {
-                    No
-                };
-                assert_eq!(j.backup_failed, want, "{a:?} {b:?}");
-                if want == Yes {
-                    let caches: Vec<Tri> = [a, b]
-                        .iter()
-                        .filter(|l| l.backup_failed == Yes)
-                        .map(|l| l.cache_present)
-                        .collect();
-                    let want = if caches.contains(&No) {
-                        No
-                    } else if caches.contains(&Unknown) {
-                        Unknown
-                    } else {
-                        Yes
-                    };
-                    assert_eq!(j.cache_present, want, "{a:?} {b:?}");
-                    assert_eq!(b.join(*a), j);
-                }
-            }
-        }
-    }
 
     #[test]
     fn test_queue_config_builders_set_their_fields() {

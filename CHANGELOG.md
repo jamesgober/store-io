@@ -13,6 +13,12 @@
 
 ### Fixed
 
+- A `PowerSafe` store on a volume of several drives asked them for their
+  health one after the other, and none any more once one had failed. A drive
+  that did not answer hid another's failure until the system gave the request
+  up, and where a store goes on after one failure (with flushes), a second
+  drive's was not learned before the next open. Each drive is now asked for
+  itself.
 - Windows: a copy, an import or an export into a new store looked its
   target's path up twice. A link in the path turned to another folder
   between the two made the call fail, and could leave `store.sio.copying` in

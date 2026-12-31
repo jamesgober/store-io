@@ -1071,6 +1071,42 @@ fn test_a_recycle_or_release_refused_on_a_stopped_store_leaves_the_region_readab
     }
 }
 
+/// A recycle or a release that may have been made (its flush failed): the
+/// region stays closed, to reads too, for nobody knows whether its data is
+/// still the region's.
+#[test]
+fn test_a_recycle_or_release_in_doubt_leaves_the_region_closed() {
+    for format in [1, 2] {
+        for release in [false, true] {
+            let mut doubtful = 0;
+            for k in 1.. {
+                let p = SimPlatform::new(SimConfig::volatile(47));
+                let opts = StoreOptions::default().with_container_format(format);
+                let s = Store::create(p.clone(), Path::new("/s"), opts).unwrap();
+                let wal = s.provision_append_region("log", 1 << 20).unwrap();
+                let _kept = wal.append_durable(&[7; B]).unwrap();
+                p.with_world(|w| w.faults_mut().fail_flush = Some(w.flushes() + k));
+                let r = if release {
+                    wal.clone().release()
+                } else {
+                    wal.recycle().map(drop)
+                };
+                match r {
+                    Ok(()) => break,
+                    Err(Error::DurabilityUnknown { .. }) => doubtful += 1,
+                    Err(e) => panic!("format {format}, release {release}, flush {k}: {e:?}"),
+                }
+                let mut out = [0; B];
+                assert!(
+                    wal.read(0, &mut out).is_err(),
+                    "format {format}, release {release}, flush {k}: still read"
+                );
+            }
+            assert!(doubtful > 0, "format {format}, release {release}");
+        }
+    }
+}
+
 /// Passes every call on, the drive's backup failing before the `at`-th.
 struct FailsAt<T> {
     to: T,

@@ -127,3 +127,63 @@ fn test_a_copy_without_room_for_its_stamp_is_no_space() {
     copy(&p).unwrap();
     holds(&p, "/new", 7);
 }
+
+/// The power cut at each of the last steps of a copy that removes what it
+/// made: a stamp never lies there without the temporary store it is of,
+/// which would read as a swap not finished, and the next copy goes through.
+#[test]
+fn test_a_cut_while_a_refused_copy_is_removed_leaves_no_stamp_alone() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // A copy without room for its mark, made after the stamp; the power cut
+    // before its step `at`. Its error, and the steps it took.
+    let refused = |at: usize| {
+        let p = SimPlatform::new(SimConfig::volatile(79));
+        made(&p, "/db", 7);
+        let raw = OsError {
+            code: 28,
+            source: OsErrorSource::Sim,
+        };
+        let steps = Arc::new(AtomicUsize::new(0));
+        let n = Arc::clone(&steps);
+        p.with_world(|w| {
+            w.set_fail_create(Some(("store.sio.unproved", raw)));
+            w.set_step_probe(Some(Arc::new(move || {
+                n.fetch_add(1, Ordering::Relaxed) + 1 == at
+            })));
+        });
+        let e = copy(&p).unwrap_err();
+        p.with_world(|w| {
+            w.set_step_probe(None);
+            w.set_fail_create(None);
+        });
+        (p, e, steps.load(Ordering::Relaxed))
+    };
+    let there = |p: &SimPlatform, name| {
+        p.with_world(|w| w.file_id(&Path::new("/new").to_path_buf(), name).is_some())
+    };
+    let (p, e, steps) = refused(usize::MAX);
+    assert!(matches!(e, Error::NoSpace { .. }), "{e:?}");
+    assert!(!there(&p, "store.sio.copying") && !there(&p, "store.sio.source"));
+    // The clean-up's own: the stamp's name, the directory, the store's name.
+    let (mut both, mut half) = (0, 0);
+    for mode in [CrashMode::KeepAll, CrashMode::LoseAll] {
+        for at in steps - 3..=steps {
+            let (p, _, _) = refused(at);
+            p.with_world(|w| {
+                w.cut_power();
+                w.crash(&mode);
+            });
+            let (temp, stamp) = (
+                there(&p, "store.sio.copying"),
+                there(&p, "store.sio.source"),
+            );
+            assert!(temp || !stamp, "step {at} of {steps}: a stamp alone");
+            both += usize::from(temp && stamp);
+            half += usize::from(temp && !stamp);
+            copy(&p).unwrap();
+            holds(&p, "/new", 7);
+        }
+    }
+    assert!(both > 0 && half > 0, "{both} {half}");
+}

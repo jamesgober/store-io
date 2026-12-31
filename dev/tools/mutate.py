@@ -3754,11 +3754,25 @@ M += [
     # A copy that does not fit gives its room back.
     ('crates/store-io-engine/src/copy.rs', '        target.abandon(&platform);\n', '        if false {\n            target.abandon(&platform);\n        }\n', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
     ('crates/store-io-engine/src/target.rs', '            let _left_for_the_next = platform.unlink(&self.dir, &self.temp);\n', '', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
+    # What a new store rests on is asked when it is written, by a look that
+    # began then.
+    ('crates/store-io-engine/src/health.rs', '        if let Some(health) = &self.inner.health {\n            let _known', '        if let Some(health) = self.inner.health.as_ref().filter(|_| false) {\n            let _known', ["-p", "store-io-engine", "--test", "known_failure"]),
+    ('crates/store-io-engine/src/health.rs', '        if self.lock().out {\n            let _older = self.look(&durable);\n        }\n', '', HEALTH_T),
+    ('crates/store-io-engine/src/check.rs', '        let ev = p\n            .probe(dir, &dst.inner.file)\n            .map_err(|raw| io(Op::Probe, raw))?;\n        crate::store::refuse_failed_backup(&ev, &trust)?;\n        mark_unproved(p, dir)?;', '        mark_unproved(p, dir)?;\n        let ev = p\n            .probe(dir, &dst.inner.file)\n            .map_err(|raw| io(Op::Probe, raw))?;\n        crate::store::refuse_failed_backup(&ev, &trust)?;', SWAPT),
+    # A recycle or a release in doubt leaves its region closed.
+    ('crates/store-io-engine/src/lifecycle.rs', '                if !matches!(e, Error::DurabilityUnknown { .. }) {\n                    r.gate.restore();\n                }', '                r.gate.restore();', HEALTH_E),
+    ('crates/store-io-engine/src/lifecycle.rs', '            if !matches!(e, Error::DurabilityUnknown { .. }) {\n                r.gate.restore();\n            }\n            return Err(e);', '            r.gate.restore();\n            return Err(e);', HEALTH_E),
+    ('crates/store-io-engine/src/lifecycle2.rs', '                if !matches!(e, Error::DurabilityUnknown { .. }) {', '                if true {', HEALTH_E),
+    # The stamp goes before the store it is of.
+    ('crates/store-io-engine/src/target.rs', '    pub(crate) fn abandon(&self, platform: &P) {\n', '    pub(crate) fn abandon(&self, platform: &P) {\n        let _first = platform.unlink(&self.dir, &self.temp);\n', ["-p", "store-io-engine", "--test", "no_room_sweep", "test_a_cut"]),
+    # Nobody else is asked once an answer settles it.
+    ('crates/store-io-platform/src/lib.rs', '                Ok(one) if (one.backup_failed, one.cache_present) == (Tri::Yes, Tri::No) => {', '                Ok(one) if false => {', ["-p", "store-io-platform", "--lib"]),
+    ('crates/store-io-platform/src/lib.rs', '                Ok(one) if (one.backup_failed, one.cache_present) == (Tri::Yes, Tri::No) => {', '                Ok(one) if one.backup_failed == Tri::Yes => {', ["-p", "store-io-platform", "--lib"]),
     # A folder that a cloud program syncs (A16).
     ('crates/store-io-core/src/decide.rs', '        d.reasons.insert(Reason::SyncedFolder);\n', '', DECIDE),
     # A store that stops while it writes its own headers, and what waits.
     ('crates/store-io-engine/src/restore.rs', '        let _closed = self.store.close_clean()?;', '        let _closed = self.store.close_clean();', HEALTH_E),
-    ('crates/store-io-engine/src/v2.rs', '        let _policy = self.backing()?;\n', '', HEALTH_E),
+    ('crates/store-io-engine/src/v2.rs', '        let _policy = self.backing_now()?;\n', '        if false {\n            let _policy = self.backing_now()?;\n        }\n', HEALTH_E),
     ('crates/store-io-engine/src/lifecycle.rs', '                if !matches!(e, Error::DurabilityUnknown { .. }) {\n                    r.gate.restore();', '                if self.inner.domain.poisoned().is_none() {\n                    r.gate.restore();', HEALTH_E),
     ('crates/store-io-engine/src/lifecycle.rs', '            if !matches!(e, Error::DurabilityUnknown { .. }) {\n                r.gate.restore();', '            if inner.domain.poisoned().is_none() {\n                r.gate.restore();', HEALTH_E),
     ('crates/store-io-engine/src/lifecycle2.rs', '                if !matches!(e, Error::DurabilityUnknown { .. }) {', '                if inner.domain.poisoned().is_none() {', HEALTH_E),

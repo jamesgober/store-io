@@ -363,6 +363,11 @@ pub struct IoPath {
     pub interface: IoInterface,
     /// Why it was chosen.
     pub reason: String,
+    /// Operations of this process, whichever store's, that the io_uring
+    /// interface finished with a blocking system call, because the kernel
+    /// would have blocked or cut them short. No failure: how often the
+    /// asynchronous path was not taken. 0 on every other interface.
+    pub fallbacks: u64,
 }
 
 impl IoPath {
@@ -372,7 +377,16 @@ impl IoPath {
         Self {
             interface,
             reason: reason.into(),
+            fallbacks: 0,
         }
+    }
+
+    /// Sets [`Self::fallbacks`].
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_fallbacks(mut self, fallbacks: u64) -> Self {
+        self.fallbacks = fallbacks;
+        self
     }
 }
 

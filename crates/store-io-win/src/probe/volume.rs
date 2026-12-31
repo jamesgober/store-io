@@ -81,9 +81,13 @@ pub(crate) fn drive_class_or(
 /// name, its driver answering its own query (`own`), on a local disk
 /// (`drive`: `GetDriveTypeW` of its volume GUID).
 pub(crate) fn checks_names_first(kind: FsKind, own: bool, drive: Option<u32>) -> bool {
-    matches!(kind, FsKind::Ntfs | FsKind::Refs)
-        && own
-        && matches!(drive, Some(DRIVE_FIXED | DRIVE_REMOVABLE))
+    matches!(kind, FsKind::Ntfs | FsKind::Refs) && own && is_local(drive)
+}
+
+/// Whether a volume's `GetDriveTypeW` names a drive of this machine: fixed
+/// or removable. Not a share, a RAM disk, a CD, nor one that cannot be told.
+pub(crate) fn is_local(drive: Option<u32>) -> bool {
+    matches!(drive, Some(DRIVE_FIXED | DRIVE_REMOVABLE))
 }
 
 /// `FILE_STORAGE_INFO` fields store-io uses.
@@ -207,6 +211,11 @@ mod tests {
         for kind in [FsKind::Fat, FsKind::Network, FsKind::Other] {
             assert!(!checks_names_first(kind, true, Some(DRIVE_FIXED)));
         }
+        assert!(is_local(Some(DRIVE_FIXED)) && is_local(Some(DRIVE_REMOVABLE)));
+        for drive in [DRIVE_REMOTE, DRIVE_RAMDISK, 0, 1, 5] {
+            assert!(!is_local(Some(drive)));
+        }
+        assert!(!is_local(None));
     }
 
     #[test]

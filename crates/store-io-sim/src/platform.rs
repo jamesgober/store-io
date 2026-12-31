@@ -754,7 +754,8 @@ impl Platform for SimPlatform {
         w.refusals_known
             && w.refusals_known_in.as_ref().is_none_or(|d| *d == dir.path)
             && (store_io_core::errno::is_name_busy(raw)
-                || store_io_core::errno::is_access_denied(raw))
+                || store_io_core::errno::is_access_denied(raw)
+                || store_io_core::errno::is_unsupported(raw))
     }
 
     fn sync_dir(&self, dir: &SimDir) -> RawResult<()> {

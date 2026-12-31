@@ -323,7 +323,7 @@ mod scale {
             #[cfg(target_os = "linux")]
             println!(
                 "  io_uring fallbacks so far: {}; path now: {:?}",
-                store_io_posix::io_uring_fallbacks(),
+                store_io_platform::Platform::io_path(&p).fallbacks,
                 store_io_platform::Platform::io_path(&p)
             );
             assert!(rep.unavailable.is_empty(), "{:?}", rep.unavailable.first());

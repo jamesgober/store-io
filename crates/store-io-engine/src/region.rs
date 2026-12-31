@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use store_io_core::error::{Error, FirstCause, Named, NotWrittenCause};
-use store_io_core::id::Generation;
+use store_io_core::id::{Generation, RegionId};
 use store_io_format::meta::RegionKind;
 use store_io_platform::Platform;
 
@@ -280,6 +280,18 @@ impl<P: Platform> AppendRegion<P>
 where
     P::Queue: Send,
 {
+    /// The region's name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.state.name.as_str()
+    }
+
+    /// The region's id, as positions, receipts and errors name it.
+    #[must_use]
+    pub fn id(&self) -> RegionId {
+        self.state.id
+    }
+
     /// Threads waiting on the region's completed prefix (an append waiting
     /// for room in the window, a sync waiting for its appends). For tests.
     #[doc(hidden)]
@@ -918,6 +930,18 @@ impl<P: Platform> PageRegion<P>
 where
     P::Queue: Send,
 {
+    /// The region's name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.state.name.as_str()
+    }
+
+    /// The region's id, as positions, receipts and errors name it.
+    #[must_use]
+    pub fn id(&self) -> RegionId {
+        self.state.id
+    }
+
     /// A checked position: `offset` must be block-aligned and inside the
     /// region.
     ///

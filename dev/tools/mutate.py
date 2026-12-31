@@ -2424,6 +2424,7 @@ M = [
  (STREAM_SRC, '                self.inline = 0;\n                self.window = depth;', '                self.inline = 0;', STREAM_UNIT_T),
  (STREAM_SRC, '        let window = self.window.clamp(1, self.depth()) as u64;', '        let window = self.depth() as u64;', STREAM_UNIT_T),
  # V6f2b (D-178): an export's queues on the platform's worker threads.
+ ('crates/store-io-posix/src/lib.rs', '.with_fallbacks(super::io_uring_fallbacks())', '', ["-p", "store-io-posix", "--test", "uring"]),
  ('crates/store-io-posix/src/lib.rs', '            let pooled = cfg.owner == Owner::Pool;', '            let pooled = cfg.owner == Owner::Pool && false;', ["-p", "store-io-posix", "--test", "uring"]),
  (FILE_SINK_SRC, '.with_owner(crate::submitter::bulk_owner(&ev)),', '.with_owner(store_io_platform::Owner::Thread),', FILE_SINK_T),
  (STREAM_SRC, '            crate::submitter::bulk_owner(&self.inner.report.evidence)\n        } else {', '            store_io_platform::Owner::Thread\n        } else {', FILE_SINK_T),
@@ -3493,9 +3494,20 @@ M = [
  ('crates/store-io-engine/src/swap.rs', '.map_or_else(|| unknown(Op::Rename, raw), refused)', '.or(is_name_busy(raw).then_some(NotWrittenCause::NameBusy)).map_or_else(|| unknown(Op::Rename, raw), refused)', ["-p", "store-io-engine", "--test", "swap"]),
  ('crates/store-io-win/src/platform.rs', '            && crate::probe::checks_names_first(dir)', '            && !crate::probe::checks_names_first(dir)', ["-p", "store-io", "--features", "engine", "--test", "native", "test_a_file_held_without"]),
  ('crates/store-io-win/src/platform.rs', '|| store_io_core::errno::is_access_denied(raw))', '|| store_io_core::errno::is_access_denied(raw) && false)', ["-p", "store-io", "--features", "engine", "--test", "native", "test_a_read_only"]),
- ('crates/store-io-win/src/probe/volume.rs', '    matches!(kind, FsKind::Ntfs | FsKind::Refs)\n        && own\n', '    (matches!(kind, FsKind::Ntfs | FsKind::Refs) || true)\n        && own\n', ["-p", "store-io-win", "--lib"]),
- ('crates/store-io-win/src/probe/volume.rs', '        && own\n        && matches!(drive', '        && (own || true)\n        && matches!(drive', ["-p", "store-io-win", "--lib"]),
- ('crates/store-io-win/src/probe/volume.rs', '        && matches!(drive, Some(DRIVE_FIXED | DRIVE_REMOVABLE))', '        && !matches!(drive, Some(DRIVE_REMOTE))', ["-p", "store-io-win", "--lib"]),
+ ('crates/store-io-win/src/probe/volume.rs', '    matches!(kind, FsKind::Ntfs | FsKind::Refs) && own', '    (matches!(kind, FsKind::Ntfs | FsKind::Refs) || true) && own', WIN_LIB),
+ ('crates/store-io-win/src/probe/volume.rs', 'FsKind::Refs) && own && is_local(drive)', 'FsKind::Refs) && (own || true) && is_local(drive)', ["-p", "store-io-win", "--lib"]),
+ ('crates/store-io-win/src/probe/volume.rs', ' && own && is_local(drive)', ' && own && !matches!(drive, Some(DRIVE_REMOTE))', ["-p", "store-io-win", "--lib"]),
+ ('crates/store-io-win/src/probe/volume.rs', '    matches!(drive, Some(DRIVE_FIXED | DRIVE_REMOVABLE))', '    !matches!(drive, Some(DRIVE_REMOTE))', WIN_LIB),
+ ('crates/store-io-engine/src/directory.rs', 'is_unsupported(raw).then_some(NotWrittenCause::NotOffered);', 'is_unsupported(raw).then_some(NotWrittenCause::NameBusy);', DIRB),
+ ('crates/store-io-engine/src/directory.rs', '    let cause = refusal(raw).or_else(not_offered)?;', '    let _ = not_offered;\n    let cause = refusal(raw)?;', DIRB),
+ ('crates/store-io-engine/src/report.rs', 'of("log2_table_slot", slot, table.0, table.1).filter(|_| made)', 'of("log2_table_slot", slot, table.0, table.1).filter(|_| made || true)', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/report.rs', '        (used != given).then_some(AdjustedOption {', '        (used == given).then_some(AdjustedOption {', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/report.rs', '        let used = u64::clamp(given, least, most);', '        let used = u64::max(given, least);', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/report.rs', '        let used = u64::clamp(given, least, most);', '        let used = u64::min(given, most);', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/report.rs', '        for a in &self.adjusted {', '        for a in self.adjusted.iter().take(0) {', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/open.rs', '                    adjusted: crate::report::adjusted(&opts, false),\n                    // Before `evidence`', '                    adjusted: crate::report::adjusted(&opts, true),\n                    // Before `evidence`', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/submitter/mod.rs', '        self.core.table.depth() as u32', '        self.core.table.depth() as u32 + 1', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/slot_handle.rs', '        self.state.id\n    }\n\n    /// Largest payload', '        RegionId::from_raw(self.state.id.get() + 1)\n    }\n\n    /// Largest payload', ["-p", "store-io-engine", "--test", "handles_and_options"]),
 ]
 
 # What the calls of 0.9 say (docs/API.md): a position not known is not 0, a

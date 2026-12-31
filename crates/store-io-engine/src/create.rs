@@ -56,7 +56,8 @@ where
     /// ([`StoreOptions::background_io`](crate::StoreOptions::background_io)
     /// and the fields after it), before anything is created;
     /// `NotWritten(SyncedFolder)` in a folder that a cloud program syncs,
-    /// unless [`Trust::synced_folders`] allows it;
+    /// unless [`Trust::synced_folders`](store_io_core::decide::Trust::synced_folders)
+    /// allows it;
     /// `NotWritten(SwapUnfinished)` where a crash cut a swap short.
     pub fn create(platform: P, path: &Path, opts: StoreOptions) -> Result<Self, Error> {
         crate::store::check_pacing(&opts)?;
@@ -329,6 +330,7 @@ where
                 )?
             };
             let report = StoreReport {
+                adjusted: crate::report::adjusted(opts, true),
                 // Before `evidence` moves in.
                 numa: NumaReport::new(opts.numa, &evidence, pool.binding()),
                 evidence,
@@ -393,6 +395,7 @@ where
         let volume_pair = empty.after(volume_slot);
         let table_pair = empty.after(table_slot);
         let report = StoreReport {
+            adjusted: crate::report::adjusted(opts, true),
             // Before `evidence` moves in.
             numa: NumaReport::new(opts.numa, &evidence, pool.binding()),
             evidence,

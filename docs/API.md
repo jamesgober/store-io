@@ -85,13 +85,13 @@ Names are 1 to 24 bytes with no NUL.
 |---|---|---|
 | `trust: Trust` | none | Attestation and override inputs to the class decision, and what to do in a synced folder. |
 | `block_size: Option<u32>` | device's | Minimum block size; the device may require more. |
-| `log2_table_slot: u8` | 14 | Region-table slot size as a power of two, used within the block size and 64 KiB: a value outside is not refused (a 16 KiB table page holds 169 regions; the table holds 65,536 by default). |
-| `max_io: usize` | 1 MiB | Largest single I/O of the blocking calls, and the batch buffer size. Used within 128 KiB to 1 GiB, rounded up to a power of two: a value outside is not refused. |
+| `log2_table_slot: u8` | 14 | Region-table slot size as a power of two, 12 to 16, and as large as a block where that is larger: a value outside is used as the nearest inside and told in `StoreReport::adjusted`; from 1.0 on it is refused (a 16 KiB table page holds 169 regions; the table holds 65,536 by default). |
+| `max_io: usize` | 1 MiB | Largest single I/O of the blocking calls, and the batch buffer size. 128 KiB to 1 GiB, rounded up to a power of two: a value outside is used as the nearest inside and told in `StoreReport::adjusted`; from 1.0 on it is refused. |
 | `max_write: usize` | 4 MiB | Largest single submitter operation: one buffer, one OS write or read (rounded up to a power of two, at most 1 GiB). |
 | `large_buffers: u32` | 8 | Pool buffers of `max_write` bytes (0: the submitter's largest operation is `max_io`; at most 16,777,215). |
-| `buffers_per_class: u32` | 64 | Pooled buffers per size class (at most 16,777,215). |
+| `buffers_per_class: u32` | 64 | Pooled buffers per size class (4 to 16,777,215). |
 | `queues: usize` | CPU count (0) | I/O queues shared by blocking calls. |
-| `queue_depth: u32` | 64 | Operations in flight per queue. |
+| `queue_depth: u32` | 64 | Operations in flight per queue, at least 1. |
 | `submit_pool_threads: u32` | CPU count, at most 32 (0) | Worker threads of the submit pool that runs a page batch's writes and a large read's pieces concurrently on the Linux synchronous tier. Shared by every store on one platform and sized by the first of them that uses it, at most 256; each store opened through the simple API has a platform, and so a pool, of its own. At 0, an export's reads and the writes of a `FileSink` or `StoreSink` on a RAM-backed device run on one pool for the whole process, one worker per CPU, so a source and its sink share it (D-195). Other backends ignore it. |
 | `append_window: u64` | 16 MiB | Bytes an append may start ahead of the oldest incomplete one on its region (in blocks, rounded down to a power of two, or the region rounded up when it is smaller; 2 to 2^20 of them; 8 bytes of memory per block per append region). |
 | `keyed_fill: bool` | `false` | Fill new regions with a keyed incompressible pattern instead of zeros. |
@@ -129,6 +129,7 @@ On a one-node machine placement binds to the only node, which changes nothing: n
 
 | Item | Description |
 |---|---|
+| `name()`, `id()` | The region's name, and the id its positions, receipts and errors carry. |
 | `append(&[u8]) -> Result<WriteTicket>` | Appends at least one byte, starting on a block boundary, zero-padded to the next. Returns once the write has completed; not yet durable. Any size: large data is written in pieces kept in flight together. |
 | `sync_through(&WriteTicket) -> Result<DurableReceipt>` | Makes everything appended up to and including the ticket durable. |
 | `append_durable(&[u8]) -> Result<(RegionPos, DurableReceipt)>` | `append` then `sync_through`. |
@@ -159,6 +160,7 @@ On a one-node machine placement binds to the only node, which changes nothing: n
 
 | Item | Description |
 |---|---|
+| `name()`, `id()` | The region's name, and the id its positions, receipts and errors carry. |
 | `pos(offset) -> Result<RegionPos>` | A checked position: block-aligned and inside the region. |
 | `write(RegionPos, &[u8]) -> Result<WriteTicket>` | Writes whole blocks (any number). |
 | `sync_through(&WriteTicket) -> Result<DurableReceipt>` | Makes the ticket's write durable, with every other write to the store that completed before the call. |
@@ -219,6 +221,7 @@ While any handle lives, the region refuses every other way to move its tail: `ap
 
 | Item | Description |
 |---|---|
+| `name()`, `id()` | The slot's name, and the id its receipts and errors carry. |
 | `commit(&[u8]) -> Result<DurableReceipt>` | Commits a new version: one block write, one barrier. |
 | `read() -> Result<Option<Vec<u8>>>` | The current version, or `None` if none was ever committed. After a crash or damage it may be an older one, or `None` where the first was lost: `may_be_older()`. `Corruption(Metadata)` for a header that does not decode. |
 | `may_be_older() -> bool` | Whether a newer version than `read` gives may have been committed and lost: the other copy is damaged or blank, and nothing shows it was the older one; or a commit through this open ended `DurabilityUnknown`. A crash during a commit that gave no receipt looks the same as damage to one that had it, so it does not say that anything was lost: keep a version number of your own in the object and compare it with your records (a receipt's generation is used again after a lost commit). False after the next commit, whichever handle made it: ask before you read. Two losses it cannot see: a commit whose block never reached the medium, the two versions before it still whole; and a slot's very first commit whose block reads back as zeros. |
@@ -307,7 +310,7 @@ A caller's `scan` is a background call (I/O class `Background`): it reads in `ba
 | `DurabilityClass` | `PowerSafe`, `FlushRequired`, `Unverified`, `Unsafe`, from the strongest. `at_least(floor)`: whether it promises at least what `floor` does; `allows_durable()`, `needs_flush()`. |
 | `ReceiptLabel` | `Evidence`, `Certified(id)`, `Attested(id)`, `Overridden(reasons)`. `is_backed()`: whether the device's evidence or a certificate on store-io's own list stands behind it (the first two). The list is empty today, and no caller can set `Certified` ([Durability](./DURABILITY.md), section 6). |
 | `ClassDecision` | `class`, `label`, `durable_open: DurableOpen` (`Allowed`, `Overridden`, `RefusedUnsafe`, `RefusedUnverified`; `proceeds()` for the first two), `reasons: ReasonSet`, `missing: MissingSet`, `power_safe_candidate`. |
-| `Trust` | `attestation: Option<CertId>`, `override_refusal: bool`, `synced_folders: SyncedFolders` (in a folder that a cloud program syncs: `NoNewStore`, the default, opens what is there and makes nothing new, `Refuse` opens nothing for writing either, `Allow` makes new stores too; `admits_folder(&Evidence, new)` answers for a folder probed); `#[non_exhaustive]`, a `with_*` method for each. |
+| `Trust` | `attestation: Option<CertId>`, `override_refusal: bool`, `synced_folders: SyncedFolders` (in a folder that a cloud program syncs: `NoNewStore`, the default, opens what is there and makes nothing new, `Refuse` opens nothing for writing either, `Allow` makes new stores too); `#[non_exhaustive]`, a `with_*` method for each. |
 | `Reason`, `Missing` | One reason a device is refused or capped, and one piece of missing evidence: the members of `ReasonSet` and `MissingSet` ([Durability](./DURABILITY.md), sections 4 and 5). |
 | `RegionId`, `Generation`, `VolumeId` | A region's id in the region table, a region's generation, and the store's identity. |
 | `CONTAINER` | The container's file name inside the store directory (`store.sio`). |
@@ -328,7 +331,7 @@ All four take where from, then where to: `copy_store(old, new)` and `verify_copy
 | `PartlyApplied { done, cause }` | A batch stopped partway with every target's state known: its first `done` changes made and durable, the next refused for `cause` before changing anything, no later one tried; this call poisoned nothing. Today only `Directory::replace_batch` at a name that is busy (`NameBusy`, Windows) or that Windows refuses access to (`AccessDenied`), after `done` renames. Not `NotWritten`, since targets changed: retry the items from `done` on. |
 | `Poisoned { first }` | An earlier failure poisoned the domain. |
 | `NoSpace { tag, ctx }` | The file system, a quota, a tag's cap or a limit of the format (`tag` says which) has no room: from a reservation, creating a store, provisioning, growth, `unshare`, a copy, its check or its swap, an export, an import, `probe` or a `Directory` change. Nothing poisoned. (A copy that did not fit removes its temporary store, `store.sio.copying`; an import or an export into a store leaves it to the next one into that directory.) A write into a ready region is never short of space, except where its blocks are shared ([section 19](#19-copies-that-share-blocks)): that failure comes after submission and poisons (`DurabilityUnknown`). |
-| `Corruption { kind, ctx }` | `MediaError`, `HeaderCrc`, `IdentityMismatch`, `Metadata`, `Fork`, `Truncated` (the container is shorter than its metadata says). |
+| `Corruption { kind, ctx }` | `MediaError`, `HeaderCrc`, `IdentityMismatch` (deprecated: nothing returns it), `Metadata`, `Fork`, `Truncated` (the container is shorter than its metadata says). |
 | `UnsafeDevice { reasons }`, `Unverified { missing, reasons }` | The device was refused. |
 | `Unsupported { what }` | A capability the platform lacks; or (`FormatVersion`) a store or an export of a newer format, or a format-1 store opened for writing (copy it with `copy_store`). |
 | `Locked` | Another holder has the lock (another handle, in this or another process, holds the store, or another handle or process is replacing in a directory). |
@@ -341,7 +344,7 @@ All four take where from, then where to: `copy_store(old, new)` and `verify_copy
 | `OutOfBounds` | The range passes the end of the region. |
 | `ForeignPosition` | The position or ticket belongs to another region, store or open. |
 | `StaleGeneration` | It belongs to an earlier generation of the region. |
-| `OverwritesDurable` | It would overwrite bytes a receipt already covers. |
+| `OverwritesDurable` | Deprecated: nothing returns it. Gone in 1.0. |
 | `PoolExhausted` | No buffer of the size is free. Retry when operations complete, or raise the pool. |
 | `TooManyInFlight` | Too many writes are in flight on the region. Retry. |
 | `NotReady` | The region is released, shared, or failed its check; or (`accept_page_rollback`) the page is lost. |
@@ -371,10 +374,11 @@ All four take where from, then where to: `copy_store(old, new)` and `verify_copy
 | `RollbackPending` | The shadow region reports a rollback: accept it first. |
 | `NameBusy` | Windows, a local NTFS or ReFS volume: another handle or program holds the name a `replace`, `remove` or `swap_into` was to change: it is open without sharing deletes (some backup and scanning tools), or, for a `replace`, being deleted (a `remove` or a `swap_into` finds such a name gone: `NotFound`). Nothing changed; call again. On any other file system it is `DurabilityUnknown`, for one that replaces in steps may have changed something first; there only a file `swap_into` cannot open, held so, is `NameBusy`. A refused `replace` then leaves the new bytes under the name a new file has before the rename (`CURRENT.sio9pvx`), or in `<name>.sio-tmp` where nothing had the name, until the next change of that name. ReFS of Windows Server 2025 answers as NTFS does; on ReFS of Windows Server 2022 a `replace` of a file held so is `AccessDenied` instead (both seen on GitHub's runners). |
 | `AccessDenied` | Windows, a local NTFS or ReFS volume: a `replace`, `remove` or `swap_into` was refused access to the name: a read-only file, or a directory under that name. Nothing changed; calling again does not help until the access is allowed. On ReFS of Windows Server 2022 a `replace` over a file that is merely open is refused so too, for renames there have no POSIX semantics: calling again helps once it is closed (seen on GitHub's runner; ReFS of Windows Server 2025 replaces an open file). On any other file system such a refusal is `DurabilityUnknown`: a network file system may give it after it changed something. |
+| `NotOffered` | Windows, a local volume: its file system says that it does not offer the change of a name (the rename of a `replace`, a `remove`). Nothing changed, the handle works on, and calling again does not help. On a network volume the same answer is `DurabilityUnknown`. |
 
 `ErrorContext` names the region and byte range (`ByteRange`) where known, and `reason()` says `BackupFailed` where a change is in doubt because the drive reported its power-loss backup failed; `OsError` keeps the raw errno, Win32 or NTSTATUS code (`OsErrorSource`: `Errno`, `Win32`, `NtStatus`, `Sim`).
 
-The variants' payloads: `NotWrittenCause` (above); `CorruptionKind` (the `Corruption` kinds above); `Capability` (what `Unsupported` names: `FormatVersion`, `DirectoryFlush`, `TrimInPlace`, `Unshare`, `AtomicWrite`, `Platform`, `Clone`); `Op` (the operation that failed, in `DurabilityUnknown` and `Io`: `Write`, `Read`, `FlushData`, `FlushAll`, `SyncDir`, `Rename`, `Create`, `Open`, `Allocate`, `Release`, `Lock`, `Probe`, `Unlink`, `Queue`, `Clone`); `Named` (`Store`, `Region`, `Slot`, `File`: what `NotFound` and `AlreadyExists` name); `ReserveTag` (what ran out, in `NoSpace`: `Caller`, `Table`, `RegionLimit`, `Extents`, `Growth`); `FirstCause` (what `Poisoned` carries).
+The variants' payloads: `NotWrittenCause` (above); `CorruptionKind` (the `Corruption` kinds above); `Capability` (what `Unsupported` names: `FormatVersion`, `DirectoryFlush`, `Unshare`, `Platform`, `Clone`; and two that nothing returns, deprecated: `TrimInPlace`, `AtomicWrite`); `Op` (the operation that failed, in `DurabilityUnknown` and `Io`: `Write`, `Read`, `FlushData`, `FlushAll`, `SyncDir`, `Rename`, `Create`, `Open`, `Allocate`, `Release`, `Lock`, `Probe`, `Unlink`, `Queue`, `Clone`); `Named` (`Store`, `Region`, `Slot`, `File`: what `NotFound` and `AlreadyExists` name); `ReserveTag` (what ran out, in `NoSpace`: `Caller`, `Table`, `RegionLimit`, `Extents`, `Growth`); `FirstCause` (what `Poisoned` carries).
 
 ---
 
@@ -383,7 +387,7 @@ The variants' payloads: `NotWrittenCause` (above); `CorruptionKind` (the `Corrup
 - With the feature `engine` (off by default, and outside the promise of section 20): `store_io::engine` is the generic engine (`engine::Store<P>` and friends) over any `Platform`, including the deterministic simulator used by store-io's own tests; `NativePlatform` names the backend; `store.engine()`, `Store::from` and `engine::Store::from` go between a `Store` and the engine's.
 - The native backend is `store_io_win::WinPlatform` on Windows and `store_io_posix::PosixPlatform` on Linux and macOS. On macOS the store's class needs an internal device (DiskArbitration and IOKit; `DeviceNotInternal` otherwise), every flush is `F_FULLFSYNC`, and nothing is power-safe ([Platforms](./PLATFORMS.md), section 5). On other targets only the shared types compile.
 - The submitter: `Store::submitter(SubmitterConfig)` returns a `Submitter`, which keeps many operations in flight from one thread with owned buffers and completion tags ([GUIDE section 13](GUIDE.md#13-many-operations-from-one-thread-the-submitter)). Its types are in `store_io::submit`:
-  - `SubmitterConfig` (`depth`: operations in flight, 64 by default, at most `MAX_DEPTH`; `class`: [section 16](#16-background-io-and-pacing)), `MAX_DEPTH`;
+  - `SubmitterConfig` (`depth`: operations in flight, 64 by default, 1 to `MAX_DEPTH`: one outside is used as the nearest inside, which `Submitter::depth()` tells, and refused from 1.0 on; `class`: [section 16](#16-background-io-and-pacing)), `MAX_DEPTH`;
   - `WriteMode` (`Plain`, `Durable`);
   - `Completion` (tag, buffer, outcome), `Completions`, `Done` (`Written`, `Read`, `Synced`, `Flushed`), `Written` (ticket and receipt), `Rejected` (error and buffer; end a pattern on it with `..`);
   - `IoBuf`, `Waker` (`wake()`).
@@ -393,7 +397,7 @@ The variants' payloads: `NotWrittenCause` (above); `CorruptionKind` (the `Corrup
   - Completions: `reap`, `wait(min)`, `in_flight`, `waker`.
 - NUMA (PLANNING R5.11): `Platform::set_thread_node(node) -> Option<RawResult<()>>` (provided, default `None`) restricts the calling thread to a node's CPUs (Linux and Windows backends; the simulator records the calls, `World::set_thread_node_result` and `World::thread_node_calls`); `store_io_buf::BufPool::with_placement(&PoolConfig, &Placement)` (`Placement::on_node`, `with_registrar`, `#[non_exhaustive]`) places a pool's arena and registers it, `BufPool::binding() -> NodeBinding` (`NotAsked`, `Placed(node)`, `Unsupported`, `Failed { node, code }`) says how; `Arena::placed(len, node)` and `Arena::binding` at the arena level.
 - Platform methods added in 0.6, for an outside implementer of `Platform` (the rustdoc says which have defaults): clocks for pacing (`clock`, `monotonic_ns`, `coarse_clock`); device and file identity for `StoreSet` and swaps (`device_identity`, `identity_scope`, `file_identity`, `path_identity`); `free_space` and `dir_is_empty` for import and `FileSink`; shared blocks (`clone_block`, `clone_range`, `unshare_range`, and `RangeState::shared_bytes`); renames (`rename_across` for swaps, `renames_by_name` and `rename_replace_closed` for directory batches); `set_thread_node` (above); `performs_inline`, and `perform_write` and `perform_flush` (each on `Platform` and on `Queue`), for writes and flushes made without a queue, and `Queue::submit_digested` for CRCs taken as bytes are written. `store_io_core::errno::is_cross_device`, `is_clone_unsupported` and `is_clone_refused` classify the raw errors.
-- `LinuxTier`, `IoPath` and `IoInterface` (`IoUring`, `Synchronous`, `Iocp`, `Simulator`, `Other`) describe the kernel interface a store uses; `store_io::io_uring_fallbacks()` (Linux) counts operations the io_uring tier finished with a blocking call.
+- `LinuxTier`, `IoPath` and `IoInterface` (`IoUring`, `Synchronous`, `Iocp`, `Simulator`, `Other`) describe the kernel interface a store uses; `IoPath::fallbacks` counts the operations of the process that io_uring finished with a blocking call (0 on every other interface; `store_io::io_uring_fallbacks()`, on Linux alone, is deprecated).
 
 ---
 
@@ -472,7 +476,7 @@ The physical pages are `N = max(pages + reserve + 3(M + D), 2(pages + M + D) + 3
 
 | Item | Description |
 |---|---|
-| `name()`, `generation()`, `pages()`, `page_size()`, `physical()` | The region's name, generation, logical pages, page size in bytes and physical pages. |
+| `name()`, `id()`, `generation()`, `pages()`, `page_size()`, `physical()` | The region's name, id, generation, logical pages, page size in bytes and physical pages. |
 | `version() -> u64` | The version of the root in use: the last commit, or the root a rollback serves. |
 | `rollback() -> Option<ShadowRollback>` | The rollback the open reported that no accept has cleared. While there is one, commits are refused (`RollbackPending`) and reads serve the root in use. |
 | `is_read_only() -> bool` | The region refuses writes for a reason of its own: its table page is not confirmed, it is possibly superseded, or a header slot shows a `ro_compat_flags` bit this version does not know. |
@@ -680,6 +684,7 @@ A method added to one of them later has a default, so your implementation keeps 
 | `read_only` | Opened read-only. |
 | `io: IoPath` | The kernel interface and why, as of the open. Now: `store.io_path()`. |
 | `flushes_in_flight` | Flushes run at once, as far as the store and platform allow. |
+| `adjusted: Vec<AdjustedOption>` | The `StoreOptions` given with a value outside their range: `option` (the field's name), `given`, `used` and `allowed` (smallest and largest). Empty when every value was used as given. From 1.0 on `create` and `open` refuse such a value. |
 | `unavailable: Vec<UnavailableRegion>` | Regions the open could not use. Now: `store.unavailable_regions()`. `Unavailable::corruption_kind` is what a lookup of one reports. |
 | `shared()`, `shared_bytes` | Shared blocks ([section 19](#19-copies-that-share-blocks)). `SharedExtents::may_share` is true for `Yes`, `Unknown` and `Undetectable`. |
 | `numa: NumaReport` | Where the pool and the flush thread were placed. |

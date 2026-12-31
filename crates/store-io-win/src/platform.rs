@@ -111,6 +111,9 @@ impl Platform for WinPlatform {
     }
 
     fn refused_unchanged(&self, dir: &WinDir, raw: store_io_core::error::OsError) -> bool {
+        if store_io_core::errno::is_unsupported(raw) {
+            return crate::probe::on_a_local_drive(dir);
+        }
         (store_io_core::errno::is_name_busy(raw) || store_io_core::errno::is_access_denied(raw))
             && crate::probe::checks_names_first(dir)
     }

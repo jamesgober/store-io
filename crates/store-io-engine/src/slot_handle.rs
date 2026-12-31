@@ -5,6 +5,7 @@
 use std::sync::{Arc, PoisonError};
 
 use store_io_core::error::{CorruptionKind, Error, ErrorContext, NotWrittenCause, Op};
+use store_io_core::id::RegionId;
 use store_io_format::meta::{REGION_META_LEN, RegionMeta, RegionState as Lifecycle};
 use store_io_format::slot::HEADER_LEN;
 use store_io_platform::Platform;
@@ -47,6 +48,18 @@ where
 {
     pub(crate) fn state(&self) -> &Arc<LiveRegion> {
         &self.state
+    }
+
+    /// The slot's name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.state.name.as_str()
+    }
+
+    /// The slot's id, as positions, receipts and errors name it.
+    #[must_use]
+    pub fn id(&self) -> RegionId {
+        self.state.id
     }
 
     /// Largest payload a commit accepts.

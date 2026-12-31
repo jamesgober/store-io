@@ -131,7 +131,9 @@ fn io(op: Op, raw: OsError) -> Error {
 /// The cause a rename or a remove in `dir` was refused for before it changed
 /// anything, else `None`: whether it changed something is unknown.
 pub(crate) fn unchanged<P: Platform>(p: &P, dir: &P::Dir, raw: OsError) -> Option<NotWrittenCause> {
-    let cause = refusal(raw)?;
+    let not_offered =
+        || store_io_core::errno::is_unsupported(raw).then_some(NotWrittenCause::NotOffered);
+    let cause = refusal(raw).or_else(not_offered)?;
     p.refused_unchanged(dir, raw).then_some(cause)
 }
 

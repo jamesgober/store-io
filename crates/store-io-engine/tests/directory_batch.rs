@@ -867,12 +867,15 @@ fn test_a_replace_meeting_a_busy_name_is_refused_and_cleaned_up() {
             w.set_fail_rename(Some((next, raw)));
         });
     };
-    // Being removed; open elsewhere without sharing deletes; then refused
-    // access.
+    // Being removed; open elsewhere without sharing deletes; refused
+    // access; then a file system without renames.
     for (code, cause) in [
         (BUSY.code, NotWrittenCause::NameBusy),
         (32, NotWrittenCause::NameBusy),
         (5, NotWrittenCause::AccessDenied),
+        // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED.
+        (1, NotWrittenCause::NotOffered),
+        (50, NotWrittenCause::NotOffered),
     ] {
         fail_next(OsError { code, ..BUSY });
         let e = d.replace("m", b"new").unwrap_err();
@@ -901,7 +904,7 @@ fn test_a_replace_meeting_a_busy_name_is_refused_and_cleaned_up() {
 /// batch.
 #[test]
 fn test_a_busy_name_not_known_to_come_first_is_unknown_and_keeps_the_new_bytes() {
-    for code in [BUSY.code, 32] {
+    for code in [BUSY.code, 32, 50] {
         for batched in [false, true] {
             let p = SimPlatform::new(SimConfig::volatile(1774));
             let d = open(&p);

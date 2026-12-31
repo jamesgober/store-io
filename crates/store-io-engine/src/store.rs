@@ -59,13 +59,15 @@ pub struct StoreOptions {
     pub trust: Trust,
     /// Minimum block (slot) size in bytes; the device may require more.
     pub block_size: Option<u32>,
-    /// Region-table slot size as a power of two (14 = 16 KiB: a format-2
+    /// Region-table slot size as a power of two, 12 to 16, and no smaller
+    /// than a block (14 = 16 KiB: a format-2
     /// table page of 169 regions; format 1's single table, 253).
     pub log2_table_slot: u8,
     /// Largest single I/O of the blocking layers, and the batch buffer size
-    /// (bytes; rounded up to a power of two, 128 KiB to 1 GiB).
+    /// (bytes; rounded up to a power of two, 128 KiB to 1 GiB). A value
+    /// outside is not refused before 1.0: [`StoreReport::adjusted`].
     pub max_io: usize,
-    /// Buffers per size class in the pool, up to `max_io` (at most
+    /// Buffers per size class in the pool, up to `max_io` (at least 4, at most
     /// 16,777,215; more fails `create` and `open` with
     /// `NotWritten(PoolExhausted)`).
     pub buffers_per_class: u32,
@@ -89,7 +91,7 @@ pub struct StoreOptions {
     /// the io_uring tier, each holding two file descriptors (its ring and
     /// its eventfd), as does each `Submitter`.
     pub queues: usize,
-    /// Operations in flight per queue.
+    /// Operations in flight per queue, at least 1.
     pub queue_depth: u32,
     /// Worker threads for the platform's submit pool, which runs the
     /// independent operations of a page batch or a large read concurrently
@@ -592,6 +594,12 @@ pub struct StoreReport {
     /// Where the store placed its pool and flush thread (PLANNING R5.11;
     /// `NumaPolicy::Off` unless [`StoreOptions::numa`] asks).
     pub numa: crate::NumaReport,
+    /// The [`StoreOptions`] given with a value outside their range, and the
+    /// value used instead. From 1.0 on `create` and `open` refuse such a
+    /// value. A table slot below the block's size is used as large as a
+    /// block, and `max_io` and `max_write` are rounded up to a power of two:
+    /// not listed, for both stay allowed.
+    pub adjusted: Vec<crate::AdjustedOption>,
 }
 
 impl StoreReport {
@@ -1233,7 +1241,7 @@ pub(crate) fn make_pool(
     .next_power_of_two();
     let min = (layout.block() as usize).max(align);
     let max = io_max(opts).max(min);
-    let mut cfg = PoolConfig::uniform(align, min, max, opts.buffers_per_class.max(4));
+    let mut cfg = PoolConfig::uniform(align, min, max, opts.buffers_per_class.max(LEAST_BUFFERS));
     // One class of larger buffers for single large submitter operations
     // (D-101), fewer of them; a request between the two sizes takes one.
     // Never in the short-lived pools that read the metadata at open.
@@ -1252,12 +1260,20 @@ pub(crate) fn make_pool(
 
 /// The largest single I/O anything may ask for: 1 GiB (above 2 GiB a single
 /// `pwrite` transfers short, above 4 GiB `WriteFile` refuses).
-const LARGEST_IO: usize = 1 << 30;
+pub(crate) const LARGEST_IO: usize = 1 << 30;
+
+/// The smallest `max_io`.
+pub(crate) const LEAST_MAX_IO: usize = 128 << 10;
+
+/// The fewest buffers of a size class.
+pub(crate) const LEAST_BUFFERS: u32 = 4;
 
 /// The largest ordinary pool buffer, which the blocking layers never exceed:
 /// `max_io` rounded up to a power of two, between 128 KiB and 1 GiB.
 pub(crate) fn io_max(opts: &StoreOptions) -> usize {
-    opts.max_io.clamp(2 << 16, LARGEST_IO).next_power_of_two()
+    opts.max_io
+        .clamp(LEAST_MAX_IO, LARGEST_IO)
+        .next_power_of_two()
 }
 
 /// The large class's buffer size: `max_write` rounded up to a power of two,

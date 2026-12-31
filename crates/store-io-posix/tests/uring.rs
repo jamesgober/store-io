@@ -118,6 +118,8 @@ fn test_a_write_nowait_refuses_is_finished_by_a_blocking_call() {
     for owner in [Owner::Shared, Owner::Thread] {
         let Some(f) = fixture(4) else { return };
         let mut q = queue(&f.p, owner, 8);
+        // Of the whole process: other tests of this file may add to it.
+        let before = f.p.io_path().fallbacks;
         let buf = filled(&f.pool, BLOCK, 0x5A);
         q.submit(
             IoOp::Write {
@@ -132,6 +134,7 @@ fn test_a_write_nowait_refuses_is_finished_by_a_blocking_call() {
         let c = one(&mut q);
         assert_eq!((c.tag, c.result), (1, Ok(BLOCK)), "{owner:?}");
         assert_eq!(q.fallbacks(), 1, "{owner:?}");
+        assert!(f.p.io_path().fallbacks > before, "{owner:?}");
         q.submit(
             IoOp::Read {
                 file: &f.file,

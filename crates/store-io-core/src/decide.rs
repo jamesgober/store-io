@@ -91,6 +91,7 @@ impl Trust {
 
     /// Whether these settings let a store be made (`new`) or opened for
     /// writing in the folder `ev` was read of.
+    #[doc(hidden)]
     #[must_use]
     pub const fn admits_folder(&self, ev: &Evidence, new: bool) -> bool {
         !matches!(ev.fs.sync, SyncProgram::Found(_))

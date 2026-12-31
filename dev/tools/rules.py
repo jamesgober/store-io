@@ -105,6 +105,33 @@ def sources():
             for p, t in texts.items() if p not in tests}
 
 
+# The words of a report's JSON text (`to_json`): a promise, so each is listed
+# in docs/API.md.
+JSON_SRC = ("crates/store-io-core/src/json.rs", "crates/store-io-engine/src/json.rs",
+            "crates/store-io-format/src/meta.rs")
+
+
+def unlisted():
+    """(file, word) of each word a report can hold that the API reference's
+    section on it does not name."""
+    with open(os.path.join(ROOT, "docs", "API.md"), encoding="utf-8") as f:
+        doc = f.read().split("### The report as JSON", 1)[1].split("\n## ", 1)[0]
+    named = set()
+    for w in re.findall(r"`([^`\n]+)`", doc):
+        named |= {w, *w.split(".")}
+    for path in JSON_SRC:
+        with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+            text = f.read().split("#[cfg(test)]\nmod tests", 1)[0].split("#[cfg(test)]\n#[allow", 1)[0]
+        if path.endswith("meta.rs"):
+            text = text.split("fn word(", 1)[1].split("\n    }\n", 1)[0]
+        text = re.sub(r"//[^\n]*|env!\([^)]*\)", "", text)
+        words = set(re.findall(r'"([a-z][a-z0-9_.-]*)"', text))
+        if not words:
+            yield path, "(no words found: this check reads nothing)"
+        for w in sorted(words - named):
+            yield path, w
+
+
 def self_test():
     bad = ["fn f() { std::thread::sleep(D); }", "let g = c.wait_timeout_while(g, D, |x| *x);",
            "let v = std::env::var_os(\"X\");", "unsafe { SetFileValidData(h, n) };",
@@ -142,6 +169,9 @@ def main():
         if n:
             print(f"{f}: {call} is allowed {n} time(s) more than it is there")
             bad += 1
+    for f, w in unlisted():
+        print(f"{f}: {w}: not in docs/API.md, The report as JSON")
+        bad += 1
     print(f"{len(texts)} files, {bad} bad")
     sys.exit(1 if bad else 0)
 

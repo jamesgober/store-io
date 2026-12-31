@@ -442,3 +442,43 @@ fn test_verify_compares_a_copy_with_its_source() {
         assert_eq!(run(&bad).0, Some(2), "{bad:?}");
     }
 }
+
+/// `--json`: the report as the library writes it, the names only when they
+/// are asked for, and nothing else on standard output.
+#[test]
+fn test_probe_and_info_print_json() {
+    let t = TempDir::new("json");
+    let dir = t.path().join("db");
+    let p = store_io::probe(t.path()).unwrap();
+    let refused = !matches!(p.decision.durable_open, store_io::DurableOpen::Allowed);
+    let opts = StoreOptions::default().with_trust(Trust::default().with_override_refusal(refused));
+    drop(Store::create(&dir, opts).unwrap());
+    let (at, db) = (t.path().to_str().unwrap(), dir.to_str().unwrap());
+    for (args, kind) in [(["probe", at], "probe"), (["info", db], "store")] {
+        let [what, path] = args;
+        let (ok, text, err) = cli(&[what, "--json", path]);
+        assert!(ok, "{err}");
+        let head = format!("{{\n  \"report\": 1,\n  \"kind\": \"{kind}\",\n");
+        assert!(text.starts_with(&head), "{text}");
+        assert!(text.ends_with("}\n"), "{text}");
+        let (ok, named, err) = cli(&[what, "--json", "--names", path]);
+        assert!(ok, "{err}");
+        assert!(named.contains("\"withheld\": [],"), "{named}");
+        // The file system's device number is known on every platform.
+        assert!(text.contains("\"filesystem.device\""), "{text}");
+        assert_ne!(text, named);
+    }
+    for bad in [
+        vec!["probe", "--names", at],
+        vec!["probe", "--names", "--json", at],
+        vec!["info", "--json", "--bogus", db],
+        vec!["info", "--json"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_store-io"))
+            .args(&bad)
+            .output()
+            .unwrap();
+        // `probe --names`: two arguments are a folder of that name.
+        assert!(!out.status.success(), "{bad:?}");
+    }
+}

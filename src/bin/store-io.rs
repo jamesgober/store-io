@@ -1,8 +1,10 @@
 //! The `store-io` command-line tool.
 //!
 //! ```text
-//! store-io probe <dir>    what store-io learns about the device under <dir>
-//! store-io info <store>   a store's device report, regions and space (read-only)
+//! store-io probe [--json [--names]] <dir>
+//!                         what store-io learns about the device under <dir>
+//! store-io info [--json [--names]] <store>
+//!                         a store's device report, regions and space (read-only)
 //! store-io copy [--override-refusal] [--accept-stale-pages] [--accept-older]
 //!               <old> <new>
 //!                         copy a store into a new format-2 store
@@ -17,8 +19,15 @@
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
-  store-io probe <dir>    show the evidence and durability class of <dir>'s device
-  store-io info <store>   show a store's report, regions and space (read-only)
+  store-io probe [--json [--names]] <dir>
+                          show the evidence and durability class of <dir>'s device;
+                          --json as JSON, for a program to store and read;
+                          --names with what names the drive, the folder and the
+                          regions (serial numbers, paths): without it they are
+                          left out and listed under \"withheld\"
+  store-io info [--json [--names]] <store>
+                          show a store's report, regions and space (read-only);
+                          --json the report alone, as for probe
   store-io copy [--override-refusal] [--accept-stale-pages] [--accept-older]
                 <old> <new>
                           copy the store in <old> into a new format-2 store in <new>
@@ -87,8 +96,12 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["probe", dir] => probe(dir),
-        ["info", store] => info(store),
+        ["probe", dir] => probe(dir, None),
+        ["probe", "--json", dir] if !is_flag(dir) => probe(dir, Some(false)),
+        ["probe", "--json", "--names", dir] if !is_flag(dir) => probe(dir, Some(true)),
+        ["info", store] => info(store, None),
+        ["info", "--json", store] if !is_flag(store) => info(store, Some(false)),
+        ["info", "--json", "--names", store] if !is_flag(store) => info(store, Some(true)),
         ["copy", rest @ ..] => match copy_args(rest) {
             // A copy that left something out or unverified: exit status 3.
             Some((from, to, flags)) => match copy(from, to, flags) {
@@ -180,9 +193,20 @@ fn is_flag(a: &str) -> bool {
     a.starts_with("--")
 }
 
+/// `json`: as JSON, and with the names or without.
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-fn probe(dir: &str) -> Result<(), store_io::Error> {
+fn probe(dir: &str, json: Option<bool>) -> Result<(), store_io::Error> {
     let p = store_io::probe(dir)?;
+    if let Some(names) = json {
+        // It ends its last line itself.
+        let text = if names {
+            p.to_json_with_names()
+        } else {
+            p.to_json()
+        };
+        out!("{}", text.trim_end());
+        return Ok(());
+    }
     let d = &p.decision;
     out!("class:    {}", d.class);
     out!("label:    {}", d.label);
@@ -202,8 +226,18 @@ fn probe(dir: &str) -> Result<(), store_io::Error> {
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-fn info(path: &str) -> Result<(), store_io::Error> {
+fn info(path: &str, json: Option<bool>) -> Result<(), store_io::Error> {
     let store = store_io::Store::open_readonly(path)?;
+    if let Some(names) = json {
+        let r = store.report();
+        let text = if names {
+            r.to_json_with_names()
+        } else {
+            r.to_json()
+        };
+        out!("{}", text.trim_end());
+        return Ok(());
+    }
     out!("{}", store.report());
     out!();
     out!("regions:");
@@ -372,25 +406,25 @@ fn swap(copy: &str, store: &str, accept_losses: bool) -> Result<(), store_io::Er
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn swap(_copy: &str, _store: &str, _accept_losses: bool) -> Result<(), store_io::Error> {
-    probe("")
+    probe("", None)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn verify(_from: &str, _to: &str) -> Result<bool, store_io::Error> {
-    probe("").map(|()| false)
+    probe("", None).map(|()| false)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn copy(_from: &str, _to: &str, _flags: CopyFlags) -> Result<bool, store_io::Error> {
-    probe("").map(|()| false)
+    probe("", None).map(|()| false)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn probe(_dir: &str) -> Result<(), store_io::Error> {
+fn probe(_dir: &str, _json: Option<bool>) -> Result<(), store_io::Error> {
     Err(store_io::Error::unsupported(store_io::Capability::Platform))
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn info(_path: &str) -> Result<(), store_io::Error> {
-    probe("")
+fn info(_path: &str, _json: Option<bool>) -> Result<(), store_io::Error> {
+    probe("", None)
 }

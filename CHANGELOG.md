@@ -13,6 +13,11 @@
 
 ### Added
 
+- `StoreReport::to_json` and `Probe::to_json`: the report as JSON text, for a
+  program to store and read, and `store-io probe --json` and
+  `store-io info --json`. Its keys and words are listed in the API reference
+  and are only ever added to. Serial numbers, paths and region names are left
+  out unless asked for (`to_json_with_names`, `--names`).
 - `HealthReader::drive`, for implementers of `Platform`: which drive a reader
   asks. `None` by default: nothing changes for a backend without it.
 

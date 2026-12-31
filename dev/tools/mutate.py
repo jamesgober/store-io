@@ -3511,6 +3511,20 @@ M = [
  ('crates/store-io-engine/src/import.rs', '        target.abandon(platform);', '        let _ = &target;', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
  ('crates/store-io-engine/src/store_sink.rs', '            target.abandon(&self.platform);', '            let _ = target;', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
  ('crates/store-io-engine/src/store_sink.rs', '        let short = matches!(e, Error::NoSpace { .. });', '        let short = matches!(e, Error::Locked);', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
+ ('crates/store-io-core/src/json.rs', '        if self.told || value == Json::Null {', '        if !self.told || value == Json::Null {', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', '        if !self.withheld.contains(&key) {', '        if self.withheld.len() < 99 {', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', '        if yes || looked {', '        if yes || !looked {', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', '        if n == 0 { Self::Null }', '        if n == 1 { Self::Null }', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', '            \'"\' => out.push_str("\\\\\\""),', '            \'"\' => out.push(\'"\'),', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', "            c if c < ' ' =>", "            c if c < '\\n' =>", ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', '            if stack.is_empty() && !looked(Missing::Stack) {', '            if stack.is_empty() && looked(Missing::Stack) {', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-core/src/json.rs', '            if awupf.is_none() && !looked(Missing::AtomicFields) {', '            if awupf.is_none() && looked(Missing::AtomicFields) {', ["-p", "store-io-core", "--lib", "json::"]),
+ ('crates/store-io-engine/src/json.rs', '(*owner_generation != 0).then_some', '(*owner_generation != 1).then_some', ["-p", "store-io-engine", "--test", "report_json"]),
+ ('crates/store-io-engine/src/json.rs', '                    if *format == store_io_format::slot::FORMAT_2 {', '                    if *format != 0 {', ["-p", "store-io-engine", "--test", "format1"]),
+ ('crates/store-io-engine/src/json.rs', 'private.of("store.unavailable.name", Json::str(name))', 'Private::new(private.of("name", Json::Null) == Json::Null).of("", Json::str(name))', ["-p", "store-io-engine", "--lib", "json::"]),
+ ('crates/store-io-engine/src/json.rs', '            private.of("store.metadata.shadow_rollbacks.name", Json::str(name)),', '            Private::new(private.of("name", Json::Null) == Json::Null).of("", Json::str(name)),', ["-p", "store-io-engine", "--lib", "json::"]),
+ ('src/bin/store-io.rs', 'probe(dir, Some(false))', 'probe(dir, Some(true))', ["-p", "store-io", "--features", "cli", "--test", "cli", "json"]),
+ ('src/bin/store-io.rs', 'info(store, Some(false))', 'info(store, Some(true))', ["-p", "store-io", "--features", "cli", "--test", "cli", "json"]),
 ]
 
 # What the calls of 0.9 say (docs/API.md): a position not known is not 0, a

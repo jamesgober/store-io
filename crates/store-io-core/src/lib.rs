@@ -22,6 +22,8 @@ pub mod error;
 pub mod evidence;
 pub mod id;
 pub mod identity;
+#[doc(hidden)]
+pub mod json;
 pub mod observe;
 pub mod set;
 pub mod untorn;

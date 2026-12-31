@@ -193,6 +193,7 @@ fn store_io::Each::iter(self: &Self) -> store_io::EachIter<'_, T>
 fn store_io::Each::succeeded(self: &Self) -> usize
 fn store_io::Each::total(self: &Self) -> usize
 fn store_io::ErrorContext::file(self: &Self) -> core::option::Option<&str>
+fn store_io::ErrorContext::option(self: &Self) -> core::option::Option<&store_io::RefusedOption>
 fn store_io::ErrorContext::reason(self: &Self) -> core::option::Option<store_io::Reason>
 fn store_io::ErrorContext::with_file(self: Self, name: &str) -> Self
 fn store_io::ExportHeader::from_bytes(bytes: &[u8]) -> core::result::Result<Self, store_io::Error>
@@ -540,6 +541,7 @@ impl Clone for store_io::QosReport
 impl Clone for store_io::ReadOnlyReason
 impl Clone for store_io::Reason
 impl Clone for store_io::ReceiptLabel
+impl Clone for store_io::RefusedOption
 impl Clone for store_io::RegionEntry
 impl Clone for store_io::RegionId
 impl Clone for store_io::RegionInfo
@@ -637,6 +639,7 @@ impl Copy for store_io::OsErrorSource
 impl Copy for store_io::Packed
 impl Copy for store_io::Reason
 impl Copy for store_io::ReceiptLabel
+impl Copy for store_io::RefusedOption
 impl Copy for store_io::RegionId
 impl Copy for store_io::RegionKind
 impl Copy for store_io::RegionPos
@@ -741,6 +744,7 @@ impl Debug for store_io::ReadOnlyReason
 impl Debug for store_io::ReadStream<P> where <P as store_io_platform::Platform>::Queue: core::marker::Send
 impl Debug for store_io::Reason
 impl Debug for store_io::ReceiptLabel
+impl Debug for store_io::RefusedOption
 impl Debug for store_io::RegionEntry
 impl Debug for store_io::RegionId
 impl Debug for store_io::RegionInfo
@@ -893,6 +897,7 @@ impl Display for store_io::OsError
 impl Display for store_io::ReadOnlyReason
 impl Display for store_io::Reason
 impl Display for store_io::ReceiptLabel
+impl Display for store_io::RefusedOption
 impl Display for store_io::RegionId
 impl Display for store_io::ShadowCause
 impl Display for store_io::ShadowLoss
@@ -973,6 +978,7 @@ impl Eq for store_io::QosReport
 impl Eq for store_io::ReadOnlyReason
 impl Eq for store_io::Reason
 impl Eq for store_io::ReceiptLabel
+impl Eq for store_io::RefusedOption
 impl Eq for store_io::RegionEntry
 impl Eq for store_io::RegionId
 impl Eq for store_io::RegionInfo
@@ -1141,6 +1147,7 @@ impl PartialEq for store_io::QosReport
 impl PartialEq for store_io::ReadOnlyReason
 impl PartialEq for store_io::Reason
 impl PartialEq for store_io::ReceiptLabel
+impl PartialEq for store_io::RefusedOption
 impl PartialEq for store_io::RegionEntry
 impl PartialEq for store_io::RegionId
 impl PartialEq for store_io::RegionInfo
@@ -1283,6 +1290,7 @@ impl Send for store_io::QosReport
 impl Send for store_io::ReadOnlyReason
 impl Send for store_io::Reason
 impl Send for store_io::ReceiptLabel
+impl Send for store_io::RefusedOption
 impl Send for store_io::RegionEntry
 impl Send for store_io::RegionId
 impl Send for store_io::RegionInfo
@@ -1440,6 +1448,7 @@ impl Sync for store_io::QosReport
 impl Sync for store_io::ReadOnlyReason
 impl Sync for store_io::Reason
 impl Sync for store_io::ReceiptLabel
+impl Sync for store_io::RefusedOption
 impl Sync for store_io::RegionEntry
 impl Sync for store_io::RegionId
 impl Sync for store_io::RegionInfo
@@ -1600,6 +1609,7 @@ impl Unpin for store_io::ReadOnlyReason
 impl Unpin for store_io::ReadStream<P>
 impl Unpin for store_io::Reason
 impl Unpin for store_io::ReceiptLabel
+impl Unpin for store_io::RefusedOption
 impl Unpin for store_io::RegionEntry
 impl Unpin for store_io::RegionId
 impl Unpin for store_io::RegionInfo
@@ -2028,6 +2038,10 @@ store_io::ReceiptLabel::Attested(store_io::CertId)
 store_io::ReceiptLabel::Certified(store_io::CertId)
 store_io::ReceiptLabel::Evidence
 store_io::ReceiptLabel::Overridden(store_io::ReasonSet)
+store_io::RefusedOption.allowed: (u64, u64)
+store_io::RefusedOption.given: u64
+store_io::RefusedOption.note: core::option::Option<&'static str>
+store_io::RefusedOption.option: &'static str
 store_io::RegionEntry.kind: store_io::RegionKind
 store_io::RegionEntry.name: alloc::string::String
 store_io::RegionInfo.block_size: u64
@@ -2390,6 +2404,7 @@ struct store_io::PageRegion<P: store_io_platform::Platform>
 struct store_io::Probe  (can grow)
 struct store_io::QosReport  (can grow)
 struct store_io::ReadStream<P: store_io_platform::Platform>
+struct store_io::RefusedOption  (can grow)
 struct store_io::RegionEntry  (can grow)
 struct store_io::RegionId
 struct store_io::RegionInfo  (can grow)

@@ -1,10 +1,12 @@
 //! How a region is provisioned (v0.5 E4 C10), and a shadow region
 //! (V10c1).
 
-use store_io_core::error::{Error, ErrorContext, NotWrittenCause};
+use store_io_core::error::{Error, ErrorContext, NotWrittenCause, RefusedOption};
 use store_io_format::shadow::{
     ENTRY_LEN, Geometry, MAX_LOG2_PAGE, PAGE_HEADER_LEN, caller_capacity,
 };
+
+use crate::store::inside;
 
 /// A region's size, and the most it may ever grow to.
 ///
@@ -69,11 +71,8 @@ impl RegionOptions {
     /// `NotWritten(InvalidOptions)` for a cap below the size.
     pub fn validate(&self) -> Result<(), Error> {
         match self.max_size {
-            Some(cap) if cap < self.size => Err(Error::NotWritten {
-                cause: NotWrittenCause::InvalidOptions,
-                ctx: ErrorContext::default(),
-            }),
-            _ => Ok(()),
+            Some(cap) => inside("max_size", cap, (self.size, u64::MAX)),
+            None => Ok(()),
         }
     }
 }
@@ -183,13 +182,11 @@ impl ShadowOptions {
         };
         let block = 1u64 << log2_block;
         let size = self.page_size.map_or(block, u64::from);
-        if self.pages == 0
-            || !size.is_power_of_two()
-            || size < block
-            || size > max_page as u64
-            || size > 1 << MAX_LOG2_PAGE
-        {
-            return Err(err(NotWrittenCause::InvalidOptions));
+        inside("pages", u64::from(self.pages), (1, u64::from(u32::MAX)))?;
+        let sizes = (block, (max_page as u64).min(1 << MAX_LOG2_PAGE));
+        if !size.is_power_of_two() || size < sizes.0 || size > sizes.1 {
+            let o = RefusedOption::new("page_size", size, sizes);
+            return Err(o.with_note("a power of two").refused());
         }
         let per = (size - PAGE_HEADER_LEN as u64) / ENTRY_LEN as u64;
         let pages = u64::from(self.pages);

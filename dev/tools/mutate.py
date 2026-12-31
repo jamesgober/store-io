@@ -812,7 +812,7 @@ M = [
  ('crates/store-io-engine/src/provision2.rs', '                data_size: pl.data_size,\n                capacity: pl.capacity,', '                data_size: pl.data_size,\n                capacity: pl.data_size + (pl.capacity & 0),', F2OPT),
  ('crates/store-io-engine/src/provision.rs', '        opts.validate()?;', '        let _ = opts.validate();', F2OPT),
  ('crates/store-io-engine/src/provision.rs', '        if opts.max_size().is_some() {\n            return Err(Error::unsupported(', '        if opts.max_size().is_some() && false {\n            return Err(Error::unsupported(', F2OPT),
- ('crates/store-io-engine/src/options.rs', '            Some(cap) if cap < self.size => Err(Error::NotWritten {', '            Some(cap) if cap < self.size && false => Err(Error::NotWritten {', F2OPT),
+ ('crates/store-io-engine/src/options.rs', '            Some(cap) => inside("max_size", cap, (self.size, u64::MAX)),', '            Some(_) => Ok(()),', F2OPT),
  ('crates/store-io-engine/src/provision2.rs', '        lock_acct(&inner.acct).add_usage(tag, 0, extent);', '        lock_acct(&inner.acct).add_usage(tag, 0, 2 * block + data_size + (extent & 0));', F2OPT),
  ('crates/store-io-sim/src/world.rs', '        let gap = asked.0.saturating_sub(f.valid_data);\n        f.valid_data = f.valid_data.max(asked.0.saturating_add(len as u64));', '        let gap = asked.0.saturating_sub(f.valid_data);\n        f.valid_data = f.valid_data.max(asked.0);', ['-p', 'store-io-sim', '--test', 'model']),
  # E4 C9: growth beyond capacity. Refusals before any I/O (capped, a
@@ -1896,13 +1896,13 @@ M = [
  (IO_SRC, '        // for auto-tuning from here to its outcome.\n        let entry = if self.inner.policy.dsync {', '        // for auto-tuning from here to its outcome.\n        let entry = if self.inner.policy.dsync && false {', QOS_STORE_T, INLINE_ENV),
  (IO_SRC, '        // A power-safe commit: timed for auto-tuning to its outcome.\n        let entry = if self.inner.policy.dsync {', '        // A power-safe commit: timed for auto-tuning to its outcome.\n        let entry = if self.inner.policy.dsync && false {', QOS_STORE_T),
  (SUB_SRC, '                if inner.policy.dsync && !self.class.is_background() {\n                    let _entry = inner.domain.note_commit();', '                if inner.policy.dsync && false {\n                    let _entry = inner.domain.note_commit();', QOS_STORE_T),
- ("crates/store-io-engine/src/store.rs", '    let ok = io >= 4096\n        && io % 4096 == 0', '    let ok = io >= 4096\n        && (io % 4096 == 0 || true)', QOS_STORE_T),
- ("crates/store-io-engine/src/store.rs", '        && io <= 256 << 10', '        && io <= 512 << 10', QOS_STORE_T),
- ("crates/store-io-engine/src/store.rs", '        && (1..=64).contains(&opts.background_unpaced)', '        && (0..=65).contains(&opts.background_unpaced)', QOS_STORE_T),
+ ("crates/store-io-engine/src/store.rs", '    if io % 4096 != 0 || !(4096..=256 << 10).contains(&io) {', '    if (io % 4096 != 0 && false) || !(4096..=256 << 10).contains(&io) {', QOS_STORE_T),
+ ("crates/store-io-engine/src/store.rs", '!(4096..=256 << 10).contains(&io)', '!(4096..=512 << 10).contains(&io)', QOS_STORE_T),
+ ("crates/store-io-engine/src/store.rs", '        u64::from(opts.background_unpaced),\n        (1, 64),', '        u64::from(opts.background_unpaced),\n        (0, 65),', QOS_STORE_T),
  # D-194: the default unpaced depth (a background submitter's 17th piece is
  # its first refused).
  ("crates/store-io-engine/src/store.rs", '            background_unpaced: 16,', '            background_unpaced: 8,', QOS_STORE_T),
- ("crates/store-io-engine/src/store.rs", '        && opts.commit_quiet >= std::time::Duration::from_millis(1);', '        && opts.commit_quiet >= std::time::Duration::ZERO;', QOS_STORE_T),
+ ("crates/store-io-engine/src/store.rs", '    if quiet < 1_000_000 {', '    if quiet < 1 {', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '    if ev.fs.kind == store_io_core::evidence::FsKind::Tmpfs {', '    if ev.fs.kind == store_io_core::evidence::FsKind::Tmpfs && false {', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        pacing: opts.background_pacing,', '        pacing: true,', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        background_io: (piece / block * block).max(block),', '        background_io: piece.max(block * 0),', QOS_STORE_T),
@@ -2022,8 +2022,8 @@ M = [
  (QOS_SRC, '            autotune: self.autotune && other.autotune,', '            autotune: self.autotune || other.autotune,', QOS_T),
  (QOS_SRC, '            depth_max: self.depth_max.min(other.depth_max),', '            depth_max: self.depth_max.max(other.depth_max),', QOS_T),
  (QOS_SRC, '                .is_some_and(|r| r.opts.pacing && r.opts.autotune),', '                .is_some_and(|r| r.opts.autotune),', QOS_T),
- ("crates/store-io-engine/src/store.rs", '        && (1..=8).contains(&opts.background_depth_max)', '        && (0..=8).contains(&opts.background_depth_max)', QOS_STORE_T),
- ("crates/store-io-engine/src/store.rs", '        && (1..=8).contains(&opts.background_depth_max)', '        && (1..=9).contains(&opts.background_depth_max)', QOS_STORE_T),
+ ("crates/store-io-engine/src/store.rs", 'inside("background_depth_max", deepest, (1, 8))', 'inside("background_depth_max", deepest, (0, 8))', QOS_STORE_T),
+ ("crates/store-io-engine/src/store.rs", 'inside("background_depth_max", deepest, (1, 8))', 'inside("background_depth_max", deepest, (1, 9))', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        autotune: opts.background_autotune,', '        autotune: opts.background_autotune && false,', QOS_STORE_T),
  ("crates/store-io-engine/src/store.rs", '        depth_max: opts.background_depth_max,', '        depth_max: opts.background_depth_max.max(8),', QOS_STORE_T),
  (QOS_SRC, '        let due = !reopen && (n >= WINDOW_SAMPLES || (n >= WINDOW_MIN && age >= WINDOW_NS));', '        let due = !reopen && (n > WINDOW_SAMPLES || (n >= WINDOW_MIN && age >= WINDOW_NS));', QOS_T),
@@ -2983,12 +2983,12 @@ M = [
  (ENGINE_OPTIONS, "        let reserve = self.reserve.map_or(2 * pages, u64::from);", "        let reserve = self.reserve.map_or(pages, u64::from);", F2SP),
  (ENGINE_OPTIONS, "        let n = (pages + reserve + 3 * tree).max(2 * (pages + tree) + 3);", "        let n = pages + reserve + 3 * tree;", F2SP),
  (ENGINE_OPTIONS, "        let tree = map + map.div_ceil(per);", "        let tree = map;", F2SP),
- (ENGINE_OPTIONS, "        if self.pages == 0\n", "        if false\n", F2SP),
- (ENGINE_OPTIONS, "            || size < block\n", "            || size < 1\n", F2SP),
+ (ENGINE_OPTIONS, 'inside("pages", u64::from(self.pages), (1, ', 'inside("pages", u64::from(self.pages), (0, ', F2SP),
+ (ENGINE_OPTIONS, " || size < sizes.0 || size > sizes.1 {", " || size > sizes.1 {", F2SP),
  # V10c1 review (M2, L2).
  (PROV2, "        let (wb, _need) = durable_write::<P>(", "        let wb = slot_write::<P>(", F2SP),
  (FORMAT_SHADOW, "            data_size: self.capacity,", "            data_size: 0,", F2SP),
- (ENGINE_OPTIONS, "            || size > max_page as u64\n", "            || size > 2 * max_page as u64\n", F2SP),
+ (ENGINE_OPTIONS, "(max_page as u64).min(1 << MAX_LOG2_PAGE)", "(2 * max_page as u64).min(1 << MAX_LOG2_PAGE)", F2SP),
  (ENGINE_OPTIONS, "        if caller_capacity(log2_block, g.dir_pages()).is_none() {", "        if false && caller_capacity(log2_block, g.dir_pages()).is_none() {", F2SP),
  (SHADOW_REGION, "        let geometry = opts.geometry(self.inner.layout.log2_block, self.chunk())?;", "        let geometry = opts.geometry(self.inner.layout.log2_block, self.max_op())?;", F2SP),
  # Shadow transactions (V10c2): the commit's order, its slot, its room,
@@ -3150,7 +3150,7 @@ M = [
  (DIR_SRC, "                Ok(()) => renamed += 1,", "                Ok(()) => renamed += 2,", DIRB),
  ('crates/store-io-engine/src/directory.rs', '            for n in names.iter().take(made) {', '            for n in names.iter().take(made.saturating_sub(1)) {', DIRB),
  (DIR_SRC, "            let too_large = data.len() as u64 > self.max_object;", "            let too_large = data.len() as u64 > self.max_object && false;", DIRB),
- (DIR_SRC, "        if opts.open_budget == 0 {", "        if opts.open_budget == usize::MAX {", DIRB),
+ (DIR_SRC, 'inside("open_budget", opts.open_budget as u64, (1, u64::MAX))?;', 'inside("open_budget", opts.open_budget as u64, (0, u64::MAX))?;', DIRB),
  # The read cache: the handle dropped after each rename or unlink of its
  # name through this handle; a reader's handle kept only if its name's
  # epoch is unchanged since before its open, and offered only after its
@@ -3535,6 +3535,14 @@ M = [
  ('crates/store-io-core/src/json.rs', 'n.len() >= 4 && text', 'n.len() >= 3 && text', ["-p", "store-io-core", "--lib", "json::"]),
  ('crates/store-io-core/src/json.rs', 'map_or("", |(_, rest)| rest)', 'map_or("", |_| "")', ["-p", "store-io-core", "--lib", "json::"]),
  ('crates/store-io-engine/src/v2.rs', 'Standing::Lost | Standing::Refused => report.lost_pages.push(i as u32),', 'Standing::Lost | Standing::Refused if report.lost_pages.len() == 256 => {}\n            Standing::Lost | Standing::Refused => report.lost_pages.push(i as u32),', ["-p", "store-io-engine", "--test", "format2_open"]),
+ ('crates/store-io-engine/src/store.rs', 'RefusedOption::new("commit_quiet", quiet as u64, (1_000_000', 'RefusedOption::new("commit_quiet", quiet as u64, (1_000_001', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/store.rs', 'if given < allowed.0 || given > allowed.1 {', 'if given < allowed.0 {', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/store.rs', 'if given < allowed.0 || given > allowed.1 {', 'if given > allowed.1 {', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/stream.rs', 'let given = if d.is_some() { "depth" } else { "lend" };', 'let given = if d.is_none() { "depth" } else { "lend" };', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/options.rs', 'let o = RefusedOption::new("page_size", size, sizes);', 'let o = RefusedOption::new("page_size", block, sizes);', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/options.rs', 'inside("max_size", cap, (self.size, u64::MAX))', 'inside("max_size", cap, (self.size + 1, u64::MAX))', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-core/src/error.rs', 'if most == u64::MAX {', 'if most != u64::MAX {', ["-p", "store-io-core", "--lib"]),
+ ('crates/store-io-core/src/error.rs', 'Some(option) => write!(f, "not written ({option}){ctx}; media untouched"),', 'Some(_) => write!(f, "not written ({cause}){ctx}; media untouched"),', ["-p", "store-io-core", "--lib"]),
 ]
 
 # What the calls of 0.9 say (docs/API.md): a position not known is not 0, a

@@ -44,8 +44,10 @@ const FLOOR: f64 = 0.9;
 const FLOOR_P99: f64 = 1.0 / 1.1;
 /// How far the raw batch may be from itself.
 const STEADY: std::ops::RangeInclusive<f64> = 0.9..=1.1;
-/// Against the last release, a point that is not required.
+/// Against the last release, a point that is not required: its rate, and its
+/// p99 (over the same code twice the medians were 0.895 to 1.027).
 const KEPT: f64 = 0.95;
+const KEPT_P99: f64 = 0.8;
 /// A side this many times off its own median is marked in the report.
 const JUMP: f64 = 1.5;
 
@@ -151,7 +153,7 @@ struct Figures {
 }
 
 /// Judges one figure of one point.
-fn judge(f: Figures, floor: f64, required: bool) -> Outcome {
+fn judge(f: Figures, floor: f64, kept: f64, required: bool) -> Outcome {
     let (Some(fsys), Some(raw), Some(last), Some(control)) = (f.fsys, f.floor, f.last, f.control)
     else {
         return Outcome::Red;
@@ -161,7 +163,7 @@ fn judge(f: Figures, floor: f64, required: bool) -> Outcome {
     } else {
         Outcome::Noisy
     };
-    if !required && last < KEPT {
+    if !required && last < kept {
         miss
     } else if fsys >= BETTER {
         Outcome::BeatsFsys
@@ -623,7 +625,7 @@ mod linux {
             "G13a: a batch of pages and one barrier against fsys and a raw batch, alternated",
         );
         sec.method = vec![format!(
-            "N in {COUNTS:?} random 4 KiB pages of 256 MiB and one barrier; {ROUNDS} rounds, each running store-io, its last release (0.9.1 from crates.io), a raw batch (io_uring, direct, {DEPTH} in flight, handed over together, one `fdatasync`), the same raw batch again, fsys, and raw writes one at a time. The start moves by one side a round and every other round runs backwards; before each side the device is idle. A figure (pages/s; p99 over {GROUP} rounds together, at least {LEAST} commits) is the median of the rounds' (or groups') ratios, above 1 where store-io is better. It passes at {BETTER} against fsys or at the floor (pages/s at least {FLOOR} of the raw batch's, p99 at most 1.1 of it); a miss is TOO NOISY where the raw batch against itself is outside 0.9 to 1.1. 64 and 256 pages on a loop device are a known miss and not required, but must keep {KEPT} of the last release."
+            "N in {COUNTS:?} random 4 KiB pages of 256 MiB and one barrier; {ROUNDS} rounds, each running store-io, its last release (0.9.1 from crates.io), a raw batch (io_uring, direct, {DEPTH} in flight, handed over together, one `fdatasync`), the same raw batch again, fsys, and raw writes one at a time. The start moves by one side a round and every other round runs backwards; before each side the device is idle. A figure (pages/s; p99 over {GROUP} rounds together, at least {LEAST} commits) is the median of the rounds' (or groups') ratios, above 1 where store-io is better. It passes at {BETTER} against fsys or at the floor (pages/s at least {FLOOR} of the raw batch's, p99 at most 1.1 of it); a miss is TOO NOISY where the raw batch against itself is outside 0.9 to 1.1. 64 and 256 pages on a loop device are a known miss and not required, but must keep {KEPT} of the last release's pages/s and {KEPT_P99} at p99."
         )];
         let mut t = Table::new(
             "G13a's points (medians of the ratios, above 1 is better for store-io):",
@@ -659,11 +661,11 @@ mod linux {
                 eprintln!("{l}");
                 p.notes.push(l);
             }
-            for (g, (name, floor)) in figures(&r)
+            for (g, (name, floor, kept)) in figures(&r)
                 .into_iter()
-                .zip([("pages/s", FLOOR), ("p99", FLOOR_P99)])
+                .zip([("pages/s", FLOOR, KEPT), ("p99", FLOOR_P99, KEPT_P99)])
             {
-                let o = judge(g, floor, required(n, on_loop));
+                let o = judge(g, floor, kept, required(n, on_loop));
                 all.push(o);
                 t.row(vec![
                     n.to_string(),
@@ -732,28 +734,37 @@ mod tests {
     #[test]
     fn test_what_carried_the_pass_is_named() {
         assert_eq!(
-            judge(fig(1.2, 0.5, 1.0, 1.0), FLOOR, true),
+            judge(fig(1.2, 0.5, 1.0, 1.0), FLOOR, KEPT, true),
             Outcome::BeatsFsys
         );
         assert_eq!(
-            judge(fig(1.19, 0.9, 1.0, 1.0), FLOOR, true),
+            judge(fig(1.19, 0.9, 1.0, 1.0), FLOOR, KEPT, true),
             Outcome::FloorOnly
         );
-        assert_eq!(judge(fig(1.19, 0.89, 1.0, 1.0), FLOOR, true), Outcome::Red);
+        assert_eq!(
+            judge(fig(1.19, 0.89, 1.0, 1.0), FLOOR, KEPT, true),
+            Outcome::Red
+        );
     }
 
     /// Noise excuses nothing: it is said, and only of a miss.
     #[test]
     fn test_noise_turns_only_a_miss() {
         for c in [0.89, 1.11] {
-            assert_eq!(judge(fig(1.1, 0.8, 1.0, c), FLOOR, true), Outcome::Noisy);
             assert_eq!(
-                judge(fig(1.3, 0.8, 1.0, c), FLOOR, true),
+                judge(fig(1.1, 0.8, 1.0, c), FLOOR, KEPT, true),
+                Outcome::Noisy
+            );
+            assert_eq!(
+                judge(fig(1.3, 0.8, 1.0, c), FLOOR, KEPT, true),
                 Outcome::BeatsFsys
             );
         }
         for c in [0.9, 1.1] {
-            assert_eq!(judge(fig(1.1, 0.8, 1.0, c), FLOOR, true), Outcome::Red);
+            assert_eq!(
+                judge(fig(1.1, 0.8, 1.0, c), FLOOR, KEPT, true),
+                Outcome::Red
+            );
         }
     }
 
@@ -762,19 +773,28 @@ mod tests {
     #[test]
     fn test_a_known_miss_must_not_get_worse() {
         assert_eq!(
-            judge(fig(0.9, 0.7, 0.95, 1.0), FLOOR, false),
+            judge(fig(0.9, 0.7, 0.95, 1.0), FLOOR, KEPT, false),
             Outcome::KnownMiss
         );
-        assert_eq!(judge(fig(0.9, 0.7, 0.94, 1.0), FLOOR, false), Outcome::Red);
         assert_eq!(
-            judge(fig(0.9, 0.7, 0.94, 1.2), FLOOR, false),
+            judge(fig(0.9, 0.7, 0.94, 1.0), FLOOR, KEPT, false),
+            Outcome::Red
+        );
+        assert_eq!(
+            judge(fig(0.9, 0.7, 0.94, 1.2), FLOOR, KEPT, false),
             Outcome::Noisy
         );
-        assert_eq!(judge(fig(1.3, 0.9, 0.94, 1.0), FLOOR, false), Outcome::Red);
         assert_eq!(
-            judge(fig(1.3, 0.9, 0.94, 1.0), FLOOR, true),
+            judge(fig(1.3, 0.9, 0.94, 1.0), FLOOR, KEPT, false),
+            Outcome::Red
+        );
+        assert_eq!(
+            judge(fig(1.3, 0.9, 0.94, 1.0), FLOOR, KEPT, true),
             Outcome::BeatsFsys
         );
+        // A p99 is given more room.
+        let p99 = |last| judge(fig(0.9, 0.7, last, 1.0), FLOOR_P99, KEPT_P99, false);
+        assert_eq!((p99(0.8), p99(0.79)), (Outcome::KnownMiss, Outcome::Red));
         assert!(!required(64, true) && !required(256, true));
         for (n, l) in [(1, true), (16, true), (64, false), (256, false)] {
             assert!(required(n, l), "{n} {l}");
@@ -786,8 +806,8 @@ mod tests {
         for k in 0..4 {
             let mut f = fig(2.0, 2.0, 2.0, 1.0);
             *[&mut f.fsys, &mut f.floor, &mut f.last, &mut f.control][k] = None;
-            assert_eq!(judge(f, FLOOR, true), Outcome::Red);
-            assert_eq!(judge(f, FLOOR, false), Outcome::Red);
+            assert_eq!(judge(f, FLOOR, KEPT, true), Outcome::Red);
+            assert_eq!(judge(f, FLOOR, KEPT, false), Outcome::Red);
         }
         assert_eq!(worst(&[]), "FAIL");
     }

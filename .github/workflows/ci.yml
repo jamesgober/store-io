@@ -631,6 +631,45 @@ jobs:
           path: ${{ runner.temp }}/gates/
           if-no-files-found: ignore
 
+  # G13a: a batch of pages and one barrier against fsys, a raw batch and the
+  # last release, by turns in short rounds on one machine, on two memory-backed
+  # devices with a write-back cache. Each must pass; what a loop device is not
+  # held to is in the harness (`required`), under what the last release does.
+  g13a:
+    name: G13a (alternated rounds, two devices)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: harness
+      - name: Build the harness
+        run: cargo build --release --manifest-path harness/Cargo.toml
+      - name: On null_blk
+        run: |
+          set -eux
+          NULLB="nr_devices=1 gb=6 bs=4096 memory_backed=1 cache_size=1024 queue_mode=2 irqmode=0 completion_nsec=0"
+          if ! sudo modprobe null_blk $NULLB; then
+            bash dev/tools/apt-install.sh --update "linux-modules-extra-$(uname -r)"
+            sudo modprobe null_blk $NULLB
+          fi
+          bash dev/tools/g13a.sh /dev/nullb0 "$RUNNER_TEMP/g13a/null_blk"
+      - name: On a loop device
+        if: ${{ !cancelled() }}
+        run: |
+          set -eux
+          sudo rmmod null_blk || true
+          sudo truncate -s 6G /dev/shm/g13a.img
+          bash dev/tools/g13a.sh "$(sudo losetup --show -f -b 4096 /dev/shm/g13a.img)" "$RUNNER_TEMP/g13a/loop"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g13a-report
+          path: ${{ runner.temp }}/g13a/
+          if-no-files-found: ignore
+
   # Stores on several devices (PLANNING R5.14): four null_blk devices, each
   # memory-backed with a volatile write cache (so a flush is real) and about
   # 20 us per I/O, ext4 on each with one store: the root crate's

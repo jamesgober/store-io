@@ -314,19 +314,9 @@ checksum = "f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e"
 
 [[package]]
 name = "store-io-buf"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a27db2eae7f2f30d55466969b82273492cdf5b66fb100073b8df4080b14dfab3"
-dependencies = [
- "libc",
- "loom",
- "store-io-core 0.9.1",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "store-io-buf"
 version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c8aa4d78d8aebddb5b7b6b89459b8eee27fef47511f0f3b766c7607847b66ad7"
 dependencies = [
  "libc",
  "loom",
@@ -335,31 +325,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "store-io-core"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69d73d5f0e109dc3649fcd5b4d477c699a7f1c3c0a11728affe147e990a4f44e"
-
-[[package]]
-name = "store-io-core"
-version = "0.9.3"
-
-[[package]]
-name = "store-io-engine"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8655ea2e7052136684b8df39e07db1c3d2c0748213848f096ebd0daf2f5da23e"
+name = "store-io-buf"
+version = "0.9.4"
 dependencies = [
+ "libc",
  "loom",
- "store-io-buf 0.9.1",
- "store-io-core 0.9.1",
- "store-io-format 0.9.1",
- "store-io-platform 0.9.1",
+ "store-io-core 0.9.4",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
+name = "store-io-core"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "742ae1cbafd909c55fb58ea2a6c3ae4264af19aaaaf4b9188f3592c424d6db61"
+
+[[package]]
+name = "store-io-core"
+version = "0.9.4"
+
+[[package]]
 name = "store-io-engine"
 version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b57a3698343032eb5f61abb624d4f811d781980f52633edcbe417d88af17a9b"
 dependencies = [
  "loom",
  "store-io-buf 0.9.3",
@@ -369,14 +358,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "store-io-format"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d62ef4268338d9c878e57ad276c55f29765f1096b2dd740f1219c496af0c41b"
+name = "store-io-engine"
+version = "0.9.4"
+dependencies = [
+ "loom",
+ "store-io-buf 0.9.4",
+ "store-io-core 0.9.4",
+ "store-io-format 0.9.4",
+ "store-io-platform 0.9.4",
+]
 
 [[package]]
 name = "store-io-format"
 version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11a10e6bb387c505312d5085127a487a68330f17f814e7591161fc4af5631b77"
+
+[[package]]
+name = "store-io-format"
+version = "0.9.4"
 
 [[package]]
 name = "store-io-harness"
@@ -384,67 +384,67 @@ version = "0.0.0"
 dependencies = [
  "fsys",
  "libc",
- "store-io-buf 0.9.3",
- "store-io-core 0.9.3",
- "store-io-engine 0.9.1",
+ "store-io-buf 0.9.4",
+ "store-io-core 0.9.4",
  "store-io-engine 0.9.3",
- "store-io-format 0.9.3",
- "store-io-platform 0.9.3",
- "store-io-posix 0.9.1",
+ "store-io-engine 0.9.4",
+ "store-io-format 0.9.4",
+ "store-io-platform 0.9.4",
  "store-io-posix 0.9.3",
+ "store-io-posix 0.9.4",
  "store-io-win",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "store-io-platform"
-version = "0.9.1"
+version = "0.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fda64b9e8af923fd01063a70a802d90f951ff037332c185b6ee422e840477b2"
+checksum = "9010bb47e9e653d0d5c134ec372e12c7c89227100a285fb83e056b073ec75531"
 dependencies = [
- "store-io-buf 0.9.1",
- "store-io-core 0.9.1",
+ "store-io-buf 0.9.3",
+ "store-io-core 0.9.3",
 ]
 
 [[package]]
 name = "store-io-platform"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
- "store-io-buf 0.9.3",
- "store-io-core 0.9.3",
+ "store-io-buf 0.9.4",
+ "store-io-core 0.9.4",
 ]
 
 [[package]]
 name = "store-io-posix"
-version = "0.9.1"
+version = "0.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d06891f8c67c2c92f1217b5fe96f2a400aff8302c5b429b3e53a2ba7914062e3"
-dependencies = [
- "libc",
- "loom",
- "store-io-buf 0.9.1",
- "store-io-core 0.9.1",
- "store-io-platform 0.9.1",
-]
-
-[[package]]
-name = "store-io-posix"
-version = "0.9.3"
+checksum = "75bd671a8271df74b1bcb67cadd58e683e0d5afb4f4abe4524fb78528b49ef2f"
 dependencies = [
  "libc",
  "loom",
  "store-io-buf 0.9.3",
  "store-io-core 0.9.3",
  "store-io-platform 0.9.3",
+]
+
+[[package]]
+name = "store-io-posix"
+version = "0.9.4"
+dependencies = [
+ "libc",
+ "loom",
+ "store-io-buf 0.9.4",
+ "store-io-core 0.9.4",
+ "store-io-platform 0.9.4",
 ]
 
 [[package]]
 name = "store-io-win"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
- "store-io-buf 0.9.3",
- "store-io-core 0.9.3",
- "store-io-platform 0.9.3",
+ "store-io-buf 0.9.4",
+ "store-io-core 0.9.4",
+ "store-io-platform 0.9.4",
  "windows-link",
  "windows-sys 0.61.2",
 ]

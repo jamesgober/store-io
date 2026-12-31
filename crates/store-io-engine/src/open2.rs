@@ -62,7 +62,6 @@ pub(crate) struct Regions2 {
     pub(crate) stale_extra: Vec<(usize, u64, Extent)>,
 }
 
-/// A region whose entry passed the entry checks.
 /// The span a checked entry reserves: whole, or for one cut short, the part
 /// inside the file (`None` when nothing is), as `reserved_span` clamps an
 /// entry that fails its checks: a range past the file's end would move the
@@ -78,6 +77,7 @@ fn clamped(c: &Checked, container_len: u64) -> Option<Extent> {
     (end > e.span_start).then(|| (e.span_start, end - e.span_start))
 }
 
+/// A region whose entry passed the entry checks.
 struct Checked {
     id: u64,
     page: usize,

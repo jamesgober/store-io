@@ -40,6 +40,8 @@ These go in 1.0.
 
 ### Changed
 
+- Linux, io_uring: a page batch hands its writes to the kernel in groups, up
+  to 128 KiB at a time, and no longer each with a system call of its own.
 - **Windows: no new store is made in a folder that a cloud program syncs.**
   `create`, `open_or_create` where there is no store yet, a copy and an
   import into such a folder fail with the new cause `SyncedFolder`, nothing
@@ -60,6 +62,9 @@ These go in 1.0.
   between the two made the call fail, and could leave `store.sio.copying` in
   the other folder. The path is now looked up once, and the store ends in the
   folder the call began in.
+- An import, or an export into a store, that ran out of space left its
+  unfinished store (`store.sio.copying`) there until the next one into that
+  folder. It is removed at once, as a copy's is.
 
 ## [0.9.3] - 2026-12-31
 

@@ -23,8 +23,9 @@
 //! order, each chunk at its region's next byte and within its stream
 //! length, each region's length whole at `end_region`, exactly the regions
 //! the header counts. Any refusal or failure is sticky: every later call
-//! is refused, the new store closed at once (its temporary removed by the
-//! next copy, import or `StoreSink` into the directory).
+//! is refused, the new store closed at once (its temporary removed, at once
+//! after a `NoSpace`, else by the next copy, import or `StoreSink` into the
+//! directory).
 //!
 //! **Writes** (V6f3), as `FileSink`'s: a region's header blocks (zeros) and
 //! its bytes go to the new store's container on a queue of the sink's own,
@@ -369,6 +370,7 @@ where
             Err(q) => q,
         };
         let shown = shown(&e);
+        let short = matches!(e, Error::NoSpace { .. });
         // (Ended, a failure `quiesce` found is still collected and mapped
         // as always, the store poisoned unless it was a lone `NoSpace`;
         // the call reports the other part's, its first.)
@@ -384,6 +386,10 @@ where
         self.writes = None;
         self.cur = None;
         self.restore = None;
+        // Its room back, once it is closed (one in place is complete).
+        if let (true, State::Failed, Some(target)) = (short, self.state, &self.target) {
+            target.abandon(&self.platform);
+        }
         shown
     }
 

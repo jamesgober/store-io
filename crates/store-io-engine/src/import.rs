@@ -222,34 +222,55 @@ where
     report.header = Some(header.clone());
     check_header(&header)?;
     let target = TargetDir::open(platform, dir)?;
-    {
-        let mut dst = Restore::create(platform, &target, &header, &opts.store, call)?;
-        for i in 0..header.region_count {
-            report.index = Some(i);
-            report.region = None;
-            call.enter(i, report.bytes);
-            let Some(info) = source.next_region().map_err(src)? else {
-                // Fewer regions than the header counts.
-                return Err(invalid());
-            };
-            report.region = Some(info.name.clone());
-            dst.admit(&info)?;
-            let n = import_region(&dst, &info, source, &src)?;
-            report.bytes += n;
-            report.regions.push(info);
-            call.leave(i.saturating_add(1));
-        }
-        report.index = None;
-        report.region = None;
-        // More regions than the header counts.
-        if source.next_region().map_err(src)?.is_some() {
-            return Err(invalid());
-        }
-        // Closed here, with its clean-close record.
-        dst.close()?;
+    let made = restored(platform, &target, &header, source, opts, call, &src, report)
+        // Into place: the rename is the import's commit.
+        .and_then(|()| target.commit(platform));
+    if matches!(made, Err(Error::NoSpace { .. })) {
+        target.abandon(platform);
     }
-    // Into place: the rename is the import's commit.
-    target.commit(platform)
+    made
+}
+
+/// The store of `source` built whole under `target`'s temporary name, and
+/// closed.
+#[allow(clippy::too_many_arguments)]
+fn restored<P: Platform + Clone>(
+    platform: &P,
+    target: &TargetDir<P>,
+    header: &ExportHeader,
+    source: &mut dyn ImportSource,
+    opts: &ImportOptions,
+    call: &CallState,
+    src: &dyn Fn(SinkError) -> Error,
+    report: &mut ImportReport,
+) -> Result<(), Error>
+where
+    P::Queue: Send,
+{
+    let mut dst = Restore::create(platform, target, header, &opts.store, call)?;
+    for i in 0..header.region_count {
+        report.index = Some(i);
+        report.region = None;
+        call.enter(i, report.bytes);
+        let Some(info) = source.next_region().map_err(src)? else {
+            // Fewer regions than the header counts.
+            return Err(invalid());
+        };
+        report.region = Some(info.name.clone());
+        dst.admit(&info)?;
+        let n = import_region(&dst, &info, source, src)?;
+        report.bytes += n;
+        report.regions.push(info);
+        call.leave(i.saturating_add(1));
+    }
+    report.index = None;
+    report.region = None;
+    // More regions than the header counts.
+    if source.next_region().map_err(src)?.is_some() {
+        return Err(invalid());
+    }
+    // Closed here, with its clean-close record.
+    dst.close()
 }
 
 /// Fills `dst` from `source` in reads of at most `piece`: exactly its

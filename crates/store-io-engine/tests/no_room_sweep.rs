@@ -1,11 +1,16 @@
-//! A device that runs out at any byte of a copy or a swap: `NoSpace` or
-//! done, the source as it was, and the same call works once there is room;
+//! A device that runs out at any byte of a copy, a swap or a restore:
+//! `NoSpace` or done, the source as it was, and the same call works once there is room;
 //! and with a power cut right after the refusal too.
 #![allow(clippy::unwrap_used, unused_must_use, unused_results)]
 use std::path::Path;
 
 use store_io_core::error::{Error, OsError, OsErrorSource};
-use store_io_engine::{CopyOptions, Store, StoreOptions, SwapOptions, copy_store, swap_into};
+use store_io_engine::{
+    CopyOptions, FileSinkOptions, FileSourceOptions, ImportOptions, Store, StoreOptions,
+    StoreSinkOptions, SwapOptions, copy_store, file_sink, file_source, import, store_sink,
+    swap_into,
+};
+use store_io_platform::Platform;
 use store_io_sim::{CrashMode, SimConfig, SimPlatform};
 
 const B: u64 = 4096;
@@ -37,6 +42,48 @@ fn copy(p: &SimPlatform) -> Result<(), Error> {
     copy_store(p.clone(), Path::new("/db"), Path::new("/new"), o).map(drop)
 }
 
+fn restore(p: &SimPlatform) -> Result<(), Error> {
+    let mut source = file_source(
+        p.clone(),
+        Path::new("/export"),
+        FileSourceOptions::default(),
+    )
+    .unwrap();
+    let o = ImportOptions::default().with_store(opts());
+    import(p.clone(), Path::new("/new"), &mut source, o)
+        .map(drop)
+        .map_err(|e| e.error)
+}
+
+fn export_into(p: &SimPlatform) -> Result<(), Error> {
+    let s = Store::open(p.clone(), Path::new("/db"), opts()).unwrap();
+    let o = StoreSinkOptions::default().with_store(opts());
+    let mut sink = store_sink(p.clone(), Path::new("/new"), o)?;
+    let end = s.export(&mut sink).map(drop).map_err(|e| e.error);
+    // Its room is back before the sink goes.
+    if end.is_err() {
+        nothing_left(p);
+    }
+    end
+}
+
+/// `/db` exported to the files in `/export`.
+fn exported(p: &SimPlatform) {
+    let to = Path::new("/export");
+    drop(p.open_dir(to, true).unwrap());
+    let s = Store::open(p.clone(), Path::new("/db"), opts()).unwrap();
+    let mut sink = file_sink(p.clone(), to, FileSinkOptions::default()).unwrap();
+    s.export(&mut sink).unwrap();
+}
+
+/// Nothing of a store that was not finished stays in `/new`.
+fn nothing_left(p: &SimPlatform) {
+    for name in ["store.sio.copying", "store.sio.source"] {
+        let left = p.with_world(|w| w.file_id(&Path::new("/new").to_path_buf(), name));
+        assert!(left.is_none(), "{name}");
+    }
+}
+
 fn swap(p: &SimPlatform) -> Result<(), Error> {
     swap_into(
         p.clone(),
@@ -47,7 +94,16 @@ fn swap(p: &SimPlatform) -> Result<(), Error> {
     .map(drop)
 }
 
-fn sweep(call: fn(&SimPlatform) -> Result<(), Error>, copied: bool) {
+/// What is there before the call.
+#[derive(PartialEq, Clone, Copy)]
+enum Before {
+    Store,
+    Copy,
+    Export,
+}
+
+fn sweep(call: fn(&SimPlatform) -> Result<(), Error>, before: Before) {
+    let copied = before == Before::Copy;
     for journaled_names in [false, true] {
         for cut in [None, Some(CrashMode::LoseAll), Some(CrashMode::KeepAll)] {
             // A copy takes megabytes: two of the six ways are enough.
@@ -67,13 +123,20 @@ fn sweep(call: fn(&SimPlatform) -> Result<(), Error>, copied: bool) {
                     ..SimConfig::volatile(77)
                 });
                 made(&p, "/db", 7);
-                if copied {
-                    copy(&p).unwrap();
+                match before {
+                    Before::Store => {}
+                    Before::Copy => copy(&p).unwrap(),
+                    Before::Export => exported(&p),
                 }
                 p.with_world(|w| w.faults_mut().capacity = Some(w.allocated_bytes() + more * B));
                 match call(&p) {
                     Ok(()) => done = true,
-                    Err(Error::NoSpace { .. }) => refused += 1,
+                    Err(Error::NoSpace { .. }) => {
+                        refused += 1;
+                        if !copied {
+                            nothing_left(&p);
+                        }
+                    }
                     Err(e) => panic!("{more}: {e:?}"),
                 }
                 if let Some(mode) = &cut {
@@ -89,6 +152,9 @@ fn sweep(call: fn(&SimPlatform) -> Result<(), Error>, copied: bool) {
                 }
                 call(&p).unwrap();
                 holds(&p, "/db", 7);
+                if !copied {
+                    holds(&p, "/new", 7);
+                }
             }
             assert!(done);
             assert!(refused > 0 || (copied && !journaled_names), "never refused");
@@ -98,12 +164,43 @@ fn sweep(call: fn(&SimPlatform) -> Result<(), Error>, copied: bool) {
 
 #[test]
 fn test_a_copy_that_runs_out_anywhere_changes_nothing() {
-    sweep(copy, false);
+    sweep(copy, Before::Store);
 }
 
 #[test]
 fn test_a_swap_that_runs_out_anywhere_changes_nothing() {
-    sweep(swap, true);
+    sweep(swap, Before::Copy);
+}
+
+#[test]
+fn test_an_import_that_runs_out_anywhere_leaves_nothing() {
+    sweep(restore, Before::Export);
+}
+
+#[test]
+fn test_an_export_into_a_store_that_runs_out_anywhere_leaves_nothing() {
+    sweep(export_into, Before::Store);
+}
+
+/// The mark made last refused, the whole store written: it is removed.
+#[test]
+fn test_a_restore_without_room_for_its_mark_leaves_nothing() {
+    for call in [restore, export_into] {
+        let p = SimPlatform::new(SimConfig::volatile(80));
+        made(&p, "/db", 7);
+        exported(&p);
+        let raw = OsError {
+            code: 28,
+            source: OsErrorSource::Sim,
+        };
+        p.with_world(|w| w.set_fail_create(Some(("store.sio.unproved", raw))));
+        let e = call(&p).unwrap_err();
+        assert!(matches!(e, Error::NoSpace { .. }), "{e:?}");
+        nothing_left(&p);
+        p.with_world(|w| w.set_fail_create(None));
+        call(&p).unwrap();
+        holds(&p, "/new", 7);
+    }
 }
 
 /// The stamp's own file refused, the whole store written: it is removed.
@@ -119,10 +216,7 @@ fn test_a_copy_without_room_for_its_stamp_is_no_space() {
     let e = copy(&p).unwrap_err();
     assert!(matches!(e, Error::NoSpace { .. }), "{e:?}");
     // Nor is the room taken until the next copy.
-    for name in ["store.sio.copying", "store.sio.source"] {
-        let left = p.with_world(|w| w.file_id(&Path::new("/new").to_path_buf(), name));
-        assert!(left.is_none(), "{name}");
-    }
+    nothing_left(&p);
     p.with_world(|w| w.set_fail_create(None));
     copy(&p).unwrap();
     holds(&p, "/new", 7);

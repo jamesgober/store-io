@@ -2290,11 +2290,11 @@ M = [
  (FILE_SOURCE_SRC, '            if sum != want {', '            if sum != want && false {', IMPORT_T),
  (FILE_SOURCE_SRC, '            State::InRegion => self.read_at == self.stream_len,', '            State::InRegion => self.read_at <= self.stream_len,', IMPORT_T),
  (RESTORE_SRC, '        if free < header.total {', '        if free < header.total && false {', RESTORE_T),
- (IMPORT_SRC, '                // Fewer regions than the header counts.\n                return Err(invalid());', '                // Fewer regions than the header counts.\n                break;', IMPORT_T),
+ (IMPORT_SRC, '            // Fewer regions than the header counts.\n            return Err(invalid());', '            // Fewer regions than the header counts.\n            break;', IMPORT_T),
  (RESTORE_SRC, '        info.validate(self.block)?;', '        let _v = info.validate(self.block);', RESTORE_T),
  (RESTORE_SRC, '        if !self.names.insert(info.name.clone()) {', '        if !self.names.insert(info.name.clone()) && false {', RESTORE_T),
  (RESTORE_SRC, '            .filter(|&c| c <= self.total)', '            .filter(|&c| c <= self.total.max(c))', RESTORE_T),
- (IMPORT_SRC, '        if source.next_region().map_err(src)?.is_some() {', '        if source.next_region().map_err(src)?.is_some() && false {', IMPORT_T),
+ (IMPORT_SRC, '    if source.next_region().map_err(src)?.is_some() {', '    if source.next_region().map_err(src)?.is_some() && false {', IMPORT_T),
  (IMPORT_SRC, '        if n == 0 || n > want {\n            return Err(invalid());', '        if n == 0 || n > want {\n            break;', IMPORT_T),
  (IMPORT_SRC, '        if n == 0 || n > want {', '        if n == 0 || n > want.max(n) {', IMPORT_T),
  (IMPORT_SRC, '        _ => Err(invalid()),', '        _ => Ok(()),', IMPORT_T),
@@ -3523,6 +3523,9 @@ M = [
  ('crates/store-io-posix/src/uring/queue.rs', '        for idx in self.batch.drain(self.batch.len() - left..).rev() {', '        for idx in self.batch.drain(self.batch.len() - left..) {', ["-p", "store-io-posix", "--lib", "test_writes_the_kernel_left"]),
  ('crates/store-io-posix/src/uring/queue.rs', '            self.free.push(idx);\n            self.kernel -= 1;\n        }\n    }', '            self.free.push(idx);\n        }\n    }', ["-p", "store-io-posix", "--lib", "test_writes_the_kernel_left"]),
  ('crates/store-io-posix/src/uring/queue.rs', '                    refused = Err(raw);', '                    refused = Err(raw).or(Ok(()));', ["-p", "store-io-posix", "--lib", "test_writes_the_kernel_left"]),
+ ('crates/store-io-engine/src/import.rs', '        target.abandon(platform);', '        let _ = &target;', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
+ ('crates/store-io-engine/src/store_sink.rs', '            target.abandon(&self.platform);', '            let _ = target;', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
+ ('crates/store-io-engine/src/store_sink.rs', '        let short = matches!(e, Error::NoSpace { .. });', '        let short = matches!(e, Error::Locked);', ["-p", "store-io-engine", "--test", "no_room_sweep"]),
 ]
 
 # What the calls of 0.9 say (docs/API.md): a position not known is not 0, a

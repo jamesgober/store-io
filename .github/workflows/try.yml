@@ -1,0 +1,36 @@
+name: Try
+on:
+  push:
+    branches: ["try-synced"]
+jobs:
+  synced:
+    name: Synced folders (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The driver before
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          sc.exe qc CldFlt; sc.exe query CldFlt; fltmc; fltmc instances
+          Get-Item C:\Windows\System32\cldapi.dll | Format-List VersionInfo
+          "TEMP $env:TEMP"; exit 0
+      - name: The question alone
+        run: cargo test -p store-io-win --lib dir::tests::test_no_program -- --nocapture
+        continue-on-error: true
+      - name: A folder made a sync root
+        run: cargo test --all-features --test synced -- --ignored --nocapture
+        continue-on-error: true
+      - name: The driver after
+        shell: pwsh
+        run: |
+          sc.exe query CldFlt; fltmc instances; exit 0
+      - name: The question again
+        run: cargo test -p store-io-win --lib dir::tests::test_no_program -- --nocapture
+        continue-on-error: true

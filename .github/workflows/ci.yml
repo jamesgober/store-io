@@ -383,9 +383,13 @@ jobs:
           # The guest's root is read-only: the checkout and the toolchain are
           # writable there through overlays (nothing reaches the host). A
           # guest whose disk stood still is started once more (guest.sh).
+          # Its disk is an NVMe one: vng's own (-D, virtio-blk) stood still
+          # in 11 of 973 rounds of a plain load on 5.15, NVMe in none of 974
+          # on the same machines.
           bash dev/tools/guest.sh "Linux ${{ matrix.kernel }}" "$RUNNER_TEMP/disk.img" 4294967296 \
             "$RUNNER_TEMP/vm.log" \
-            timeout -k 10 1100 vng -r ${{ matrix.kernel }} --user root --memory 4G --cpus 2 -D "$RUNNER_TEMP/disk.img" \
+            timeout -k 10 1100 vng -r ${{ matrix.kernel }} --user root --memory 4G --cpus 2 \
+            --qemu-opts="-drive if=none,id=sio0,format=raw,file=$RUNNER_TEMP/disk.img -device nvme,serial=sio,drive=sio0" \
             --overlay-rwdir "$PWD" --overlay-rwdir "$HOME/.cargo" --overlay-rwdir "$HOME/.rustup" \
             -- bash "$PWD/dev/tools/kernel-check.sh" "$PWD" "$HOME" ${{ matrix.uring }} 4294967296
 

@@ -15,15 +15,21 @@ export PATH="$CARGO_HOME/bin:$PATH"
 export RUSTFLAGS="-D warnings" CARGO_INCREMENTAL=0
 echo "kernel $(uname -r)"
 # The attached disk: the one block device of exactly the size the host
-# made (never a guess at a device name before mkfs).
+# made (never a guess at a device name before mkfs). Its driver can be a
+# module, and the disk is there a moment after the driver.
+modprobe nvme || echo "no nvme module: built in, or the look below fails"
 disk=
-for b in /sys/block/*; do
-  name=$(basename "$b")
-  case "$name" in loop*|ram*|zram*) continue ;; esac
-  if [ "$(( $(cat "$b/size") * 512 ))" = "$bytes" ]; then
-    [ -z "$disk" ] || { echo "two disks of $bytes bytes"; exit 1; }
-    disk=/dev/$name
-  fi
+for _ in $(seq 50); do
+  for b in /sys/block/*; do
+    name=$(basename "$b")
+    case "$name" in loop*|ram*|zram*) continue ;; esac
+    if [ "$(( $(cat "$b/size") * 512 ))" = "$bytes" ]; then
+      [ -z "$disk" ] || { echo "two disks of $bytes bytes"; exit 1; }
+      disk=/dev/$name
+    fi
+  done
+  [ -z "$disk" ] || break
+  sleep 0.2
 done
 [ -n "$disk" ] || { echo "no disk of $bytes bytes"; ls /sys/block; exit 1; }
 mkdir -p /tmp/sio

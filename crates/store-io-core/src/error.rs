@@ -296,9 +296,6 @@ pub enum NotWrittenCause {
     ForeignPosition,
     /// The position belongs to an older generation of the region.
     StaleGeneration,
-    /// The write would overwrite bytes already covered by a receipt.
-    #[deprecated(since = "0.9.4", note = "nothing returns it; it goes in 1.0")]
-    OverwritesDurable,
     /// No buffer of the needed size is free in the pool.
     PoolExhausted,
     /// Too many writes are in flight on the region.
@@ -439,7 +436,6 @@ pub enum NotWrittenCause {
     NotOffered,
 }
 
-#[allow(deprecated)] // until 1.0 takes the names out
 impl fmt::Display for NotWrittenCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -447,7 +443,6 @@ impl fmt::Display for NotWrittenCause {
             Self::OutOfBounds => "range extends past the end of the region",
             Self::ForeignPosition => "position belongs to another region or volume",
             Self::StaleGeneration => "position belongs to an older generation of the region",
-            Self::OverwritesDurable => "write would overwrite durable bytes",
             Self::PoolExhausted => "no free I/O buffer of the needed size",
             Self::TooManyInFlight => "too many writes in flight on the region",
             Self::NotReady => "region is not ready",
@@ -550,9 +545,6 @@ pub enum CorruptionKind {
     MediaError,
     /// A store-io header failed its checksum in both copies.
     HeaderCrc,
-    /// The container belongs to another volume than expected.
-    #[deprecated(since = "0.9.4", note = "nothing returns it; it goes in 1.0")]
-    IdentityMismatch,
     /// The metadata is internally inconsistent (overlaps, impossible fields).
     Metadata,
     /// Both copies of a small object hold the same generation with different bytes.
@@ -571,17 +563,10 @@ pub enum Capability {
     FormatVersion,
     /// Directory flushes.
     DirectoryFlush,
-    /// Trimming in place.
-    #[deprecated(since = "0.9.4", note = "nothing returns it; it goes in 1.0")]
-    TrimInPlace,
     /// Unsharing cloned extents.
     Unshare,
-    /// Atomic (untorn) writes of the requested size.
-    #[deprecated(since = "0.9.4", note = "nothing returns it; it goes in 1.0")]
-    AtomicWrite,
     /// The operation on this platform.
     Platform,
-    // Last: the variants before it keep their 0.6.1 discriminants.
     /// Sharing a range's blocks with another file (a reflink clone).
     Clone,
 }

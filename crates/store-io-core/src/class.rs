@@ -176,9 +176,6 @@ flag_enum! {
         CacheStateUnknown = 18,
         /// the full-flush primitive (macOS F_FULLFSYNC) is not supported, or was not checked
         FullFlushUnsupported = 19,
-        /// known kernel or driver bug affecting this configuration
-        #[deprecated(since = "0.9.4", note = "nothing returns it; it goes in 1.0")]
-        KnownBug = 20,
         /// device not known to be internal (an external drive, a disk image, or not identified)
         DeviceNotInternal = 21,
         /// device kept by another system: over a network or fabric (NVMe over fabrics, iSCSI, Fibre Channel, NBD, RBD) or a user-space server

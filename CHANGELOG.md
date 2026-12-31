@@ -35,6 +35,11 @@
 ### Removed
 
 - `StoreReport::adjusted` and `AdjustedOption`, deprecated since 0.9.5.
+- What is deprecated since 0.9.4: `NotWrittenCause::OverwritesDurable`,
+  `CorruptionKind::IdentityMismatch`, `Capability::TrimInPlace`,
+  `Capability::AtomicWrite` and `Reason::KnownBug`, which nothing returned,
+  and `io_uring_fallbacks()` (`Store::io_path().fallbacks` says it on every
+  system).
 
 ## [0.9.5] - 2027-01-01
 

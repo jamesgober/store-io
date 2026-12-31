@@ -437,7 +437,6 @@ fn store_io::evidence::SharedExtents::may_share(self: Self) -> bool
 fn store_io::file_sink(dir: impl core::convert::AsRef<std::path::Path>, opts: store_io::FileSinkOptions) -> core::result::Result<store_io::FileSink, store_io::Error>
 fn store_io::file_source(dir: impl core::convert::AsRef<std::path::Path>, opts: store_io::FileSourceOptions) -> core::result::Result<store_io::FileSource, store_io::Error>
 fn store_io::import(source: &mut dyn store_io::ImportSource, to: impl core::convert::AsRef<std::path::Path>, opts: store_io::ImportOptions) -> core::result::Result<store_io::ImportReport, alloc::boxed::Box<store_io::ImportError>>
-fn store_io::io_uring_fallbacks() -> u64  [linux only]
 fn store_io::observe::Histogram::buckets(self: &Self) -> &[u64]
 fn store_io::observe::Histogram::quantile_ns(self: &Self, q: f64) -> core::option::Option<u64>
 fn store_io::observe::Histogram::samples(self: &Self) -> u64
@@ -1687,12 +1686,10 @@ store_io::BatchError.error: store_io::Error
 store_io::BatchError.renamed: usize
 store_io::ByteRange.end: u64
 store_io::ByteRange.start: u64
-store_io::Capability::AtomicWrite
 store_io::Capability::Clone
 store_io::Capability::DirectoryFlush
 store_io::Capability::FormatVersion
 store_io::Capability::Platform
-store_io::Capability::TrimInPlace
 store_io::Capability::Unshare
 store_io::CertId.0: u64
 store_io::CheckLimit::Format1 { side: store_io::CopySide }  (can grow)
@@ -1760,7 +1757,6 @@ store_io::CopySide::Copy
 store_io::CopySide::Source
 store_io::CorruptionKind::Fork
 store_io::CorruptionKind::HeaderCrc
-store_io::CorruptionKind::IdentityMismatch
 store_io::CorruptionKind::MediaError
 store_io::CorruptionKind::Metadata
 store_io::CorruptionKind::Truncated
@@ -1933,7 +1929,6 @@ store_io::NotWrittenCause::NotPrefix
 store_io::NotWrittenCause::NotReady
 store_io::NotWrittenCause::OutOfBounds
 store_io::NotWrittenCause::Overlap
-store_io::NotWrittenCause::OverwritesDurable
 store_io::NotWrittenCause::Paced
 store_io::NotWrittenCause::PoolExhausted
 store_io::NotWrittenCause::QueueFull
@@ -2009,7 +2004,6 @@ store_io::Reason::FsUnsafe
 store_io::Reason::FullFlushUnsupported
 store_io::Reason::Hypervisor
 store_io::Reason::InodeFlags
-store_io::Reason::KnownBug
 store_io::Reason::MountUnread
 store_io::Reason::NoBarrier
 store_io::Reason::ParityWriteHole

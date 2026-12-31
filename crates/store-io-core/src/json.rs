@@ -496,7 +496,6 @@ fn open_name(o: DurableOpen) -> &'static str {
     }
 }
 
-#[allow(deprecated)] // a name on its way out is one until then
 fn reason_name(r: Reason) -> &'static str {
     match r {
         Reason::FsUnsafe => "fs-unsafe",
@@ -519,7 +518,6 @@ fn reason_name(r: Reason) -> &'static str {
         Reason::BackupFailed => "backup-failed",
         Reason::CacheStateUnknown => "cache-state-unknown",
         Reason::FullFlushUnsupported => "full-flush-unsupported",
-        Reason::KnownBug => "known-bug",
         Reason::DeviceNotInternal => "device-not-internal",
         Reason::RemoteTarget => "remote-target",
         Reason::StoragePool => "storage-pool",
@@ -699,7 +697,7 @@ mod tests {
              weak-error-mode flush-suppressed flush-unsupported user-power-protection \
              parity-write-hole write-behind cache-layer allocating-layer hypervisor \
              filter-driver untrusted-bus backup-failed cache-state-unknown \
-             full-flush-unsupported known-bug device-not-internal remote-target storage-pool \
+             full-flush-unsupported device-not-internal remote-target storage-pool \
              mount-unread certificate-differs synced-folder"
         );
         let missing: Vec<_> = Missing::ALL.iter().map(|m| missing_name(*m)).collect();

@@ -158,6 +158,18 @@ pub enum RegionKind {
 }
 
 impl RegionKind {
+    /// Its name in a report's JSON text: fixed, unlike `Debug`'s.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Append => "append",
+            Self::Page => "page",
+            Self::Slot => "slot",
+            Self::Shadow => "shadow",
+        }
+    }
+
     pub(crate) fn to_u8(self) -> u8 {
         match self {
             Self::Append => 1,

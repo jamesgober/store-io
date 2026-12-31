@@ -256,6 +256,8 @@ fn store_io::PageRegion::sync_through(self: &Self, ticket: &store_io::WriteTicke
 fn store_io::PageRegion::write(self: &Self, pos: store_io::RegionPos, data: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
 fn store_io::PageRegion::write_after(self: &Self, deps: &[store_io::DurableReceipt], pos: store_io::RegionPos, data: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
 fn store_io::PageRegion::write_durable(self: &Self, pos: store_io::RegionPos, data: &[u8]) -> core::result::Result<store_io::DurableReceipt, store_io::Error>
+fn store_io::Probe::to_json(self: &Self) -> alloc::string::String
+fn store_io::Probe::to_json_with_names(self: &Self) -> alloc::string::String
 fn store_io::ReadStream::cancel(self: Self) -> core::result::Result<(), store_io::Error>
 fn store_io::RegionInfo::from_bytes(bytes: &[u8], block_size: u64) -> core::result::Result<Self, store_io::Error>
 fn store_io::RegionInfo::stream_len(self: &Self) -> u64
@@ -380,6 +382,8 @@ fn store_io::StoreOptions::with_registrar(self: Self, registrar: alloc::sync::Ar
 fn store_io::StoreOptions::with_submit_pool_threads(self: Self, submit_pool_threads: u32) -> Self
 fn store_io::StoreOptions::with_trust(self: Self, trust: store_io::Trust) -> Self
 fn store_io::StoreReport::shared(self: &Self) -> store_io::evidence::SharedExtents
+fn store_io::StoreReport::to_json(self: &Self) -> alloc::string::String
+fn store_io::StoreReport::to_json_with_names(self: &Self) -> alloc::string::String
 fn store_io::StoreSet::append_after(self: &Self, region: &store_io::AppendRegion, deps: &[store_io::DurableReceipt], bytes: &[u8]) -> core::result::Result<store_io::WriteTicket, store_io::Error>
 fn store_io::StoreSet::barrier(self: &Self, tickets: &[&store_io::WriteTicket]) -> core::result::Result<alloc::vec::Vec<store_io::DurableReceipt>, store_io::Error>
 fn store_io::StoreSet::barrier_each(self: &Self, tickets: &[&store_io::WriteTicket]) -> core::result::Result<store_io::Each<store_io::DurableReceipt>, store_io::Error>

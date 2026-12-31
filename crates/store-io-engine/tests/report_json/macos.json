@@ -1,0 +1,143 @@
+{
+  "report": 1,
+  "kind": "store",
+  "store_io": "VERSION",
+  "withheld": [
+    "device.disks.node",
+    "device.disks.names",
+    "filesystem.device"
+  ],
+  "class": {
+    "class": "flush-required",
+    "durable_open": "allowed",
+    "label": "evidence",
+    "certificate": null,
+    "overridden": null,
+    "reasons": [],
+    "missing": [
+      "identify",
+      "atomic-fields",
+      "stack"
+    ],
+    "power_safe_candidate": false
+  },
+  "system": {
+    "platform": "macos",
+    "kernel": "24.5.0",
+    "hypervisor": null,
+    "privilege": "unprivileged"
+  },
+  "device": {
+    "model": null,
+    "firmware": null,
+    "capacity": null,
+    "bus": "nvme",
+    "internal": true,
+    "cache_present": true,
+    "cache_enabled": true,
+    "os_cache_mode": null,
+    "os_flush_supported": null,
+    "user_power_protection": null,
+    "backup_failed": null,
+    "fua_supported": null,
+    "logical_block": 4096,
+    "physical_block": 4096,
+    "optimal_write": null,
+    "max_transfer": null,
+    "atomic": null,
+    "numa_node": null,
+    "multi_controller": null,
+    "disks": [
+      {
+        "node": null,
+        "names": null
+      }
+    ],
+    "disks_complete": true,
+    "members": null
+  },
+  "filesystem": {
+    "kind": "apfs",
+    "data_journal": false,
+    "no_barrier": false,
+    "sync_disabled": false,
+    "weak_error_mode": false,
+    "transformed": false,
+    "cow": false,
+    "shared": "no",
+    "direct_io": true,
+    "full_flush": true,
+    "dir_flush": null,
+    "os_atomic_unit": 0,
+    "dio_mem_align": null,
+    "dio_offset_align": null,
+    "device": null,
+    "synced": null,
+    "sync_program": null
+  },
+  "stack": null,
+  "timings": {
+    "flush_idle_ns": null,
+    "flush_loaded_ns": null,
+    "fua_extra_ns": null,
+    "flush_blocks_writes_pct": null
+  },
+  "store": {
+    "volume": "ID",
+    "format": 2,
+    "read_only": false,
+    "owner_generation": 2,
+    "block_size": 4096,
+    "table_capacity": 65572,
+    "flushes_in_flight": 1,
+    "shared_bytes": 0,
+    "io": {
+      "interface": "simulator",
+      "reason": "the deterministic simulator",
+      "fallbacks": 0
+    },
+    "numa": {
+      "policy": "off",
+      "node": null,
+      "arena": {
+        "state": "not-asked",
+        "node": null,
+        "code": null
+      },
+      "flush_thread": {
+        "state": "not-asked",
+        "node": null,
+        "code": null
+      }
+    },
+    "adjusted": [
+      {
+        "option": "max_io",
+        "given": 1,
+        "used": 131072,
+        "least": 131072,
+        "most": 1073741824
+      }
+    ],
+    "unavailable": [],
+    "metadata": {
+      "clean_close": true,
+      "frozen": false,
+      "volume_stale": false,
+      "stale_pages": [],
+      "lost_pages": [],
+      "healed": null,
+      "read_only_reason": null,
+      "damaged_slots": [],
+      "invalid_entries": [],
+      "extra_extents": [],
+      "superseded": [],
+      "shares_reserved": [],
+      "stale_page_agreement": [],
+      "lost_header_writes": [],
+      "shadow_rollbacks": [],
+      "truncated": false
+    },
+    "retried_reads": 0
+  }
+}

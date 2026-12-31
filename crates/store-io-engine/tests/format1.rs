@@ -54,6 +54,8 @@ fn test_a_format_1_store_opens_read_only_and_copies_to_a_writable_one() {
     )
     .unwrap();
     assert_eq!(s.report().format, 1);
+    // Nothing is known of its metadata, and the JSON text says so.
+    assert!(s.report().to_json().contains("\"metadata\": null,"));
     let pages = s.provision_page_region("pages", 16 * B).unwrap();
     pages
         .write_durable(pages.pos(B).unwrap(), &[9; B as usize])

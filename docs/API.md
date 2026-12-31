@@ -59,7 +59,7 @@ Every call blocks until its I/O is done (the `Submitter`, read streams and expor
 | `store.provision_append_region_with(name, RegionOptions)`, `provision_page_region_with` | As the size-only calls, as `RegionOptions` say: `with_size(bytes)` and (format 2) `with_max_size(bytes)`, the most the region may ever grow to, placed as one extent of that capacity (its space held from the start, charged to its tag) so it grows within it with no new space (past it, `NoSpace(RegionLimit)`; without a cap a region grows by new extents while the container has room); `size()`, `max_size()`, `validate()` (`NotWritten(InvalidOptions)` for a cap below the size). A cap in format 1 is `Unsupported`. Also on a `Reservation`. |
 | `store.provision_append_region_default(name)`, `provision_page_region_default` | With `StoreOptions::region_defaults`; `NotWritten(InvalidOptions)` when the store has none. Also on a `Reservation`. |
 | `store.regions() -> Vec<RegionEntry>` | The ready regions: each one's `name` and `kind` (`Append`, `Page`, `Slot`, `Shadow`; both types `#[non_exhaustive]`). |
-| `store.report() -> &StoreReport` | The evidence, class decision, block size, table capacity, volume id, owner generation, unavailable regions; `metadata` (`MetadataReport`; of a format-1 store only its retried reads): clean close, stale and lost pages, the volume record stale, the heal, the freeze, why read-only, retried reads, `shadow_rollbacks` (every shadow rollback the open reported, [section 15](#15-shadow-regions)), and `damaged_slots`, every candidate and damaged slot of the volume record and the pages (`DamagedSlot`: the pair, slot A or B, and `SlotDamage::Older`, `InFlight` or `Damage`). `Display` prints a readable report. |
+| `store.report() -> &StoreReport` | The evidence, class decision, block size, table capacity, volume id, owner generation, unavailable regions; `metadata` (`MetadataReport`; of a format-1 store only its retried reads): clean close, stale and lost pages, the volume record stale, the heal, the freeze, why read-only, retried reads, `shadow_rollbacks` (every shadow rollback the open reported, [section 15](#15-shadow-regions)), and `damaged_slots`, every candidate and damaged slot of the volume record and the pages (`DamagedSlot`: the pair, slot A or B, and `SlotDamage::Older`, `InFlight` or `Damage`). `Display` prints a readable report, `to_json` one for a program ([section 21](#the-report-as-json)). |
 | `store.space() -> SpaceReport` | See [Space](#9-space). |
 | `store.reserve_for(tag, bytes)`, `set_cap(tag, cap)`, `extent_of(bytes)` | See [Space](#9-space). |
 | `store.observe() -> Snapshot` | Event counters (writes, bytes, reads, barriers, flushes, split writes, refused writes, media errors, dependency receipts of dependent writes) and sampled latency histograms per stage (write, read, barrier, flush, slot commit, provisioning). Writes, reads and barriers are the data path (metadata writes are not counted); media errors are counted once per unreadable range reported. Recorded only with the `observe` feature, which is off by default and costs nothing when off; on, 18.5 ns per durable write on one thread and about 20.7 ns with every core busy [measured, harness `observe-cost`]. All zeros without it. The types are in `store_io::observe`. |
@@ -406,8 +406,12 @@ The variants' payloads: `NotWrittenCause` (above); `CorruptionKind` (the `Corrup
 Built with the `cli` feature (`cargo install store-io --features cli`):
 
 ```text
-store-io probe <dir>    evidence and durability class of <dir>'s device
-store-io info <store>   a store's report, regions and space (read-only)
+store-io probe [--json [--names]] <dir>
+                        evidence and durability class of <dir>'s device
+store-io info [--json [--names]] <store>
+                        a store's report, regions and space (read-only)
+                        (--json: the report as JSON, section 21; --names: with
+                        serial numbers and other names)
 store-io copy [--override-refusal] [--accept-stale-pages] [--accept-older] <old> <new>
                         copy the store in <old> into a new format-2 store in <new>
                         (--accept-stale-pages: a damaged table copied as far as it
@@ -719,6 +723,51 @@ A method added to one of them later has a default, so your implementation keeps 
 | `timings: Timings` | Not filled by any platform yet (all `None`); advisory, never part of the decision: `flush_idle_ns`, `flush_loaded_ns`, `fua_extra_ns`, `flush_blocks_writes_pct`. |
 | `device: DeviceFacts` | `model`, `firmware`, `capacity` (bytes, if known), `bus` (`Bus`), `internal`; the cache: `cache_present`, `cache_enabled`, `os_cache_mode`, `os_flush_supported`, `user_power_protection` (Windows' "turn off write-cache buffer flushing"), `backup_failed`, `fua_supported`; sizes in bytes: `logical_block`, `physical_block`, `optimal_write`, `max_transfer`; `atomic` (`AtomicFields`: NVMe's `awupf`, `nsabp`, `nawupf`, `nabspf`, `nabo`, raw); `numa_node`, `multi_controller`, `identity`, `members`. |
 | `fs: FsFacts` | `kind` (`FsKind`); what weakens it: `data_journal`, `no_barrier`, `sync_disabled`, `weak_error_mode`, `transformed` (compressed, or encrypted in software); `cow`, `shared`; `sync` (`SyncProgram`: whether a cloud program syncs the folder); what it supports: `direct_io`, `full_flush` (macOS), `dir_flush`; `os_atomic_unit`, `dio_mem_align`, `dio_offset_align` in bytes; `device`. |
+
+### The report as JSON
+
+`report.to_json()` is the report as JSON text, for a program to store and read; `probe(..)`'s `Probe::to_json()` is the part a probe knows, and `store-io probe --json <dir>` and `store-io info --json <store>` print them. Any JSON reader reads it; store-io has none.
+
+- The first key, `report`, is the form's number: 1. While it is 1, keys and words are only ever added. Skip what you do not know.
+- What is not known is `null`: never left out, never a guess. A fact that was looked for and is not so is `false`.
+- What names a drive, a folder or a region is `null` too, and its key is listed under `withheld`, for such a text is easily passed on. `to_json_with_names()` and `--names` tell it. The store's own id, the drive's model and its firmware are always told.
+- Sizes are bytes. A number above 2^53 is possible in principle: read numbers as 64-bit integers. A certificate's number and a file system's device number are text (`"0x..."`).
+
+| Key | Value |
+|---|---|
+| `report`, `kind`, `store_io`, `withheld` | 1; `store` or `probe`; the version of store-io that wrote it; the keys left out, each once: `device.disks.node`, `device.disks.names`, `device.members.node`, `device.members.names`, `filesystem.device`, `filesystem.sync_program`, `store.unavailable.name`, `store.metadata.shadow_rollbacks.name`. |
+| `class.class` | `power-safe`, `flush-required`, `unverified`, `unsafe`. |
+| `class.durable_open` | `allowed`, `overridden`, `refused-unsafe`, `refused-unverified`. |
+| `class.label`, `certificate`, `overridden` | `evidence`, `certified`, `attested`, `overridden`; the certificate's number with the second and third; the reasons overridden with the last. |
+| `class.reasons` | Any of `fs-unsafe`, `fs-unqualified`, `data-journal`, `no-barrier`, `sync-disabled`, `inode-flags`, `weak-error-mode`, `flush-suppressed`, `flush-unsupported`, `user-power-protection`, `parity-write-hole`, `write-behind`, `cache-layer`, `allocating-layer`, `hypervisor`, `filter-driver`, `untrusted-bus`, `backup-failed`, `cache-state-unknown`, `full-flush-unsupported`, `known-bug` (never written), `device-not-internal`, `remote-target`, `storage-pool`, `mount-unread`, `certificate-differs`, `synced-folder`. |
+| `class.missing` | Any of `identify`, `smart`, `cache-presence`, `cache-enabled`, `os-cache-mode`, `atomic-fields`, `dio-alignment`, `stack`, `mount-options`, `inode-flags`, `page-cache`. |
+| `class.power_safe_candidate` | `true` or `false`. |
+| `system.platform`, `kernel` | `linux`, `windows`, `macos`, `sim`; the kernel's version as text. |
+| `system.hypervisor`, `privilege` | `kvm`, `hyper-v`, `vmware`, `xen`, `nitro`, `other`, or `null` if none was detected; `full` or `unprivileged`. |
+| `device` | `DeviceFacts` under its own names: `model`, `firmware`, `capacity`, `internal`, `cache_present`, `cache_enabled`, `os_flush_supported`, `user_power_protection`, `backup_failed`, `fua_supported`, `logical_block`, `physical_block`, `optimal_write`, `max_transfer`, `numa_node`, `multi_controller`, and `atomic` with `awupf`, `nsabp`, `nawupf`, `nabspf`, `nabo`. |
+| `device.bus`, `os_cache_mode` | `nvme`, `sata`, `scsi`, `usb`, `virtual`, `remote`, `ram`; `write-back`, `write-through`. |
+| `device.disks`, `disks_complete`, `members` | `identity` and `members`: each disk with `node` (where the system has it, as text) and `names` (what it calls itself: serial numbers and the like). `members` is `null` where there are none to read. |
+| `filesystem.kind` | `raw`, `ext4`, `xfs`, `ntfs`, `refs`, `apfs`, `hfs`, `btrfs`, `zfs`, `bcachefs`, `f2fs`, `ntfs3`, `tmpfs`, `fuse`, `network`, `overlay`, `fat`, `passthrough`, `sim`, `other`. |
+| `filesystem` | `FsFacts` under its own names: `data_journal`, `no_barrier`, `sync_disabled`, `weak_error_mode`, `transformed`, `cow`, `direct_io`, `full_flush`, `dir_flush`, `os_atomic_unit` (0: none), `dio_mem_align`, `dio_offset_align`, `device`. |
+| `filesystem.shared` | `not-asked`, `no`, `yes`, `undetectable`. |
+| `filesystem.synced`, `sync_program` | Whether a cloud program syncs the folder, and which. |
+| `stack` | The layers in order: `linear`, `crypt`, `thin`, `write-back-cache`, `mirror`, `parity-protected`, `parity-unprotected`, `write-behind`, `loop`, `dedupe`, `virtual-disk`, `filter`, `pool`. |
+| `timings` | `flush_idle_ns`, `flush_loaded_ns`, `fua_extra_ns`, `flush_blocks_writes_pct`. |
+
+A store's report goes on with `store`:
+
+| Key in `store` | Value |
+|---|---|
+| `volume`, `format`, `read_only`, `block_size`, `table_capacity`, `flushes_in_flight`, `shared_bytes`, `retried_reads` | As in the tables above. |
+| `owner_generation` | This open's generation; `null` when read-only. |
+| `io` | `interface` (`io-uring`, `synchronous`, `iocp`, `simulator`, `other`), `reason` (a sentence for people: its words may change), `fallbacks`. |
+| `numa` | `policy` (`off`, `device-node`), `node`, and `arena` and `flush_thread`, each with `state` (`not-asked`, `no-node`, `no-thread`, `unsupported`, `placed`, `failed`), `node` and the system's `code`. |
+| `adjusted` | Each with `option`, `given`, `used`, `least` and `most`. |
+| `unavailable` | Each with `id`, `name`, `kind` (`append`, `page`, `slot`, `shadow`), `reason` (`container-short`, `header-unreadable`, `header-invalid`, `header-mismatch`, `header-released`, `entry-invalid`, `extents-invalid`, `overlaps`, `name-taken`), and `needed` and `actual` of a container too short. |
+| `metadata` | `null` of a format-1 store, else `MetadataReport` under its own names: `clean_close`, `frozen`, `volume_stale`, `stale_pages`, `lost_pages`, `superseded`, `shares_reserved`, `lost_header_writes`, `truncated`; `invalid_entries` (`page`, `seq`); `extra_extents` (`region`, `offset`, `len`); `stale_page_agreement` (`page`, `headers_agree`). |
+| `metadata.healed`, `read_only_reason` | An object with the `page` healed, `null` for the volume record; `damaged-metadata`, `newer-feature`, `small-blocks`. |
+| `metadata.damaged_slots` | Each with `page` (`null`: the volume record), `slot` (`a`, `b`) and `damage` (`older`, `in-flight`, `damage`). |
+| `metadata.shadow_rollbacks` | Each with `id`, `name`, `version`, `loss` (`lost`, `possibly-lost`, `none-lost`), `lost_version` and `cause` (`unclean-stop`, `decayed`). |
 
 ---
 

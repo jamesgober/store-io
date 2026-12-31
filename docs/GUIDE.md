@@ -307,6 +307,8 @@ store-io info  /var/lib/mydb/orders
 store-io copy  /var/lib/mydb/orders /var/lib/mydb/orders-2
 ```
 
+To store a report, or to have a program read it, take it as JSON: `store.report().to_json()`, or `store-io probe --json /var/lib/mydb`. Its keys and words do not change between versions; they are listed in [API, The report as JSON](API.md#the-report-as-json). Serial numbers, paths and region names are left out and named under `withheld`, so that such a report can be passed on; `to_json_with_names()` and `--names` put them in.
+
 When a device is refused, you have two ways forward, each recorded in every receipt's label:
 
 - **Attestation** (`Trust::attestation`): your operator vouches for this stack, lifting `Unverified` to `FlushRequired`.

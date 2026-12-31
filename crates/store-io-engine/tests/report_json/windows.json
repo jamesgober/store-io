@@ -1,0 +1,148 @@
+{
+  "report": 1,
+  "kind": "store",
+  "store_io": "VERSION",
+  "withheld": [
+    "device.disks.names",
+    "filesystem.sync_program",
+    "filesystem.device"
+  ],
+  "class": {
+    "class": "unverified",
+    "durable_open": "overridden",
+    "label": "overridden",
+    "certificate": null,
+    "overridden": [
+      "hypervisor"
+    ],
+    "reasons": [
+      "hypervisor",
+      "synced-folder"
+    ],
+    "missing": [
+      "smart",
+      "atomic-fields",
+      "stack"
+    ],
+    "power_safe_candidate": false
+  },
+  "system": {
+    "platform": "windows",
+    "kernel": "10.0.26100",
+    "hypervisor": "hyper-v",
+    "privilege": "unprivileged"
+  },
+  "device": {
+    "model": "Virtual Disk",
+    "firmware": null,
+    "capacity": null,
+    "bus": "virtual",
+    "internal": null,
+    "cache_present": true,
+    "cache_enabled": true,
+    "os_cache_mode": null,
+    "os_flush_supported": true,
+    "user_power_protection": false,
+    "backup_failed": null,
+    "fua_supported": null,
+    "logical_block": 4096,
+    "physical_block": 4096,
+    "optimal_write": null,
+    "max_transfer": null,
+    "atomic": null,
+    "numa_node": null,
+    "multi_controller": false,
+    "disks": [
+      {
+        "node": "disk 1",
+        "names": null
+      }
+    ],
+    "disks_complete": true,
+    "members": null
+  },
+  "filesystem": {
+    "kind": "ntfs",
+    "data_journal": false,
+    "no_barrier": false,
+    "sync_disabled": false,
+    "weak_error_mode": false,
+    "transformed": false,
+    "cow": false,
+    "shared": "not-asked",
+    "direct_io": true,
+    "full_flush": null,
+    "dir_flush": true,
+    "os_atomic_unit": 4096,
+    "dio_mem_align": null,
+    "dio_offset_align": null,
+    "device": null,
+    "synced": true,
+    "sync_program": null
+  },
+  "stack": null,
+  "timings": {
+    "flush_idle_ns": null,
+    "flush_loaded_ns": null,
+    "fua_extra_ns": null,
+    "flush_blocks_writes_pct": null
+  },
+  "store": {
+    "volume": "ID",
+    "format": 2,
+    "read_only": false,
+    "owner_generation": 2,
+    "block_size": 4096,
+    "table_capacity": 65572,
+    "flushes_in_flight": 1,
+    "shared_bytes": null,
+    "io": {
+      "interface": "simulator",
+      "reason": "the deterministic simulator",
+      "fallbacks": 0
+    },
+    "numa": {
+      "policy": "off",
+      "node": null,
+      "arena": {
+        "state": "not-asked",
+        "node": null,
+        "code": null
+      },
+      "flush_thread": {
+        "state": "not-asked",
+        "node": null,
+        "code": null
+      }
+    },
+    "adjusted": [
+      {
+        "option": "max_io",
+        "given": 1,
+        "used": 131072,
+        "least": 131072,
+        "most": 1073741824
+      }
+    ],
+    "unavailable": [],
+    "metadata": {
+      "clean_close": true,
+      "frozen": false,
+      "volume_stale": false,
+      "stale_pages": [],
+      "lost_pages": [],
+      "healed": null,
+      "read_only_reason": null,
+      "damaged_slots": [],
+      "invalid_entries": [],
+      "extra_extents": [],
+      "superseded": [],
+      "shares_reserved": [],
+      "stale_page_agreement": [],
+      "lost_header_writes": [],
+      "shadow_rollbacks": [],
+      "truncated": false
+    },
+    "retried_reads": 0
+  }
+}

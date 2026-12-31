@@ -228,3 +228,27 @@ pub struct Probe {
     /// The durability class decided from it with default trust.
     pub decision: ClassDecision,
 }
+
+impl Probe {
+    /// What the probe found as JSON text, for a program to store and read:
+    /// the first parts of [`StoreReport::to_json`]'s, under the same
+    /// promise, with `kind` `probe`.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        self.json(false)
+    }
+
+    /// [`Self::to_json`] with what names the drive and the folder
+    /// ([`StoreReport::to_json_with_names`]).
+    #[must_use]
+    pub fn to_json_with_names(&self) -> String {
+        self.json(true)
+    }
+
+    fn json(&self, names: bool) -> String {
+        use store_io_core::json::{Private, learned, text};
+        let mut private = Private::new(names);
+        let parts = learned(&self.evidence, &self.decision, &mut private);
+        text("probe", private, parts)
+    }
+}

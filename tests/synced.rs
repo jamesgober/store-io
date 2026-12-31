@@ -102,8 +102,9 @@ fn test_a_store_in_a_synced_folder_says_so_and_can_be_copied_out() {
     let slot = s.provision_slot("m").unwrap();
     let _receipt = slot.commit(b"kept").unwrap();
     drop((slot, s));
-    eprintln!("before: {:?}", sync_of(&at));
-    assert!(!matches!(sync_of(&at), SyncProgram::Found(_)));
+    // Not known where no program ever registered a folder on the volume.
+    let before = sync_of(&at);
+    assert!(!matches!(before, SyncProgram::Found(_)), "{before:?}");
 
     root.register();
     let named = SyncProgram::Found(Some("store-io's own test".to_owned()));
@@ -129,8 +130,7 @@ fn test_a_store_in_a_synced_folder_says_so_and_can_be_copied_out() {
     let mut c = CopyOptions::default();
     c.store.trust = vouched().trust;
     let _report = copy_store(&at, &out, c).unwrap();
-    eprintln!("beside: {:?}", sync_of(&out));
-    assert!(!matches!(sync_of(&out), SyncProgram::Found(_)));
+    assert_eq!(sync_of(&out), SyncProgram::NoneFound);
     let s = Store::open_with(&out, vouched()).unwrap();
     // The same drive, the same class.
     assert_eq!(s.report().decision.class, there);

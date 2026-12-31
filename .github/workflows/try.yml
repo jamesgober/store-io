@@ -3,34 +3,81 @@ on:
   push:
     branches: ["try-synced"]
 jobs:
-  synced:
-    name: Synced folders (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, windows-2025]
+  rest:
+    name: What Windows runs last
+    runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - name: The driver before
+      - name: A second volume and a free drive letter (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
-        continue-on-error: true
         run: |
-          sc.exe qc CldFlt; sc.exe query CldFlt; fltmc; fltmc instances
-          Get-Item C:\Windows\System32\cldapi.dll | Format-List VersionInfo
-          "TEMP $env:TEMP"; exit 0
-      - name: The question alone
-        run: cargo test -p store-io-win --lib dir::tests::test_no_program -- --nocapture
+          $file = Join-Path $env:RUNNER_TEMP 'second.vhdx'
+          $script = @"
+          create vdisk file="$file" maximum=1024 type=expandable
+          select vdisk file="$file"
+          attach vdisk
+          convert gpt
+          create partition primary
+          format fs=ntfs quick label=second
+          assign letter=N
+          "@
+          $at = Join-Path $env:RUNNER_TEMP 'second.txt'
+          Set-Content -Path $at -Value $script
+          diskpart /s $at
+          if (-not (Test-Path 'N:\')) { throw 'no drive N' }
+          if (Test-Path 'S:\') { throw 'the letter S is taken' }
+          "STORE_IO_TEST_DIR2=N:\" >> $env:GITHUB_ENV
+          "STORE_IO_TEST_SUBST=S" >> $env:GITHUB_ENV
+      - name: The backend on ReFS and exFAT (Windows)
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($v in @(@('R', 'refs', 8192, 'refs-2025'), @('X', 'exfat', 2048, 'exfat'))) {
+            $file = Join-Path $env:RUNNER_TEMP "$($v[0]).vhdx"
+            $script = @"
+          create vdisk file="$file" maximum=$($v[2]) type=expandable
+          select vdisk file="$file"
+          attach vdisk
+          convert gpt
+          create partition primary
+          format fs=$($v[1]) quick label=$($v[1])
+          assign letter=$($v[0])
+          "@
+            $at = Join-Path $env:RUNNER_TEMP "$($v[0]).txt"
+            Set-Content -Path $at -Value $script
+            diskpart /s $at
+            if (-not (Test-Path "$($v[0]):\")) { throw "no drive $($v[0])" }
+            New-Item -ItemType Directory "$($v[0]):\t" | Out-Null
+            $env:TMP = "$($v[0]):\t"; $env:TEMP = $env:TMP; $env:STORE_IO_TEST_FS = $v[3]
+            cargo test -p store-io-win --no-fail-fast -- --test-threads=1 --show-output
+            if ($LASTEXITCODE) { $failed += "store-io-win on $($v[1])" }
+            cargo test --all-features --test conformance --test redirect --test native --no-fail-fast -- --test-threads=1 --show-output
+            if ($LASTEXITCODE) { $failed += "store-io on $($v[1])" }
+          }
+          if ($failed) { throw ($failed -join ', ') }
+      - name: Those disks away again (Windows)
         continue-on-error: true
-      - name: A folder made a sync root
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          foreach ($v in 'R', 'X') {
+            $file = Join-Path $env:RUNNER_TEMP "$v.vhdx"
+            if (Test-Path $file) { Dismount-DiskImage -ImagePath $file | Out-Null }
+          }
+      # It makes a folder of the runner a sync root, as a cloud program does.
+      - name: A store in a synced folder (Windows)
+        timeout-minutes: 10
         run: cargo test --all-features --test synced -- --ignored --nocapture
-        continue-on-error: true
-      - name: The driver after
-        shell: pwsh
-        run: |
-          sc.exe query CldFlt; fltmc instances; exit 0
-      - name: The question again
-        run: cargo test -p store-io-win --lib dir::tests::test_no_program -- --nocapture
-        continue-on-error: true
+      # 512 MiB of writes in flight at each of four kills: once, on stable.
+      - name: Killed owner's lock waits for its writes
+        if: runner.os == 'Windows' && matrix.rust == 'stable'
+        timeout-minutes: 10
+        run: cargo test -p store-io-win --test kill -- --ignored --nocapture
+      - name: Doc (all features)
+        run: cargo doc --workspace --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: "-D warnings"

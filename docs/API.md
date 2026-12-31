@@ -359,7 +359,7 @@ All four take where from, then where to: `copy_store(old, new)` and `verify_copy
 | `Overlap` | Two writes of one batch overlap, a second transaction on a shadow region, or something still holds what the call would change. |
 | `ForeignBuffer` | The buffer is not of this store's pool. |
 | `Frozen` | A table page is stale or lost: nothing may be provisioned, grown or released. |
-| `InvalidOptions` | The options contradict each other or the call. |
+| `InvalidOptions` | The options contradict each other or the call, or one is outside what is allowed: `ctx.option()` names it then. |
 | `NotPrefix` | A dependent write names an append region's receipt that is not a durable prefix. |
 | `SameDevice` | Copies meant for distinct devices are not known to be on distinct ones. |
 | `Paced` | Background work held back while commits are active, returned with its buffer. Reap and retry. |
@@ -376,7 +376,7 @@ All four take where from, then where to: `copy_store(old, new)` and `verify_copy
 | `AccessDenied` | Windows, a local NTFS or ReFS volume: a `replace`, `remove` or `swap_into` was refused access to the name: a read-only file, or a directory under that name. Nothing changed; calling again does not help until the access is allowed. On ReFS of Windows Server 2022 a `replace` over a file that is merely open is refused so too, for renames there have no POSIX semantics: calling again helps once it is closed (seen on GitHub's runner; ReFS of Windows Server 2025 replaces an open file). On any other file system such a refusal is `DurabilityUnknown`: a network file system may give it after it changed something. |
 | `NotOffered` | Windows, a local volume: its file system says that it does not offer the change of a name (the rename of a `replace`, a `remove`). Nothing changed, the handle works on, and calling again does not help. On a network volume the same answer is `DurabilityUnknown`. |
 
-`ErrorContext` names the region and byte range (`ByteRange`) where known, and `reason()` says `BackupFailed` where a change is in doubt because the drive reported its power-loss backup failed; `OsError` keeps the raw errno, Win32 or NTSTATUS code (`OsErrorSource`: `Errno`, `Win32`, `NtStatus`, `Sim`).
+`ErrorContext` names the region and byte range (`ByteRange`) where known, and `reason()` says `BackupFailed` where a change is in doubt because the drive reported its power-loss backup failed, and `option()` gives a `RefusedOption` where one option alone was refused: its name (`option`), the number `given`, the smallest and largest `allowed`, and a `note` in words (the error's text says all of it); `OsError` keeps the raw errno, Win32 or NTSTATUS code (`OsErrorSource`: `Errno`, `Win32`, `NtStatus`, `Sim`).
 
 The variants' payloads: `NotWrittenCause` (above); `CorruptionKind` (the `Corruption` kinds above); `Capability` (what `Unsupported` names: `FormatVersion`, `DirectoryFlush`, `Unshare`, `Platform`, `Clone`; and two that nothing returns, deprecated: `TrimInPlace`, `AtomicWrite`); `Op` (the operation that failed, in `DurabilityUnknown` and `Io`: `Write`, `Read`, `FlushData`, `FlushAll`, `SyncDir`, `Rename`, `Create`, `Open`, `Allocate`, `Release`, `Lock`, `Probe`, `Unlink`, `Queue`, `Clone`); `Named` (`Store`, `Region`, `Slot`, `File`: what `NotFound` and `AlreadyExists` name); `ReserveTag` (what ran out, in `NoSpace`: `Caller`, `Table`, `RegionLimit`, `Extents`, `Growth`); `FirstCause` (what `Poisoned` carries).
 

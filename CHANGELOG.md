@@ -11,6 +11,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `ErrorContext::option` (`RefusedOption`): `NotWritten(InvalidOptions)` over
+  one option names it, with the number given and what is allowed, and so does
+  the error's text. It said only that the options contradict each other.
+  For the pacing options of `StoreOptions`, `StreamOptions` (`depth`,
+  `lend`), `DirectoryOptions::open_budget`, `RegionOptions::max_size` and
+  `ShadowOptions` (`pages`, `page_size`).
+
 ## [0.9.5] - 2027-01-01
 
 ### Added

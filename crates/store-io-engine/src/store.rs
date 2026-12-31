@@ -17,7 +17,7 @@ use store_io_core::class::{DurabilityClass, Reason, ReceiptLabel};
 use store_io_core::decide::{ClassDecision, DurableOpen, Trust, decide};
 use store_io_core::errno::{Stage, classify};
 use store_io_core::error::{
-    Error, ErrorContext, FirstCause, Named, NotWrittenCause, Op, OsError, ReserveTag,
+    Error, ErrorContext, FirstCause, Named, NotWrittenCause, Op, OsError, RefusedOption, ReserveTag,
 };
 use store_io_core::evidence::{Evidence, SharedExtents};
 use store_io_core::id::{Generation, RegionId, VolumeId};
@@ -468,21 +468,31 @@ impl StoreOptions {
 /// 256 KiB, a `background_unpaced` outside 1 to 64, a
 /// `background_depth_max` outside 1 to 8, or a `commit_quiet` under 1 ms.
 pub(crate) fn check_pacing(opts: &StoreOptions) -> Result<(), Error> {
-    let io = opts.background_io as usize;
-    let ok = io >= 4096
-        && io % 4096 == 0
-        && io <= 256 << 10
-        && (1..=64).contains(&opts.background_unpaced)
-        && (1..=8).contains(&opts.background_depth_max)
-        && opts.commit_quiet >= std::time::Duration::from_millis(1);
-    if ok {
-        Ok(())
-    } else {
-        Err(Error::NotWritten {
-            cause: store_io_core::error::NotWrittenCause::InvalidOptions,
-            ctx: ErrorContext::default(),
-        })
+    let io = opts.background_io;
+    if io % 4096 != 0 || !(4096..=256 << 10).contains(&io) {
+        let o = RefusedOption::new("background_io", u64::from(io), (4096, 256 << 10));
+        return Err(o.with_note("a multiple of 4096").refused());
     }
+    inside(
+        "background_unpaced",
+        u64::from(opts.background_unpaced),
+        (1, 64),
+    )?;
+    let quiet = opts.commit_quiet.as_nanos();
+    if quiet < 1_000_000 {
+        let o = RefusedOption::new("commit_quiet", quiet as u64, (1_000_000, u64::MAX));
+        return Err(o.with_note("in nanoseconds").refused());
+    }
+    let deepest = u64::from(opts.background_depth_max);
+    inside("background_depth_max", deepest, (1, 8))
+}
+
+/// Refuses `given` for `option` when it is outside `allowed`.
+pub(crate) fn inside(option: &'static str, given: u64, allowed: (u64, u64)) -> Result<(), Error> {
+    if given < allowed.0 || given > allowed.1 {
+        return Err(RefusedOption::new(option, given, allowed).refused());
+    }
+    Ok(())
 }
 
 /// The pacing options a store with blocks of `block` bytes joins its device

@@ -62,6 +62,7 @@ use crate::io::{ctx_range, not_written};
 use crate::lifecycle::retired_error;
 use crate::pace::{Held, Pace, Registered};
 use crate::qos::Collect;
+use crate::store::inside;
 use crate::store::{LiveRegion, Store};
 use crate::submitter::MAX_DEPTH;
 use crate::test_hook::{self, Step};
@@ -626,9 +627,10 @@ where
             (d, l) => {
                 let depth = d.or(l).unwrap_or(1);
                 let lend = l.or(d).unwrap_or(1);
-                if depth == 0 || depth > MAX_DEPTH as usize || lend == 0 {
-                    return Err(not_written(NotWrittenCause::InvalidOptions, none));
-                }
+                // Where only one is given, the other is taken from it.
+                let given = if d.is_some() { "depth" } else { "lend" };
+                inside(given, depth as u64, (1, u64::from(MAX_DEPTH)))?;
+                inside("lend", lend as u64, (1, u64::MAX))?;
                 Some((depth, lend))
             }
         };

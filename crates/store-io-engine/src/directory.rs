@@ -486,12 +486,7 @@ impl<P: Platform> Directory<P> {
     /// `NotWritten(InvalidOptions)` for an open budget of 0 (before
     /// anything is opened).
     pub fn open(platform: P, path: &Path, opts: &DirectoryOptions) -> Result<Self, Error> {
-        if opts.open_budget == 0 {
-            return Err(not_written(
-                NotWrittenCause::InvalidOptions,
-                ErrorContext::default(),
-            ));
-        }
+        crate::store::inside("open_budget", opts.open_budget as u64, (1, u64::MAX))?;
         let dir = platform.open_dir(path, opts.create).map_err(|raw| {
             if store_io_core::errno::is_not_found(raw) {
                 Error::not_found(Named::Store)

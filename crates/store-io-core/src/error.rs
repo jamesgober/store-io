@@ -144,6 +144,76 @@ struct Rare {
     file: Option<Box<str>>,
     /// [`ErrorContext::reason`].
     reason: Option<Reason>,
+    /// [`ErrorContext::option`].
+    option: Option<RefusedOption>,
+}
+
+/// A number that was refused, and what may stand in its place
+/// ([`ErrorContext::option`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RefusedOption {
+    /// The option's name in its options struct.
+    pub option: &'static str,
+    /// The number given.
+    pub given: u64,
+    /// The smallest and the largest number allowed (`u64::MAX`: no largest).
+    pub allowed: (u64, u64),
+    /// What else holds for it, in words for people: "a multiple of 4096",
+    /// or the unit of a time.
+    pub note: Option<&'static str>,
+}
+
+impl RefusedOption {
+    /// `given` for `option` is not among the `allowed`.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn new(option: &'static str, given: u64, allowed: (u64, u64)) -> Self {
+        Self {
+            option,
+            given,
+            allowed,
+            note: None,
+        }
+    }
+
+    /// This one with [`Self::note`] set.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_note(mut self, note: &'static str) -> Self {
+        self.note = Some(note);
+        self
+    }
+
+    /// The refusal over it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn refused(self) -> Error {
+        let rare = Rare {
+            option: Some(self),
+            ..Rare::default()
+        };
+        Error::NotWritten {
+            cause: NotWrittenCause::InvalidOptions,
+            ctx: ErrorContext {
+                rare: Some(Box::new(rare)),
+                ..ErrorContext::default()
+            },
+        }
+    }
+}
+
+impl fmt::Display for RefusedOption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (least, most) = self.allowed;
+        write!(f, "{} is {}, allowed: ", self.option, self.given)?;
+        if most == u64::MAX {
+            write!(f, "{least} or more")?;
+        } else {
+            write!(f, "{least} to {most}")?;
+        }
+        self.note.map_or(Ok(()), |note| write!(f, ", {note}"))
+    }
 }
 
 impl ErrorContext {
@@ -177,6 +247,13 @@ impl ErrorContext {
     #[must_use]
     pub fn reason(&self) -> Option<Reason> {
         self.rare.as_ref()?.reason
+    }
+
+    /// The one option that was refused, with the number given and what is
+    /// allowed, where `NotWritten(InvalidOptions)` is about one alone.
+    #[must_use]
+    pub fn option(&self) -> Option<&RefusedOption> {
+        self.rare.as_ref()?.option.as_ref()
     }
 
     /// This context with [`Self::reason`] set.
@@ -260,7 +337,8 @@ pub enum NotWrittenCause {
     /// lost, so no region may be provisioned, grown past its capacity or
     /// released until it is repaired (spec §9 step 2).
     Frozen,
-    /// The options contradict each other (a region's cap below its size).
+    /// The options contradict each other, or one is outside what is allowed:
+    /// [`ErrorContext::option`] names it then.
     InvalidOptions,
     /// A dependent write named a receipt of an append region that is not a
     /// durable prefix (a receipt for one write's range): the bytes before
@@ -717,9 +795,10 @@ impl fmt::Display for Error {
                     | NotWrittenCause::NotOffered),
                 ctx,
             } => write!(f, "not written ({cause}){ctx}; targets untouched"),
-            Self::NotWritten { cause, ctx } => {
-                write!(f, "not written ({cause}){ctx}; media untouched")
-            }
+            Self::NotWritten { cause, ctx } => match ctx.option() {
+                Some(option) => write!(f, "not written ({option}){ctx}; media untouched"),
+                None => write!(f, "not written ({cause}){ctx}; media untouched"),
+            },
             Self::PartlyApplied { done, cause } => write!(
                 f,
                 "partly applied: the first {done} changes made and durable, then not written ({cause}); the rest untouched, this call poisoned nothing"
@@ -809,6 +888,31 @@ pub type Result<T> = core::result::Result<T, Error>;
 mod tests {
     use super::*;
     use crate::class::Reason;
+
+    #[test]
+    fn test_a_refused_option_is_named() {
+        let e = |o: RefusedOption| o.refused().to_string();
+        let o = RefusedOption::new("depth", 0, (1, 8));
+        assert_eq!(
+            e(o),
+            "not written (depth is 0, allowed: 1 to 8); media untouched"
+        );
+        assert_eq!(
+            e(o.with_note("a multiple of 2")),
+            "not written (depth is 0, allowed: 1 to 8, a multiple of 2); media untouched"
+        );
+        assert_eq!(
+            e(RefusedOption::new("max_size", 1, (2, u64::MAX))),
+            "not written (max_size is 1, allowed: 2 or more); media untouched"
+        );
+        let Error::NotWritten { cause, ctx } = o.refused() else {
+            panic!("another error")
+        };
+        assert_eq!(cause, NotWrittenCause::InvalidOptions);
+        assert_eq!(ctx.option(), Some(&o));
+        assert_eq!((ctx.file(), ctx.reason(), ctx.region), (None, None, None));
+        assert_eq!(ErrorContext::default().with_file("a").option(), None);
+    }
 
     #[test]
     fn test_error_is_small() {

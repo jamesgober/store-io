@@ -6,7 +6,11 @@
 
 use std::path::Path;
 
-use store_io_engine::{Store, StoreOptions, SubmitterConfig};
+use store_io_core::error::{Error, NotWrittenCause};
+use store_io_engine::{
+    Directory, DirectoryOptions, RegionOptions, ShadowOptions, Store, StoreOptions, StreamOptions,
+    SubmitterConfig,
+};
 use store_io_sim::{SimConfig, SimPlatform};
 
 fn small() -> StoreOptions {
@@ -107,4 +111,81 @@ fn test_a_submitter_says_how_many_operations_it_takes() {
             .unwrap();
         assert_eq!(sub.depth(), used, "{given}");
     }
+}
+
+/// A refusal over one option says which, what was given and what is
+/// allowed, wherever the options are taken.
+#[test]
+fn test_a_refusal_names_the_option() {
+    let p = SimPlatform::new(SimConfig::volatile(9405));
+    let named = |e: Error| -> (&'static str, u64, (u64, u64), Option<&'static str>) {
+        let Error::NotWritten { cause, ctx } = &e else {
+            panic!("{e:?}")
+        };
+        assert_eq!(*cause, NotWrittenCause::InvalidOptions);
+        let o = *ctx.option().unwrap_or_else(|| panic!("{e:?}"));
+        assert!(e.to_string().contains(&format!("({o})")), "{e}");
+        (o.option, o.given, o.allowed, o.note)
+    };
+    let pieces = Some("a multiple of 4096");
+    let ns = Some("in nanoseconds");
+    let us = std::time::Duration::from_micros;
+    let paced = [
+        (
+            small().with_background_io(6000),
+            ("background_io", 6000, (4096, 256 << 10), pieces),
+        ),
+        (
+            small().with_background_unpaced(65),
+            ("background_unpaced", 65, (1, 64), None),
+        ),
+        (
+            small().with_commit_quiet(us(999)),
+            ("commit_quiet", 999_000, (1_000_000, u64::MAX), ns),
+        ),
+        (
+            small().with_background_depth_max(9),
+            ("background_depth_max", 9, (1, 8), None),
+        ),
+    ];
+    let at = Path::new("s");
+    let s = Store::create(p.clone(), at, small()).unwrap();
+    for (opts, want) in paced {
+        let other = Path::new("other");
+        let made = Store::create(p.clone(), other, opts.clone()).map(|_| ());
+        assert_eq!(named(made.unwrap_err()), want);
+        let opened = Store::open_readonly(p.clone(), at, opts).map(|_| ());
+        assert_eq!(named(opened.unwrap_err()), want);
+    }
+    let cap = RegionOptions::default().with_size(2).with_max_size(1);
+    assert_eq!(
+        named(cap.validate().unwrap_err()),
+        ("max_size", 1, (2, u64::MAX), None)
+    );
+    let shadow = |o| named(s.provision_shadow_region_with("sh", o).unwrap_err());
+    assert_eq!(
+        shadow(ShadowOptions::new(0)),
+        ("pages", 0, (1, u64::from(u32::MAX)), None)
+    );
+    let block = s.report().block_size;
+    assert_eq!(
+        shadow(ShadowOptions::new(1).with_page_size(5000)),
+        ("page_size", 5000, (block, 1 << 20), Some("a power of two"))
+    );
+    let r = s.provision_append_region("log", 1 << 20).unwrap();
+    let stream = |o| named(r.read_stream_with(0..0, o).map(|_| ()).unwrap_err());
+    let deepest = u64::from(store_io_engine::MAX_DEPTH);
+    let o = StreamOptions::default;
+    assert_eq!(stream(o().with_depth(0)), ("depth", 0, (1, deepest), None));
+    assert_eq!(stream(o().with_lend(0)), ("lend", 0, (1, deepest), None));
+    assert_eq!(
+        stream(o().with_depth(1).with_lend(0)),
+        ("lend", 0, (1, u64::MAX), None)
+    );
+    let d = DirectoryOptions::default().with_open_budget(0);
+    let opened = Directory::open(p, Path::new("d"), &d).map(|_| ());
+    assert_eq!(
+        named(opened.unwrap_err()),
+        ("open_budget", 0, (1, u64::MAX), None)
+    );
 }

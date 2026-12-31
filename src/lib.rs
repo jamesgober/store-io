@@ -115,7 +115,7 @@ pub use store_io_core::class::{
 pub use store_io_core::decide::{ClassDecision, DurableOpen, SyncedFolders, Trust};
 pub use store_io_core::error::{
     ByteRange, Capability, CorruptionKind, Error, ErrorContext, FirstCause, Named, NotWrittenCause,
-    Op, OsError, OsErrorSource, ReserveTag, Result,
+    Op, OsError, OsErrorSource, RefusedOption, ReserveTag, Result,
 };
 pub use store_io_core::evidence::{Evidence, SharedExtents};
 pub use store_io_core::id::{Generation, RegionId, VolumeId};

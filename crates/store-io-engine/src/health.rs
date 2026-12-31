@@ -1445,33 +1445,36 @@ mod tests {
     }
 
     /// Good is what every drive says: one that says nothing ends `Good` a
-    /// minute after its own last word, the other's good looks going on.
+    /// minute after its own last word, the other's good looks going on,
+    /// whichever of the two is silent.
     #[test]
     fn test_every_drive_has_to_be_good() {
-        let d = pair();
-        for _ in 0..STALE_NS / DUE_NS - 1 {
-            d.after(DUE_NS);
+        for (answers, silent) in [(0, 1), (1, 0)] {
+            let d = pair();
+            for _ in 0..STALE_NS / DUE_NS - 1 {
+                d.after(DUE_NS);
+                assert_eq!(d.now(), Standing::Good);
+                d.asked(answers);
+                d.says(answers, Tri::No, Tri::No);
+                d.settled(answers);
+            }
+            // Asked once: its look is still out.
+            d.asked(silent);
+            assert!(d.each[silent].0.try_recv().is_err());
+            d.after(DUE_NS - 1);
             assert_eq!(d.now(), Standing::Good);
-            d.asked(0);
-            d.says(0, Tri::No, Tri::No);
-            d.settled(0);
+            let report = d.watch.report(Standing::Good);
+            assert_eq!(
+                report.last_good.unwrap().as_nanos(),
+                u128::from(STALE_NS - 1)
+            );
+            d.after(1);
+            assert_eq!(d.now(), Standing::Stale);
+            d.says(silent, Tri::No, Tri::No);
+            d.settled(silent);
+            // That look began long ago; the next good one ends it.
+            assert_eq!(d.now(), Standing::Good);
         }
-        // Asked once: its look is still out.
-        d.asked(1);
-        assert!(d.each[1].0.try_recv().is_err());
-        d.after(DUE_NS - 1);
-        assert_eq!(d.now(), Standing::Good);
-        let report = d.watch.report(Standing::Good);
-        assert_eq!(
-            report.last_good.unwrap().as_nanos(),
-            u128::from(STALE_NS - 1)
-        );
-        d.after(1);
-        assert_eq!(d.now(), Standing::Stale);
-        d.says(1, Tri::No, Tri::No);
-        d.settled(1);
-        // That look began long ago; the next good one ends it.
-        assert_eq!(d.now(), Standing::Good);
     }
 
     /// A failure that a store outlives (the drive reports a cache, so a

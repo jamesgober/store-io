@@ -636,6 +636,7 @@ fn test_a_silent_drive_gathers_no_threads() {
     for i in 0..5 {
         let s = Store::open(p.clone(), Path::new("/s"), StoreOptions::default()).unwrap();
         let wal = s.append_region("log").unwrap();
+        let _at = wal.resume_at(0).unwrap();
         pass(&p, DUE);
         power_safe(&wal.append_durable(&[i; B]).unwrap().1);
         pass(&p, STALE - DUE);

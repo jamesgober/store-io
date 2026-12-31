@@ -838,7 +838,9 @@ mod tests {
     }
 
     /// Windows is asked for real; a folder that is synced needs a machine
-    /// set up for it (`tests/synced.rs` of the facade).
+    /// set up for it (`tests/synced.rs` of the facade). On a volume where no
+    /// program ever registered a folder Windows does not answer
+    /// (`ERROR_INVALID_FUNCTION`, Server 2022 and 2025).
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_no_program_syncs_this_folder() {
@@ -850,7 +852,8 @@ mod tests {
         ) {
             return;
         }
-        assert_eq!(said, Ok(None));
+        let unasked = sys::win32(windows_sys::Win32::Foundation::ERROR_INVALID_FUNCTION);
+        assert!(said == Ok(None) || said == Err(unasked), "{said:?}");
     }
 
     /// Files of a directory that is deleted while it is open are gone.

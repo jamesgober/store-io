@@ -102,7 +102,9 @@ fn test_a_store_in_a_synced_folder_says_so_and_can_be_copied_out() {
     let slot = s.provision_slot("m").unwrap();
     let _receipt = slot.commit(b"kept").unwrap();
     drop((slot, s));
-    assert_eq!(sync_of(&at), SyncProgram::NoneFound);
+    // Not known where no program ever registered a folder on the volume.
+    let before = sync_of(&at);
+    assert!(!matches!(before, SyncProgram::Found(_)), "{before:?}");
 
     root.register();
     let named = SyncProgram::Found(Some("store-io's own test".to_owned()));

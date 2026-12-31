@@ -603,6 +603,7 @@ pub struct StoreReport {
         since = "0.9.5",
         note = "the printed report names these options; 1.0 refuses them, and this goes"
     )]
+    #[allow(deprecated)] // its own type
     pub adjusted: Vec<crate::AdjustedOption>,
 }
 

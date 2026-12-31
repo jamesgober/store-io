@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest]
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_OPT_LEVEL: 1
@@ -54,16 +54,10 @@ jobs:
         include:
           - part: 1
             os: ubuntu-latest
-            which: "2670 2673 2676 2679 2682 2685 2688 2691 2694 2697 2700 2703 2708 2711 2714 2717 2724 2727 2730 2733 2754 2763 2781 2721"
-          - part: 2
-            os: ubuntu-latest
-            which: "2671 2674 2677 2680 2683 2686 2689 2692 2695 2698 2701 2706 2709 2712 2715 2722 2725 2728 2731 2752 2755 2764 2782"
-          - part: 3
-            os: ubuntu-latest
-            which: "2672 2675 2678 2681 2684 2687 2690 2693 2696 2699 2702 2707 2710 2713 2716 2723 2726 2729 2732 2753 2756 2765 2786"
+            which: "2687 2709 2716"
           - part: 4
             os: windows-latest
-            which: "2718 2719 2720 2761"
+            which: "2719"
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0

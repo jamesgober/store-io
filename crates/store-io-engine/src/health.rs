@@ -2029,9 +2029,13 @@ mod tests {
             drop(go);
             b.settled();
             assert_eq!(joined(id), None);
+            // The next write asks, without being told to.
             b.after(RETRY_NS);
             b.says(Tri::Yes);
-            assert_eq!(b.look(), Standing::Failed(Tri::No));
+            let _started = b.now();
+            b.asked.recv().unwrap();
+            b.settled();
+            assert_eq!(b.watch.peek(), Standing::Failed(Tri::No));
         });
     }
 

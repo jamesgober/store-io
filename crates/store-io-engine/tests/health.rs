@@ -903,6 +903,40 @@ fn test_a_change_is_refused_where_the_failure_is_found_first() {
     }
 }
 
+/// A failure that another call on the handle finds while a change writes
+/// its file stops that change before its rename: the old file stays.
+#[test]
+fn test_a_failure_another_call_finds_stops_a_change_before_its_rename() {
+    type Change = fn(&Directory<SimPlatform>) -> Result<(), Error>;
+    let changes: [Change; 2] = [
+        |d| d.replace("a", b"2").map(drop),
+        |d| {
+            d.replace_batch(&[("a", b"2")])
+                .map(drop)
+                .map_err(Error::from)
+        },
+    ];
+    for change in changes {
+        let p = sim();
+        let mut opts = DirectoryOptions::default();
+        opts.create = true;
+        let d = Arc::new(Directory::open(p.clone(), Path::new("/d"), &opts).unwrap());
+        let _r = d.replace("a", b"1").unwrap();
+        fail_backup(&p);
+        let (world, other) = (p.clone(), Arc::clone(&d));
+        p.with_world(|w| {
+            w.set_submit_probe(Some(Arc::new(move || {
+                pass(&world, STALE);
+                stopped(other.sync());
+            })));
+        });
+        let changed = change(&d);
+        p.with_world(|w| w.set_submit_probe(None));
+        stopped(changed);
+        assert_eq!(d.read("a").unwrap(), b"1");
+    }
+}
+
 /// A batch that stops at a busy name says that what it renamed before is
 /// durable: not on a drive whose backup is known to have failed.
 #[test]

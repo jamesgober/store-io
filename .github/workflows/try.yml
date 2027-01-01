@@ -1,0 +1,45 @@
+name: Try
+
+# This branch only: the completion port's test, with and without the old limit.
+on:
+  push:
+    branches: [try-port]
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  port:
+    name: Port test
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Both tests, both settings, 100 times each
+        shell: bash
+        run: |
+          f=crates/store-io-win/src/sys.rs; T=sys::tests::test_a_running_thread_holds_no_packet_back; bad=0
+          build() { rm -rf target/debug/deps/store_io_win-*; cargo test -q -p store-io-win --lib --no-run; cp target/debug/deps/store_io_win-*.exe $1.exe; }
+          build new-fixed
+          sed -i 's/ptr::null_mut(), 0, i32::MAX as u32)/ptr::null_mut(), 0, 1)/' $f; grep -c 'null_mut(), 0, 1)' $f; build new-limit
+          git checkout -q f080a8d -- $f; build old-fixed
+          sed -i 's/ptr::null_mut(), 0, i32::MAX as u32)/ptr::null_mut(), 0, 1)/' $f; build old-limit
+          git checkout -q HEAD -- $f
+          for v in new-fixed new-limit old-fixed old-limit; do
+            ok=0; : > $v.txt; s=$SECONDS
+            n=100; [ $v = old-limit ] && n=20
+            for i in $(seq $n); do if ./$v.exe --exact $T >out.txt 2>&1; then ok=$((ok+1)); fi; grep -E '^ *left:' out.txt >>$v.txt || true; done
+            echo "$v: $ok of $n passed, $((SECONDS-s)) s"; sort $v.txt | uniq -c
+            case $v in new-fixed) [ $ok = 100 ] || bad=1;; new-limit) [ $ok = 0 ] || bad=1;; esac
+          done
+          exit $bad
+      - name: The planted fault
+        if: always()
+        shell: bash
+        run: |
+          i=$(python -c "import re,subprocess;s=open('dev/tools/mutate.py',encoding='utf-8').read();g={'__name__':'x','__file__':'dev/tools/mutate.py'};exec(compile(s,'m','exec'),g);print(next(n for n,m in enumerate(g['M']) if 'i32::MAX as u32)' in m[1]))")
+          python dev/tools/mutate.py "$i"

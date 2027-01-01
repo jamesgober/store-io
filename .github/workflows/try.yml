@@ -1,0 +1,23 @@
+name: Try
+
+# This branch only: the Windows backend's planted faults on the commit before.
+on:
+  push:
+    branches: [try-sync]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Mutation check (windows-latest backend)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the tests once
+        run: cargo test -q --no-run -p store-io-win
+      - name: Every mutation is killed
+        run: python dev/tools/mutate.py --only-platform

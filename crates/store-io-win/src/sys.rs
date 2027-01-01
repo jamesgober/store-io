@@ -1847,34 +1847,36 @@ pub fn is_unsupported(e: OsError) -> bool {
 #[cfg(test)]
 mod tests {
     /// A thread that took a packet from a port and then runs on without
-    /// blocking does not keep the port's next packet from another thread.
-    /// It runs until the other thread has it, ten seconds at most.
+    /// blocking does not keep the port's next packet from another thread:
+    /// while it runs, every packet posted is there at once. Asked many
+    /// times, without waiting: a limit on running threads lets one through
+    /// whenever the running thread happens to block for a moment.
     #[test]
     #[allow(clippy::unwrap_used)]
     fn test_a_running_thread_holds_no_packet_back() {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         let port = super::create_port().unwrap();
-        let (ran, got) = (AtomicBool::new(false), AtomicBool::new(false));
-        let take = || super::get_queued(&port, &mut super::Entries::new(1), true).unwrap();
-        std::thread::scope(|s| {
-            let runs = s.spawn(|| {
-                assert!(super::post_wake(&port));
-                assert_eq!(take(), 1);
+        let (ran, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        let take = |wait| super::get_queued(&port, &mut super::Entries::new(1), wait).unwrap();
+        let there = std::thread::scope(|s| {
+            let _runs = s.spawn(|| {
+                let took = super::post_wake(&port) && take(true) == 1;
                 ran.store(true, SeqCst);
-                let from = std::time::Instant::now();
-                while !got.load(SeqCst) && from.elapsed().as_secs() < 10 {
+                while !done.load(SeqCst) {
                     std::hint::spin_loop();
                 }
-                got.load(SeqCst)
+                assert!(took);
             });
             while !ran.load(SeqCst) {
                 std::thread::yield_now();
             }
-            assert!(super::post_wake(&port));
-            assert_eq!(take(), 1);
-            got.store(true, SeqCst);
-            assert!(runs.join().unwrap(), "held back until the thread ended");
+            let there = (0..1000)
+                .filter(|_| super::post_wake(&port) && take(false) == 1)
+                .count();
+            done.store(true, SeqCst);
+            there
         });
+        assert_eq!(there, 1000, "packets held back while the thread ran");
     }
 
     /// Every control code named in this crate's sources uses buffered I/O,

@@ -758,8 +758,8 @@ where
         // stream, before the sink's `begin`.
         if let Some(names) = &opts.regions {
             if (1..names.len()).any(|i| names[..i].contains(&names[i])) {
-                return Err(not_written(
-                    NotWrittenCause::InvalidOptions,
+                return Err(crate::io::wrong_options(
+                    "a region is named twice",
                     ErrorContext::default(),
                 ));
             }

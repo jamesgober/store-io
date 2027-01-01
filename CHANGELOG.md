@@ -18,6 +18,7 @@
 - `ErrorContext::option` (`RefusedOption`): `NotWritten(InvalidOptions)` over
   one option names it, with the number given and what is allowed, and so does
   the error's text. It said only that the options contradict each other.
+  Where it is not a number, the text says what is wrong.
   For the pacing options of `StoreOptions`, `StreamOptions` (`depth`,
   `lend`), `DirectoryOptions::open_budget`, `RegionOptions::max_size` and
   `ShadowOptions` (`pages`, `page_size`).
@@ -27,7 +28,7 @@
 - Windows: a thread that went on computing after a call to store-io, without
   ever blocking, could keep another thread's read or write from returning
   until it blocked, though the drive had long finished. Seen held up for more
-  than a second. Nothing was lost or reported wrongly.
+  than a second; since 0.3.0. Nothing was lost or reported wrongly.
 
 ## [0.9.5] - 2027-01-01
 

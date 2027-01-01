@@ -58,7 +58,7 @@ use store_io_core::observe::Counter;
 use store_io_platform::{IoBuf, IoOp, Platform, RawResult};
 
 use crate::exec::{Lane, LaneMark, Ran, owned_lane, run};
-use crate::io::{ctx_range, not_written};
+use crate::io::{ctx_range, not_written, wrong_options};
 use crate::lifecycle::retired_error;
 use crate::pace::{Held, Pace, Registered};
 use crate::qos::Collect;
@@ -620,20 +620,11 @@ where
     ) -> Result<ReadStream<P>, Error> {
         let none = ErrorContext::default();
         if !matches!(opts.class, IoClass::Background | IoClass::Read) {
-            return Err(not_written(NotWrittenCause::InvalidOptions, none));
+            return Err(wrong_options(
+                "a stream's class is Background or Read",
+                none,
+            ));
         }
-        let explicit = match (opts.depth, opts.lend) {
-            (None, None) => None,
-            (d, l) => {
-                let depth = d.or(l).unwrap_or(1);
-                let lend = l.or(d).unwrap_or(1);
-                // Where only one is given, the other is taken from it.
-                let given = if d.is_some() { "depth" } else { "lend" };
-                inside(given, depth as u64, (1, u64::from(MAX_DEPTH)))?;
-                inside("lend", lend as u64, (1, u64::MAX))?;
-                Some((depth, lend))
-            }
-        };
         let home = Arc::new(Mutex::new(FreeList::new(Vec::new())));
         let block = self.block();
         // The error context of a refusal at the call: the first range's.
@@ -700,12 +691,34 @@ where
             .map_or(0, |&(_, _, cap)| cap as usize);
         let exhausted = || not_written(NotWrittenCause::PoolExhausted, c);
         // Explicit options over the cap are refused, an empty range's too.
-        let explicit = match explicit {
-            Some((depth, lend)) => match depth.checked_add(lend).and_then(|n| n.checked_add(1)) {
-                Some(n) if n <= cap => Some((depth, lend, n)),
-                _ => return Err(not_written(NotWrittenCause::InvalidOptions, none)),
-            },
-            None => None,
+        let explicit = match (opts.depth, opts.lend) {
+            (None, None) => None,
+            (d, l) => {
+                // The most that fits beside the other, one buffer more than
+                // both being needed: where only one is given the other is as
+                // large, where both are it is at least 1.
+                let both = d.is_some() && l.is_some();
+                let most = if both {
+                    cap.saturating_sub(2)
+                } else {
+                    cap.saturating_sub(1) / 2
+                };
+                if most == 0 {
+                    let few = "buffers_per_class is too small for a stream's depth or lend";
+                    return Err(wrong_options(few, none));
+                }
+                let (most, deepest) = (most as u64, (most as u64).min(u64::from(MAX_DEPTH)));
+                let (depth, lend) = (d.or(l).unwrap_or(1), l.or(d).unwrap_or(1));
+                let given = if d.is_some() { "depth" } else { "lend" };
+                inside(given, depth as u64, (1, deepest))?;
+                inside("lend", lend as u64, (1, most))?;
+                let n = depth + lend + 1;
+                if n > cap {
+                    let over = "depth and lend together need more buffers than a stream may hold";
+                    return Err(wrong_options(over, none));
+                }
+                Some((depth, lend, n))
+            }
         };
         if s.parts.is_empty() && !open {
             // No queue, no buffers.

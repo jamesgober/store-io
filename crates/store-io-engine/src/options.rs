@@ -182,7 +182,8 @@ impl ShadowOptions {
         };
         let block = 1u64 << log2_block;
         let size = self.page_size.map_or(block, u64::from);
-        inside("pages", u64::from(self.pages), (1, u64::from(u32::MAX)))?;
+        // How many fit depends on the page size and the reserve (`TooLarge`).
+        inside("pages", u64::from(self.pages), (1, u64::MAX))?;
         let sizes = (block, (max_page as u64).min(1 << MAX_LOG2_PAGE));
         if !size.is_power_of_two() || size < sizes.0 || size > sizes.1 {
             let o = RefusedOption::new("page_size", size, sizes);

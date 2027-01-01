@@ -41,6 +41,12 @@ pub(crate) fn not_written(cause: NotWrittenCause, ctx: ErrorContext) -> Error {
     Error::NotWritten { cause, ctx }
 }
 
+/// `NotWritten(InvalidOptions)` over something that is not one number:
+/// `wrong` says what, in the error's text.
+pub(crate) fn wrong_options(wrong: &'static str, ctx: ErrorContext) -> Error {
+    not_written(NotWrittenCause::InvalidOptions, ctx.with_wrong(wrong))
+}
+
 /// Caller bytes staged for one write of any length.
 ///
 /// The first chunk is copied into its buffer when the stream is built, before

@@ -2040,8 +2040,8 @@ store_io::ReceiptLabel::Evidence
 store_io::ReceiptLabel::Overridden(store_io::ReasonSet)
 store_io::RefusedOption.allowed: (u64, u64)
 store_io::RefusedOption.given: u64
+store_io::RefusedOption.name: &'static str
 store_io::RefusedOption.note: core::option::Option<&'static str>
-store_io::RefusedOption.option: &'static str
 store_io::RegionEntry.kind: store_io::RegionKind
 store_io::RegionEntry.name: alloc::string::String
 store_io::RegionInfo.block_size: u64

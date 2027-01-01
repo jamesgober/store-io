@@ -50,7 +50,7 @@ use store_io_core::observe::Counter;
 use store_io_platform::{IoBuf, IoOp, Platform, Queue, RawResult};
 
 use crate::exec::{Lane, LaneGuard, Ran, run};
-use crate::io::{ctx_range, not_written};
+use crate::io::{ctx_range, not_written, wrong_options};
 use crate::pace::Pace;
 use crate::store::{LiveRegion, Store};
 
@@ -270,8 +270,8 @@ where
             IoClass::Background => self.inner.domain.new_pace(),
             IoClass::Read => None,
             _ => {
-                return Err(not_written(
-                    NotWrittenCause::InvalidOptions,
+                return Err(wrong_options(
+                    "a scan's class is Background or Read",
                     ctx_range(r, from, to),
                 ));
             }

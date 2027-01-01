@@ -800,7 +800,7 @@ M = [
  ('crates/store-io-engine/src/space.rs', '        let opts = self.store.region_defaults()?;\n        self.provision_append_region_with(name, opts)', '        let opts = self.store.region_defaults().map(|_| RegionOptions::default())?;\n        self.provision_append_region_with(name, opts)', F2OPT),
  ('crates/store-io-engine/src/region.rs', '        self.provision_append_region_with(name, self.region_defaults()?)', '        self.provision_append_region_with(name, self.region_defaults().map(|_| RegionOptions::default())?)', F2OPT),
  ('crates/store-io-engine/src/region.rs', '        self.provision_page_region_with(name, self.region_defaults()?)', '        self.provision_page_region_with(name, self.region_defaults().map(|_| RegionOptions::default())?)', F2OPT),
- ('crates/store-io-engine/src/region.rs', '            .region_defaults\n            .clone()\n', '            .region_defaults\n            .clone()\n            .or(Some(RegionOptions::default()))\n', F2OPT),
+ ('crates/store-io-engine/src/region.rs', '.region_defaults.clone().ok_or_else(', '.region_defaults.clone().or(Some(RegionOptions::default())).ok_or_else(', F2OPT),
  # E4 C10: a capped region is one extent of its cap, flagged, charged
  # whole; its slack allocated unwritten, or written where writes_slack
  # (Windows, macOS); validated before any I/O
@@ -2109,7 +2109,7 @@ M = [
  (STREAM_SRC, '                let bufs: Vec<IoBuf> = (0..most)\n                    .map_while(|_| pool.take_capped(req, class).ok())', '                let bufs: Vec<IoBuf> = (0..most)\n                    .map_while(|_| pool.take_within(req, class).ok())', STREAM_T),
  (STREAM_SRC, '            if lock(&self.home).lent >= self.lend {', '            if lock(&self.home).lent >= self.lend && false {', STREAM_T),
  (STREAM_SRC, '        if self.finished {\n            return;\n        }', '        if self.finished && false {\n            return;\n        }', STREAM_T),
- (STREAM_SRC, '            Some((depth, lend)) => match depth.checked_add(lend).and_then(|n| n.checked_add(1)) {', '            Some((depth, lend)) => match Some(depth.wrapping_add(lend).wrapping_add(1)) {', STREAM_T),
+ (STREAM_SRC, '                if n > cap {', '                if n > cap && false {', STREAM_T),
  (STREAM_SRC, "            // classified (an error's too): its own part's gate.\n            if let Err(e) = self.live_of(part) {", "            // classified (an error's too): its own part's gate.\n            if let Err(e) = self.live_of(self.cur) {", STREAM_T),
  (STREAM_SRC, '            if !Arc::ptr_eq(&sr.store.inner, &self.inner) {', '            if !Arc::ptr_eq(&sr.store.inner, &self.inner) && false {', STREAM_T),
  (STREAM_SRC, '            sr.r.gate.live().map_err(|why| retired_error(why, &sr.r))?;', '            if false {\n                sr.r.gate.live().map_err(|why| retired_error(why, &sr.r))?;\n            }', STREAM_T),
@@ -2246,7 +2246,7 @@ M = [
  (STREAM_SRC, '        if home.lent >= c.lend {', '        if home.lent >= c.lend + 64 {', EXPORT_T),
  (EXPORT_SRC, '            if let Some(f) = plan.facts.iter().find(|f| f.full.is_some() || f.superseded) {', '            if let Some(f) = plan.facts.iter().find(|f| f.full.is_some()) {', EXPORT_T),
  (EXPORT_SRC, '!(512..=1 << 16).contains(&block)', '!(512..=1 << 17).contains(&block)', EXPORT_T),
- (COPY_SRC, '            if names.is_empty() {\n                return Err(refused(NotWrittenCause::InvalidOptions, None));', '            if names.is_empty() && false {\n                return Err(refused(NotWrittenCause::InvalidOptions, None));', EXPORT_T),
+ (COPY_SRC, '            if names.is_empty() {\n                return Err(crate::io::wrong_options(', '            if names.is_empty() && false {\n                return Err(crate::io::wrong_options(', EXPORT_T),
  (COPY_SRC, '                if let Some(u) = meta.unavailable.iter().find(|u| u.name == **n) {', '                if let Some(u) = meta.unavailable.iter().find(|u| u.name == **n && false) {', EXPORT_T),
  (FILE_SINK_SRC, '        if !platform.dir_is_empty(&d).map_err(|raw| io(Op::Open, raw))? {', '        if !platform.dir_is_empty(&d).map_err(|raw| io(Op::Open, raw))? && false {', FILE_SINK_T),
  (FILE_SINK_SRC, '                c.part_failed(told(e), offset);', '                if false {\n                    c.part_failed(told(e), offset);\n                }', FILE_SINK_T),
@@ -3542,8 +3542,12 @@ M = [
  ('crates/store-io-engine/src/stream.rs', 'let given = if d.is_some() { "depth" } else { "lend" };', 'let given = if d.is_none() { "depth" } else { "lend" };', ["-p", "store-io-engine", "--test", "handles_and_options"]),
  ('crates/store-io-engine/src/options.rs', 'let o = RefusedOption::new("page_size", size, sizes);', 'let o = RefusedOption::new("page_size", block, sizes);', ["-p", "store-io-engine", "--test", "handles_and_options"]),
  ('crates/store-io-engine/src/options.rs', 'inside("max_size", cap, (self.size, u64::MAX))', 'inside("max_size", cap, (self.size + 1, u64::MAX))', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/stream.rs', 'cap.saturating_sub(1) / 2\n                };', 'cap / 2\n                };', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/stream.rs', '                    cap.saturating_sub(2)', '                    cap.saturating_sub(1)', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-engine/src/stream.rs', 'inside("lend", lend as u64, (1, most))?;', 'inside("lend", lend as u64, (1, most.max(u64::MAX)))?;', ["-p", "store-io-engine", "--test", "handles_and_options"]),
+ ('crates/store-io-core/src/error.rs', '(_, Some(wrong)) => write!(f, "not written ({wrong})', '(_, Some(_)) => write!(f, "not written ({cause})', ["-p", "store-io-core", "--lib"]),
  ('crates/store-io-core/src/error.rs', 'if most == u64::MAX {', 'if most != u64::MAX {', ["-p", "store-io-core", "--lib"]),
- ('crates/store-io-core/src/error.rs', 'Some(option) => write!(f, "not written ({option}){ctx}; media untouched"),', 'Some(_) => write!(f, "not written ({cause}){ctx}; media untouched"),', ["-p", "store-io-core", "--lib"]),
+ ('crates/store-io-core/src/error.rs', '(Some(option), _) => write!(f, "not written ({option}){ctx}; media untouched"),', '(Some(_), _) => write!(f, "not written ({cause}){ctx}; media untouched"),', ["-p", "store-io-core", "--lib"]),
     # A port's limit on running threads: a caller that computes after its I/O holds up the next one.
     ("crates/store-io-win/src/sys.rs", "ptr::null_mut(), 0, i32::MAX as u32)", "ptr::null_mut(), 0, 1)", WIN_PORT_T),
 ]

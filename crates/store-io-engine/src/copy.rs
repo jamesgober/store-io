@@ -1311,7 +1311,10 @@ where
             // An empty subset is a caller's filter gone wrong, never a
             // complete backup of nothing.
             if names.is_empty() {
-                return Err(refused(NotWrittenCause::InvalidOptions, None));
+                return Err(crate::io::wrong_options(
+                    "the list of regions is empty",
+                    ErrorContext::default(),
+                ));
             }
             if let Some(n) = names
                 .iter()
@@ -1322,7 +1325,10 @@ where
                 if let Some(u) = meta.unavailable.iter().find(|u| u.name == **n) {
                     return Err(refused(NotWrittenCause::NotReady, Some(u.id)));
                 }
-                return Err(refused(NotWrittenCause::InvalidOptions, None));
+                return Err(crate::io::wrong_options(
+                    "a name in the list of regions is no region's",
+                    ErrorContext::default(),
+                ));
             }
         }
         let (mut omitted, mut lost_pages, mut stale_pages) = (Vec::new(), Vec::new(), Vec::new());

@@ -109,14 +109,12 @@ where
     /// The store's region defaults; refused when it has none (before any
     /// I/O, and before the store's own refusals: read-only, poisoned).
     pub(crate) fn region_defaults(&self) -> Result<RegionOptions, Error> {
-        self.inner
-            .opts
-            .region_defaults
-            .clone()
-            .ok_or(Error::NotWritten {
-                cause: NotWrittenCause::InvalidOptions,
-                ctx: store_io_core::error::ErrorContext::default(),
-            })
+        self.inner.opts.region_defaults.clone().ok_or_else(|| {
+            crate::io::wrong_options(
+                "the store has no region_defaults",
+                store_io_core::error::ErrorContext::default(),
+            )
+        })
     }
 
     /// Looks up an existing page region.

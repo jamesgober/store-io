@@ -1526,15 +1526,21 @@ pub fn unlock_sentinel(h: &Handle) -> RawResult<()> {
     }
 }
 
-/// Creates an I/O completion port with no file associated.
+/// Creates an I/O completion port with no file associated, and with no limit
+/// on how many threads may run. A thread counts as running on the port it
+/// last took a packet from, whatever it does since, until it blocks; at the
+/// limit the port keeps its packets back from a waiting thread, so a caller
+/// that only computes after its I/O would hold up the next one on the queue.
 ///
 /// # Errors
 ///
 /// The Win32 error.
 pub fn create_port() -> RawResult<Handle> {
     // SAFETY: INVALID_HANDLE_VALUE with a null existing port creates a new
-    // port (CreateIoCompletionPort contract); one concurrent thread.
-    let p = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, ptr::null_mut(), 0, 1) };
+    // port (CreateIoCompletionPort contract).
+    let p = unsafe {
+        CreateIoCompletionPort(INVALID_HANDLE_VALUE, ptr::null_mut(), 0, i32::MAX as u32)
+    };
     if p.is_null() {
         Err(last_error())
     } else {
@@ -1840,6 +1846,36 @@ pub fn is_unsupported(e: OsError) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A thread that took a packet from a port and then runs on without
+    /// blocking does not keep the port's next packet from another thread.
+    /// It runs until the other thread has it, ten seconds at most.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_a_running_thread_holds_no_packet_back() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let port = super::create_port().unwrap();
+        let (ran, got) = (AtomicBool::new(false), AtomicBool::new(false));
+        let take = || super::get_queued(&port, &mut super::Entries::new(1), true).unwrap();
+        std::thread::scope(|s| {
+            let runs = s.spawn(|| {
+                assert!(super::post_wake(&port));
+                assert_eq!(take(), 1);
+                ran.store(true, SeqCst);
+                let from = std::time::Instant::now();
+                while !got.load(SeqCst) && from.elapsed().as_secs() < 10 {
+                    std::hint::spin_loop();
+                }
+                got.load(SeqCst)
+            });
+            while !ran.load(SeqCst) {
+                std::thread::yield_now();
+            }
+            assert!(super::post_wake(&port));
+            assert_eq!(take(), 1);
+            got.store(true, SeqCst);
+            assert!(runs.join().unwrap(), "held back until the thread ended");
+        });
+    }
 
     /// Every control code named in this crate's sources uses buffered I/O,
     /// so no buffer handed to [`ioctl`] needs an alignment; one added later

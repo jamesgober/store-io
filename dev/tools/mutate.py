@@ -343,6 +343,7 @@ AFTER_SRC = "crates/store-io-engine/src/after.rs"
 IO_SRC = "crates/store-io-engine/src/io.rs"
 SUB_SRC = "crates/store-io-engine/src/submitter/mod.rs"
 HEALTH_T = ["-p", "store-io-engine", "--lib", "--test", "health"]
+WIN_PORT_T = ["-p", "store-io-win", "--lib", "sys::tests::test_a_running_thread_holds_no_packet_back"]
 WIN_QUEUE_T = ["-p", "store-io-win", "--lib", "queue::"]
 WIN_HEALTH_T = ["-p", "store-io-win", "--lib", "probe::health"]
 MULTI_T = ["-p", "store-io-engine", "--test", "multi"]
@@ -3543,6 +3544,8 @@ M = [
  ('crates/store-io-engine/src/options.rs', 'inside("max_size", cap, (self.size, u64::MAX))', 'inside("max_size", cap, (self.size + 1, u64::MAX))', ["-p", "store-io-engine", "--test", "handles_and_options"]),
  ('crates/store-io-core/src/error.rs', 'if most == u64::MAX {', 'if most != u64::MAX {', ["-p", "store-io-core", "--lib"]),
  ('crates/store-io-core/src/error.rs', 'Some(option) => write!(f, "not written ({option}){ctx}; media untouched"),', 'Some(_) => write!(f, "not written ({cause}){ctx}; media untouched"),', ["-p", "store-io-core", "--lib"]),
+    # A port's limit on running threads: a caller that computes after its I/O holds up the next one.
+    ("crates/store-io-win/src/sys.rs", "ptr::null_mut(), 0, i32::MAX as u32)", "ptr::null_mut(), 0, 1)", WIN_PORT_T),
 ]
 
 # What the calls of 0.9 say (docs/API.md): a position not known is not 0, a

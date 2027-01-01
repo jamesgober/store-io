@@ -22,6 +22,13 @@
   `lend`), `DirectoryOptions::open_budget`, `RegionOptions::max_size` and
   `ShadowOptions` (`pages`, `page_size`).
 
+### Fixed
+
+- Windows: a thread that went on computing after a call to store-io, without
+  ever blocking, could keep another thread's read or write from returning
+  until it blocked, though the drive had long finished. Seen held up for more
+  than a second. Nothing was lost or reported wrongly.
+
 ## [0.9.5] - 2027-01-01
 
 ### Added

@@ -29,6 +29,8 @@
   ever blocking, could keep another thread's read or write from returning
   until it blocked, though the drive had long finished. Seen held up for more
   than a second; since 0.3.0. Nothing was lost or reported wrongly.
+  With a single queue and many writing threads the slowest 1% of durable
+  writes now take longer, while about a tenth more complete (release notes).
 
 ## [0.9.5] - 2027-01-01
 

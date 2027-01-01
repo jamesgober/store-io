@@ -973,12 +973,18 @@ pub fn sync_root(dir: &Handle) -> RawResult<Option<Vec<u16>>> {
             &raw mut len,
         )
     };
+    if !is_synced(hr)? {
+        return Ok(None);
+    }
+    let units = buf.iter().flat_map(|w| [*w as u16, (*w >> 16) as u16]);
+    Ok(Some(units.skip(NAME.start).take(NAME.len()).collect()))
+}
+
+/// Whether the answer says that a program syncs the folder.
+fn is_synced(hr: i32) -> RawResult<bool> {
     match sync_root_error(hr) {
-        None => {
-            let units = buf.iter().flat_map(|w| [*w as u16, (*w >> 16) as u16]);
-            Ok(Some(units.skip(NAME.start).take(NAME.len()).collect()))
-        }
-        Some(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) => Ok(None),
+        None => Ok(true),
+        Some(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) => Ok(false),
         Some(code) => Err(win32(code)),
     }
 }
@@ -1846,6 +1852,20 @@ pub fn is_unsupported(e: OsError) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Every answer, on any machine: where no program ever registered a
+    /// folder Windows never says that this one is not synced.
+    #[test]
+    fn test_what_an_answer_about_a_synced_folder_means() {
+        use super::{is_synced, win32};
+        assert_eq!(is_synced(0), Ok(true));
+        // `HRESULT_FROM_WIN32` of 390, "not under a cloud sync root".
+        assert_eq!(is_synced(0x8007_0186_u32 as i32), Ok(false));
+        // `ERROR_INVALID_FUNCTION`: this volume cannot say.
+        assert_eq!(is_synced(0x8007_0001_u32 as i32), Err(win32(1)));
+        // `E_NOTIMPL` holds no Win32 error.
+        assert_eq!(is_synced(0x8000_4001_u32 as i32), Err(win32(0x8000_4001)));
+    }
+
     /// A thread that took a packet from a port and then runs on without
     /// blocking does not keep the port's next packet from another thread.
     /// It runs until the other thread has it, ten seconds at most.

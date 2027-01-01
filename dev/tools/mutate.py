@@ -3878,7 +3878,8 @@ M += [
     ('crates/store-io-win/src/probe/volume.rs', '        Err(_) => SyncProgram::NotKnown,', '        Err(_) => SyncProgram::NoneFound,', ["-p", "store-io-win", "--lib", "probe::volume"]),
     ('crates/store-io-win/src/probe/volume.rs', '                .filter(|c| !c.is_control())\n', '', ["-p", "store-io-win", "--lib", "probe::volume"]),
     ('crates/store-io-win/src/probe/volume.rs', 'char::decode_utf16(name.into_iter().take_while(|&u| u != 0))', 'char::decode_utf16(name)', ["-p", "store-io-win", "--lib", "probe::volume"]),
-    ('crates/store-io-win/src/sys.rs', '        Some(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) => Ok(None),', '        Some(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) if hr > 0 => Ok(None),', ["-p", "store-io-win", "--lib", "dir::"]),
+    ('crates/store-io-win/src/sys.rs', '        Some(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) => Ok(false),', '        Some(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) if hr > 0 => Ok(false),', ["-p", "store-io-win", "--lib", "sys::tests::test_what_an_answer"]),
+    ('crates/store-io-win/src/sys.rs', '        None => Ok(true),\n        Some(ERROR_CLOUD', '        None => Ok(false),\n        Some(ERROR_CLOUD', ["-p", "store-io-win", "--lib", "sys::tests::test_what_an_answer"]),
     # The files released versions wrote.
     (META2, 'pub const COMPAT_OLDER: u8 = 1 << 0;', 'pub const COMPAT_OLDER: u8 = 1 << 3;', RELEASED_T),
     (META2, 'pub const COMPAT_NEXT_USED: u8 = 1 << 1;', 'pub const COMPAT_NEXT_USED: u8 = 1 << 2;', RELEASED_T),

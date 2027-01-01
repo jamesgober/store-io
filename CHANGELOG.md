@@ -11,6 +11,8 @@
 
 ## [Unreleased]
 
+## [0.9.6] - 2027-01-01
+
 ### Added
 
 - `ErrorContext::option` (`RefusedOption`): `NotWritten(InvalidOptions)` over
@@ -4205,7 +4207,8 @@ The project scaffold. Reserves the crate name; no public API.
   `.gitattributes`, `.github/FUNDING.yml`.
 - `docs/API.md` and `docs/release/v0.1.0.md`.
 
-[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.5...HEAD
+[Unreleased]: https://github.com/jamesgober/store-io/compare/v0.9.6...HEAD
+[0.9.6]: https://github.com/jamesgober/store-io/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/jamesgober/store-io/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/jamesgober/store-io/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/jamesgober/store-io/compare/v0.9.2...v0.9.3

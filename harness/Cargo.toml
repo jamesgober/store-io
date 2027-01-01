@@ -56,8 +56,8 @@ store-io-posix = { path = "../crates/store-io-posix" }
 # The last release, from crates.io: G13a runs it beside this tree, so that a
 # point the gate does not require cannot get worse unseen. Move both to the
 # new version after each release.
-store-io-engine-last = { package = "store-io-engine", version = "=0.9.4" }
-store-io-posix-last  = { package = "store-io-posix", version = "=0.9.4" }
+store-io-engine-last = { package = "store-io-engine", version = "=0.9.5" }
+store-io-posix-last  = { package = "store-io-posix", version = "=0.9.5" }
 # Raw primitives: pwritev2 / preadv2 on an O_DIRECT descriptor and fdatasync,
 # the same calls the Linux backend makes.
 libc = { version = "0.2.190", default-features = false }

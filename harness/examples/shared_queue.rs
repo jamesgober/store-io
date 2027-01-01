@@ -6,11 +6,13 @@
 //! Usage: `shared_queue <dir> [milliseconds a point]` (default 500). `dir`
 //! must not exist; it is made and removed, and holds one store of 64 MiB.
 
+// `clone_on_copy`: the Windows platform is `Copy`, the Linux one is not.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::print_stdout,
-    clippy::cast_precision_loss
+    clippy::cast_precision_loss,
+    clippy::clone_on_copy
 )]
 
 #[cfg(any(windows, target_os = "linux"))]

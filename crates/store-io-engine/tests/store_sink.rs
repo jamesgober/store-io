@@ -852,6 +852,8 @@ fn test_finish_inside_a_region_is_refused() {
     let mut w = Wrap::new(&p, Misuse::FinishInRegion);
     let e = export_into(&s, &mut w).unwrap_err();
     assert!(!e.report.complete);
+    // The order's own answer, not what closing a store in use says.
+    assert_eq!(cause(&e.error), Some(NotWrittenCause::InvalidOptions));
     assert_eq!(w.errors.first().map(|(c, _)| *c), Some("finish"));
     assert!(!w.inner.is_complete());
     drop(w);

@@ -1294,12 +1294,15 @@ fn test_each_data_file_is_allocated_before_its_writes() {
 }
 
 /// Too little free space for the header's total: refused at `begin`
-/// (`NoSpace`), nothing written.
+/// (`NoSpace`), nothing written. Room for all its bytes but one: an export
+/// that did not ask would take some before it ran out.
 #[test]
 fn test_too_little_space_is_refused_at_begin() {
     let (p, s) = every_kind(3030);
+    let total = export(&s, &mut sink(&p)).unwrap().bytes;
+    let (p, s) = every_kind(3030);
     let used = p.with_world(|w| w.allocated_bytes());
-    p.with_world(|w| w.faults_mut().capacity = Some(used + 64 * B));
+    p.with_world(|w| w.faults_mut().capacity = Some(used + total - 1));
     let mut fs = sink(&p);
     let e = export(&s, &mut fs).unwrap_err();
     assert!(
@@ -1314,6 +1317,7 @@ fn test_too_little_space_is_refused_at_begin() {
         e.error
     );
     assert!(!e.report.complete && e.report.regions == 0);
+    assert_eq!(e.report.bytes, 0, "bytes taken before the refusal");
     assert!(media(&p, "region-00000.data").is_none());
 }
 

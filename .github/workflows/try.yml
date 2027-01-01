@@ -1,0 +1,30 @@
+name: Try
+
+# This branch only: the rest of shard 2/8's planted faults on the commit
+# before, where one that never ends fills the machine's memory: no process
+# gets more than 10 GB.
+on:
+  push:
+    branches: [try-rest]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: "1.85"
+
+jobs:
+  rest:
+    name: Mutation check (shard 2/8, the rest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.85"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the tests once
+        run: cargo test -q -p store-io-engine -p store-io-sim -p store-io-posix --no-run
+      - name: Every mutation is killed
+        run: |
+          ulimit -v 10000000
+          python3 dev/tools/mutate.py 2586 2594 2602 2610 2618 2626 2634 2642 2650 2658 2666 2674 2682 2690 2698 2706 2714 2722 2730 2738 2746 2754 2762 2770 2778 2786 2794 2802 2810 2818 2826 2834 2842 2850 2859 2867 2875

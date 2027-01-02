@@ -1,10 +1,11 @@
 name: Try
 
-# This branch only: a batch's writes in groups against the commit before,
-# which hands them over one by one, by turns on one machine.
+# This branch only: a batch's writes in groups of at most 2, 4, 8 or all,
+# each against the release before, which hands them over one by one, by turns
+# on one machine.
 on:
   push:
-    branches: [try-batch]
+    branches: [try-batch2]
 
 env:
   CARGO_TERM_COLOR: never
@@ -22,10 +23,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - name: Three builds, which differ in the first group's size
+      - name: Four builds, which differ in a group's size
         run: |
-          for v in all 1 4; do
-            GROUP_START=$v CARGO_TARGET_DIR=$RUNNER_TEMP/t-$v cargo build --release --manifest-path harness/Cargo.toml
+          for v in all 2 4 8; do
+            GROUP_MOST=$v CARGO_TARGET_DIR=$RUNNER_TEMP/t-$v cargo build --release --manifest-path harness/Cargo.toml
           done
       - name: G13a
         run: |
@@ -39,14 +40,14 @@ jobs:
             for v in "$@"; do
               out="$RUNNER_TEMP/$(basename "$d")-$v"
               echo "VARIANT $v"
-              "$RUNNER_TEMP/t-$v/release/store-io-harness" g13a --secs 3 --tier uring --settle 0 --dir /mnt/p --out "$out" 2>&1
+              "$RUNNER_TEMP/t-$v/release/store-io-harness" g13a --secs 3 --tier uring --settle 0 --dir /mnt/p --out "$out" 2>&1 || echo "VARIANT $v ended with $?"
               sed -n '/^| N |/,/^$/p;/^| gate /,/^$/p;/^## Anomalies/,/^## /p' "$out"/*g13a.md
             done
             sudo umount /mnt/p
           }
           sudo truncate -s 6G /dev/shm/p.img
           DEV=$(sudo losetup --show -f -b 4096 /dev/shm/p.img)
-          on "$DEV" 1 all 4
+          on "$DEV" 4 all 2 8
           sudo losetup -d "$DEV"; sudo rm /dev/shm/p.img
           sudo modprobe null_blk nr_devices=1 gb=6 bs=4096 memory_backed=1 cache_size=1024 queue_mode=2 irqmode=0 completion_nsec=0
-          on /dev/nullb0 4 all 1
+          on /dev/nullb0 8 2 all 4

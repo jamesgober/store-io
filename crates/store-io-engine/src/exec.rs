@@ -1077,8 +1077,8 @@ fn pump_groups<Q: Queue>(
     ended
 }
 
-/// Trial only: how many writes the first group may have.
-const START: usize = match option_env!("GROUP_START") {
+/// Trial only: how many writes a group may have.
+const MOST: usize = match option_env!("GROUP_MOST") {
     Some(v) if v.len() == 1 => (v.as_bytes()[0] - b'0') as usize,
     _ => 1 << 20,
 };
@@ -1097,10 +1097,9 @@ fn groups<Q: Queue>(
     let mut failure: Option<Option<OsError>> = None;
     let mut producing = true;
     let mut stopped = false;
-    let mut most = START;
     loop {
         while failure.is_none() && !stopped {
-            let room = lane.room().min(most);
+            let room = lane.room().min(MOST);
             // The group: the writes at the front that go together.
             let (mut n, mut bytes) = (0, 0);
             while n < room && bytes < GROUP_BYTES {
@@ -1143,7 +1142,6 @@ fn groups<Q: Queue>(
                 stopped = true;
                 break;
             }
-            most = (most * 2).min(1 << 20);
             let of_group: usize = held.iter().take(n).map(|w| w.buf.len()).sum();
             let (went, end) = lane.submit_writes(file, dsync, held, n, PIECE);
             let stayed: usize = held.iter().take(n - went).map(|w| w.buf.len()).sum();
